@@ -320,6 +320,7 @@ internal fun NousLoginScreen(
             ConnectionHeader(
                 local = false,
                 enabled = !pending,
+                onGuideOpen = { passwordVisible = false },
                 onAbout = {
                     passwordVisible = false
                     focus.clearFocus()

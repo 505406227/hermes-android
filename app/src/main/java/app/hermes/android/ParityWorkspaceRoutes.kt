@@ -1514,8 +1514,9 @@ internal fun ParityRouteHost(
     themePreferences: HermesThemePreferences,
     onboardingStore: OnboardingStore,
     helpState: androidx.compose.runtime.saveable.SaveableStateHolder,
+    guideDestination: ExampleDestination?,
     onUseExample: (ExampleDestination, String) -> String?,
-    onManageBot: (String) -> Unit,
+    onManageBot: (String) -> String?,
     mobileGrantStore: MobileGrantStore,
     mobileCoordinator: MobileExecutionCoordinator,
     commandCenterSnapshot: CommandCenterSnapshot,
@@ -2141,8 +2142,9 @@ internal fun ParityRouteHost(
                         }
                     val allowed = grant != null
 
-                    fun stillAuthorized() = grant != null && profiles.directoryVerified && profiles.avatarGrant(activeProfile) == grant
-                    val destination = remember(onboardingStore, allowed) { ExampleDestination(session, uiAuth, activeProfile, grant) }
+                    fun stillAuthorized() =
+                        isCurrentPage() && grant != null && profiles.directoryVerified && profiles.avatarGrant(activeProfile) == grant
+                    val destination = requireNotNull(guideDestination)
                     val bots = authorizedBots.filter { profiles.canStartChat(it.first) }
                     val botGrants = bots.associate { it.first to profiles.profileGrant(it.first) }
                     val readProgress: (suspend () -> String)? =
@@ -2175,18 +2177,23 @@ internal fun ParityRouteHost(
                     OnboardingFlowScreen(
                         store = onboardingStore,
                         services = api.services,
-                        activeBot = activeProfileLabel.takeIf { allowed },
+                        activeBot = guideAssistantName(activeProfile, activeProfileLabel, bots).takeIf { allowed },
                         availableBots = bots,
                         exampleDestination = destination,
                         exampleIssue = destination.rejection(session, uiAuth, activeProfile, grant, profiles.canStartChat(activeProfile)),
-                        onUseExample = { prompt ->
+                        onUseExample = use@{ prompt ->
+                            if (!isCurrentPage()) return@use "请重新打开使用指南。"
                             val issue = onUseExample(destination, prompt)
                             if (issue == null) onDismiss()
                             issue
                         },
                         onSelectBot = { profile ->
                             val expected = botGrants[profile]
-                            val usable = expected != null && profiles.canStartChat(profile) && profiles.canReceiveChat(profile, expected)
+                            val usable =
+                                isCurrentPage() &&
+                                    expected != null &&
+                                    profiles.canStartChat(profile) &&
+                                    profiles.canReceiveChat(profile, expected)
                             if (usable) {
                                 onDismiss()
                                 onSelectBot(profile)
@@ -2194,10 +2201,7 @@ internal fun ParityRouteHost(
                             usable
                         },
                         onManageBot = {
-                            if (stillAuthorized()) {
-                                onDismiss()
-                                onManageBot(activeProfile)
-                            }
+                            if (stillAuthorized()) onManageBot(activeProfile) else CHANGED_ROUTE_OWNER
                         },
                         onOpen = { target ->
                             if (target == ParityRoute.ThemeGallery || stillAuthorized()) {
@@ -2205,8 +2209,10 @@ internal fun ParityRouteHost(
                             }
                         },
                         onSwitchServer = {
-                            onDismiss()
-                            onSwitchServer()
+                            if (isCurrentPage()) {
+                                onDismiss()
+                                onSwitchServer()
+                            }
                         },
                         onRefreshBots = {
                             try {

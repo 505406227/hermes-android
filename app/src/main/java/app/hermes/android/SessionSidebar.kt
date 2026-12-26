@@ -178,6 +178,7 @@ internal data class SessionSidebarItem(
     val hasLocalDraft: Boolean = false,
     val deletionBlockedReason: String? = null,
     val hasPendingApproval: Boolean = false,
+    val localHistoryKey: String? = null,
 )
 
 internal fun SessionSidebarItem.resolvedProfileName(): String? =
@@ -362,6 +363,7 @@ internal fun mergeSidebarAllItems(
             merged[canonical] =
                 row.copy(
                     selected = row.selected || existing.selected,
+                    localHistoryKey = row.localHistoryKey ?: existing.localHistoryKey,
                     hasLocalDraft = row.hasLocalDraft || existing.hasLocalDraft,
                     status = row.status ?: existing.status,
                 )
@@ -704,6 +706,7 @@ internal data class SidebarMutationCallbacks(
     val onGroupArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
     val retainEdit: ((String, Set<String>) -> () -> Boolean)? = null,
     val shelfIssue: ((SessionSidebarItem) -> ControlIssue?)? = null,
+    val currentRow: ((SessionSidebarItem) -> SessionSidebarItem?)? = null,
 )
 
 private val LocalSessionOrganization = staticCompositionLocalOf<SessionOrganization?> { null }
@@ -759,6 +762,7 @@ internal fun sessionSidebarItems(
                 onSelect = { onRemote(entry) },
                 directoryEntry = entry,
                 sessionIds = entry.sidebarIds(),
+                localHistoryKey = local?.sidebarHistoryKey(),
                 profileName = entry.sessionId.sessionProfile(),
                 sourceChannel = entry.source,
                 cloudPinned = entry.pinned,
@@ -817,6 +821,7 @@ internal fun sessionSidebarItems(
                 lastActiveAt = session.localMessageActivityAt,
                 onSelect = { onLocal(session.key) },
                 sessionIds = session.sidebarIds(),
+                localHistoryKey = session.sidebarHistoryKey(),
                 profileName = session.botProfile,
                 sourceChannel = session.sourceChannel,
                 hasLocalDraft = session.hasComposerDraft,
@@ -869,6 +874,8 @@ private fun SessionState.isSidebarNativeActivity(checkedThrough: Long): Boolean 
     val turn = live
     return (turn?.native != null && !turn.finished) || (!sessionId.isNullOrBlank() && localMessageActivityAt > checkedThrough)
 }
+
+internal fun SessionState.sidebarHistoryKey(): String? = historySessionId?.let { profileSessionKey(botProfile, it) }
 
 private fun SessionState.sidebarIds(): Set<String> =
     setOfNotNull(sessionId, storedSessionId).mapTo(mutableSetOf()) { profileSessionKey(botProfile, it) }
@@ -3489,24 +3496,23 @@ internal fun SidebarSessionRow(
     }
 
     if (renameEditingId != null) {
-        SessionEditDialog(
+        SessionListEditDialog(
             operation = ChatEdit.Rename,
-            item = effectiveItem,
+            shown = effectiveItem,
             editingId = renameEditingId,
             mutations = mutations,
-            policy = actionPolicy,
-            initialTitle = row.title,
+            organization = organization,
             dismiss = { renameEditingId = null },
         )
     }
 
     if (deleteEditingId != null) {
-        SessionEditDialog(
+        SessionListEditDialog(
             operation = ChatEdit.Delete,
-            item = effectiveItem,
+            shown = effectiveItem,
             editingId = deleteEditingId,
             mutations = mutations,
-            policy = actionPolicy,
+            organization = organization,
             deleteTitle = "删除这条会话？",
             deleteLabel = "确认删除",
             dismiss = { deleteEditingId = null },

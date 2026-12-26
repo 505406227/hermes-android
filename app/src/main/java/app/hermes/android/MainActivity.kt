@@ -595,6 +595,7 @@ class SessionState(
 
     /** 服务器标题；拿到非空值才替换顶部栏的本地标题 */
     var title by mutableStateOf<String?>(null)
+    internal var confirmedTitleRevision = 0L
 
     override var messages by mutableStateOf<List<ChatMsg>>(emptyList())
     internal var referenceTarget by mutableStateOf<ReferenceTarget?>(null)
@@ -3773,11 +3774,28 @@ internal fun Root(
     fun fetchTitle(s: SessionState) {
         val profile = s.botProfile ?: return
         val sid = s.historySessionId ?: return
+        val retained = api.captureTitleAccess(profile, profiles)
+        val titleRevision = s.confirmedTitleRevision
+        val access = s.accessRevision
+        val login = state.authGeneration
         scope.launch {
+            if (!retained() || !canDisplayProfile(profile)) return@launch
             val t = withContext(Dispatchers.IO) { api.getSessionTitle(sid, profile) }
-            if (state.sessions[s.key] === s && s.historySessionId == sid && !t.isNullOrBlank() && t != s.title) {
+            if (state.logged &&
+                state.authGeneration == login &&
+                retained() &&
+                canDisplayProfile(profile) &&
+                state.sessions[s.key] === s &&
+                s.botProfile == profile &&
+                s.accessRevision == access &&
+                s.confirmedTitleRevision == titleRevision &&
+                s.historySessionId == sid &&
+                !isSessionDenied(s) &&
+                !t.isNullOrBlank() &&
+                t != s.title
+            ) {
                 s.title = t
-                s.searchEntry(state.directory)?.takeIf { canDisplayProfile(s.botProfile) }?.copy(title = t)?.let { entry ->
+                s.searchEntry(state.directory)?.copy(title = t)?.let { entry ->
                     localSearch.updateIndex(state.appScope) { recordDirectory(listOf(entry)) }
                 }
                 persist()
@@ -9079,6 +9097,7 @@ internal fun Root(
                             },
                             directoryEntry = entry,
                             sessionIds = entry.allKnownKeys(),
+                            localHistoryKey = local?.sidebarHistoryKey(),
                             profileName = entry.sessionId.sessionProfile(),
                             sourceChannel = entry.source,
                             cloudPinned = entry.pinned,
@@ -9097,9 +9116,9 @@ internal fun Root(
                     directoryIssue = {
                         when {
                             profiles.directoryDenied || profiles.loginExpired -> ControlIssue.Denied
-                            profiles.directoryVerified -> null
                             networkRestricted -> ControlIssue.Restricted
                             !networkOnline -> ControlIssue.Offline
+                            profiles.directoryVerified -> null
                             else -> ControlIssue.Unknown
                         }
                     },
@@ -9117,19 +9136,36 @@ internal fun Root(
                     changed = { profile -> directoryPolling.changed(profile) },
                     onUnauthorized = ::handle401,
                 )
+            val titleServices = api.services
+            val renameRoute = titleServices.captureTitleRoute()
+            val editRows =
+                SessionEditRows(state, sprint.archivedEntries, cloudArchivedItems) { profile ->
+                    state.logged &&
+                        state.authGeneration == uiAuth &&
+                        !profiles.loginExpired &&
+                        !profiles.directoryDenied &&
+                        canListSessions(profile) &&
+                        profiles.avatarGrant(profile) != null
+                }
             val sidebarMutations =
                 SidebarMutationCallbacks(
+                    currentRow = editRows::current,
                     onRename = { item, newTitle ->
                         sprint.renameRemoteSession(
                             item = item,
                             newTitle = newTitle,
                             authGen = uiAuth,
+                            retained = api.captureTitleAccess(item.resolvedProfileName(), profiles),
+                            writable = {
+                                profiles.directoryVerified &&
+                                    !profiles.directoryDenied &&
+                                    !profiles.loginExpired &&
+                                    api.services === titleServices &&
+                                    renameRoute()
+                            },
                             onUpdated = { profile, physicalId, updatedTitle ->
-                                state.sessions.values
-                                    .filter {
-                                        it.botProfile == profile &&
-                                            (it.sessionId == physicalId || it.storedSessionId == physicalId)
-                                    }.forEach { it.title = updatedTitle }
+                                state.confirmChatTitle(profile, physicalId, updatedTitle, sprint.archivedEntries)
+                                sessionQuery.titleUpdates.confirmed(profile, physicalId, updatedTitle)
                                 directoryPolling.changed(profile)
                             },
                             onUnauthorized = ::handle401,
@@ -10969,69 +11005,71 @@ internal fun Root(
                                     fun currentChatItem(): SessionSidebarItem? =
                                         if (!state.logged ||
                                             state.authGeneration != uiAuth ||
+                                            profiles.loginExpired ||
+                                            profiles.directoryDenied ||
                                             !session.matchesChatMenu(state.current, menuRevision) ||
-                                            !profiles.directoryVerified ||
+                                            session.botProfile?.let(profiles::avatarGrant) == null ||
                                             isSessionDenied(session) ||
                                             !canListSessions(session.botProfile) ||
                                             currentRoom != null ||
                                             !showSessionHistory ||
-                                            session.botProfile !in verifiedRoutes
+                                            session.botProfile !in routes
                                         ) {
                                             null
                                         } else {
-                                            val active =
-                                                cloudArchivedItems.singleOrNull { it.selected }
-                                                    ?: sessionSidebarItems(
-                                                        state,
-                                                        onLocal = {},
-                                                        onRemote = {},
-                                                        canDisplayProfile = ::canDisplayProfile,
-                                                    ).singleOrNull { it.selected }
-                                            active?.copy(
-                                                hasPendingApproval =
-                                                    active.matchesPendingApproval(
-                                                        pendingApprovalSessionKeys,
-                                                    ),
-                                                deletionBlockedReason =
-                                                    if (active.sessionIds.any {
-                                                            it in runningQualifiedIds
-                                                        }
-                                                    ) {
-                                                        "请先停止回复"
-                                                    } else {
-                                                        null
-                                                    },
-                                            )
+                                            sessionSidebarItems(
+                                                state,
+                                                onLocal = {},
+                                                onRemote = {},
+                                                canDisplayProfile = ::canDisplayProfile,
+                                            ).singleOrNull { it.selected }
+                                                ?.takeIf { it.targetsHistory(session) }
+                                                ?.withCurrentChatStatus(state.sessions.values, sprint.archivedEntries)
                                         }
                                     var renaming by remember(
                                         session,
                                         uiAuth,
                                         session.accessRevision,
-                                    ) { mutableStateOf<ComposerCommand?>(null) }
+                                    ) { mutableStateOf<ChatTitleRequest?>(null) }
                                     renaming?.let { request ->
-                                        val item = if (request.draft.current()) currentChatItem() else null
-                                        val physical = remember(request) { item?.let(::resolveSidebarPhysicalSessionId) }
+                                        val item = request.current(currentChatItem())
                                         SessionEditDialog(
                                             ChatEdit.Rename,
                                             item,
-                                            physical,
+                                            request.target.physical,
                                             sidebarMutations,
                                             resolveSidebarRowActionPolicy(item, false, sidebarMutations, null),
                                             initialTitle = request.argument,
-                                            onSaved = { request.draft.place("") },
+                                            onSaved = request::clearCommand,
+                                            recheck = { review ->
+                                                if (renaming !== request || !canChat(session.botProfile)) {
+                                                    null
+                                                } else {
+                                                    request.current(currentChatItem())?.takeIf { current ->
+                                                        review.allows(
+                                                            current,
+                                                            resolveSidebarRowActionPolicy(current, false, sidebarMutations, null),
+                                                        )
+                                                    }
+                                                }
+                                            },
                                         ) { renaming = null }
                                     }
                                     if (transcriptRequest?.tool != TranscriptTool.Share) {
                                         val renameItem = currentChatItem()
                                         val renamePolicy = resolveSidebarRowActionPolicy(renameItem, false, sidebarMutations, null)
+                                        val renameKey = renameItem?.let(::resolveSidebarPhysicalSessionId)
                                         val renameTitleAction: (suspend (String) -> Result<Unit>)? =
                                             if (currentRoom == null &&
                                                 showSessionHistory &&
                                                 renameItem != null &&
+                                                renameKey != null &&
                                                 renamePolicy.canRename &&
                                                 sidebarMutations.onRename != null
                                             ) {
-                                                { newTitle -> sidebarMutations.onRename.invoke(renameItem, newTitle) }
+                                                { newTitle ->
+                                                    saveChatTitle(renameItem, currentChatItem(), sidebarMutations, newTitle)
+                                                }
                                             } else {
                                                 null
                                             }
@@ -11043,7 +11081,21 @@ internal fun Root(
                                             minimal = minimal,
                                             onSearch = ::openSearch,
                                             searchController = parity.commandPaletteController,
-                                            renameSessionKey = renameItem?.let(::resolveSidebarPhysicalSessionId) ?: session.key,
+                                            renameSessionKey =
+                                                listOf(
+                                                    session,
+                                                    uiAuth,
+                                                    menuRevision,
+                                                    renameKey,
+                                                    renameKey?.first?.let(profiles::avatarGrant),
+                                                ),
+                                            renamePause = renamePolicy.shelfIssue.renamePause(),
+                                            renameTitle = renameItem?.title,
+                                            retainRename = {
+                                                val owner = ChatMenuTarget(renameItem, sidebarMutations.retainEdit)
+                                                val retained = { owner.accepts(currentChatItem()) }
+                                                retained
+                                            },
                                             onRenameTitle = renameTitleAction,
                                             botIdentity = {
                                                 if (!minimal && currentRoom == null && showSessionHistory && !session.previewUnavailable) {
@@ -12711,12 +12763,23 @@ internal fun Root(
                                                                                 else -> parity.openRoute(ParityRoute.CommandCenter)
                                                                             }
                                                                         }
-                                                                    SlashCommandId.Title ->
-                                                                        if (currentChatItem() != null) {
-                                                                            renaming = request
-                                                                        } else {
+                                                                    SlashCommandId.Title -> {
+                                                                        renaming =
+                                                                            ChatTitleRequest.open(
+                                                                                request,
+                                                                                currentChatItem(),
+                                                                                sidebarMutations,
+                                                                            ) {
+                                                                                !minimal &&
+                                                                                    chatOwnsKeyboard() &&
+                                                                                    canEditTarget(session) &&
+                                                                                    !attachmentIntake.isImporting(session) &&
+                                                                                    taskAccess.actionable(reviewedTask) === session
+                                                                            }
+                                                                        if (renaming == null) {
                                                                             session.queueNotice = "请先刷新对话列表，核对当前会话。"
                                                                         }
+                                                                    }
                                                                     SlashCommandId.Save ->
                                                                         request.open {
                                                                             transcriptRequest =
@@ -13659,7 +13722,7 @@ internal fun Root(
                                 chatContract = settingsProfile?.let(chatContracts::get),
                                 profile = page.profile,
                                 preferences = botPreferences,
-                                onBack = { workspace = null },
+                                onBack = { if (workspace === page) navigation.closeWorkspace() },
                                 openBot = page.openBot,
                                 initialBotField = page.requestedField,
                                 usageMode = usageMode,
@@ -14868,20 +14931,6 @@ internal fun Root(
                     allowRetry = { scheduler.executing(task) },
                 )
                 receipt.await()
-            },
-            onOpenAgentManagement = { prof ->
-                val requested = (prof ?: primaryBot)?.let(taskAccess::owner)
-                if (requested == null) {
-                    state.hint = CHANGED_ROUTE_OWNER
-                } else {
-                    workspace =
-                        HermesWorkspace.Settings(
-                            profile = requested.profile,
-                            initialSection = ConsolidatedSettingsSection.MANAGED_PROFILE,
-                            openBot = true,
-                            requestedOwner = requested,
-                        )
-                }
             },
             onExportSession = {
                 if (state.current !== session ||

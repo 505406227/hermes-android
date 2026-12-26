@@ -150,6 +150,31 @@ internal fun SessionState.matchesChatMenu(
     revision: Long,
 ): Boolean = this === current && accessRevision == revision && !directoryViewOnly && !directoryLegacy && hostedRoomKey == null
 
+/** A preview can move a row into the archive before the directory refresh marks it read-only. */
+internal fun SessionSidebarItem.withCurrentChatStatus(
+    sessions: Collection<SessionState>,
+    archives: Map<String, List<DirectorySession>>,
+): SessionSidebarItem? {
+    val profile = resolvedProfileName() ?: return null
+    if (!selected || cloudArchived || directoryEntry?.archived == true) return null
+    val keys = deletionReviewKeys()
+    if (archives[profile].orEmpty().any { it.allKnownKeys().any(keys::contains) }) return null
+    var pending = hasPendingApproval
+    var running = false
+    for (session in sessions) {
+        if (session.botProfile != profile) continue
+        val approval = session.live?.hasOpenApproval == true
+        val active = session.runJob?.isActive == true || session.live?.finished == false
+        if ((!approval && !active) || session.knownSessionKeys().none(keys::contains)) continue
+        pending = pending || approval
+        running = running || active
+    }
+    return copy(
+        hasPendingApproval = pending,
+        deletionBlockedReason = if (running) "请先停止回复" else deletionBlockedReason,
+    )
+}
+
 /** One opening of the chat menu. A stable sidebar key can outlive its physical session. */
 internal class ChatMenuTarget(
     item: SessionSidebarItem?,
@@ -398,11 +423,14 @@ internal class SessionEditReview(
             retain?.invoke(profile, keys.orEmpty() + profileSessionKey(profile, id))
         }
 
+    fun retains(item: SessionSidebarItem?): Boolean =
+        target != null && item != null && resolveSidebarPhysicalSessionId(item) == target && retained?.invoke() != false
+
     fun allows(
         item: SessionSidebarItem?,
         policy: SidebarRowActionPolicy,
     ): Boolean {
-        if (target == null || item == null || resolveSidebarPhysicalSessionId(item) != target || retained?.invoke() == false) return false
+        if (item == null || !retains(item)) return false
         return when (operation) {
             ChatEdit.Rename -> policy.canRename
             ChatEdit.Delete ->
@@ -444,7 +472,13 @@ internal fun SessionEditDialog(
     val review = remember(operation, editingId) { SessionEditReview(operation, editingId, item, mutations.retainEdit) }
     var expired by remember(review) { mutableStateOf(false) }
     val current by rememberUpdatedState(!expired && review.allows(item, policy))
-    if (item == null || !current) {
+    // Keep the draft visible only while the same authorized target remains readable.
+    val pause =
+        policy.shelfIssue.renamePause()?.takeIf {
+            !expired && !deleting && mutations.onRename != null && review.retains(item)
+        }
+    val latestPause by rememberUpdatedState(pause)
+    if (item == null || (!current && pause == null)) {
         // Once withdrawn, a confirmation cannot reappear when access or an old row returns.
         SideEffect { expired = true }
         SessionChangedDialog(dismiss)
@@ -460,7 +494,8 @@ internal fun SessionEditDialog(
     var finished by remember(review) { mutableStateOf(false) }
 
     fun canSubmit(): Boolean =
-        !busy &&
+        latestPause == null &&
+            !busy &&
             !finished &&
             !expired &&
             if (deleting) error == null else title.isNotBlank() && title.trim() != item.title
@@ -471,18 +506,19 @@ internal fun SessionEditDialog(
         dismiss()
     }
 
-    fun canWrite(): Boolean {
+    fun writableItem(): SessionSidebarItem? {
+        if (latestPause != null) return null
         val latest = if (recheck == null) item else recheck(review)
         if (!current || latest == null || !review.allows(item, policy)) {
             expired = true
-            return false
+            return null
         }
         // Let the refreshed title and overwrite warning render before accepting another tap.
-        return deleting || latest.title == item.title
+        return latest.takeIf { deleting || it.title == item.title }
     }
 
     fun submit() {
-        if (!canSubmit() || !canWrite()) return
+        if (!canSubmit() || writableItem() == null) return
         val requested = title.trim()
         busy = true
         error = null
@@ -490,11 +526,11 @@ internal fun SessionEditDialog(
         scope.launch {
             val result =
                 try {
-                    if (!canWrite()) return@launch
+                    val latest = writableItem() ?: return@launch
                     if (deleting) {
-                        mutations.onDelete?.invoke(item)
+                        mutations.onDelete?.invoke(latest)
                     } else {
-                        mutations.onRename?.invoke(item, requested)
+                        mutations.onRename?.invoke(latest, requested)
                     }
                 } catch (stop: CancellationException) {
                     throw stop
@@ -503,7 +539,8 @@ internal fun SessionEditDialog(
                 } finally {
                     busy = false
                 }
-            if (!current) return@launch
+            // A temporary pause prevents another write. It does not invalidate a confirmed receipt.
+            if (expired || (!current && latestPause == null) || (!deleting && !review.retains(item))) return@launch
             if (result?.isSuccess == true) {
                 finished = true
                 onSaved()
@@ -555,7 +592,7 @@ internal fun SessionEditDialog(
                         )
                     }
                 }
-                error?.let {
+                (pause?.reason ?: error)?.let {
                     Text(
                         it,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

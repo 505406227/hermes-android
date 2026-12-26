@@ -1,6 +1,40 @@
 package app.hermes.android
 
+import androidx.compose.runtime.mutableStateMapOf
+
+/** Deliver an acknowledged title only to search results open under the same account and Bot grants. */
+internal class SearchTitleUpdates {
+    private val visible = mutableSetOf<SearchResultTitles>()
+
+    fun observe(results: SearchResultTitles): () -> Unit {
+        visible += results
+        return { visible.remove(results) }
+    }
+
+    fun confirmed(
+        profile: String,
+        physicalId: String,
+        title: String,
+    ) {
+        if (title.isBlank()) return
+        val key = profileSessionKey(profile, physicalId)
+        visible.forEach { it.confirmed[key] = title }
+    }
+}
+
+/** Discard these corrections on a new search. Never resubmit a query to refresh a title. */
+internal class SearchResultTitles {
+    val confirmed = mutableStateMapOf<String, String>()
+
+    fun current(hit: RemoteSessionSearchHit): RemoteSessionSearchHit =
+        confirmed[profileSessionKey(hit.profile, hit.sessionId)]?.let { hit.copy(title = it) } ?: hit
+
+    fun current(hit: LocalSessionSearchHit): LocalSessionSearchHit =
+        confirmed[hit.entry.storedSessionId]?.let { hit.copy(entry = hit.entry.copy(title = it)) } ?: hit
+}
+
 internal interface SessionLookup {
+    val titleUpdates: SearchTitleUpdates? get() = null
     val participants: Set<String>
     val remoteAvailable get() = participants.isNotEmpty()
 
@@ -24,6 +58,7 @@ internal class SessionQueryScope(
     verified: List<String>,
     private val unauthorized: (Int) -> Unit,
 ) : SessionLookup {
+    override val titleUpdates = SearchTitleUpdates()
     private val readers = owners.associateBy { it.profile }
     private val targets = verified.mapNotNull(readers::get)
     override val participants = targets.map { it.profile }.toSet()

@@ -507,20 +507,20 @@ internal fun resolveSidebarPhysicalSessionId(item: SessionSidebarItem): Pair<Str
     val resolvedSource = resolveSessionSourceChannel(item.directoryEntry?.source, item.sourceChannel)
     if (!isVerifiedDirectSource(resolvedSource)) return null
     val profile = item.resolvedProfileName()?.takeIf(nativeProfileName::matches) ?: return null
-    val rawId =
-        item.directoryEntry
-            ?.storedSessionId
-            ?.rawSessionId()
-            ?.takeIf { it.isNotBlank() }
-            ?: item.directoryEntry
-                ?.sessionId
-                ?.rawSessionId()
-                ?.takeIf { it.isNotBlank() }
-            ?: item.sessionIds
-                .firstOrNull { it.sessionProfile() == profile }
-                ?.rawSessionId()
-                ?.takeIf { it.isNotBlank() }
-            ?: return null
+    // Aliases identify a row, not a write target. A local row may list the root before the stored tip.
+    val entry = item.directoryEntry
+    val key =
+        if (entry != null) {
+            entry.storedSessionId.ifBlank { entry.sessionId }
+        } else {
+            val history = item.localHistoryKey ?: item.sessionIds.singleOrNull() ?: return null
+            if (history !in item.sessionIds || item.sessionIds.any { it.sessionProfile() != profile }) return null
+            history
+        }
+    // Search can pair a cached cloud hit with a newer local compression tip.
+    if (item.localHistoryKey != null && item.localHistoryKey != key) return null
+    if (key.sessionProfile()?.let { it != profile } == true) return null
+    val rawId = key.rawSessionId()
     if (validatePhysicalSessionIdForMutation(rawId) != null) return null
     return profile to rawId
 }

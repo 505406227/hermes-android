@@ -4250,28 +4250,27 @@ internal class SprintWorkspaceController(
         item: SessionSidebarItem,
         newTitle: String,
         authGen: Int,
+        retained: () -> Boolean,
+        writable: () -> Boolean,
         onUpdated: (profile: String, physicalId: String, title: String) -> Unit,
         onUnauthorized: (Int) -> Unit,
     ): Result<Unit> {
         val (profile, physicalId) =
             resolveSidebarPhysicalSessionId(item)
                 ?: return Result.failure(ApiException("此会话不支持云端重命名"))
-        if (!isAllowedFor(authGen, profile) || isPhysicalSessionDenied(profile, physicalId)) {
-            return Result.failure(ApiException("当前账号无权操作该 Bot 会话", 403))
-        }
         val epoch = captureProfileEpoch(profile)
-        val matchingSessionEpochs =
-            sessionCanonicalIds
-                .filter { (key, sid) -> sessionProfiles[key] == profile && sid == physicalId }
-                .keys
-                .associateWith(::captureSessionEpoch)
+        val sessionRetained = captureMutationScope(profile, item.deletionReviewKeys() + profileSessionKey(profile, physicalId))
+
+        fun allowed() =
+            isAllowedFor(authGen, profile, epoch) &&
+                !isDirectoryDenied(profile) &&
+                !isPhysicalSessionDenied(profile, physicalId) &&
+                retained() &&
+                sessionRetained()
+        if (!allowed()) return Result.failure(ApiException("当前账号无权操作该 Bot 会话", 403))
         val ensureCanWrite: () -> Unit = {
-            if (!isAllowedFor(authGen, profile, epoch) ||
-                isPhysicalSessionDenied(profile, physicalId) ||
-                matchingSessionEpochs.any { (key, expected) -> !isSessionEpochCurrent(key, expected) }
-            ) {
-                throw ApiException("当前会话已不可访问", 403)
-            }
+            if (!allowed()) throw ApiException("当前会话已不可访问", 403)
+            if (!writable()) throw ApiException("连接或权限已变化，请核对标题后再保存。")
         }
         return try {
             when (
@@ -4284,12 +4283,8 @@ internal class SprintWorkspaceController(
                     )
             ) {
                 is SessionMutationOutcome.Applied -> {
-                    if (!isAllowedFor(authGen, profile, epoch) ||
-                        isPhysicalSessionDenied(profile, physicalId) ||
-                        matchingSessionEpochs.any { (key, expected) -> !isSessionEpochCurrent(key, expected) }
-                    ) {
-                        return Result.failure(ApiException("登录状态已变化", 401))
-                    }
+                    // A changed route blocks a new write, but cannot undo an acknowledged one.
+                    if (!allowed()) return Result.failure(ApiException("当前会话已不可访问", 403))
                     onUpdated(profile, physicalId, outcome.value.title ?: newTitle.trim())
                     Result.success(Unit)
                 }
@@ -4310,7 +4305,7 @@ internal class SprintWorkspaceController(
     }
 
     /** Preserve the single-dialog session fence for all paths, including compressed aliases. */
-    fun captureDeletionScope(
+    fun captureMutationScope(
         profile: String,
         keys: Set<String>,
     ): () -> Boolean {

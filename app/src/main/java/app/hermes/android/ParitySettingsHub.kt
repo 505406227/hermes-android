@@ -292,12 +292,25 @@ private class SettingsSubgroupRow(
 internal class SettingsOverviewPosition(
     val preset: InterfaceMode,
     val group: MutableState<ManagementGroup?>,
-    val section: MutableState<SettingsSectionLink?>,
+    private val general: MutableState<Boolean>,
+    private val advanced: MutableState<Boolean>,
     val top: ScrollState,
     val bottom: ScrollState,
     val sectionScroll: ScrollState,
     val groupScroll: ScrollState,
-)
+) {
+    var section: SettingsSectionLink?
+        get() =
+            when {
+                general.value -> SettingsSectionLink.General
+                advanced.value -> SettingsSectionLink.Advanced
+                else -> null
+            }
+        set(value) {
+            general.value = value == SettingsSectionLink.General
+            advanced.value = value == SettingsSectionLink.Advanced
+        }
+}
 
 @Composable
 internal fun rememberSettingsOverviewPosition(
@@ -305,17 +318,22 @@ internal fun rememberSettingsOverviewPosition(
     login: BotProfileStore? = null,
 ): SettingsOverviewPosition {
     val preset = rememberInterfaceMode()
-    return key(mode, preset) {
-        val group = rememberSaveable(login) { mutableStateOf<ManagementGroup?>(null) }
-        val section = rememberSaveable(login) { mutableStateOf<SettingsSectionLink?>(null) }
+    return key(mode) {
+        // The general section and left pane have the same rows in every standard layout.
+        // The right pane and the contents of Advanced depend on the selected preset.
+        val general = rememberSaveable(login) { mutableStateOf(false) }
+        val advanced = key(preset) { rememberSaveable(login) { mutableStateOf(false) } }
+        val layout = if (general.value) null else preset
+        val group = key(layout) { rememberSaveable(login) { mutableStateOf<ManagementGroup?>(null) } }
         SettingsOverviewPosition(
             preset,
             group,
-            section,
+            general,
+            advanced,
             rememberScrollState(),
-            rememberScrollState(),
-            key(section.value) { rememberScrollState() },
-            key(group.value) { rememberScrollState() },
+            key(preset) { rememberScrollState() },
+            key(layout, general.value, advanced.value) { rememberScrollState() },
+            key(layout, group.value) { rememberScrollState() },
         )
     }
 }
@@ -345,7 +363,7 @@ internal fun ManagementOverview(
     position: SettingsOverviewPosition = rememberSettingsOverviewPosition(mode),
 ) {
     var selected by position.group
-    var section by position.section
+    val section = position.section
     var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
     val standard = mode != UsageMode.Minimal
     val preset = position.preset
@@ -630,12 +648,12 @@ internal fun ManagementOverview(
     val showingGeneral = standard && section == SettingsSectionLink.General
 
     fun selectGroup(group: ManagementGroup) {
-        if (!showingGeneral) section = null
+        if (!showingGeneral) position.section = null
         selected = group
     }
 
     fun closeDetail() {
-        if (selected != null) selected = null else section = null
+        if (selected != null) selected = null else position.section = null
     }
 
     val serverHeroCard: @Composable () -> Unit = {
@@ -919,7 +937,7 @@ internal fun ManagementOverview(
                     modifier = Modifier.testTag("advanced-settings"),
                     onClick = {
                         selected = null
-                        section = SettingsSectionLink.Advanced
+                        position.section = SettingsSectionLink.Advanced
                     },
                 )
             }

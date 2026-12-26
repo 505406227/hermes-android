@@ -49,7 +49,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -62,6 +65,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private enum class TopBarMode { Normal, Search, Rename }
+
+/** Each editor retains the permission that opened it, including across ordinary recomposition. */
+private class TitleEdit(
+    val retained: () -> Boolean,
+)
 
 internal fun shouldShowTopBarSplitButton(
     hasToggleCallback: Boolean,
@@ -89,20 +97,25 @@ internal fun TopBar(
     onSearchSubmit: (() -> Unit)? = null,
     onRenameTitle: (suspend (String) -> Result<Unit>)? = null,
     renameSessionKey: Any? = null,
+    renameTitle: String? = null,
+    renamePause: ControlIssue? = null,
+    retainRename: () -> () -> Boolean = { { true } },
     overflow: @Composable (showSplitInMenu: Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val searchExpanded = searchController?.visible == true
     val canRename = onRenameTitle != null
-    val stableRenameKey = renameSessionKey ?: canRename
-    var renamingTitle by remember(stableRenameKey, canRename) { mutableStateOf(false) }
-    var renameSaving by remember(stableRenameKey, canRename) { mutableStateOf(false) }
-    val latestOnRenameTitle by rememberUpdatedState(onRenameTitle)
+    val keepEditor = canRename || renamePause != null
+    val stableRenameKey = renameSessionKey ?: keepEditor
+    var editor by remember(stableRenameKey, keepEditor) { mutableStateOf<TitleEdit?>(null) }
+    var renameSaving by remember(stableRenameKey, keepEditor) { mutableStateOf(false) }
+    val shown = editor
+    val latestEditor by rememberUpdatedState(shown)
 
     val mode =
         when {
-            renamingTitle && canRename -> TopBarMode.Rename
+            shown != null && keepEditor -> TopBarMode.Rename
             searchExpanded -> TopBarMode.Search
             else -> TopBarMode.Normal
         }
@@ -116,7 +129,7 @@ internal fun TopBar(
     BackHandler(enabled = mode != TopBarMode.Normal) {
         when (mode) {
             TopBarMode.Search -> searchController?.close()
-            TopBarMode.Rename -> if (!renameSaving) renamingTitle = false
+            TopBarMode.Rename -> if (!renameSaving && editor === shown) editor = null
             TopBarMode.Normal -> Unit
         }
     }
@@ -162,18 +175,26 @@ internal fun TopBar(
                         )
                     }
                 TopBarMode.Rename ->
-                    if (canRename) {
-                        androidx.compose.runtime.key(stableRenameKey) {
+                    if (shown != null && keepEditor) {
+                        androidx.compose.runtime.key(shown) {
                             TopBarInlineRenameBar(
-                                currentTitle = title,
+                                currentTitle = renameTitle ?: title,
+                                paused = renamePause,
                                 compactHeight = compactHeight,
+                                active = { editor === shown && latestEditor === shown },
                                 onConfirm = { newTitle ->
-                                    latestOnRenameTitle?.invoke(newTitle) ?: Result.failure(IllegalStateException("当前会话不支持重命名"))
+                                    if (onRenameTitle != null && shown.retained()) {
+                                        onRenameTitle(newTitle)
+                                    } else {
+                                        Result.failure(IllegalStateException("会话或访问权限已变化，请重新打开。"))
+                                    }
                                 },
-                                onSavingChange = { renameSaving = it },
+                                onSavingChange = { if (editor === shown) renameSaving = it },
                                 onFinished = {
-                                    renameSaving = false
-                                    renamingTitle = false
+                                    if (editor === shown) {
+                                        renameSaving = false
+                                        editor = null
+                                    }
                                 },
                             )
                         }
@@ -233,7 +254,7 @@ internal fun TopBar(
                                                 Modifier
                                                     .clip(RoundedCornerShape(12.dp))
                                                     .clickable(role = Role.Button, onClickLabel = "重命名当前对话") {
-                                                        renamingTitle = true
+                                                        if (editor == null) editor = TitleEdit(retainRename())
                                                     }
                                             } else {
                                                 Modifier
@@ -281,6 +302,8 @@ internal fun TopBar(
 private fun TopBarInlineRenameBar(
     currentTitle: String,
     compactHeight: Boolean,
+    active: () -> Boolean,
+    paused: ControlIssue?,
     onConfirm: suspend (String) -> Result<Unit>,
     onSavingChange: (Boolean) -> Unit = {},
     onFinished: () -> Unit,
@@ -290,8 +313,9 @@ private fun TopBarInlineRenameBar(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
-    val latestOnConfirm by rememberUpdatedState(onConfirm)
-    val latestOnSavingChange by rememberUpdatedState(onSavingChange)
+    val initialTitle = remember { currentTitle }
+    val latestTitle by rememberUpdatedState(currentTitle)
+    val latestPause by rememberUpdatedState(paused)
     val pillShape = RoundedCornerShape(22.dp)
     var draft by remember {
         mutableStateOf(TextFieldValue(text = currentTitle, selection = TextRange(currentTitle.length)))
@@ -305,13 +329,13 @@ private fun TopBarInlineRenameBar(
     }
 
     fun cancel() {
-        if (saving) return
+        if (saving || !active()) return
         keyboard?.hide()
         onFinished()
     }
 
     fun submit() {
-        if (saving) return
+        if (saving || !active() || latestPause != null) return
         val trimmed = draft.text.trim()
         if (trimmed.isEmpty() || trimmed == currentTitle.trim()) {
             keyboard?.hide()
@@ -319,20 +343,23 @@ private fun TopBarInlineRenameBar(
             return
         }
         saving = true
-        latestOnSavingChange(true)
+        onSavingChange(true)
         errorMessage = null
         scope.launch {
             val result =
                 try {
-                    latestOnConfirm(trimmed)
+                    // Never substitute another editor or a newly refreshed callback for this tap.
+                    if (!active() || latestPause != null || latestTitle != currentTitle) return@launch
+                    onConfirm(trimmed)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
                     Result.failure(error)
                 } finally {
                     saving = false
-                    latestOnSavingChange(false)
+                    onSavingChange(false)
                 }
+            if (!active()) return@launch
             result
                 .onSuccess {
                     keyboard?.hide()
@@ -344,7 +371,7 @@ private fun TopBarInlineRenameBar(
     }
 
     val trimmedDraft = draft.text.trim()
-    val canConfirm = !saving && trimmedDraft.isNotEmpty()
+    val canConfirm = !saving && paused == null && trimmedDraft.isNotEmpty()
 
     Column(
         modifier =
@@ -428,7 +455,21 @@ private fun TopBarInlineRenameBar(
                 )
             }
         }
-        errorMessage?.let { msg ->
+        if (currentTitle != initialTitle && active()) {
+            Text(
+                text = "标题已更新，保存会覆盖「$currentTitle」。",
+                color = scheme.onSurface,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier
+                        .padding(start = 14.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .testTag("topbar-rename-conflict"),
+            )
+        }
+        (paused?.reason ?: errorMessage)?.let { msg ->
             Text(
                 text = msg,
                 color = scheme.error,

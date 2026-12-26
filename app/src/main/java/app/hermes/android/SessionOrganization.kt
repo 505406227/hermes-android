@@ -56,6 +56,7 @@ internal data class ShelvedSession(
                 entry?.let {
                     put("session", it.sessionId)
                     put("stored", it.storedSessionId)
+                    put("source", it.source)
                     put("root", it.lineageRootId)
                     put("aliases", org.json.JSONArray(it.aliases))
                     put("active", it.lastActiveAt)
@@ -81,6 +82,8 @@ internal data class ShelvedSession(
                             false,
                             storedSessionId = data.getString("stored"),
                             lineageRootId = data.getString("root"),
+                            // Older records have no proof that this was a direct conversation.
+                            source = data.opt("source") as? String ?: "",
                         )
                     } else {
                         null
@@ -88,6 +91,22 @@ internal data class ShelvedSession(
                 ShelvedSession(id, title, SessionShelf.valueOf(data.getString("shelf")), entry)
             }.getOrNull()
     }
+}
+
+private fun SessionSidebarItem.shelfEntry(): DirectorySession? {
+    val (profile, id) = resolveSidebarPhysicalSessionId(this) ?: return null
+    directoryEntry?.let { return it }
+    val stored = profileSessionKey(profile, id)
+    val root = key.removePrefix("session:").takeIf { it in sessionIds } ?: stored
+    return DirectorySession(
+        sessionId = root,
+        aliases = sessionIds,
+        title = title,
+        startedAt = lastActiveAt,
+        running = false,
+        storedSessionId = stored,
+        source = sourceChannel.orEmpty(),
+    )
 }
 
 internal class SessionOrganization(
@@ -103,11 +122,9 @@ internal class SessionOrganization(
         shelf: SessionShelf?,
     ): Boolean {
         val previous = entries.filter { it.matches(row) }
-        val entry =
-            row.directoryEntry ?: row.sessionIds.firstOrNull()?.let { id ->
-                DirectorySession(id, row.sessionIds, row.title, row.lastActiveAt, false)
-            }
-        if (entry == null && !row.key.startsWith("group:")) return false
+        // Removing an old local record only needs a matching row, never a guessed write target.
+        val entry = shelf?.let { row.shelfEntry() }
+        if (shelf != null && entry == null && !row.key.startsWith("group:")) return false
         val id = entry?.let { "session:${it.lineageRootId}" } ?: row.key
         val next = shelf?.let { ShelvedSession(id, row.title, it, entry) }
         val fields =
