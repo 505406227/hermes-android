@@ -82,6 +82,7 @@ internal fun collectUnavailableSessionKeys(
     sessions: Collection<SessionState>,
     directory: SessionDirectory,
     sid: String,
+    forkChildKeys: Set<String> = emptySet(),
 ): Set<String> {
     val targetProfile = sid.sessionProfile()
     val keys = linkedSetOf<String>()
@@ -91,7 +92,7 @@ internal fun collectUnavailableSessionKeys(
         grew = false
         for (entry in directory.sessions()) {
             if (entry.sessionId.sessionProfile() != targetProfile) continue
-            val entryKeys = entry.allKnownKeys()
+            val entryKeys = entry.normalizedForForks(forkChildKeys).allKnownKeys()
             if (entryKeys.any { it in keys } && keys.addAll(entryKeys)) {
                 grew = true
             }
@@ -127,7 +128,7 @@ internal fun SessionState.holdPendingIfDenied(denied: Boolean): Boolean {
 internal fun SessionState.clearUnavailableHistory() {
     historyEpoch++
     holdForAccessLoss()
-    directoryNeedsAttach = false
+    attachmentState = AttachmentState.Detached
     subagentWatchJob?.cancel()
     subagentWatchJob = null
     retainedSubagents = emptyList()
@@ -149,8 +150,9 @@ internal fun purgeUnavailableReadingPositions(
     sessions: Collection<SessionState>,
     sid: String,
     directory: SessionDirectory = SessionDirectory(),
+    forkChildKeys: Set<String> = emptySet(),
 ) {
-    val keys = collectUnavailableSessionKeys(sessions, directory, sid)
+    val keys = collectUnavailableSessionKeys(sessions, directory, sid, forkChildKeys)
     for (key in keys) {
         store.remove(key.sessionProfile(), key.rawSessionId())
     }
@@ -247,6 +249,7 @@ internal class SessionHistoryLoader(
     private val onSessionAvailable: (String) -> Unit = {},
     private val onAuthoritativeEmptyHistory: (SessionState) -> Unit = {},
     private val onVerifiedRows: (SessionState, HistoryPage) -> Unit = { _, _ -> },
+    private val onAfterHistorySync: (SessionState) -> Unit = {},
     private val readGrant: (String) -> Long? = { 0L },
     private val sourceOwner: ((String) -> String?)? = null,
 ) {
@@ -342,10 +345,13 @@ internal class SessionHistoryLoader(
             },
         )
 
-    private fun historyEntry(id: String): DirectorySession? =
-        state.directory
+    private fun historyEntry(id: String): DirectorySession? {
+        val forkChildKeys = state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+        return state.directory
             .sessions()
+            .map { it.normalizedForForks(forkChildKeys) }
             .singleOrNull { it.storedSessionId.sessionProfile() == id.sessionProfile() && id in it.allKnownKeys() }
+    }
 
     fun fingerprint(id: String): TranscriptFingerprint =
         historyEntry(id)?.transcriptFingerprint()
@@ -366,6 +372,7 @@ internal class SessionHistoryLoader(
             clearConfirmedOnEmpty = clearConfirmedOnEmpty,
         )
         onVerifiedRows(s, page)
+        onAfterHistorySync(s)
         if (clearConfirmedOnEmpty && page.messages.isEmpty() && !page.hasMore) {
             onAuthoritativeEmptyHistory(s)
         }
@@ -499,7 +506,9 @@ internal class SessionHistoryLoader(
                             ) {
                                 return@withContext false
                             }
-                            val unavailableKeys = collectUnavailableSessionKeys(state.sessions.values, state.directory, sid)
+                            val forkChildKeys =
+                                state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+                            val unavailableKeys = collectUnavailableSessionKeys(state.sessions.values, state.directory, sid, forkChildKeys)
                             bumpUnavailableVersions(unavailableKeys)
                             transcripts.evictWhere(keepRequest = callerJob) { it in unavailableKeys }
                             for (key in unavailableKeys) {

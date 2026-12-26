@@ -65,7 +65,8 @@ internal fun heldConversations(
     denied: (String, String) -> Boolean,
 ): List<HeldConversation> {
     if (!state.logged) return emptyList()
-    val directory = state.directory.sessions()
+    val forkChildKeys = state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+    val directory = state.directory.sessions().map { it.normalizedForForks(forkChildKeys) }
     val indirect =
         directory.flatMapTo(mutableSetOf()) { row ->
             val bot = row.sessionId.sessionProfile()
@@ -112,7 +113,12 @@ internal class CheckedConversation(
         local.useDirectoryTranscript(entry.storedSessionId.rawSessionId())
         local.sourceChannel = entry.source
         local.title = entry.title
-        local.directoryViewOnly = entry.archived || local.directoryLegacy
+        local.writePolicy =
+            resolveSessionWritePolicy(
+                local,
+                SessionIdentityIndex.from(SessionDirectory(stored = listOf(entry)), forkLinks = state.knownForkLinks),
+                emptyMap(),
+            )
         local.historyEpoch++
         local.historyRequestToken++
         local.historyRequest = null
@@ -202,9 +208,11 @@ internal suspend fun recheckConversations(
                     !sprint.isDirectoryDenied(bot) &&
                     listed()
             if (!authorized()) continue
-            val snapshots = requests.associateWith { it.candidates(state.directory.sessions()) }
+            val forkChildKeys = state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+            val cachedRows = state.directory.sessions().map { it.normalizedForForks(forkChildKeys) }
+            val snapshots = requests.associateWith { it.candidates(cachedRows) }
             val response =
-                api.loadHistoryDirectory(bot, DirectoryArchivedMode.INCLUDE) {
+                api.loadHistoryDirectory(bot, DirectoryArchivedMode.INCLUDE, forkChildKeys = forkChildKeys) {
                     if (!authorized()) throw ApiException("授权已变化。请重新核对。", 412)
                     directory.requireRead(directory.rest("/api/sessions", profile = bot), manual = true)
                 }
@@ -243,7 +251,7 @@ internal suspend fun recheckConversations(
 
                 fun valid(): Boolean {
                     if (!authorized() || !stillOwned() || !fence() || !request.current(state)) return false
-                    val latest = request.candidates(state.directory.sessions())
+                    val latest = request.candidates(state.directory.sessions().map { it.normalizedForForks(forkChildKeys) })
                     return latest == snapshots[request] || latest.singleOrNull() == entry
                 }
                 val checked =

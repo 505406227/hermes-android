@@ -102,12 +102,15 @@ internal fun assessBulkDeleteEligibility(
     item: SessionSidebarItem,
     localShelf: SessionShelf?,
 ): BulkDeleteItemEligibility {
-    if (item.hasPendingApproval || item.status == "待批准") {
+    if (item.hasPendingApproval ||
+        item.displayStatus == SessionDisplayStatus.NeedsConfirmation ||
+        item.status == SessionDisplayStatus.NeedsConfirmation.label
+    ) {
         return BulkDeleteItemEligibility(
             selectable = false,
             defaultSelectOnSelectAll = false,
             isPinned = item.cloudPinned || localShelf == SessionShelf.Pinned,
-            shortBlockedHint = "待批准不可删",
+            shortBlockedHint = "待确认不可删",
         )
     }
     if (item.isExternalChannelItem()) {

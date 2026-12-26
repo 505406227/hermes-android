@@ -76,11 +76,11 @@ class PhoneStartupCacheTest {
                     confirmedSid = "conf-1",
                     sourceChannel = "local",
                 )
-            private val viewOnlySession = writableSession.copy(directoryViewOnly = true)
+            private val viewOnlySession = writableSession.copy(legacyUnattachable = true)
             private val runningSession = writableSession.copy(nativePending = NativeCheckpoint(admissionId = "adm-1"))
             private val pendingTextSession = writableSession.copy(pendingText = "unsent")
             private val desktopUnconfirmedSession = writableSession.copy(desktopUnconfirmed = true)
-            private val attachNeededSession = writableSession.copy(directoryNeedsAttach = true)
+            private val attachNeededSession = writableSession.copy(sourceChannel = null)
             private val localArchiveSession = writableSession.copy(localArchive = true)
             private val defaultEditor = newComposerSlot("default")
 
@@ -701,7 +701,7 @@ class PhoneStartupCacheTest {
             assertNull(session.readingPosition)
 
             // View-only existing session allows reading handoff but blocks draft selection edits.
-            session.directoryViewOnly = true
+            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
             val viewOnlyMoved = moved.copy(selection = TextRange(0, 1))
             assertEquals(false to true, applyPhoneStartupHandoff(viewOnlyMoved, "acct-1", session, isComposer = false, { true }, { false }))
             assertEquals(scrolledPos, session.readingPosition)

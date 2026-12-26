@@ -20,7 +20,7 @@ internal fun SessionState.observedPrompt(turn: LiveTurn): NativeCheckpoint? {
             stream.admissionId == checkpoint.admissionId &&
             stream.epoch == checkpoint.epoch &&
             stream.connection == null &&
-            !directoryViewOnly &&
+            writePolicy.canWrite &&
             !stale &&
             !previewUnavailable
     }

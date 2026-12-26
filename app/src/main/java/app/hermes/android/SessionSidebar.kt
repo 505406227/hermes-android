@@ -179,6 +179,7 @@ internal data class SessionSidebarItem(
     val deletionBlockedReason: String? = null,
     val hasPendingApproval: Boolean = false,
     val localHistoryKey: String? = null,
+    val displayStatus: SessionDisplayStatus = SessionDisplayStatus.Idle,
 )
 
 internal fun SessionSidebarItem.resolvedProfileName(): String? =
@@ -227,6 +228,7 @@ internal data class SidebarRow(
     val status: String?,
     val forkDepth: Int = 0,
     val isFork: Boolean = false,
+    val displayStatus: SessionDisplayStatus = SessionDisplayStatus.Idle,
 )
 
 @Immutable
@@ -311,16 +313,23 @@ internal fun isLocalOnlyShelfEntry(
     (localShelf == SessionShelf.Pinned && !item.cloudPinned) ||
         (localShelf == SessionShelf.Archived && !item.cloudArchived)
 
-internal fun sidebarCanonicalDedupKey(item: SessionSidebarItem): String =
-    item.directoryEntry
-        ?.lineageRootId
-        ?.takeIf(String::isNotBlank)
-        ?.let { "lineage:$it" }
-        ?: when {
-            item.key.startsWith("archived:") -> "lineage:${item.key.removePrefix("archived:")}"
-            item.key.startsWith("session:") -> "lineage:${item.key.removePrefix("session:")}"
-            else -> item.key
+internal fun sidebarCanonicalDedupKey(item: SessionSidebarItem): String {
+    val entry = item.directoryEntry
+    if (entry != null) {
+        return if (item.isFork || entry.isRealFork()) {
+            "fork:${entry.storedSessionId}"
+        } else {
+            "lineage:${entry.lineageRootId}"
         }
+    }
+    if (item.isFork) return "fork:${item.key}"
+    if (item.key.startsWith("local:") || item.key.startsWith("group:")) return item.key
+    return when {
+        item.key.startsWith("archived:") -> "lineage:${item.key.removePrefix("archived:")}"
+        item.key.startsWith("session:") -> "lineage:${item.key.removePrefix("session:")}"
+        else -> item.key
+    }
+}
 
 internal fun mergeSidebarAllItems(
     recent: List<SessionSidebarItem>,
@@ -342,7 +351,7 @@ internal fun mergeSidebarAllItems(
     val merged = LinkedHashMap<String, SessionSidebarItem>()
     for (row in recent.asSequence() + missing.asSequence()) {
         val archiveKey =
-            if (row.directoryEntry == null && archivedKeys.isNotEmpty()) {
+            if (row.directoryEntry == null && !row.key.startsWith("local:") && archivedKeys.isNotEmpty()) {
                 val profile = row.resolvedProfileName()
                 row.sessionIds
                     .mapNotNull { id ->
@@ -429,8 +438,13 @@ internal fun assessSessionDelete(
     val activeStatusBlock =
         item.deletionBlockedReason
             ?: when {
-                item.hasPendingApproval || item.status == "待批准" -> "请先处理待批准操作"
-                item.status == "运行中" || item.status == "待输入" -> "请先停止回复"
+                item.hasPendingApproval ||
+                    item.displayStatus == SessionDisplayStatus.NeedsConfirmation ||
+                    item.status == "待批准" ||
+                    item.status == "待确认" -> "请先处理待批准操作"
+                item.displayStatus == SessionDisplayStatus.Thinking ||
+                    item.status == RUNNING_LABEL -> "请先停止回复"
+                item.displayStatus == SessionDisplayStatus.Unconfirmed -> "请先核对上一条消息的送达状态。"
                 item.hasLocalDraft -> "请先处理尚未发送的草稿。"
                 else -> null
             }
@@ -689,11 +703,13 @@ internal fun resolveSidebarRowDisplayStatus(
     item: SessionSidebarItem?,
     pendingApprovalSessionKeys: Set<String> = emptySet(),
 ): String? {
+    val label = SessionDisplayStatus.NeedsConfirmation.label
     if (item?.hasPendingApproval == true ||
         item?.matchesPendingApproval(pendingApprovalSessionKeys) == true ||
-        row.status == "待批准"
+        row.status == "待批准" ||
+        row.status == label
     ) {
-        return "待批准"
+        return label
     }
     return row.status
 }
@@ -745,29 +761,37 @@ internal fun sessionSidebarItems(
     canDisplayProfile: (String?) -> Boolean = { true },
     includeCached: Boolean = false,
 ): List<SessionSidebarItem> {
+    val index = SessionIdentityIndex.from(state.directory, forkLinks = forkLinks)
+    val forkChildKeys = forkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
     val matched = mutableSetOf<String>()
+    val matchedCanonicals = mutableSetOf<String>()
     val remote =
         state.directory.sessions().mapNotNull { entry ->
             if (entry.title.isBlank() || !canDisplayProfile(entry.sessionId.sessionProfile())) return@mapNotNull null
-            val local = entry.findLocal(state.sessions.values)
+            val local = index.findLocalSession(entry, state.sessions.values)
             if (local != null && !matched.add(local.key)) return@mapNotNull null
+            if (local != null) matchedCanonicals.add(index.canonicalKey(entry))
             val inFlight = local?.takeIf { it.isSidebarNativeActivity(state.directory.checkedThrough) }
-            val activity = entry.activityIn(state.directory.activities) ?: NativeSessionActivity.Working.takeIf { entry.running }
+            val activity =
+                entry.activityIn(state.directory.activities, forkChildKeys) ?: NativeSessionActivity.Working.takeIf { entry.running }
+            val typedStatus = local?.displayStatus(activity) ?: activity.displayStatus()
             SessionSidebarItem(
-                key = sidebarSessionKey(entry.lineageRootId, local),
+                key = sidebarSessionKey(index.stableSidebarId(entry), local),
                 title = entry.title,
-                status = local?.directoryStatus(activity) ?: activity.directoryStatus(),
+                status = typedStatus.label,
                 selected = !externalSelection && local?.key == state.currentKey,
                 lastActiveAt = maxOf(entry.lastActiveAt, inFlight?.localMessageActivityAt ?: 0L),
                 onSelect = { onRemote(entry) },
                 directoryEntry = entry,
-                sessionIds = entry.sidebarIds(),
+                sessionIds = entry.sidebarIds(forkChildKeys),
                 localHistoryKey = local?.sidebarHistoryKey(),
                 profileName = entry.sessionId.sessionProfile(),
                 sourceChannel = entry.source,
                 cloudPinned = entry.pinned,
                 cloudArchived = entry.archived,
                 hasLocalDraft = local?.hasComposerDraft == true,
+                displayStatus = typedStatus,
+                isFork = index.isFork(entry),
             )
         }
     val local =
@@ -791,6 +815,7 @@ internal fun sessionSidebarItems(
                     onSelect = { onLocal(session.key) },
                     profileName = session.botProfile,
                     hasLocalDraft = session.hasComposerDraft,
+                    displayStatus = SessionDisplayStatus.Idle,
                 )
             }
             val cached =
@@ -804,19 +829,37 @@ internal fun sessionSidebarItems(
                             session.live != null
                     ) &&
                     (session.sessionId != null || session.hasComposerDraft)
+            val sessionCanonical = index.canonicalKey(session)
+            val hasIndependentLocalState =
+                session.hasComposerDraft ||
+                    session.live != null ||
+                    session.nativePending != null ||
+                    session.observedNative != null
             if (session.hostedRoomKey != null ||
                 session.key in matched ||
+                (sessionCanonical != null && sessionCanonical in matchedCanonicals && !hasIndependentLocalState) ||
                 !cached &&
                 !session.isSidebarNativeActivity(state.directory.checkedThrough)
             ) {
                 return@mapNotNull null
             }
+            val typedStatus = session.displayStatus()
+            val ambiguousLocalDraft =
+                hasIndependentLocalState &&
+                    sessionCanonical != null &&
+                    state.sessions.values.count {
+                        !it.placeholderSid && it.hostedRoomKey == null && index.canonicalKey(it) == sessionCanonical
+                    } > 1
+            val itemKey =
+                when {
+                    ambiguousLocalDraft -> "local:${session.key}"
+                    session.sessionId != null -> sidebarSessionKey(profileSessionKey(session.botProfile, session.sessionId!!), session)
+                    else -> "local:${session.key}"
+                }
             SessionSidebarItem(
-                key =
-                    session.sessionId?.let { sidebarSessionKey(profileSessionKey(session.botProfile, it), session) }
-                        ?: "local:${session.key}",
+                key = itemKey,
                 title = session.activeSidebarTitle(),
-                status = session.directoryStatus(),
+                status = typedStatus.label,
                 selected = !externalSelection && session.key == state.currentKey,
                 lastActiveAt = session.localMessageActivityAt,
                 onSelect = { onLocal(session.key) },
@@ -825,6 +868,7 @@ internal fun sessionSidebarItems(
                 profileName = session.botProfile,
                 sourceChannel = session.sourceChannel,
                 hasLocalDraft = session.hasComposerDraft,
+                displayStatus = typedStatus,
             )
         }
     val remoteKeys = remote.mapTo(mutableSetOf()) { it.key }
@@ -836,16 +880,18 @@ internal fun sessionSidebarItems(
     val withForks =
         sidebarForkTree(combined, forkLinks) { id, fallback ->
             val entry = DirectorySession(id, setOf(id), fallback, 0L, false)
-            val localSession = entry.findLocal(state.sessions.values)
+            val localSession = index.findLocalSession(entry, state.sessions.values)
+            val typedStatus = localSession?.displayStatus() ?: SessionDisplayStatus.Idle
             SessionSidebarItem(
                 key = sidebarSessionKey(id, localSession),
                 title = localSession?.title?.takeIf(String::isNotBlank) ?: fallback,
-                status = localSession?.directoryStatus(),
+                status = typedStatus.label,
                 selected = !externalSelection && localSession?.key == state.currentKey,
                 lastActiveAt = localSession?.localMessageActivityAt ?: 0L,
                 onSelect = { onRemote(entry) },
                 sessionIds = localSession?.sidebarIds().orEmpty() + id,
                 profileName = id.sessionProfile(),
+                displayStatus = typedStatus,
             )
         }
     if (composer.hostedRoomKey != null ||
@@ -2963,7 +3009,7 @@ internal fun SidebarSessionRow(
         }
     val selected = effectiveItem?.selected == true
     val displayStatus = resolveSidebarRowDisplayStatus(row, effectiveItem, pendingApprovalSessionKeys)
-    val isPendingApproval = displayStatus == "待批准"
+    val isPendingApproval = displayStatus == SessionDisplayStatus.NeedsConfirmation.label
     val waitingForInput = displayStatus != null && displayStatus == NativeSessionActivity.Waiting.directoryStatus()
     val isGroupRow = effectiveItem?.key?.startsWith("group:") == true
     val localShelf = if (effectiveItem != null) organization?.entries?.firstOrNull { it.matches(effectiveItem) }?.shelf else null

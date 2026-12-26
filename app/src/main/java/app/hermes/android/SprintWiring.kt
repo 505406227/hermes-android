@@ -49,50 +49,13 @@ internal fun resolveSessionSourceChannel(vararg candidates: String?): String? {
     return nonBlank.firstOrNull(::isExternalChannelSource) ?: nonBlank.firstOrNull()
 }
 
-internal fun shouldLockColdStartSessionViewOnly(item: SavedSession): Boolean =
-    item.directoryViewOnly ||
-        isExternalChannelSource(item.sourceChannel) ||
-        (!item.localArchive && item.sourceChannel.isNullOrBlank())
-
-internal fun shouldLockWorkspaceSessionViewOnly(
-    resolvedSource: String?,
-    unlockRoutine: Boolean,
-    routineAlreadyUnlocked: Boolean,
-): Boolean = !unlockRoutine && !routineAlreadyUnlocked && !isVerifiedDirectSource(resolvedSource)
-
+/** 100% pure read predicate: shares resolveSessionWritePolicy with DirectorySessionRouter. */
 internal fun SessionState.hasVerifiedWritableSource(
     directory: SessionDirectory,
     routinesSnapshots: Map<String, RoutinesInboxSnapshot> = emptyMap(),
-): Boolean {
-    if (placeholderSid) return false
-    val sid = sessionId?.takeIf { it.isNotBlank() } ?: return !directoryViewOnly
-    val qualified = profileSessionKey(botProfile, sid)
-    val storedQualified = storedSessionId?.takeIf { it.isNotBlank() }?.let { profileSessionKey(botProfile, it) }
-    val dirEntry =
-        directory.sessions().firstOrNull {
-            it.sessionId == qualified ||
-                it.storedSessionId == qualified ||
-                (storedQualified != null && (it.sessionId == storedQualified || it.storedSessionId == storedQualified))
-        }
-    val effectiveSource = resolveSessionSourceChannel(dirEntry?.source, sourceChannel)
-    if (routineContinuationUnlocked) {
-        if (isExternalChannelSource(effectiveSource) && !effectiveSource.equals("cron", ignoreCase = true)) {
-            routineContinuationUnlocked = false
-            directoryViewOnly = true
-            return false
-        }
-        val snap = botProfile?.let(routinesSnapshots::get)
-        val item = snap?.items?.firstOrNull { it.sessionId == sid || it.sessionId == storedSessionId }
-        if (item == null || item.running) {
-            routineContinuationUnlocked = false
-            directoryViewOnly = true
-            return false
-        }
-        return !directoryViewOnly
-    }
-    if (directoryViewOnly) return false
-    return isVerifiedDirectSource(effectiveSource)
-}
+    archivedEntries: Collection<DirectorySession> = emptyList(),
+    forkLinks: Collection<SessionForkLink> = emptyList(),
+): Boolean = resolveSessionWritePolicy(this, SessionIdentityIndex.from(directory, archivedEntries, forkLinks), routinesSnapshots).canWrite
 
 internal fun preserveNativePermissionError(
     error: Exception,
@@ -111,14 +74,6 @@ internal fun canUnlockRoutineContinuation(
 ): Boolean =
     allowRoutineContinuation &&
         (source.isNullOrBlank() || source.equals("cron", ignoreCase = true))
-
-internal fun shouldLockDirectorySessionViewOnly(
-    entry: DirectorySession,
-    routineContinuationUnlocked: Boolean,
-): Boolean =
-    entry.archived ||
-        (entry.isExternalChannel && !(routineContinuationUnlocked && entry.source.equals("cron", ignoreCase = true))) ||
-        (entry.isUnknownSource && !routineContinuationUnlocked)
 
 internal fun buildSlashCommandCapabilities(
     isPrivateSession: Boolean,

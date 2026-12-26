@@ -27,19 +27,20 @@ internal fun TranscriptDisplayTitle(
     instance: String,
     botLabel: String?,
     showIdentity: Boolean,
-    execution: String?,
+    execution: SessionDisplayStatus?,
     compactHeight: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val waiting = execution == "待输入" || execution == "等待审批" || execution == "待恢复"
     val status =
-        when {
-            execution == "待恢复" -> "待恢复"
-            waiting -> "等你处理"
-            execution == RUNNING_LABEL -> execution
-            else -> null
+        when (execution) {
+            SessionDisplayStatus.Thinking -> "思考中"
+            SessionDisplayStatus.NeedsConfirmation -> "待确认"
+            SessionDisplayStatus.Unsent -> "未发出"
+            SessionDisplayStatus.Unconfirmed -> "送达待核对"
+            SessionDisplayStatus.Failed -> "失败"
+            SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly, null -> null
         }
     val narrow = LocalDensity.current.fontScale > 1.45f
     Column(
@@ -58,7 +59,12 @@ internal fun TranscriptDisplayTitle(
                 overflow = TextOverflow.Ellipsis,
             )
             if (status != null) {
-                val ink = if (waiting) LocalHermesSemanticColors.current.warning else colors.primary
+                val ink =
+                    when (execution) {
+                        SessionDisplayStatus.Thinking -> colors.primary
+                        SessionDisplayStatus.Failed -> LocalHermesSemanticColors.current.danger
+                        else -> LocalHermesSemanticColors.current.warning
+                    }
                 Text(
                     status,
                     Modifier.testTag("chat-execution-state"),

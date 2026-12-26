@@ -270,7 +270,11 @@ internal fun prebindPhoneStartupDestination(
             )
         val target = (resolution as? PhoneStartupResolution.Ready)?.destination ?: return false
         val item = target.session ?: return false
-        if (item.nativePending != null || !item.pendingText.isNullOrBlank() || !item.createKey.isNullOrBlank()) {
+        if (item.nativePending != null ||
+            !item.pendingText.isNullOrBlank() ||
+            !item.createKey.isNullOrBlank() ||
+            !item.unmovedDraftSlot.isNullOrBlank()
+        ) {
             return false
         }
         if (liveDirectory == null) {
@@ -285,9 +289,24 @@ internal fun prebindPhoneStartupDestination(
         if (item.desktopUnconfirmed) session.desktopUnconfirmed = true
         if (item.directoryLegacy) session.directoryLegacy = true
         if (!item.sourceChannel.isNullOrBlank()) session.sourceChannel = item.sourceChannel
-        if (shouldLockColdStartSessionViewOnly(item)) session.directoryViewOnly = true
-        if (item.directoryNeedsAttach || (session.directoryLegacy && !session.directoryViewOnly)) {
-            session.directoryNeedsAttach = true
+        if (item.legacyUnattachable) {
+            session.attachmentState = AttachmentState.Unattachable
+            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
+        } else if (item.localArchive) {
+            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
+        } else if (item.archived) {
+            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        } else if (item.botProfile.isNullOrBlank()) {
+            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing)
+        } else if (isExternalChannelSource(item.sourceChannel)) {
+            session.writePolicy =
+                SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel, externalChannelDisplayLabel(item.sourceChannel))
+        } else if (item.sourceUnverified) {
+            session.writePolicy = SessionWritePolicy.PendingSourceVerification
+        } else if (isVerifiedDirectSource(item.sourceChannel)) {
+            session.writePolicy = SessionWritePolicy.Writable
+        } else {
+            session.writePolicy = SessionWritePolicy.PendingSourceVerification
         }
         session.observedNative = item.observedNative
         val readingStore = ChatReadingPositionStore(context.accountPreferences("readingPositions", key), key)
@@ -392,8 +411,11 @@ internal fun resolvePhoneStartupDestination(
         return PhoneStartupResolution.Unavailable(PhoneStartupUnavailableReason.UNAUTHORIZED)
     }
     val writable =
-        !shouldLockColdStartSessionViewOnly(session) &&
-            !session.directoryNeedsAttach &&
+        !session.legacyUnattachable &&
+            !session.archived &&
+            !session.sourceUnverified &&
+            !isExternalChannelSource(session.sourceChannel) &&
+            isVerifiedDirectSource(session.sourceChannel) &&
             !session.desktopUnconfirmed &&
             !session.running &&
             session.pendingText.isNullOrBlank()

@@ -287,6 +287,8 @@ internal fun MessageList(
                                         "等待回答" -> "回答问题"
                                         else -> "查看待办"
                                     }
+                                MessageStatus.Unsent -> "查看未发消息"
+                                MessageStatus.Syncing -> null
                                 MessageStatus.Failed -> "查看错误"
                                 MessageStatus.Working ->
                                     if (turn != null && row.local.canRequestStop(turn)) {
@@ -547,9 +549,9 @@ private fun MessageLine(
     val indicator =
         when (summary.status) {
             MessageStatus.Working -> semantic.success
-            MessageStatus.Waiting -> semantic.warning
+            MessageStatus.Waiting, MessageStatus.Unsent -> semantic.warning
             MessageStatus.Failed -> semantic.danger
-            MessageStatus.Idle -> Color.Unspecified
+            MessageStatus.Syncing, MessageStatus.Idle -> Color.Unspecified
         }
     Box(modifier) {
         Row(

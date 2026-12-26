@@ -70,12 +70,12 @@ class WorkgroupReplyRecoveryDeviceTest {
         ui.onNodeWithText("mo-workroom").assertExists()
         ui.runOnIdle {
             allowed.value = true
-            session.directoryViewOnly = true
+            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
         }
         ui.onNodeWithText("开需求对齐会").assertDoesNotExist()
         ui.onNodeWithText("mo-workroom").assertExists()
         ui.runOnIdle {
-            session.directoryViewOnly = false
+            session.writePolicy = SessionWritePolicy.Writable
             session.messages = listOf(message.copy(parts = listOf(Part.Text("普通答复"))))
         }
         ui.onNodeWithText("开需求对齐会").assertDoesNotExist()

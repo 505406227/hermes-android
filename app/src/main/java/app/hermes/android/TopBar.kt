@@ -90,7 +90,7 @@ internal fun TopBar(
     onToggleSplit: (() -> Unit)?,
     compactHeight: Boolean,
     botLabel: String?,
-    execution: String?,
+    execution: SessionDisplayStatus?,
     botIdentity: (@Composable () -> Unit)?,
     otherSessionsAttention: Boolean = false,
     searchController: CommandPaletteController? = null,

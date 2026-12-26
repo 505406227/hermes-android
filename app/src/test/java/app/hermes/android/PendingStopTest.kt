@@ -136,9 +136,9 @@ class PendingStopTest {
         native.stopping = true
         assertFalse(s.canRequestStop(turn))
         native.stopping = false
-        s.directoryViewOnly = true
+        s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
         assertFalse(s.canRequestStop(turn))
-        s.directoryViewOnly = false
+        s.writePolicy = SessionWritePolicy.Writable
         s.previewUnavailable = true
         assertFalse(s.canRequestStop(turn))
         s.previewUnavailable = false

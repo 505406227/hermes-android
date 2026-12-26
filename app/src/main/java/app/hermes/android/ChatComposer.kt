@@ -495,18 +495,30 @@ internal fun ChatComposer(
                     }
             }
     val placeholder =
-        when {
-            session.directoryViewOnly -> externalChannelLabel?.takeIf { it.isNotBlank() }?.let { "$it · 只读" } ?: "只读"
-            !allowSend && allowDraft -> "保存草稿"
-            !allowSend -> "暂时无法发送"
-            btwModeActive -> "输入问题"
-            running && !needsAnswer ->
-                if (delivery.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) "输入文字插话" else "输入下一条消息"
-            needsAnswer && native != null -> "输入下一条消息"
-            pendingClarify -> "等待回答"
-            pendingApproval -> "等待审批"
-            locationSharingRoom != null -> "发消息，@ 成员"
-            else -> "发消息"
+        when (val policy = session.writePolicy) {
+            is SessionWritePolicy.ReadOnly ->
+                when (policy.reason) {
+                    ReadOnlyReason.ExternalChannel ->
+                        (policy.channelLabel ?: externalChannelLabel)?.takeIf { it.isNotBlank() }?.let { "$it · 只读" } ?: "只读"
+                    ReadOnlyReason.Archived -> "已归档 · 只读"
+                    ReadOnlyReason.LegacyUnattachable -> "历史会话 · 只读"
+                    ReadOnlyReason.LocalArchiveOnly -> "本机归档 · 仅查看"
+                    ReadOnlyReason.ProfileMissing -> "缺少 Bot · 仅查看"
+                }
+            SessionWritePolicy.PendingSourceVerification -> "确认权限中…"
+            SessionWritePolicy.Writable ->
+                when {
+                    !allowSend && allowDraft -> "保存草稿"
+                    !allowSend -> "暂时无法发送"
+                    btwModeActive -> "输入问题"
+                    running && !needsAnswer ->
+                        if (delivery.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) "输入文字插话" else "输入下一条消息"
+                    needsAnswer && native != null -> "输入下一条消息"
+                    pendingClarify -> "等待回答"
+                    pendingApproval -> "等待审批"
+                    locationSharingRoom != null -> "发消息，@ 成员"
+                    else -> "发消息"
+                }
         }
     var frame by remember { mutableStateOf(Rect.Zero) }
     var hovering by remember { mutableStateOf(false) }
@@ -894,9 +906,24 @@ internal fun ChatComposer(
     ) {
         Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 4.dp else 8.dp)) {
             when {
-                session.directoryViewOnly -> {
+                !session.writePolicy.canWrite -> {
+                    val policy = session.writePolicy
                     val stripShape = RoundedCornerShape(16.dp)
-                    val channelLabel = externalChannelLabel?.takeIf { it.isNotBlank() } ?: "外部频道"
+                    val (icon, label) =
+                        when (policy) {
+                            is SessionWritePolicy.ReadOnly ->
+                                when (policy.reason) {
+                                    ReadOnlyReason.ExternalChannel ->
+                                        HermesIcon.Lock to
+                                            "${policy.channelLabel ?: externalChannelLabel?.takeIf { it.isNotBlank() } ?: "外部频道"} · 只读会话"
+                                    ReadOnlyReason.Archived -> HermesIcon.Lock to "已归档会话 · 只读"
+                                    ReadOnlyReason.LegacyUnattachable -> HermesIcon.Info to "历史会话不支持续写 · 只读"
+                                    ReadOnlyReason.LocalArchiveOnly -> HermesIcon.Info to "本机归档记录 · 仅查看"
+                                    ReadOnlyReason.ProfileMissing -> HermesIcon.Info to "缺少 Bot 身份 · 仅查看"
+                                }
+                            SessionWritePolicy.PendingSourceVerification -> HermesIcon.Info to "正在确认会话权限…"
+                            SessionWritePolicy.Writable -> HermesIcon.Lock to ""
+                        }
                     Row(
                         modifier =
                             Modifier
@@ -914,13 +941,13 @@ internal fun ChatComposer(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         HermesIconGlyph(
-                            HermesIcon.Lock,
+                            icon,
                             contentDescription = null,
                             size = 16.dp,
                             tint = scheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "$channelLabel · 只读会话",
+                            text = label,
                             style = MaterialTheme.typography.bodyMedium,
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,

@@ -38,6 +38,41 @@ internal class ReplyArtifactSource private constructor(
         return { it.withArtifactSource(owner, history) }
     }
 
+    fun reanchorAfterAttachment(
+        session: SessionState,
+        attached: NativeAttachment,
+        requestedId: String?,
+        aliases: Set<String>,
+        access: TaskAccess,
+        index: LibraryArtifactIndex,
+    ): ReplyArtifactSource? {
+        val end = access.locate(session) ?: return null
+        val id = (end.historySessionId ?: end.sessionId)?.takeIf(String::isNotBlank) ?: return null
+        val requestedOk =
+            requestedId.isNullOrBlank() ||
+                attached.matches(requestedId, aliases) ||
+                attached.storedSessionId == requestedId ||
+                attached.resumeSessionId == requestedId
+        val allowedHistories =
+            setOfNotNull(
+                attached.storedSessionId.takeIf(String::isNotBlank),
+                attached.sessionId.takeIf(String::isNotBlank),
+                attached.resumeSessionId.takeIf(String::isNotBlank),
+            )
+        if (!requestedOk ||
+            start.owner != end.owner ||
+            start.sessionEpoch != end.sessionEpoch ||
+            start.sessionKey != end.sessionKey ||
+            start.accessRevision != end.accessRevision ||
+            end.sessionId != attached.resumeSessionId ||
+            id !in allowedHistories ||
+            index.sourceOwner(end.owner.profile) != owner
+        ) {
+            return null
+        }
+        return ReplyArtifactSource(end.copy(historySessionId = id), owner)
+    }
+
     companion object {
         fun capture(
             session: SessionState,
@@ -46,6 +81,26 @@ internal class ReplyArtifactSource private constructor(
         ): ReplyArtifactSource? {
             val location = access.locate(session) ?: return null
             val owner = index.sourceOwner(location.owner.profile) ?: return null
+            return ReplyArtifactSource(location, owner)
+        }
+
+        /** Called strictly after a live session.resume succeeds; never from a restored checkpoint alone. */
+        fun captureAfterVerifiedResume(
+            session: SessionState,
+            attached: NativeAttachment,
+            access: TaskAccess,
+            index: LibraryArtifactIndex,
+        ): ReplyArtifactSource? {
+            val location = access.locate(session) ?: return null
+            val owner = index.sourceOwner(location.owner.profile) ?: return null
+            val historyId = location.historySessionId?.takeIf(String::isNotBlank) ?: return null
+            val allowedHistories =
+                setOfNotNull(
+                    attached.storedSessionId.takeIf(String::isNotBlank),
+                    attached.sessionId.takeIf(String::isNotBlank),
+                    attached.resumeSessionId.takeIf(String::isNotBlank),
+                )
+            if (location.sessionId != attached.resumeSessionId || historyId !in allowedHistories) return null
             return ReplyArtifactSource(location, owner)
         }
     }

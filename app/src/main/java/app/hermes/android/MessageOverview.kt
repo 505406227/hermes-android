@@ -2,7 +2,7 @@ package app.hermes.android
 
 import java.util.UUID
 
-internal enum class MessageStatus { Idle, Working, Waiting, Failed }
+internal enum class MessageStatus { Idle, Working, Waiting, Syncing, Unsent, Failed }
 
 internal data class MessageSummary(
     val preview: String,
@@ -77,7 +77,7 @@ private fun List<TaskResult>.deliveries(key: (TaskResult) -> String): List<TaskR
     }
 
 private fun composeSummary(
-    status: String?,
+    status: SessionDisplayStatus,
     preview: String,
     time: Long,
     matching: List<TaskResult>,
@@ -89,15 +89,18 @@ private fun composeSummary(
     val approval = distinct.any { it.section.startsWith("approval:") }
     val recent = deliveries.maxByOrNull { it.occurred }
     val storage = recent?.takeIf { it.storageIssue != null && (it.unread || it.occurred >= time) }
+    val confirmedFailure =
+        recent != null && (recent.failed || recent.label == "任务失败") && recent.occurred >= time
     val failed =
         storage?.storageIssue?.let { it != ReplyStorageIssue.Settlement }
-            ?: (recent?.label == "任务失败" && recent.occurred >= time)
+            ?: confirmedFailure
     val state =
         when {
-            distinct.isNotEmpty() || status in setOf("待输入", "等待审批", "等待回答") -> MessageStatus.Waiting
-            status == RUNNING_LABEL -> MessageStatus.Working
-            status in setOf("待恢复", "加载失败", "失败", GroupMessageDelivery.NotSent.label, GroupMessageDelivery.Unconfirmed.label) ||
-                failed -> MessageStatus.Failed
+            distinct.isNotEmpty() || status == SessionDisplayStatus.NeedsConfirmation -> MessageStatus.Waiting
+            status == SessionDisplayStatus.Thinking -> MessageStatus.Working
+            status == SessionDisplayStatus.Unsent -> MessageStatus.Unsent
+            status == SessionDisplayStatus.Unconfirmed || status == SessionDisplayStatus.Syncing -> MessageStatus.Syncing
+            status == SessionDisplayStatus.Failed || failed -> MessageStatus.Failed
             else -> MessageStatus.Idle
         }
     val summary =
@@ -105,8 +108,12 @@ private fun composeSummary(
             approval -> "等待审批"
             distinct.isNotEmpty() -> "等待回答"
             storage != null -> storage.displayLabel
-            status != null -> status
-            failed -> "任务失败"
+            status == SessionDisplayStatus.NeedsConfirmation -> "待确认"
+            status == SessionDisplayStatus.Thinking -> "思考中"
+            status == SessionDisplayStatus.Unsent -> "未发出"
+            status == SessionDisplayStatus.Unconfirmed -> "送达待核对"
+            status == SessionDisplayStatus.Failed || failed ->
+                if (confirmedFailure) recent?.label?.takeIf(String::isNotBlank) ?: "失败" else "失败"
             else -> preview
         }
     val notices = distinct.filterNot { read(it.key) }.mapTo(linkedSetOf()) { it.key }
@@ -153,7 +160,12 @@ internal fun privateMessageSummary(
             row.hasLocalDraft -> "草稿"
             else -> ""
         }
-    val status = if (row.hasPendingApproval) "等待审批" else row.status
+    val status =
+        if (row.hasPendingApproval) {
+            SessionDisplayStatus.NeedsConfirmation
+        } else {
+            row.displayStatus
+        }
     return composeSummary(status, preview, maxOf(row.lastActiveAt, last?.sentAt ?: 0), matching, deliveries, requests, read)
 }
 
@@ -184,10 +196,11 @@ internal fun groupMessageSummary(
         }
     val status =
         when {
-            room.needsAction || history.actions.isNotEmpty() -> "待输入"
-            pendingDelivery != null && pendingDelivery != GroupMessageDelivery.Accepted -> pendingDelivery.label
-            history.working -> "运行中"
-            else -> null
+            room.needsAction || history.actions.isNotEmpty() -> SessionDisplayStatus.NeedsConfirmation
+            pendingDelivery == GroupMessageDelivery.NotSent -> SessionDisplayStatus.Unsent
+            pendingDelivery == GroupMessageDelivery.Unconfirmed -> SessionDisplayStatus.Unconfirmed
+            history.working -> SessionDisplayStatus.Thinking
+            else -> SessionDisplayStatus.Idle
         }
     val requests = history.actions.mapNotNull { it.messageRequest(room) }
     return composeSummary(status, preview, room.updatedAt, matching, deliveries, requests, read)

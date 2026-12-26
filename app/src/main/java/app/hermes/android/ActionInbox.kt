@@ -75,8 +75,10 @@ internal fun privateInboxItems(
     directory: SessionDirectory,
     isSessionDenied: (profile: String?, sessionId: String?) -> Boolean,
     allowed: (String?) -> Boolean,
+    forkLinks: Collection<SessionForkLink> = emptyList(),
 ): List<InboxItem> =
     buildList {
+        val forkChildKeys = forkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
         for (session in sessions) {
             val turn = session.pendingInboxTurn(isSessionDenied, allowed) ?: continue
             val source = listOfNotNull(session.botProfile, session.displayTitle).joinToString(" · ")
@@ -94,9 +96,9 @@ internal fun privateInboxItems(
         }
         for (entry in directory.sessions()) {
             val profile = entry.sessionId.sessionProfile()
-            val local = entry.findLocal(sessions)
+            val local = entry.findLocal(sessions, forkLinks)
             if (!allowed(profile) ||
-                entry.activityIn(directory.activities) != NativeSessionActivity.Waiting ||
+                entry.activityIn(directory.activities, forkChildKeys) != NativeSessionActivity.Waiting ||
                 local?.previewUnavailable == true ||
                 isSessionDenied(profile, entry.sessionId) ||
                 isSessionDenied(profile, entry.storedSessionId) ||

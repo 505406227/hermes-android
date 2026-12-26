@@ -1,6 +1,11 @@
 package app.hermes.android
 
-internal fun DirectorySession.sidebarIds(): Set<String> = aliases + setOf(sessionId, storedSessionId, lineageRootId)
+internal fun DirectorySession.sidebarIds(forkChildKeys: Set<String> = emptySet()): Set<String> =
+    if (isRealFork(forkChildKeys)) {
+        setOf(sessionId, storedSessionId).filterTo(linkedSetOf()) { it.isNotBlank() }
+    } else {
+        aliases + setOf(sessionId, storedSessionId, lineageRootId)
+    }
 
 /** A fork edge comes from a confirmed branch. Directory aliases only resolve its endpoints. */
 internal fun sidebarForkTree(

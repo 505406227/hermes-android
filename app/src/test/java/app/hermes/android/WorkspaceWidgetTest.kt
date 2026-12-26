@@ -92,11 +92,45 @@ class WorkspaceWidgetTest {
     }
 
     @Test
+    fun syncingAndUnsentStatusesNeverYieldWidgetFailedReason() {
+        val unreadResult = UnreadSnapshot(results = setOf("r1"))
+
+        fun feedRow(
+            status: MessageStatus,
+            unread: UnreadSnapshot = UnreadSnapshot(),
+        ) = MessageFeedRow(
+            item =
+                SessionSidebarItem(
+                    key = "session:one:s",
+                    title = "Chat",
+                    status = null,
+                    selected = false,
+                    lastActiveAt = 10L,
+                    onSelect = {},
+                    profileName = "one",
+                ),
+            summary = MessageSummary("preview", 10L, unread.results.size, status, unreadItems = unread),
+            shelf = null,
+        )
+        assertEquals(null, widgetReasonForRow(feedRow(MessageStatus.Unsent), emptySet(), emptySet()))
+        assertEquals(WidgetReason.Result, widgetReasonForRow(feedRow(MessageStatus.Unsent, unreadResult), emptySet(), emptySet()))
+        assertEquals(WidgetReason.Result, widgetReasonForRow(feedRow(MessageStatus.Syncing, unreadResult), emptySet(), emptySet()))
+        assertEquals(WidgetReason.Result, widgetReasonForRow(feedRow(MessageStatus.Idle, unreadResult), emptySet(), emptySet()))
+        assertEquals(WidgetReason.Failed, widgetReasonForRow(feedRow(MessageStatus.Failed, unreadResult), emptySet(), emptySet()))
+        assertEquals(null, widgetReasonForRow(feedRow(MessageStatus.Failed), emptySet(), emptySet()))
+    }
+
+    @Test
     fun shortcutLabelsCannotInjectNewLinesOrOverrideDirection() {
         val raw = "\nA\u202E\t" + "😀".repeat(40)
         val state = workspaceWidgetState("a", null, mapOf("bot" to raw), emptyList(), false)
         assertEquals("A" + "😀".repeat(31), state.bots.single().label)
-        assertFalse(state.bots.single().toString().contains("😀"))
+        assertFalse(
+            state.bots
+                .single()
+                .toString()
+                .contains("😀"),
+        )
         assertFalse(state.toString().contains(state.newChat))
     }
 }

@@ -63,6 +63,7 @@ internal fun privateReplyRows(
     local: Boolean,
     confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
     officeOwner: String = "",
+    liveRow: ChatMsg? = null,
 ): Map<Int, ReplyDocuments> =
     buildMap {
         val pending = linkedSetOf<String>()
@@ -126,7 +127,7 @@ internal fun privateReplyRows(
                 collect(index, message.parts, message)
             }
         }
-        if (live != null) collect(history.size, live)
+        if (live != null) collect(history.size, live, liveRow)
         finish()
     }
 
@@ -137,6 +138,7 @@ internal fun rememberPrivateReplyFiles(
     session: SessionState,
     history: List<SubagentTimelineMessage>,
     finished: List<Part>?,
+    liveRow: ChatMsg? = null,
 ): Map<Int, PrivateReplyFiles> {
     if (account == null ||
         actions == null ||
@@ -186,7 +188,7 @@ internal fun rememberPrivateReplyFiles(
     if (!current()) return emptyMap()
     val source = PrivateFileSource(account, actions, profile, sessions, current)
     val rows =
-        remember(account, profile, owner, historyId, history, finished, actions.deliveries) {
+        remember(account, profile, owner, historyId, history, finished, liveRow, actions.deliveries) {
             derivedStateOf {
                 privateReplyRows(
                     history.map { it.message },
@@ -196,6 +198,7 @@ internal fun rememberPrivateReplyFiles(
                     account.api.phone != null,
                     actions.confirmed,
                     officeOwner = owner,
+                    liveRow = liveRow,
                 )
             }
         }.value

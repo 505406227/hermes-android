@@ -428,7 +428,7 @@ class ChatMenuPresetDeviceTest {
         val old = clickAction("归档会话")
         ui.runOnIdle {
             row = row.copy(cloudArchived = true)
-            session.directoryViewOnly = true
+            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
             assertTrue(old())
         }
         acknowledgeChange()

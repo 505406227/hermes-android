@@ -146,12 +146,13 @@ internal data class TimelineLocation(
     fun belongsTo(session: SessionState): Boolean =
         session.key == sessionKey &&
             !session.previewUnavailable &&
+            !session.stale &&
             readAllowed?.invoke() != false &&
             (
                 owner == null ||
                     owner === session &&
                     profile == session.botProfile &&
-                    liveId == session.sessionId &&
+                    (liveId == session.sessionId || (historyId != null && historyId == session.historySessionId)) &&
                     historyId == session.historySessionId &&
                     historyEpoch == session.historyEpoch &&
                     grantRevision == session.accessRevision

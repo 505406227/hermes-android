@@ -23,6 +23,24 @@ internal fun rememberWorkspaceWidgetEnabled(
     return account != null && WorkspaceWidgets.enabled
 }
 
+internal fun widgetReasonForRow(
+    row: MessageFeedRow,
+    approvals: Set<String>,
+    waiting: Set<String>,
+): WidgetReason? {
+    val key = row.room?.key ?: row.local?.key
+    val summary = row.summary
+    return when {
+        key in approvals -> WidgetReason.Approval
+        key in waiting ||
+            summary.status == MessageStatus.Waiting ||
+            row.item.sessionIds.any(waiting::contains) -> WidgetReason.Input
+        summary.unreadItems.results.isEmpty() -> null
+        summary.status == MessageStatus.Failed -> WidgetReason.Failed
+        else -> WidgetReason.Result
+    }
+}
+
 private fun widgetConversations(
     rows: List<MessageFeedRow>,
     inbox: List<InboxItem>,
@@ -44,17 +62,8 @@ private fun widgetConversations(
     }
     return rows.mapNotNull { row ->
         val profile = row.profile ?: return@mapNotNull null
-        val key = row.room?.key ?: row.local?.key
         val summary = row.summary
-        val reason =
-            when {
-                key in approvals -> WidgetReason.Approval
-                key in waiting || summary.status == MessageStatus.Waiting ||
-                    row.item.sessionIds.any(waiting::contains) -> WidgetReason.Input
-                summary.unreadItems.results.isEmpty() -> null
-                summary.status == MessageStatus.Failed -> WidgetReason.Failed
-                else -> WidgetReason.Result
-            }
+        val reason = widgetReasonForRow(row, approvals, waiting)
         WidgetConversation(row.key, profile, summary.time, summary.unread, reason, row.room != null, row.archived)
     }
 }

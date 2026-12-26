@@ -288,15 +288,26 @@ internal data class SavedSession(
     val historySid: String? = null,
     val observedNative: NativeCheckpoint? = null,
     val directoryLegacy: Boolean = false,
-    val directoryNeedsAttach: Boolean = false,
+    val legacyUnattachable: Boolean = false,
     val botProfile: String? = null,
     val confirmedSid: String? = null,
     val desktopUnconfirmed: Boolean = false,
     val sourceChannel: String? = null,
-    val directoryViewOnly: Boolean = false,
     val firstPhoneInput: FirstPhoneInput? = null,
+    val unmovedDraftSlot: String? = null,
+    val unmovedDraftSource: String? = null,
+    val archived: Boolean = false,
+    val sourceUnverified: Boolean = false,
 ) {
     val running: Boolean get() = !localArchive && (nativePending != null || observedNative != null)
+    val hasPendingTaskState: Boolean
+        get() =
+            !createKey.isNullOrBlank() ||
+                !pendingText.isNullOrBlank() ||
+                nativePending != null ||
+                observedNative != null ||
+                firstPhoneInput != null ||
+                desktopUnconfirmed
 }
 
 internal fun encodeSavedSession(item: SavedSession): JSONObject {
@@ -316,25 +327,55 @@ internal fun encodeSavedSession(item: SavedSession): JSONObject {
     item.observedNative?.takeUnless { item.localArchive }?.let { o.put("observeWs", it.encode()) }
     if (item.desktopUnconfirmed) o.put("desktopUnconfirmed", true)
     if (item.directoryLegacy) o.put("legacyDirectory", true)
-    if (item.directoryNeedsAttach) o.put("verifyDirectory", true)
+    if (item.legacyUnattachable) o.put("legacyUnattachable", true)
     item.botProfile?.let { o.put("botProfile", it) }
     item.confirmedSid?.takeIf { it.isNotBlank() }?.let { o.put("confirmedSid", it) }
     item.sourceChannel?.takeIf { it.isNotBlank() }?.let { o.put("sourceChannel", it) }
-    if (item.directoryViewOnly) o.put("viewOnly", true)
+    item.unmovedDraftSlot?.takeIf(String::isNotBlank)?.let { o.put("unmovedDraftSlot", it) }
+    item.unmovedDraftSource
+        ?.takeIf { it.isNotBlank() && item.unmovedDraftSlot == "pending:$it" }
+        ?.let { o.put("unmovedDraftSource", it) }
+    if (item.archived) o.put("archived", true)
+    if (item.sourceUnverified) o.put("sourceUnverified", true)
     return o
 }
 
 /** 读盘（纯函数）：一条 JSON → SavedSession；sid 必须为非空字符串，否则返回 null（调用方按 sid 去重） */
 internal fun decodeSavedSession(o: JSONObject): SavedSession? {
     val sid = (o.opt("sid") as? String)?.trim().orEmpty()
-    if (sid.isEmpty()) return null
+    val createKey = o.str("ck").ifBlank { null }
+    if (sid.isEmpty() || (createKey != null && sid == "pending:$createKey")) return null
     val localArchive = o.optBoolean("localArchive") || LegacySessionData.isArchive(o)
+    val botProfile = o.clean("botProfile").ifBlank { null }
+    val sourceChannel = o.clean("sourceChannel").ifBlank { null }
+    val archived = o.optBoolean("archived")
+    val legacyViewOnly = o.optBoolean("viewOnly") && !o.has("archived") && !o.has("legacyUnattachable")
+    val sourceUnverified = o.optBoolean("sourceUnverified") || (legacyViewOnly && !isExternalChannelSource(sourceChannel))
+    val unmovedDraftSourceRaw = o.clean("unmovedDraftSource").ifBlank { null }
+    val unmovedDraftSlot =
+        o.clean("unmovedDraftSlot").takeIf { slot ->
+            slot.isNotBlank() &&
+                when {
+                    slot.startsWith("session:") || slot.startsWith("archive:") -> {
+                        val slotBot = slot.substringAfter(':').sessionProfile()
+                        slotBot == null || slotBot == botProfile
+                    }
+                    slot.startsWith("pending:") -> {
+                        val expectedKey = unmovedDraftSourceRaw ?: createKey
+                        expectedKey != null && slot == "pending:$expectedKey"
+                    }
+                    slot == "new" -> true
+                    slot == newComposerSlot(botProfile) -> true
+                    else -> false
+                }
+        }
+    val unmovedDraftSource = unmovedDraftSourceRaw?.takeIf { unmovedDraftSlot == "pending:$it" }
     return SavedSession(
         sid = sid,
         localArchive = localArchive,
         title = o.str("title").ifBlank { null },
         updatedAt = o.optLong("updatedAt", 0L),
-        createKey = o.str("ck").ifBlank { null },
+        createKey = createKey,
         pendingText = o.str("pt").ifBlank { null },
         nativePending = o.optJSONObject("ws")?.takeUnless { localArchive }?.let(NativeCheckpoint::decode),
         firstPhoneInput = FirstPhoneInput.decode(o.optJSONObject("firstPhone"))?.takeUnless { localArchive },
@@ -349,11 +390,14 @@ internal fun decodeSavedSession(o: JSONObject): SavedSession? {
                 ?.takeIf { it.admissionId.isNotBlank() },
         desktopUnconfirmed = o.optBoolean("desktopUnconfirmed"),
         directoryLegacy = o.optBoolean("legacyDirectory"),
-        directoryNeedsAttach = o.optBoolean("verifyDirectory"),
-        botProfile = o.clean("botProfile").ifBlank { null },
+        legacyUnattachable = o.optBoolean("legacyUnattachable"),
+        botProfile = botProfile,
         confirmedSid = o.clean("confirmedSid").ifBlank { null },
-        sourceChannel = o.clean("sourceChannel").ifBlank { null },
-        directoryViewOnly = o.optBoolean("viewOnly"),
+        sourceChannel = sourceChannel,
+        unmovedDraftSlot = unmovedDraftSlot,
+        unmovedDraftSource = unmovedDraftSource,
+        archived = archived,
+        sourceUnverified = sourceUnverified,
     )
 }
 
@@ -380,12 +424,15 @@ internal fun sessionRowsForPersist(
                 historySid = s.storedSessionId,
                 observedNative = s.observedNative,
                 directoryLegacy = s.directoryLegacy,
+                legacyUnattachable = s.attachmentState == AttachmentState.Unattachable,
                 desktopUnconfirmed = s.desktopUnconfirmed,
-                directoryNeedsAttach = s.directoryNeedsAttach,
                 botProfile = s.botProfile,
                 confirmedSid = s.confirmedRealSid,
                 sourceChannel = s.sourceChannel,
-                directoryViewOnly = s.directoryViewOnly || isExternalChannelSource(s.sourceChannel),
+                unmovedDraftSlot = s.unmovedDraftSlot?.takeIf(String::isNotBlank),
+                unmovedDraftSource = s.unmovedDraftSource?.takeIf { it.isNotBlank() && s.unmovedDraftSlot == "pending:$it" },
+                archived = (s.writePolicy as? SessionWritePolicy.ReadOnly)?.reason == ReadOnlyReason.Archived,
+                sourceUnverified = s.writePolicy == SessionWritePolicy.PendingSourceVerification,
             ),
         )
     }
@@ -521,6 +568,24 @@ internal fun draftSlotHoldsText(
     text: String,
 ): Boolean = draft != null && draft.text.trim() == text.trim()
 
+internal fun pendingTaskRestoreGroups(saved: Collection<SavedSession>): Set<Triple<String?, String, Boolean>> =
+    saved
+        .groupBy { Triple(it.botProfile, it.sid, it.localArchive) }
+        .filterValues { rows -> rows.size > 1 && rows.any { it.hasPendingTaskState } }
+        .keys
+
+internal fun resolveRestoredCurrentSession(
+    targets: List<Pair<SavedSession, SessionState>>,
+    restoredBySlot: Map<String, SessionState>,
+    curSid: String?,
+): SessionState =
+    curSid?.let(restoredBySlot::get)
+        ?: targets.firstOrNull { (item, _) -> item.localSlot == curSid }?.second
+        ?: targets.firstOrNull { (item, _) -> localSessionSlot(item.botProfile, item.sid, item.localArchive) == curSid }?.second
+        ?: targets.firstOrNull { (item, _) -> !item.localArchive && profileSessionKey(item.botProfile, item.sid) == curSid }?.second
+        ?: targets.firstOrNull { (item, _) -> profileSessionKey(item.botProfile, item.sid) == curSid }?.second
+        ?: targets.first().second
+
 /**
  * 草稿是否已经在恢复出来的会话里（纯函数，防重复气泡）：
  * 只有同一提交编号才算同一条，用户可以主动发送完全相同的内容。
@@ -582,13 +647,35 @@ class SessionState(
     internal var confirmedRealSid by mutableStateOf<String?>(null)
     internal var storedSessionId by mutableStateOf<String?>(null)
     internal var replacedDesktopRow: Pair<String, String>? = null
+    internal var pendingReplacedDesktopRow: Pair<String, String>? = null
+    internal var unmovedDraftSlot: String? = null
+    internal var unmovedDraftSource: String? = null
+    internal val hasPendingTaskState: Boolean
+        get() =
+            lastCreateKey.isNotBlank() ||
+                pendingText.isNotBlank() ||
+                nativePending != null ||
+                observedNative != null ||
+                firstPhoneInput != null ||
+                desktopUnconfirmed
     internal val historySessionId: String? get() = if (placeholderSid) null else storedSessionId ?: sessionId
     internal var observedNative by mutableStateOf<NativeCheckpoint?>(null)
 
-    internal var directoryOpening by mutableStateOf(false)
-    internal var directoryNeedsAttach by mutableStateOf(false)
+    internal var attachmentState by mutableStateOf(AttachmentState.Detached)
+    internal var writePolicy by mutableStateOf<SessionWritePolicy>(SessionWritePolicy.Writable)
+    internal var directoryOpening: Boolean
+        get() = attachmentState == AttachmentState.Attaching
+        set(value) {
+            attachmentState =
+                when {
+                    value -> AttachmentState.Attaching
+                    attachmentState == AttachmentState.Attaching -> AttachmentState.Detached
+                    else -> attachmentState
+                }
+        }
     internal var directoryLegacy by mutableStateOf(false)
-    internal var directoryViewOnly by mutableStateOf(false)
+    internal val directoryViewOnly: Boolean
+        get() = !writePolicy.canWrite
     internal var routineContinuationUnlocked by mutableStateOf(false)
     internal var sourceChannel by mutableStateOf<String?>(null)
     internal var localMessageActivityAt by mutableLongStateOf(0L)
@@ -834,16 +921,57 @@ class SessionState(
             flushEditorDraft()
             if (store != null && store === inputDraftStore) moved = store.move(previous, slot, botProfile)
         }
+        val activeSlot =
+            if (!moved && previous != null && store != null && store === inputDraftStore) {
+                unmovedDraftSlot = previous
+                unmovedDraftSource =
+                    if (previous.startsWith("pending:")) {
+                        previous.removePrefix("pending:").takeIf {
+                            it.isNotBlank() && (it == lastCreateKey || it == unmovedDraftSource)
+                        }
+                    } else {
+                        null
+                    }
+                previous
+            } else {
+                if (moved && previous != null && store != null && pendingReplacedDesktopRow?.first == previous) {
+                    if (!store.hasStoredDraft(previous, botProfile)) {
+                        replacedDesktopRow = pendingReplacedDesktopRow
+                        pendingReplacedDesktopRow = null
+                    }
+                }
+                unmovedDraftSlot = null
+                unmovedDraftSource = null
+                slot
+            }
         inputDraftStore = store
-        inputSlot = slot
+        val activeOwner = store?.slotOwner(activeSlot)
+        if (store != null && activeOwner != null && activeOwner != botProfile && (botProfile != null || sessionId != null)) {
+            val safeSlot =
+                slot.takeIf { it != activeSlot && store.slotOwner(it).let { owner -> owner == null || owner == botProfile } }
+                    ?: sessionId?.let { localSessionSlot(botProfile, it, placeholderSid) }
+                    ?: store.newSlot(botProfile)
+            unmovedDraftSlot = null
+            unmovedDraftSource = null
+            inputSlot = safeSlot
+            inputText = ""
+            stagedInput = ""
+            draftAttachments = emptyList()
+            queue = ComposerQueue()
+            rewriteText = null
+            rewriteReply = null
+            feedback.report(SessionIssue.DraftStore, "草稿归属与当前会话不符，已阻止读取", "owner")
+            return
+        }
+        inputSlot = activeSlot
         if (store != null) {
-            feedback.bind(store.readIssues(slot))
-            rewriteText = store.readRewrite(slot)
-            rewriteReply = store.readRewriteReply(slot)
-            inputText = store.read(slot)
+            feedback.bind(store.readIssues(activeSlot))
+            rewriteText = store.readRewrite(activeSlot)
+            rewriteReply = store.readRewriteReply(activeSlot)
+            inputText = store.read(activeSlot)
             stagedInput = inputText
-            draftAttachments = store.readAttachments(slot)
-            queue = store.readQueue(slot, ::unverifiedQueue)
+            draftAttachments = store.readAttachments(activeSlot)
+            queue = store.readQueue(activeSlot, ::unverifiedQueue)
             if (!moved) feedback.report(SessionIssue.DraftStore, "草稿转移未确认，请检查本机存储与原会话", "move")
             val transfer = queue.steering
             if (transfer != null && transfer.prompt.id != activeSteerId) {
@@ -1212,6 +1340,7 @@ class ChatState internal constructor(
         hint = null
     }
 
+    internal var knownForkLinks by mutableStateOf<List<SessionForkLink>>(emptyList())
     private var seq = 0
     internal var composer by mutableStateOf(SessionState("editor-0"))
         private set
@@ -1552,23 +1681,112 @@ class ChatState internal constructor(
         profile: String? = null,
         localArchive: Boolean = false,
         fromNativeCreate: Boolean = false,
+        exactSlotOnly: Boolean = false,
+        initialDraftSlot: String? = null,
+        initialDraftSource: String? = null,
     ): SessionState {
-        val existing =
+        val exact =
             sessions.values.firstOrNull {
                 it.placeholderSid == localArchive &&
+                    it.hostedRoomKey == null &&
                     it.sessionId == sessionId &&
                     it.botProfile == profile
             }
-        if (existing != null) return existing
+        if (exact != null) return exact
+        if (!exactSlotOnly && !localArchive) {
+            SessionIdentityIndex
+                .from(directory, forkLinks = knownForkLinks)
+                .findLocalSession(profile, sessionId, localArchive = false, sessions.values)
+                ?.let { return it }
+        }
         val s = SessionState("s${++seq}")
         s.botProfile = profile
         s.sessionId = sessionId
         s.placeholderSid = localArchive
         // Only a new local slot backed by session.create may acquire the local source here.
         if (fromNativeCreate && !localArchive) s.sourceChannel = "local"
-        useSessionDraft(s)
+        if (initialDraftSlot != null) {
+            s.bindDraft(drafts, initialDraftSlot)
+            if (s.composerSlot == initialDraftSlot) {
+                s.unmovedDraftSlot = initialDraftSlot
+                s.unmovedDraftSource = initialDraftSource?.takeIf { initialDraftSlot == "pending:$it" }
+            }
+        } else {
+            useSessionDraft(s)
+        }
         sessions[s.key] = s
         order.add(s.key)
+        return s
+    }
+
+    internal fun restoreSavedSession(
+        item: SavedSession,
+        deferUnmovedMerge: Boolean = false,
+    ): SessionState {
+        val store = drafts
+        val validUnmoved =
+            item.unmovedDraftSlot?.takeIf { slot ->
+                val owner = store?.slotOwner(slot)
+                val matchesOwner = owner == null || owner == item.botProfile
+                val matchesNew = slot != "new" || store?.initialProfile == item.botProfile
+                matchesOwner && matchesNew
+            }
+        val validUnmovedSource = item.unmovedDraftSource?.takeIf { validUnmoved == "pending:$it" }
+        val existing =
+            sessions.values.firstOrNull {
+                it.placeholderSid == item.localArchive &&
+                    it.hostedRoomKey == null &&
+                    it.sessionId == item.sid &&
+                    it.botProfile == item.botProfile
+            }
+        if (existing != null) {
+            val targetSlot = localSessionSlot(item.botProfile, item.sid, item.localArchive)
+            val itemSlot = validUnmoved ?: targetSlot
+            if (itemSlot == existing.composerSlot || sessions.values.any { it.composerSlot == itemSlot }) {
+                return existing
+            }
+            val canMergeDraftOnly = !deferUnmovedMerge && !item.hasPendingTaskState && !existing.hasPendingTaskState
+            if (canMergeDraftOnly && !validUnmoved.isNullOrBlank() && store != null && existing.composerSlot == targetSlot) {
+                existing.flushEditorDraft()
+                if (store.move(validUnmoved, targetSlot, item.botProfile)) {
+                    existing.reloadDraftFromStore(store, targetSlot)
+                    return existing
+                }
+            }
+            return SessionState("s${++seq}").also { s ->
+                s.botProfile = item.botProfile
+                s.sessionId = item.sid
+                s.placeholderSid = item.localArchive
+                s.bindDraft(store, itemSlot)
+                if (!canMergeDraftOnly && s.queue.entries.isNotEmpty() && !s.queue.paused) {
+                    s.saveComposer(s.queue.copy(paused = true))
+                }
+                if (!validUnmoved.isNullOrBlank() && s.composerSlot == validUnmoved) {
+                    s.unmovedDraftSlot = validUnmoved
+                    s.unmovedDraftSource = validUnmovedSource
+                }
+                sessions[s.key] = s
+                order.add(s.key)
+            }
+        }
+        val s =
+            trackSession(
+                item.sid,
+                item.botProfile,
+                item.localArchive,
+                exactSlotOnly = true,
+                initialDraftSlot = validUnmoved,
+                initialDraftSource = validUnmovedSource,
+            )
+        if (!validUnmoved.isNullOrBlank() && s.composerSlot == validUnmoved) {
+            if (deferUnmovedMerge) {
+                if (s.queue.entries.isNotEmpty() && !s.queue.paused) {
+                    s.saveComposer(s.queue.copy(paused = true))
+                }
+            } else {
+                useSessionDraft(s)
+            }
+        }
         return s
     }
 
@@ -2532,7 +2750,12 @@ internal fun Root(
         id: String?,
     ): Set<String> {
         val key = id?.let { profileSessionKey(profile, it) } ?: return emptySet()
-        val entry = state.directory.sessions().singleOrNull { key in it.aliases } ?: return emptySet()
+        val index = SessionIdentityIndex.from(state.directory, forkLinks = state.knownForkLinks)
+        val canonical = index.canonicalKey(profile, key) ?: return emptySet()
+        val entry = state.directory.sessions().singleOrNull { index.canonicalKey(it) == canonical } ?: return emptySet()
+        if (index.isFork(entry)) {
+            return setOf(entry.sessionId.rawSessionId(), entry.storedSessionId.rawSessionId())
+        }
         return entry.aliases.mapTo(mutableSetOf()) { it.rawSessionId() }
     }
 
@@ -2784,6 +3007,7 @@ internal fun Root(
                 }
             }
         }
+    SideEffect { state.knownForkLinks = forkLinks }
     var cachedLocation by remember(localSearch) { mutableStateOf<CachedSearchLocation?>(null) }
     var detachedSearchMatch by remember(localSearch) { mutableStateOf<DetachedSearchMatch?>(null) }
     val sessionSearchInvalidationEpochs = remember(localSearch, state.authGeneration) { mutableStateMapOf<String, Long>() }
@@ -2973,9 +3197,10 @@ internal fun Root(
                     replacedDesktopRows = state.sessions.values.mapNotNullTo(mutableSetOf()) { it.replacedDesktopRow },
                 ) ?: return@withPreferenceWriter false
             val curSid =
-                state.current.sessionId
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { localSessionSlot(state.current.botProfile, it, state.current.placeholderSid) }
+                state.current.unmovedDraftSlot?.takeIf(String::isNotBlank)
+                    ?: state.current.sessionId
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { localSessionSlot(state.current.botProfile, it, state.current.placeholderSid) }
 
             fun writeIndex(e: SharedPreferences.Editor) {
                 e.putString("mo_current_room:" + accountKey, state.current.hostedRoomKey)
@@ -3374,7 +3599,8 @@ internal fun Root(
         ListeningQueue.forgetSession(accountKey, sid)
         workgroupStore.forgetReviewSession(sid, workspaces)
         resultInbox.forget { it.belongsToSession(sid) }
-        purgeUnavailableReadingPositions(readingPositions, state.sessions.values, sid, state.directory)
+        val forkChildKeys = state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+        purgeUnavailableReadingPositions(readingPositions, state.sessions.values, sid, state.directory, forkChildKeys)
         val matchedSessions = state.sessions.values.filter { it.matchesSessionKey(sid) }
         val owners = listOfNotNull(sid.sessionProfile()) + matchedSessions.mapNotNull { it.botProfile }
         owners.distinct().forEach { owner ->
@@ -3410,6 +3636,42 @@ internal fun Root(
         workgroupStore.confirmReviewSession(sid)
         sprint.confirmPhysicalSessionAvailable(sid)
     }
+    val activeProfiles = remember(api, profiles, state.authGeneration, wave2.libraryIndex) { mutableStateMapOf<String?, Boolean>() }
+    val directoryRouter =
+        remember(state, sprint, activeProfiles, state.authGeneration) {
+            DirectorySessionRouter(
+                state = state,
+                archivedEntries = { sprint.archivedEntries.values.flatten() },
+                forkLinks = { state.knownForkLinks },
+                routinesSnapshots = { sprint.routinesSnapshots },
+                isProfileActive = { activeProfiles[it] == true },
+                canListSessions = ::canListSessions,
+                isSessionDenied = ::isSessionDenied,
+                isPhysicalDenied = { profile, id -> sprint.isPhysicalSessionDenied(profile, id) },
+            )
+        }
+    val artifactReconciler =
+        remember(wave2.libraryIndex, wave2.confirmedDeliveries) {
+            SessionArtifactReconciler(wave2.libraryIndex, wave2.confirmedDeliveries)
+        }
+    val historyRef =
+        remember(api, profiles, state.authGeneration, wave2.libraryIndex) {
+            arrayOfNulls<SessionHistoryLoader>(1)
+        }
+    val observationCoordinator =
+        remember(sprint, state.authGeneration) {
+            SessionObservationCoordinator(
+                readStoredReceipt = { profile, sid, admissionId, current ->
+                    sprint.readStoredReceipt(profile, sid, admissionId, current, manual = false)
+                },
+                onClearedStaleObserved = { target, refresh ->
+                    persist()
+                    if (refresh) historyRef[0]?.requestSessionHistory(target, force = true)
+                },
+                onTerminalObserved = { _, _, _ -> },
+                onUnauthorized = ::handle401,
+            )
+        }
     val historySearch = remember(localSearch) { localSearch.asHistorySearch() }
     val historyLoader =
         remember(api, profiles, state.authGeneration, wave2.libraryIndex) {
@@ -3424,6 +3686,28 @@ internal fun Root(
                 onSessionUnavailable = { sid -> latestOnSessionUnavailable(sid) },
                 onSessionAvailable = { sid -> latestOnSessionAvailable(sid) },
                 onVerifiedRows = resultInbox::reconcileHistory,
+                onAfterHistorySync = { synced ->
+                    val bot = synced.botProfile
+                    val links = state.knownForkLinks
+                    val forkChildKeys = links.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+                    val entry = SessionIdentityIndex.from(state.directory, forkLinks = links).findDirectoryEntry(synced)
+                    val activity =
+                        entry?.activityIn(state.directory.activities, forkChildKeys)
+                            ?: bot?.let {
+                                synced.sessionId?.let { id -> state.directory.activities[profileSessionKey(it, id)] }
+                                    ?: synced.storedSessionId?.let { id -> state.directory.activities[profileSessionKey(it, id)] }
+                            }
+                    val cleared =
+                        observationCoordinator.reconcileAfterHistorySync(
+                            session = synced,
+                            profileActiveKnown = activeProfiles[bot] == true,
+                            activity = activity,
+                            entry = entry,
+                        )
+                    if (cleared) {
+                        persist()
+                    }
+                },
                 readGrant = profiles::avatarGrant,
                 sourceOwner = wave2.libraryIndex::sourceOwner,
                 onAuthoritativeEmptyHistory = { emptySession ->
@@ -3439,10 +3723,12 @@ internal fun Root(
                 },
             )
         }
+    historyRef[0] = historyLoader
     historyLoader.update(historySearch, ::canDisplayProfile, ::handle401)
 
     fun evictUnavailablePhysicalSession(sid: String) {
-        val unavailableKeys = collectUnavailableSessionKeys(state.sessions.values, state.directory, sid)
+        val forkChildKeys = state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+        val unavailableKeys = collectUnavailableSessionKeys(state.sessions.values, state.directory, sid, forkChildKeys)
         historyLoader.invalidateSessionReads(unavailableKeys)
         if (unavailableKeys.isNotEmpty()) {
             localSearch.updateIndex(state.appScope) {
@@ -3462,6 +3748,7 @@ internal fun Root(
         if (!state.logged) return false
         val roster = profiles.directory?.takeIf { profiles.directoryVerified } ?: return false
         val includeExternal = includeExternalChannels
+        val forkChildKeys = forkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
         val requestedAt = System.currentTimeMillis()
         state.directory = state.directory.copy(loading = true)
         try {
@@ -3492,13 +3779,13 @@ internal fun Root(
                 }
                 val current = state.directory
                 val (same, others) = current.sessions().partition { it.sessionId.sessionProfile() == owner }
-                val merged = mergeHistoryPreview(same + sprint.archivedEntries[owner].orEmpty(), window)
+                val merged = mergeHistoryPreview(same + sprint.archivedEntries[owner].orEmpty(), window, forkChildKeys)
                 val (archived, active) = merged.partition { it.archived }
                 sprint.archivedEntries[owner] = archived
                 state.directory = current.copy(stored = (others + active).sortedWith(mostRecentDirectorySession), error = null)
             }
 
-            val aggregate = if (request.all) api.profileHistory(grants.keys, includeExternal, ::preview) else null
+            val aggregate = if (request.all) api.profileHistory(grants.keys, includeExternal, ::preview, forkChildKeys) else null
             currentCoroutineContext().ensureActive()
             if (!validRead()) return false
             for (profile in roster.profiles) {
@@ -3509,7 +3796,7 @@ internal fun Root(
                 val prior = byProfile[profile].orEmpty()
                 val page =
                     aggregate?.get(profile)
-                        ?: api.refreshHistoryDirectory(profile, read, prior, includeExternal) { preview(profile, it) }
+                        ?: api.refreshHistoryDirectory(profile, read, prior, includeExternal, { preview(profile, it) }, forkChildKeys)
                 currentCoroutineContext().ensureActive()
                 if (!validRead() || profiles.profileGrant(profile) != grants[profile]) return false
                 if (aggregate == null && page.error() == null) preview(profile, page.page.getOrThrow())
@@ -3581,27 +3868,7 @@ internal fun Root(
                     checkedThrough = if (complete) requestedAt else directory.checkedThrough,
                 )
             val snapshot = entries + roster.profiles.flatMap { sprint.archivedEntries[it].orEmpty() }
-            for (entry in snapshot) {
-                val local = entry.findLocal(state.sessions.values) ?: continue
-                val resolved = resolveSessionSourceChannel(entry.source, local.sourceChannel)
-                if (!resolved.isNullOrBlank()) local.sourceChannel = resolved
-                if (shouldLockDirectorySessionViewOnly(entry, local.routineContinuationUnlocked) ||
-                    (
-                        isExternalChannelSource(local.sourceChannel) &&
-                            !(local.routineContinuationUnlocked && local.sourceChannel.equals("cron", ignoreCase = true))
-                    )
-                ) {
-                    local.directoryViewOnly = true
-                } else if (!entry.isUnknownSource &&
-                    !entry.isExternalChannel &&
-                    !isExternalChannelSource(local.sourceChannel) &&
-                    !local.directoryLegacy &&
-                    !local.placeholderSid &&
-                    local.botProfile != null
-                ) {
-                    local.directoryViewOnly = false
-                }
-            }
+            directoryRouter.syncDirectoryWritePolicies(snapshot)
             if (applied) {
                 localSearch.updateIndex(state.appScope) { recordDirectory(snapshot, snapshot = complete) }
             }
@@ -3657,7 +3924,6 @@ internal fun Root(
     val transcripts = historyLoader.transcripts
     DisposableEffect(transcripts) { onDispose { transcripts.clear() } }
     var visibleSessions by remember(transcripts) { mutableStateOf(emptyList<DirectorySession>()) }
-    val activeProfiles = remember(transcripts) { mutableStateMapOf<String?, Boolean>() }
 
     val foregroundReplies =
         remember(accountKey, state, state.authGeneration, scope, ctx) {
@@ -4421,6 +4687,17 @@ internal fun Root(
                             reviewDelivery.attach(target, attached.storedSessionId)
                         }
                         s.useNativeAttachmentIdentity(attached)
+                        val reanchoredSource =
+                            artifactReconciler.reanchorAfterAttachment(
+                                existing = turn.artifactSource,
+                                session = s,
+                                attached = attached,
+                                requestedId = originalId,
+                                aliases = sessionAliases(target, originalId),
+                                access = taskAccess,
+                                allowCaptureAfterVerifiedResume = true,
+                            )
+                        turn.artifactSource = reanchoredSource ?: turn.artifactSource
                         sprint.recordAttachmentSnapshot(s.key, attached, target)
                         s.searchEntry(state.directory)?.storedSessionId?.let { boundStoredId ->
                             if (turn.searchInvalidationStoredId != boundStoredId) {
@@ -4465,7 +4742,7 @@ internal fun Root(
                                 queueStillValid(attached)
 
                         if (!persist(sync = true)) throw ApiException("发送记录未能保存")
-                        clearDraft(submissionId)
+                        if (s.unmovedDraftSlot == null) clearDraft(submissionId)
                         val saved = checkNotNull(s.nativePending)
                         if (!saved.maybeAccepted && saved.admissionId.isBlank() && api.phone != null) {
                             relayWindow = runCatching { api.observeRelay(state.appScope, attached, target) }.getOrNull()
@@ -4546,7 +4823,12 @@ internal fun Root(
                                         throw ApiException("位置授权已改变，请核对草稿后重新发送。", httpCode = 403, maybeAccepted = false)
                                     }
                                     canSubmit() &&
-                                        s.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
+                                        s.hasVerifiedWritableSource(
+                                            state.directory,
+                                            sprint.routinesSnapshots,
+                                            sprint.archivedEntries.values.flatten(),
+                                            state.knownForkLinks,
+                                        )
                                 },
                                 onSubmitAccepted = {
                                     if (canReceive()) {
@@ -4886,8 +5168,8 @@ internal fun Root(
             error is NativeGatewayRpcException &&
             error.reason in setOf("not_found", "permission_denied")
         ) {
-            s.directoryNeedsAttach = false
-            s.directoryViewOnly = true
+            s.attachmentState = AttachmentState.Unattachable
+            s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
             persist()
             return true
         }
@@ -4901,8 +5183,8 @@ internal fun Root(
             if (!canDisplayProfile(s.botProfile)) {
                 clearRevokedProfileHistory(listOf(s), ::canDisplayProfile)
             } else {
-                s.directoryNeedsAttach = true
-                s.queueNotice = "未能接管。可刷新历史或重新连接此对话。"
+                s.attachmentState = AttachmentState.Detached
+                s.queueNotice = "未能接管。可刷新历史后重试。"
             }
         }
         return true
@@ -4992,7 +5274,10 @@ internal fun Root(
                         val observedContract = connection.contract
                         val requested = s.resumeSessionId(observedContract)?.takeIf(String::isNotBlank) ?: return@launch
                         if (sprint.isPhysicalSessionDenied(target, requested)) return@launch
-                        val resolveDirectoryId = s.directoryNeedsAttach && observed == null && s.retainedSubagents.isEmpty()
+                        val resolveDirectoryId =
+                            s.attachmentState == AttachmentState.Detached &&
+                                observed == null &&
+                                s.retainedSubagents.isEmpty()
                         val attached =
                             attachNative(
                                 connection,
@@ -5023,25 +5308,41 @@ internal fun Root(
                         ) {
                             throw NativeTurnUnconfirmed()
                         }
-                        val same =
-                            state.sessions.values.firstOrNull {
+                        val sameCandidates =
+                            state.sessions.values.filter {
                                 it !== s &&
+                                    !it.placeholderSid &&
+                                    it.hostedRoomKey == null &&
+                                    !it.previewUnavailable &&
+                                    !it.stale &&
                                     it.botProfile == s.botProfile &&
                                     it.resumeSessionId(attached.contract) == attached.resumeSessionId
                             }
+                        val same = sameCandidates.singleOrNull()
+                        if (sameCandidates.size > 1) return@launch
                         if (same != null) {
-                            if (isSessionDenied(same)) return@launch
-                            if (!s.transferQueuedComposerTo(same)) return@launch
-                            if (state.currentKey == s.key) state.currentKey = same.key
-                            if (s.messages.isEmpty() && s.input.isBlank() && s.live == null) {
-                                state.sessions.remove(s.key)
-                                state.order.remove(s.key)
-                            }
+                            val merged =
+                                directoryRouter.mergeResolvedAliasShell(s, same) { duplicate ->
+                                    duplicate.subagentWatchJob?.cancel()
+                                    duplicate.subagentWatchJob = null
+                                }
+                            if (merged.removedDuplicateKey == null) return@launch
+                            persist()
                             observeDirectorySession(same)
                             return@launch
                         }
                         val previousTranscript = s.historySessionId
                         s.useDirectoryAttachment(attached)
+                        val reanchoredSource =
+                            artifactReconciler.reanchorAfterAttachment(
+                                existing = artifactSource,
+                                session = s,
+                                attached = attached,
+                                requestedId = requested,
+                                aliases = sessionAliases(target, requested),
+                                access = taskAccess,
+                                allowCaptureAfterVerifiedResume = true,
+                            )
                         sprint.recordAttachmentSnapshot(s.key, attached, target)
                         if (s.pendingForkSnapshot == attached.sessionId) {
                             state.appScope.launch {
@@ -5068,8 +5369,7 @@ internal fun Root(
                                 NativeCheckpoint(attached.snapshot.clean("replay_epoch"), 0L, it.id, maybeAccepted = true)
                             }
                         if (checkpoint == null) {
-                            s.directoryNeedsAttach = attached.snapshot.optBoolean("running")
-                            s.queueIdleConfirmed = !s.directoryNeedsAttach
+                            s.queueIdleConfirmed = !attached.snapshot.optBoolean("running")
                             persist()
                             return@launch
                         }
@@ -5081,7 +5381,7 @@ internal fun Root(
                             active,
                             reconnect::connected,
                             observeSessionEpoch,
-                            artifactSource = artifactSource.takeIf { observed == null && active?.id == checkpoint.admissionId },
+                            artifactSource = reanchoredSource ?: artifactSource,
                         )
                         return@launch
                     } catch (cancelled: CancellationException) {
@@ -5205,7 +5505,12 @@ internal fun Root(
             s.directoryViewOnly ||
             s.placeholderSid ||
             !restoring &&
-            !s.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
+            !s.hasVerifiedWritableSource(
+                state.directory,
+                sprint.routinesSnapshots,
+                sprint.archivedEntries.values.flatten(),
+                state.knownForkLinks,
+            )
         ) {
             s.feedback.report(SessionIssue.Access, "此记录仅支持查看，请在绑定 Bot 的会话中发送")
             return false
@@ -5356,7 +5661,12 @@ internal fun Root(
                         isSessionDenied(s) ||
                         s.directoryViewOnly ||
                         s.placeholderSid ||
-                        !s.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots) ||
+                        !s.hasVerifiedWritableSource(
+                            state.directory,
+                            sprint.routinesSnapshots,
+                            sprint.archivedEntries.values.flatten(),
+                            state.knownForkLinks,
+                        ) ||
                         s.live != null ||
                         s.nativePending != null ||
                         roomSlot(s)?.let(groups::roomForDraft) != null ||
@@ -5381,7 +5691,12 @@ internal fun Root(
             s.directoryViewOnly ||
             s.placeholderSid ||
             !restoring &&
-            !s.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
+            !s.hasVerifiedWritableSource(
+                state.directory,
+                sprint.routinesSnapshots,
+                sprint.archivedEntries.values.flatten(),
+                state.knownForkLinks,
+            )
         ) {
             return false
         }
@@ -6130,32 +6445,12 @@ internal fun Root(
     }
 
     fun directorySession(entry: DirectorySession): SessionState {
-        val s =
-            entry.findLocal(state.sessions.values)
-                ?: state.trackSession(entry.sessionId.rawSessionId(), entry.sessionId.sessionProfile()).also {
-                    it.directoryNeedsAttach =
-                        true
-                }
+        val index = directoryRouter.identityIndex()
+        val s = directoryRouter.resolveOrTrack(entry, index)
         if (entry.title.isNotBlank()) s.title = entry.title
         val resolvedSource = resolveSessionSourceChannel(entry.source, s.sourceChannel)
         if (!resolvedSource.isNullOrBlank()) s.sourceChannel = resolvedSource
-        if (entry.archived ||
-            shouldLockDirectorySessionViewOnly(entry, s.routineContinuationUnlocked) ||
-            (
-                isExternalChannelSource(s.sourceChannel) &&
-                    !(s.routineContinuationUnlocked && s.sourceChannel.equals("cron", ignoreCase = true))
-            )
-        ) {
-            s.directoryViewOnly = true
-        } else if (!entry.isUnknownSource &&
-            !entry.isExternalChannel &&
-            !isExternalChannelSource(s.sourceChannel) &&
-            !s.directoryLegacy &&
-            !s.placeholderSid &&
-            s.botProfile != null
-        ) {
-            s.directoryViewOnly = false
-        }
+        s.writePolicy = directoryRouter.resolveWritePolicy(s, index)
         if (s.runJob?.isActive != true && s.live?.finished != false && s.nativePending == null) {
             s.useDirectoryTranscript(entry.storedSessionId.rawSessionId())
         }
@@ -6167,21 +6462,35 @@ internal fun Root(
         entry: DirectorySession,
         skipObserve: Boolean = false,
         passive: Boolean = false,
+        archived: Boolean = false,
     ) {
-        val s = directorySession(entry)
-        val id = s.sessionId?.let { profileSessionKey(s.botProfile, it) }
-        if (forkLinks.any { it.needsForkSnapshot && it.childSessionId == id }) s.pendingForkSnapshot = s.sessionId
-        val status = entry.activityIn(state.directory.activities) ?: state.directory.activities[id]
-        val idle = activeProfiles[s.botProfile] == true && (status == null || status == NativeSessionActivity.Idle)
-        // A later send reattaches and verifies the session id before submitting.
-        val readOnlyOpen =
-            entry.archived || skipObserve || (idle && !s.directoryLegacy && s.observedNative == null && s.pendingForkSnapshot == null)
-        if (readOnlyOpen) s.directoryNeedsAttach = false
+        val plan = directoryRouter.planDirectoryOpen(entry, skipObserve = skipObserve || archived, passive = passive)
+        val s = plan.session
+        if (entry.title.isNotBlank()) s.title = entry.title
+        val resolvedSource = resolveSessionSourceChannel(entry.source, s.sourceChannel)
+        if (!resolvedSource.isNullOrBlank()) s.sourceChannel = resolvedSource
+        s.writePolicy =
+            if (archived || entry.archived) SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) else plan.policy
+        if (s.runJob?.isActive != true && s.live?.finished != false && s.nativePending == null) {
+            s.useDirectoryTranscript(entry.storedSessionId.rawSessionId())
+        }
+        if (s.messages.isEmpty()) hydrateReadingPosition(s, touch = false)
+        if (plan.needsForkSnapshot) s.pendingForkSnapshot = s.sessionId
         touchReadingPosition(s)
         switchTo(s.key)
         historyLoader.requestSessionHistory(s)
-        if (!readOnlyOpen && !s.directoryViewOnly) {
-            if (passive) s.directoryNeedsAttach = true else observeDirectorySession(s)
+        when (plan.action) {
+            SessionOpenAction.ReadOnlyHistoryOnly -> Unit
+            SessionOpenAction.ReconcileObservedReceipt -> {
+                val bot = s.botProfile ?: return
+                val auth = state.authGeneration
+                scope.launch {
+                    observationCoordinator.reconcileObservedCheckpoint(s, bot, auth) {
+                        state.logged && state.authGeneration == auth && state.sessions[s.key] === s && !isSessionDenied(s)
+                    }
+                }
+            }
+            SessionOpenAction.AttachLiveStream -> observeDirectorySession(s)
         }
     }
 
@@ -6192,71 +6501,54 @@ internal fun Root(
         draft: String? = null,
         allowRoutineContinuation: Boolean = false,
         sourceHint: String? = null,
+        archived: Boolean = false,
         revealChat: Boolean = true,
         beforeOpen: ((SessionState, DirectorySession?) -> Boolean)? = null,
     ): Boolean {
-        if (!state.logged ||
-            !canListSessions(profile) ||
-            id.isBlank() ||
-            id.sessionProfile() != null ||
-            sprint.isPhysicalSessionDenied(profile, id)
-        ) {
-            return false
-        }
-        val qualified = profileSessionKey(profile, id)
-        val entries = state.directory.sessions().filter { it.sessionId == qualified || it.storedSessionId == qualified }
-        if (entries.size > 1) return false
-        val entry = entries.singleOrNull()
-        if (entry != null && !entry.allowsWorkspaceTarget(profile) { sprint.isPhysicalSessionDenied(profile, it) }) return false
-        val locals =
-            state.sessions.values.filter {
-                !it.placeholderSid && it.botProfile == profile && (it.sessionId == id || it.storedSessionId == id)
-            }
-        if (locals.size > 1) return false
-        val local = entry?.findLocal(state.sessions.values) ?: locals.singleOrNull()
-        if (local != null &&
-            (
-                local.botProfile != profile ||
-                    local.hostedRoomKey != null ||
-                    local.stale ||
-                    isSessionDenied(local) ||
-                    locals.any { it !== local }
-            )
-        ) {
-            return false
-        }
-        val target =
-            entry?.let(::directorySession)
-                ?: local
-                ?: state.trackSession(id, profile).also { it.directoryNeedsAttach = true }
-        if (beforeOpen?.invoke(target, entry) == false) return false
-        val resolvedSource = resolveSessionSourceChannel(entry?.source, sourceHint, target.sourceChannel)
-        if (!resolvedSource.isNullOrBlank()) target.sourceChannel = resolvedSource
-        val unlockRoutine = canUnlockRoutineContinuation(resolvedSource, allowRoutineContinuation)
-        if (unlockRoutine) {
-            target.routineContinuationUnlocked = true
-            target.directoryViewOnly = false
-            target.directoryNeedsAttach = false
-        } else if (shouldLockWorkspaceSessionViewOnly(resolvedSource, unlockRoutine, target.routineContinuationUnlocked)) {
-            target.directoryViewOnly = true
-            target.directoryNeedsAttach = false
-        }
+        val plan =
+            directoryRouter.planWorkspaceOpen(
+                id = id,
+                profile = profile,
+                allowRoutineContinuation = allowRoutineContinuation,
+                sourceHint = sourceHint,
+                archived = archived,
+                beforeOpen = beforeOpen,
+            ) ?: return false
+        val target = plan.session
+        val entry = plan.entry
+        target.writePolicy = plan.policy
         if (draft != null &&
-            (target.directoryViewOnly || target.placeholderSid || target.stale || !target.appendToDraft(draft))
+            (!target.writePolicy.canWrite || target.placeholderSid || target.stale || !target.appendToDraft(draft))
         ) {
             return false
         }
         if (entry != null) {
-            selectDirectorySession(entry, skipObserve = unlockRoutine || target.directoryViewOnly)
+            selectDirectorySession(
+                entry,
+                skipObserve = allowRoutineContinuation || archived || !target.writePolicy.canWrite,
+                archived = archived || entry.archived,
+            )
         } else {
             if (rowId == null && target.messages.isEmpty()) hydrateReadingPosition(target)
             switchTo(target.key)
             historyLoader.requestSessionHistory(target)
-            if (!unlockRoutine &&
-                !target.directoryViewOnly &&
-                (target.directoryNeedsAttach || target.observedNative != null || target.pendingForkSnapshot != null)
-            ) {
-                observeDirectorySession(target)
+            when (plan.action) {
+                SessionOpenAction.ReadOnlyHistoryOnly -> Unit
+                SessionOpenAction.ReconcileObservedReceipt -> {
+                    val bot = target.botProfile
+                    val auth = state.authGeneration
+                    if (bot != null) {
+                        scope.launch {
+                            observationCoordinator.reconcileObservedCheckpoint(target, bot, auth) {
+                                state.logged &&
+                                    state.authGeneration == auth &&
+                                    state.sessions[target.key] === target &&
+                                    !isSessionDenied(target)
+                            }
+                        }
+                    }
+                }
+                SessionOpenAction.AttachLiveStream -> observeDirectorySession(target)
             }
         }
         requestedLocation = rowId?.let { state.current.locateHistoryRow(it) }
@@ -6388,21 +6680,17 @@ internal fun Root(
 
     fun openRemoteSearchResult(hit: RemoteSessionSearchHit) {
         if (!sessionQuery.canRead(hit) || !canListSessions(hit.profile)) return
-        val opened =
-            openWorkspaceSession(
-                hit.sessionId,
-                profile = hit.profile,
-                sourceHint = hit.source,
-                beforeOpen = { target, entry ->
-                    val allowed =
-                        sessionQuery.canRead(hit) &&
-                            target.botProfile == hit.profile &&
-                            (entry == null || entry.allKnownKeys().all { !sprint.isPhysicalSessionDenied(hit.profile, it) })
-                    if (allowed && hit.archived) target.directoryViewOnly = true
-                    allowed
-                },
-            )
-        if (opened && hit.archived && state.current.botProfile == hit.profile) state.current.directoryViewOnly = true
+        openWorkspaceSession(
+            hit.sessionId,
+            profile = hit.profile,
+            sourceHint = hit.source,
+            archived = hit.archived,
+            beforeOpen = { target, entry ->
+                sessionQuery.canRead(hit) &&
+                    target.botProfile == hit.profile &&
+                    (entry == null || entry.allKnownKeys().all { !sprint.isPhysicalSessionDenied(hit.profile, it) })
+            },
+        )
     }
 
     fun openSearchResult(hit: LocalSessionSearchHit) {
@@ -6514,8 +6802,15 @@ internal fun Root(
             return
         }
         if (s.observedNative != null && pending == null && s.botProfile != null && !s.placeholderSid) {
-            // Keep the previous checkpoint. Only the reader can explicitly reopen a server session.
+            // Read-only receipt check clears stale checkpoints without calling session.resume.
             historyLoader.requestSessionHistory(s)
+            val bot = s.botProfile!!
+            val auth = state.authGeneration
+            scope.launch {
+                observationCoordinator.reconcileObservedCheckpoint(s, bot, auth) {
+                    state.logged && state.authGeneration == auth && state.sessions[s.key] === s && !isSessionDenied(s)
+                }
+            }
         } else if (pending == null || s.botProfile == null || s.placeholderSid) {
             if (s.live != null || (s.pendingText.isBlank() && pending?.attachments.isNullOrEmpty())) return
             val original = s.pendingText
@@ -6612,15 +6907,23 @@ internal fun Root(
         }
         // 先按最近活动排序把所有会话建出来（避免拉历史期间列表还缺项），再并行补内容
         val targets = ArrayList<Pair<SavedSession, SessionState>>(saved.size)
+        val restoredBySlot = LinkedHashMap<String, SessionState>(saved.size)
+        val pendingTaskGroups = pendingTaskRestoreGroups(saved)
         saved.sortedByDescending { it.updatedAt }.forEach { item ->
-            val s = state.trackSession(item.sid, item.botProfile, item.localArchive)
+            val s =
+                state.restoreSavedSession(
+                    item,
+                    deferUnmovedMerge = Triple(item.botProfile, item.sid, item.localArchive) in pendingTaskGroups,
+                )
+            restoredBySlot.putIfAbsent(item.localSlot, s)
+            if (targets.any { it.second === s }) return@forEach
             if (!item.title.isNullOrBlank()) s.title = item.title
             if (item.updatedAt > 0L) s.updatedAt = item.updatedAt
             if (s.confirmedRealSid == null) s.confirmedRealSid = item.confirmedSid
             if (s.storedSessionId == null) s.storedSessionId = item.historySid
             if (item.localArchive && item.nativePending == null && s.live == null && s.nativePending == null) {
                 s.placeholderSid = true
-                s.directoryViewOnly = true
+                s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
                 s.historyError = "此旧任务已保存在本机，无法核对发送结果"
             } else {
                 hydrateReadingPosition(s, touch = false)
@@ -6632,10 +6935,25 @@ internal fun Root(
             }
             if (item.directoryLegacy) s.directoryLegacy = true
             if (!item.sourceChannel.isNullOrBlank()) s.sourceChannel = item.sourceChannel
-            if (shouldLockColdStartSessionViewOnly(item)) {
-                s.directoryViewOnly = true
+            if (item.legacyUnattachable) {
+                s.attachmentState = AttachmentState.Unattachable
+                s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
+            } else if (item.localArchive) {
+                s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
+            } else if (item.archived) {
+                s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+            } else if (s.botProfile == null && s.sessionId != null) {
+                s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing)
+            } else if (isExternalChannelSource(s.sourceChannel)) {
+                s.writePolicy =
+                    SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel, externalChannelDisplayLabel(s.sourceChannel))
+            } else if (item.sourceUnverified) {
+                s.writePolicy = SessionWritePolicy.PendingSourceVerification
+            } else if (isVerifiedDirectSource(s.sourceChannel)) {
+                s.writePolicy = SessionWritePolicy.Writable
+            } else {
+                s.writePolicy = SessionWritePolicy.PendingSourceVerification
             }
-            if (s.botProfile == null && s.sessionId != null) s.directoryViewOnly = true
             val deniedOnColdStart =
                 sprint.isPhysicalSessionDenied(item.botProfile, item.sid) ||
                     sprint.isPhysicalSessionDenied(item.botProfile, item.historySid) ||
@@ -6650,9 +6968,6 @@ internal fun Root(
                     }
             }
             if (!s.holdPendingIfDenied(deniedOnColdStart)) {
-                if (s.live == null && (item.directoryNeedsAttach || (s.directoryLegacy && !s.directoryViewOnly))) {
-                    s.directoryNeedsAttach = true
-                }
                 if (s.live == null && s.nativePending == null) s.observedNative = item.observedNative
                 if (s.retainedSubagents.isEmpty()) {
                     item.subagents?.let {
@@ -6664,12 +6979,13 @@ internal fun Root(
             }
             targets.add(item to s)
         }
+        val restoredSaved = targets.map { it.first }
         // 建会话窗口留下的草稿（还没有 sid，不在会话列表里）：每条在飞的发送单独建一个会话壳，
         val drafts = loadDrafts()
         val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
         val draftSessions = ArrayList<SessionState>()
         sendDrafts.forEach { draft ->
-            if (!draftAlreadySaved(draft, saved) && !draftAlreadyShown(draft, state.sessions.values)) {
+            if (!draftAlreadySaved(draft, restoredSaved) && !draftAlreadyShown(draft, state.sessions.values)) {
                 val s = state.restoreSubmission(draft.createKey, draft.botProfile)
                 s.pendingText = draft.text
                 s.lastCreateKey = draft.createKey
@@ -6690,23 +7006,19 @@ internal fun Root(
         }
         // 已经恢复进某个会话条目（ck/pt 都在盘上）的槽位可以清了；
         // 仅存在于内存草稿会话时不能清 —— 那是它唯一的持久化副本。只清自己的槽位（P1-8）。
-        sendDrafts.filter { draftAlreadySaved(it, saved) }.forEach { clearDraft(it.slot) }
+        sendDrafts.filter { draftAlreadySaved(it, restoredSaved) }.forEach { clearDraft(it.slot) }
         // 当前会话指针：上次显示的那个，找不到就取最近活动的；草稿更新则显示草稿
-        val cur =
-            targets.firstOrNull { (item, _) -> localSessionSlot(item.botProfile, item.sid, item.localArchive) == curSid }
-                ?: targets.firstOrNull { (item, _) -> !item.localArchive && profileSessionKey(item.botProfile, item.sid) == curSid }
-                ?: targets.firstOrNull { (item, _) -> profileSessionKey(item.botProfile, item.sid) == curSid }
-                ?: targets.first()
+        val curSession = resolveRestoredCurrentSession(targets, restoredBySlot, curSid)
         val latestDraft = draftSessions.maxByOrNull { it.updatedAt }
         val activeComposer = state.composer
         val hasComposerDraft = activeComposer.hasComposerDraft
         state.currentKey =
-            if (latestDraft != null && latestDraft.updatedAt > cur.second.updatedAt) {
+            if (latestDraft != null && latestDraft.updatedAt > curSession.updatedAt) {
                 latestDraft.key
             } else if (curSid == null && hasComposerDraft) {
                 activeComposer.key
             } else {
-                cur.second.key
+                curSession.key
             }
         touchReadingPosition(state.current)
 
@@ -7083,14 +7395,17 @@ internal fun Root(
                         if (!visible && s.queue.entries.none { it.fromBubble }) return null
                         val states = state.directory.activities
                         val verified = activeProfiles[s.botProfile]
-                        if (verified == null && !s.queueIdleConfirmed && !s.directoryNeedsAttach) return null
+                        if (verified == null && !s.queueIdleConfirmed && s.attachmentState != AttachmentState.Detached) return null
                         val known = verified == true
                         val status =
                             s.sessionId?.let { states[profileSessionKey(s.botProfile, it)] }
                                 ?: s.storedSessionId?.let { states[profileSessionKey(s.botProfile, it)] }
                         if (status != null) return s.queueDispatch(known, status)
-                        val row = state.directory.sessions().firstOrNull { it.findLocal(listOf(s)) === s }
-                        return s.queueDispatch(known, row?.activityIn(states))
+                        val links = state.knownForkLinks
+                        val forkChildKeys = links.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+                        val index = SessionIdentityIndex.from(state.directory, forkLinks = links)
+                        val row = index.findDirectoryEntry(s)
+                        return s.queueDispatch(known, row?.activityIn(states, forkChildKeys))
                     }
                     snapshotFlow {
                         if (!state.queueRestoreReady) return@snapshotFlow emptyList()
@@ -7105,7 +7420,7 @@ internal fun Root(
                                 // session.resume opens a conversation and may clear notifications.
                                 // Wait for the already running activity stream. If the server
                                 // cannot verify the target, leave the original queue for review.
-                                if (s.directoryNeedsAttach || activeProfiles[s.botProfile] == false) {
+                                if (s.attachmentState == AttachmentState.Detached || activeProfiles[s.botProfile] == false) {
                                     s.pausePendingQueue("请打开原会话，核对队列后继续发送。")
                                 }
                             } else {
@@ -7188,10 +7503,15 @@ internal fun Root(
                                     gatewayAuth,
                                     isRelevant = { id ->
                                         val qualified = profileSessionKey(profile, id)
+                                        val forkChildKeys =
+                                            state.knownForkLinks.mapNotNullTo(mutableSetOf()) {
+                                                it.childSessionId.takeIf(String::isNotBlank)
+                                            }
                                         state.directory.sessions().any {
-                                            qualified in it.aliases ||
-                                                qualified == it.storedSessionId ||
-                                                qualified == it.sessionId
+                                            val row = it.normalizedForForks(forkChildKeys)
+                                            qualified in row.aliases ||
+                                                qualified == row.storedSessionId ||
+                                                qualified == row.sessionId
                                         } ||
                                             state.sessions.values.any {
                                                 it.botProfile == profile &&
@@ -7215,6 +7535,16 @@ internal fun Root(
                                                     activities =
                                                         otherProfiles + updated,
                                                 )
+                                            val clearedObserved =
+                                                observationCoordinator.reconcileActivitySnapshot(
+                                                    profile,
+                                                    state.sessions.values,
+                                                    snapshot.states,
+                                                )
+                                            for (cleared in clearedObserved) {
+                                                persist()
+                                                historyLoader.requestSessionHistory(cleared)
+                                            }
                                             for (s in state.sessions.values) {
                                                 if (s.botProfile != profile) continue
                                                 val id = s.sessionId ?: continue
@@ -7245,14 +7575,16 @@ internal fun Root(
                             .collect { (checkedThrough, visible, _) ->
                                 val rows = state.directory.sessions()
                                 val selected = state.current
-                                rows.firstOrNull { it.findLocal(listOf(selected)) === selected }?.let { entry ->
+                                val links = state.knownForkLinks
+                                val forkChildKeys = links.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+                                rows.firstOrNull { it.findLocal(listOf(selected), links) === selected }?.let { entry ->
                                     if (selected.live?.finished != false || selected.messages.isEmpty()) {
                                         directorySession(entry)
                                         historyLoader.requestSessionHistory(selected)
                                     }
                                 }
                                 val candidates =
-                                    state.directory.previewCandidates(visible) { row ->
+                                    state.directory.previewCandidates(visible, forkChildKeys) { row ->
                                         val owner = row.sessionId.sessionProfile()
                                         owner != null &&
                                             canListSessions(owner) &&
@@ -7263,7 +7595,7 @@ internal fun Root(
                                     }
                                 transcripts.prefetch(
                                     candidates.mapNotNull { entry ->
-                                        val s = entry.findLocal(state.sessions.values)
+                                        val s = entry.findLocal(state.sessions.values, links)
                                         val version = entry.transcriptFingerprint()
                                         version.takeUnless {
                                             s?.appliedHistory == it || (s?.live?.finished == false && s.messages.isNotEmpty())
@@ -7278,7 +7610,12 @@ internal fun Root(
                     if (verifiedRoutes.isNotEmpty()) directoryPolling.whileVisible()
                 } finally {
                     activeProfiles.clear()
-                    state.sessions.values.forEach { it.queueIdleConfirmed = false }
+                    state.sessions.values.forEach {
+                        it.queueIdleConfirmed = false
+                        if (it.live == null && it.runJob?.isActive != true && it.attachmentState == AttachmentState.Attached) {
+                            it.attachmentState = AttachmentState.Detached
+                        }
+                    }
                     directoryPolling.setChangeEventsAvailable(false)
                     transcripts.pausePrefetch()
                 }
@@ -7495,6 +7832,14 @@ internal fun Root(
             !isSessionDenied(session) &&
             canChat(activeChatProfile)
     var choiceRecheck by remember(session, state.authGeneration) { mutableIntStateOf(0) }
+    val explicitControlAttach = remember(session, state.authGeneration) { arrayOfNulls<Triple<String, String, Long>>(1) }
+
+    fun requestExplicitControlAttach(profile: String) {
+        val currentSid = session.sessionId?.takeIf(String::isNotBlank) ?: return
+        if (session.queue.entries.isEmpty()) {
+            explicitControlAttach[0] = Triple(profile, currentSid, taskAccess.routeEpoch)
+        }
+    }
 
     // Capability reads require a verified directory. A manual retry while the roster
     // is stale must reach that prerequisite first, without resuming a model change.
@@ -7515,6 +7860,7 @@ internal fun Root(
             if (!sameSession() || !profiles.canStartChat(profile) || profiles.avatarGrant(profile) != grant) return
             sprint.parameterErrors.remove(session.key)
             refreshCapabilities(profile, includeDetails = false, manual = true)
+            requestExplicitControlAttach(profile)
             choiceRecheck++
         }
         if (!sameSession()) return
@@ -7570,9 +7916,17 @@ internal fun Root(
         chatConnection,
         choiceRecheck,
     ) {
+        val pendingAttach = explicitControlAttach[0]
+        explicitControlAttach[0] = null
         if (!canReadSessionControls) return@LaunchedEffect
         val profile = activeChatProfile ?: return@LaunchedEffect
         val sid = session.sessionId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val allowAttachNow =
+            pendingAttach != null &&
+                pendingAttach.first == profile &&
+                pendingAttach.second == sid &&
+                pendingAttach.third == taskAccess.routeEpoch &&
+                session.queue.entries.isEmpty()
         val details = profiles.details[profile]
         val runtimeSummary = capabilitySnapshots[profile]?.runtimeSummary
         val fallbackProvider = details?.provider.orEmpty()
@@ -7594,6 +7948,7 @@ internal fun Root(
             authorizedProfiles = verifiedRoutes.toSet(),
             visibleSessionIds = visibleIds,
             authGen = state.authGeneration,
+            allowAttach = allowAttachNow,
             onUnauthorized = ::handle401,
             stillVisible = { state.current === session && canChat(profile) && !isSessionDenied(session) },
         )
@@ -7746,7 +8101,24 @@ internal fun Root(
             requestedLocation = location
         } else {
             if (target.hostedRoomKey == null) historyLoader.requestSessionHistory(target)
-            if (target.directoryNeedsAttach || target.observedNative != null) observeDirectorySession(target)
+            when (directoryRouter.planLocalOpen(target, hasExplicitLocation = false)) {
+                SessionOpenAction.ReadOnlyHistoryOnly -> Unit
+                SessionOpenAction.ReconcileObservedReceipt -> {
+                    val bot = target.botProfile
+                    val auth = state.authGeneration
+                    if (bot != null) {
+                        scope.launch {
+                            observationCoordinator.reconcileObservedCheckpoint(target, bot, auth) {
+                                state.logged &&
+                                    state.authGeneration == auth &&
+                                    state.sessions[target.key] === target &&
+                                    !isSessionDenied(target)
+                            }
+                        }
+                    }
+                }
+                SessionOpenAction.AttachLiveStream -> observeDirectorySession(target)
+            }
         }
         revealDestinationChat()
         reads.entering(entry)
@@ -8456,7 +8828,6 @@ internal fun Root(
                         ?: state.trackSession(id, session.botProfile).also {
                             // Only a verified branch receipt inherits its direct parent's channel before directory refresh.
                             it.sourceChannel = session.sourceChannel?.takeIf(::isVerifiedDirectSource)
-                            it.directoryNeedsAttach = true
                         }
                 if (child.title.isNullOrBlank()) child.title = destination.title
                 if (destination.watermark == null) child.pendingForkSnapshot = id
@@ -9068,18 +9439,23 @@ internal fun Root(
                         avatar = profiles.avatars[profile],
                     )
                 }
-            val cloudArchivedItems =
+            val allCloudArchived =
                 sprint.archivedEntries.values
                     .flatten()
                     .filter { canListSessions(it.sessionId.sessionProfile()) }
-                    .distinctBy { it.lineageRootId }
+            val archivedIndex = SessionIdentityIndex.from(state.directory, allCloudArchived, forkLinks)
+            val archivedForkChildKeys = forkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+            val cloudArchivedItems =
+                allCloudArchived
+                    .distinctBy { archivedIndex.canonicalKey(it) }
                     .sortedByDescending { it.lastActiveAt }
                     .map { entry ->
-                        val local = entry.findLocal(state.sessions.values)
+                        val local = archivedIndex.findLocalSession(entry, state.sessions.values)
+                        val typedStatus = local?.displayStatus() ?: SessionDisplayStatus.ReadOnly
                         SessionSidebarItem(
-                            key = sidebarSessionKey(entry.lineageRootId, local),
+                            key = sidebarSessionKey(archivedIndex.stableSidebarId(entry), local),
                             title = entry.title,
-                            status = local?.directoryStatus(),
+                            status = typedStatus.label,
                             selected = currentRoom?.created != true && local?.key == state.currentKey,
                             lastActiveAt = entry.lastActiveAt,
                             onSelect = {
@@ -9089,20 +9465,21 @@ internal fun Root(
                                     entry.allKnownKeys().none { sprint.isPhysicalSessionDenied(bot, it) }
                                 ) {
                                     val snapshot = reads.snapshot(local, entry, ::canPresentResult)
-                                    selectDirectorySession(entry, skipObserve = true)
-                                    state.current.directoryViewOnly = true
+                                    selectDirectorySession(entry, skipObserve = true, archived = true)
                                     revealDestinationChat()
                                     if (entry.findLocal(listOf(state.current)) === state.current) reads.entering(state.current, snapshot)
                                 }
                             },
                             directoryEntry = entry,
-                            sessionIds = entry.allKnownKeys(),
+                            sessionIds = entry.sidebarIds(archivedForkChildKeys),
                             localHistoryKey = local?.sidebarHistoryKey(),
                             profileName = entry.sessionId.sessionProfile(),
                             sourceChannel = entry.source,
                             cloudPinned = entry.pinned,
                             cloudArchived = true,
                             hasLocalDraft = local?.hasComposerDraft == true,
+                            displayStatus = typedStatus,
+                            isFork = archivedIndex.isFork(entry),
                         )
                     }
 
@@ -9249,8 +9626,7 @@ internal fun Root(
                 val owner = entry.sessionId.sessionProfile()
                 if (canListSessions(owner) && entry.allKnownKeys().none { sprint.isPhysicalSessionDenied(owner, it) }) {
                     val snapshot = reads.snapshot(entry.findLocal(state.sessions.values), entry, ::canPresentResult)
-                    selectDirectorySession(entry)
-                    if (entry.archived) state.current.directoryViewOnly = true
+                    selectDirectorySession(entry, archived = entry.archived)
                     revealDestinationChat()
                     if (entry.findLocal(listOf(state.current)) === state.current) reads.entering(state.current, snapshot)
                 }
@@ -9278,7 +9654,9 @@ internal fun Root(
                 target.onSelect()
                 if (navigation.page != HomePage.Chat || !row.namesDestination(state.current)) return
                 reads.entering(state.current, snapshot)
-                if (row.archived && row.room == null) state.current.directoryViewOnly = true
+                if (row.archived && row.room == null) {
+                    state.current.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+                }
                 if (row.summary.status == MessageStatus.Waiting) {
                     val pending =
                         inboxItems.map { it.target }.firstOrNull {
@@ -9952,14 +10330,17 @@ internal fun Root(
                     forkLinks = forkLinks,
                     extraItems =
                         groups.rooms.filter { canDisplayProfile(it.profile) && groups.canReadRoom(it) }.map { room ->
+                            val groupStatus =
+                                if (room.needsAction) SessionDisplayStatus.NeedsConfirmation else SessionDisplayStatus.Idle
                             SessionSidebarItem(
                                 key = room.key,
                                 title = room.name,
-                                status = if (room.needsAction) "待输入" else "群聊",
+                                status = if (room.needsAction) SessionDisplayStatus.NeedsConfirmation.label else "群聊",
                                 selected = currentRoom?.key == room.key,
                                 lastActiveAt = room.updatedAt,
                                 onSelect = { openRoom(room) },
                                 profileName = room.profile,
+                                displayStatus = groupStatus,
                             )
                         },
                     externalSelection = currentRoom?.created == true,
@@ -10511,7 +10892,10 @@ internal fun Root(
                                     pending = pendingChoice?.takeIf { isPrivateAuthority },
                                     recheck = { recheckModelChoices(activeChatProfile, uiAuth) },
                                     notice = sprint.parameterErrors[session.key],
-                                    checkChoice = { choiceRecheck++ },
+                                    checkChoice = {
+                                        requestExplicitControlAttach(activeChatProfile)
+                                        choiceRecheck++
+                                    },
                                     confirmation = sprint.pendingModelConfirmFor(session),
                                     open = { target ->
                                         sprint.parameterErrors.remove(session.key)
@@ -10523,7 +10907,13 @@ internal fun Root(
                                                     parameterMenu = SessionMenu.Models
                                                 }
                                             }
-                                            SessionMenu.Reasoning -> parameterMenu = target
+                                            SessionMenu.Reasoning -> {
+                                                parameterMenu = target
+                                                if (activeParamState.reasoningEffort == null) {
+                                                    requestExplicitControlAttach(activeChatProfile)
+                                                    choiceRecheck++
+                                                }
+                                            }
                                             SessionMenu.Usage -> {
                                                 parameterMenu = target
                                                 sprint.refreshContextSummary(session, activeChatProfile, uiAuth, ::handle401)
@@ -10583,12 +10973,29 @@ internal fun Root(
                                 !activeSidForWave2.isNullOrBlank() &&
                                 session.messages.isNotEmpty()
                             ) {
+                                val expectedHistory = session.historySessionId
+                                val expectedEpoch = session.historyEpoch
+                                val expectedOwner = artifactOwner
+                                val ambiguousRefreshed =
+                                    java.util.concurrent.atomic
+                                        .AtomicBoolean(false)
                                 wave2.indexSessionMessages(
                                     activeChatProfile,
                                     activeSidForWave2,
                                     session.displayTitle,
                                     session.messages,
                                     parity.receiveVerifiedTools(api, taskAccess, session, wave2.libraryIndex, live = false),
+                                    onAmbiguousCallId = {
+                                        if (ambiguousRefreshed.compareAndSet(false, true) &&
+                                            state.current === session &&
+                                            !isSessionDenied(session) &&
+                                            session.historySessionId == expectedHistory &&
+                                            session.historyEpoch == expectedEpoch &&
+                                            wave2.libraryIndex.sourceOwner(activeChatProfile) == expectedOwner
+                                        ) {
+                                            historyLoader.requestSessionHistory(session, force = true)
+                                        }
+                                    },
                                 )
                                 parity.observeArtifacts(
                                     api,
@@ -10989,9 +11396,9 @@ internal fun Root(
                                                     session.sessionId?.let { states[profileSessionKey(bot, it)] }
                                                         ?: session.storedSessionId?.let { states[profileSessionKey(bot, it)] }
                                                 }
-                                            session.directoryStatus(activity)
+                                            observationCoordinator.displayStatus(session, activity)
                                         } else {
-                                            null
+                                            SessionDisplayStatus.Idle
                                         }
                                     val otherSessionsAttention =
                                         !minimal &&
@@ -11021,6 +11428,7 @@ internal fun Root(
                                                 state,
                                                 onLocal = {},
                                                 onRemote = {},
+                                                forkLinks = forkLinks,
                                                 canDisplayProfile = ::canDisplayProfile,
                                             ).singleOrNull { it.selected }
                                                 ?.takeIf { it.targetsHistory(session) }
@@ -11112,7 +11520,7 @@ internal fun Root(
                                                             modifier = Modifier.size(48.dp).testTag("chat-bot-avatar"),
                                                             contentDescription = "打开伙伴快捷操作",
                                                             bitmap = profiles.avatars[bot],
-                                                            working = privateStatus == RUNNING_LABEL,
+                                                            working = privateStatus == SessionDisplayStatus.Thinking,
                                                         )
                                                     }
                                                 }
@@ -11130,8 +11538,9 @@ internal fun Root(
                                                     !showSessionHistory -> null
                                                     currentRoom == null -> privateStatus
                                                     !groups.canReadRoom(currentRoom) -> null
-                                                    groups.history(currentRoom).actions.any { it.kind == "approval" } -> "等待审批"
-                                                    currentGroupWorking -> "运行中"
+                                                    groups.history(currentRoom).actions.any { it.kind == "approval" } ->
+                                                        SessionDisplayStatus.NeedsConfirmation
+                                                    currentGroupWorking -> SessionDisplayStatus.Thinking
                                                     else -> null
                                                 },
                                             otherSessionsAttention = otherSessionsAttention,
@@ -11763,29 +12172,42 @@ internal fun Root(
                                                         inlineOwner,
                                                     ) { mutableStateOf<InlineDetachedHold?>(null) }
                                                     var inlineRefreshTick by remember(inlineOwner) { mutableIntStateOf(0) }
+                                                    var consumedInlineRefreshTick by remember(inlineOwner) { mutableIntStateOf(0) }
                                                     val inlineHeld = isPrivateAuthority && sprint.serverQueueHeld[session.key] == true
-                                                    LaunchedEffect(
-                                                        inlineOwner,
-                                                        inlineHeld,
-                                                        session.historyEpoch,
-                                                        inlineRefreshTick,
-                                                    ) {
+                                                    LaunchedEffect(inlineOwner, inlineHeld, session.historyEpoch) {
                                                         val owner = inlineOwner ?: return@LaunchedEffect
-                                                        val review = inlineQueueReview ?: return@LaunchedEffect
                                                         if (!owner.allowed()) return@LaunchedEffect
                                                         runCatching {
                                                             val goal = owner.readGoal(manual = false)
                                                             if (owner.allowed()) inlineGoalSnapshot = goal
                                                         }
-                                                        if (inlineHeld || review.snapshot != null || inlineRefreshTick > 0) {
-                                                            runCatching {
-                                                                review.beginRead(writing = false)
-                                                                val fresh =
-                                                                    owner.attached(write = false) { _, attached ->
-                                                                        attached.serverQueue()
-                                                                    }
-                                                                if (fresh != null) review.observe(fresh)
-                                                            }
+                                                    }
+                                                    LaunchedEffect(inlineOwner, inlineRefreshTick) {
+                                                        val owner = inlineOwner ?: return@LaunchedEffect
+                                                        val review = inlineQueueReview ?: return@LaunchedEffect
+                                                        val explicit = inlineRefreshTick > consumedInlineRefreshTick
+                                                        if (observationCoordinator.inlineQueueFetchMode(
+                                                                inlineRefreshTick,
+                                                                explicitUserAction = explicit,
+                                                            ) != InlineQueueFetchMode.ExplicitUserRefresh
+                                                        ) {
+                                                            return@LaunchedEffect
+                                                        }
+                                                        // Consume once before suspending so held/historyEpoch updates never re-trigger resume.
+                                                        consumedInlineRefreshTick = inlineRefreshTick
+                                                        if (!owner.allowed()) return@LaunchedEffect
+                                                        review.beginRead(writing = false)
+                                                        try {
+                                                            val fresh =
+                                                                owner.attached(write = false) { _, attached ->
+                                                                    attached.serverQueue()
+                                                                }
+                                                            if (fresh != null) review.observe(fresh)
+                                                        } catch (cancelled: CancellationException) {
+                                                            throw cancelled
+                                                        } catch (_: Exception) {
+                                                            // Leave existing hold state untouched; user may retry explicitly.
+                                                        } finally {
                                                             review.endRead()
                                                         }
                                                     }
@@ -12168,6 +12590,8 @@ internal fun Root(
                                                                             session.hasVerifiedWritableSource(
                                                                                 state.directory,
                                                                                 sprint.routinesSnapshots,
+                                                                                sprint.archivedEntries.values.flatten(),
+                                                                                state.knownForkLinks,
                                                                             )
                                                                     },
                                                                 )
@@ -12298,16 +12722,64 @@ internal fun Root(
                                                                 }
                                                             },
                                                         onDeviceEngine = api.phone != null,
-                                                        onReopenHistory =
-                                                            reviewedDirectoryTakeover(session, taskAccess) {
-                                                                if (state.current === session &&
-                                                                    canChat(session.botProfile) &&
-                                                                    !isSessionDenied(session) &&
-                                                                    session.canReviewInterruptedSession()
-                                                                ) {
-                                                                    observeDirectorySession(session)
-                                                                }
-                                                            },
+                                                        verifiedLiveReply = { liveTurn, parts ->
+                                                            val bot = session.botProfile
+                                                            val expectedOwner = bot?.let(wave2.libraryIndex::sourceOwner)
+                                                            if (expectedOwner == null) {
+                                                                null
+                                                            } else {
+                                                                artifactReconciler.buildVerifiedLiveReply(
+                                                                    session = session,
+                                                                    live = liveTurn,
+                                                                    parts = parts,
+                                                                    access = taskAccess,
+                                                                    expectedOwner = expectedOwner,
+                                                                )
+                                                            }
+                                                        },
+                                                        onVerifyLiveReply = { _, verifiedRow ->
+                                                            val bot = session.botProfile
+                                                            val sid =
+                                                                artifactReconciler.canonicalHistorySessionId(
+                                                                    session,
+                                                                    listOf(verifiedRow),
+                                                                )
+                                                            if (!bot.isNullOrBlank() &&
+                                                                !sid.isNullOrBlank() &&
+                                                                verifiedRow.serverId != null
+                                                            ) {
+                                                                val expectedHistory = session.historySessionId
+                                                                val expectedEpoch = session.historyEpoch
+                                                                val expectedOwner = wave2.libraryIndex.sourceOwner(bot)
+                                                                val ambiguousRefreshed =
+                                                                    java.util.concurrent.atomic
+                                                                        .AtomicBoolean(false)
+                                                                wave2.indexSessionMessages(
+                                                                    bot,
+                                                                    sid,
+                                                                    session.displayTitle,
+                                                                    listOf(verifiedRow),
+                                                                    parity.receiveVerifiedTools(
+                                                                        api,
+                                                                        taskAccess,
+                                                                        session,
+                                                                        wave2.libraryIndex,
+                                                                        live = true,
+                                                                    ),
+                                                                    onAmbiguousCallId = {
+                                                                        if (ambiguousRefreshed.compareAndSet(false, true) &&
+                                                                            state.current === session &&
+                                                                            !isSessionDenied(session) &&
+                                                                            session.historySessionId == expectedHistory &&
+                                                                            session.historyEpoch == expectedEpoch &&
+                                                                            wave2.libraryIndex.sourceOwner(bot) == expectedOwner
+                                                                        ) {
+                                                                            historyLoader.requestSessionHistory(session, force = true)
+                                                                        }
+                                                                    },
+                                                                )
+                                                            }
+                                                        },
                                                         onTakeOver =
                                                             reviewedPromptTakeover(session, taskAccess) { turn ->
                                                                 if (state.current === session &&
@@ -12317,6 +12789,8 @@ internal fun Root(
                                                                     session.hasVerifiedWritableSource(
                                                                         state.directory,
                                                                         sprint.routinesSnapshots,
+                                                                        sprint.archivedEntries.values.flatten(),
+                                                                        state.knownForkLinks,
                                                                     )
                                                                 ) {
                                                                     if (session.observedPrompt(turn) != null) {
@@ -12336,6 +12810,8 @@ internal fun Root(
                                                                             session.hasVerifiedWritableSource(
                                                                                 state.directory,
                                                                                 sprint.routinesSnapshots,
+                                                                                sprint.archivedEntries.values.flatten(),
+                                                                                state.knownForkLinks,
                                                                             )
                                                                     })
                                                                 } else {
@@ -14064,9 +14540,10 @@ internal fun Root(
                                         }
                                     if (dirEntry != null) {
                                         if (!dirEntry.source.isNullOrBlank()) target.sourceChannel = dirEntry.source
-                                        if (dirEntry.isExternalChannel || dirEntry.isUnknownSource) target.directoryViewOnly = true
-                                    } else if (target.sourceChannel.isNullOrBlank() && !target.directoryViewOnly) {
+                                        target.writePolicy = directoryRouter.resolveWritePolicy(target)
+                                    } else if (target.sourceChannel.isNullOrBlank() && target.writePolicy.canWrite) {
                                         target.sourceChannel = "local"
+                                        target.writePolicy = directoryRouter.resolveWritePolicy(target)
                                     }
                                     if (target.live?.createKey == key || (target.nativePending != null && target.lastCreateKey == key)) {
                                         true
@@ -14114,15 +14591,18 @@ internal fun Root(
                     taskAccess.owner(profile) != null &&
                     (dashboardAccount == null || activity.dashboard.account === dashboardAccount)
 
+            val shareForkChildKeys =
+                state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+            val allArchived =
+                (state.directory.sessions().filter { it.archived } + sprint.archivedEntries.values.flatten())
+                    .map { it.normalizedForForks(shareForkChildKeys) }
+            val archivedKeys = allArchived.flatMapTo(mutableSetOf()) { it.allKnownKeys() }
+
             fun stillOpen(target: SessionState): Boolean {
                 val keys = target.knownSessionKeys()
-                return state.directory.sessions().none { it.archived && it.allKnownKeys().any(keys::contains) }
+                return target.writePolicy != SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) &&
+                    allArchived.none { it.allKnownKeys().any(keys::contains) }
             }
-            val archivedKeys =
-                state.directory
-                    .sessions()
-                    .filter { it.archived }
-                    .flatMapTo(mutableSetOf()) { it.allKnownKeys() }
 
             fun canShareInto(target: SessionState): Boolean {
                 if (!state.logged || state.authGeneration != shareAuth || !allowedRecipient(target.botProfile)) return false
@@ -14878,7 +15358,12 @@ internal fun Root(
                     writable = { target ->
                         canChat(target.botProfile) &&
                             canEditTarget(target) &&
-                            target.hasVerifiedWritableSource(state.directory, sprint.routinesSnapshots)
+                            target.hasVerifiedWritableSource(
+                                state.directory,
+                                sprint.routinesSnapshots,
+                                sprint.archivedEntries.values.flatten(),
+                                state.knownForkLinks,
+                            )
                     },
                     dismiss = dismiss,
                 )

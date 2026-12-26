@@ -220,7 +220,7 @@ class RealAppFixesVisualDeviceTest {
                             onToggleSplit = null,
                             compactHeight = false,
                             botLabel = "Hermes",
-                            execution = "运行中",
+                            execution = SessionDisplayStatus.Thinking,
                             botIdentity = null,
                             otherSessionsAttention = false,
                             overflow = {},

@@ -28,7 +28,7 @@ class ReadingDependenciesTest {
         assertEquals(listOf("approval:gate", "clarify:question"), notices.map { it.section })
         assertTrue(turn.hasOpenApproval)
         assertTrue(turn.hasOpenClarification)
-        assertEquals("待输入", chat.directoryStatus())
+        assertEquals("待确认", chat.directoryStatus())
         val old = buildToolFullOutputMap(emptyList(), turn, emptyMap())
         assertTrue(old.getValue(tool.outputKey).truncated)
         repeat(20) { turn.appendText("继续。") }
