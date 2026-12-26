@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -18,13 +19,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
@@ -33,12 +36,13 @@ internal class MenuPressSide {
     var onRight = false
         private set
 
-    fun track(): Modifier = Modifier.pointerInput(this) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            onRight = down.position.x > size.width / 2f
+    fun track(): Modifier =
+        Modifier.pointerInput(this) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                onRight = down.position.x > size.width / 2f
+            }
         }
-    }
 }
 
 /** Use a narrow anchor on the pressed side without affecting the row measurement. */
@@ -50,7 +54,14 @@ internal fun BoxScope.PressedActionMenu(
 ) {
     Box(
         Modifier.matchParentSize().padding(horizontal = 10.dp),
-        contentAlignment = if (side.onRight == (LocalLayoutDirection.current == LayoutDirection.Ltr)) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment =
+            if (side.onRight ==
+                (LocalLayoutDirection.current == LayoutDirection.Ltr)
+            ) {
+                Alignment.CenterEnd
+            } else {
+                Alignment.CenterStart
+            },
     ) {
         Box(Modifier.fillMaxHeight().width(1.dp)) {
             ContextActionMenu(true, close, actions)
@@ -64,8 +75,19 @@ internal fun ContextActionMenu(
     onDismissRequest: () -> Unit,
     actions: @Composable ColumnScope.() -> Unit,
 ) {
+    // A new opening starts at the first action. Keep the previous offset during the exit animation.
+    val last = remember { arrayOfNulls<ScrollState>(1) }
+    val scroll =
+        if (expanded) {
+            val opening = remember { ScrollState(0) }
+            SideEffect { last[0] = opening }
+            opening
+        } else {
+            last[0] ?: return
+        }
     DropdownMenu(
         expanded = expanded,
+        scrollState = scroll,
         onDismissRequest = onDismissRequest,
         shape = MaterialTheme.shapes.large,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -83,18 +105,21 @@ internal fun ContextActionItem(
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val ink = when {
-        !enabled -> scheme.onSurface.copy(alpha = .38f)
-        destructive -> scheme.error
-        else -> scheme.onSurface
-    }
+    val ink =
+        when {
+            !enabled -> scheme.onSurface.copy(alpha = .38f)
+            destructive -> scheme.error
+            else -> scheme.onSurface
+        }
     DropdownMenuItem(
         modifier = Modifier.heightIn(min = HandTarget),
         text = { Text(label, style = MaterialTheme.typography.bodyLarge, color = ink) },
         leadingIcon = {
             Icon(
-                painterResource(icon), contentDescription = null,
-                modifier = Modifier.size(20.dp), tint = if (enabled && !destructive) scheme.primary else ink,
+                painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = if (enabled && !destructive) scheme.primary else ink,
             )
         },
         enabled = enabled,

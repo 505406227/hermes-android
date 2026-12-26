@@ -55,7 +55,7 @@ internal class TranscriptDisplaySettings(
         private set
 
     fun select(mode: TranscriptDisplayMode) {
-        synchronized(prefs) {
+        prefs.withPreferenceWriter {
             val next = TranscriptDisplayChoice(mode, storedRevision() + 1)
             prefs.edit {
                 putString(MODE_KEY, mode.name)

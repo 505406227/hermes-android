@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -161,6 +162,7 @@ internal fun ChatOverflowMenu(
     var expanded by remember { mutableStateOf(false) }
     val mode = rememberInterfaceMode()
     var showAll by remember(mode) { mutableStateOf(false) }
+    var showLayout by rememberSaveable { mutableStateOf(false) }
     var showTools by remember { mutableStateOf(false) }
     var showBrowser by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<ChatEdit?>(null) }
@@ -292,6 +294,12 @@ internal fun ChatOverflowMenu(
                 expanded = false
                 onDirectory()
             }
+            ContextActionItem("菜单布局 · ${mode.label}", HermesIcon.Mode.drawableRes) {
+                if (expanded) {
+                    expanded = false
+                    showLayout = true
+                }
+            }
             if (policy.canDelete) {
                 HorizontalDivider()
                 ContextActionItem("删除会话", R.drawable.ic_delete, destructive = true) {
@@ -301,6 +309,7 @@ internal fun ChatOverflowMenu(
             }
         }
     }
+    if (showLayout) InterfacePresetDialog { showLayout = false }
     if (showBrowser) BrowserDialog { showBrowser = false }
     if (showTools) tools(actions.filterNot { it.id in directActions }) { showTools = false }
     val operation = edit ?: return

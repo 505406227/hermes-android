@@ -366,7 +366,7 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
             title = "使用指南",
             subtitle = "试用对话示例，重看或关闭操作提示",
-            keywords = listOf("onboarding", "guide", "tips", "help", "引导", "手势", "版本说明", "重看", "教程", "使用指南", "使用帮助", "新手"),
+            keywords = InterfaceSearchTerms.guide,
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.WorkspaceFiles(),
@@ -1730,14 +1730,17 @@ internal fun ParityRouteHost(
             ParityRoute.Plugins -> {
                 val mcp = (routeFocus as? RouteFocus.Tool)?.takeIf { it.server == "MCP" && it.name.startsWith("mcp:") }
                 when {
-                    routeFocus is RouteFocus.InstallSkill ->
+                    routeFocus is RouteFocus.InstallSkill -> {
+                        val installOwner = remember(route, routeFocus, activeProfile) { taskAccess.owner(activeProfile) }
                         SkillHubBrowseSheet(
                             profile = activeProfile,
                             client = capabilityClient,
                             initial = routeFocus.value,
+                            isCurrentTarget = { installOwner != null && taskAccess.retains(installOwner) },
                             onInstalled = reloadCapabilities,
                             onDismiss = onDismiss,
                         )
+                    }
                     routeFocus is RouteFocus.Skill || routeFocus == RouteFocus.Skills || routeFocus == RouteFocus.Mcp || mcp != null ->
                         BotProfileCapabilities(
                             profile = activeProfile,
@@ -2172,6 +2175,7 @@ internal fun ParityRouteHost(
                         services = api.services,
                         activeBot = activeProfileLabel.takeIf { allowed },
                         availableBots = bots,
+                        exampleDestination = destination,
                         exampleIssue = destination.rejection(session, uiAuth, activeProfile, grant, profiles.canStartChat(activeProfile)),
                         onUseExample = { prompt ->
                             val issue = onUseExample(destination, prompt)

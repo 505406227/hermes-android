@@ -636,9 +636,18 @@ internal object CommandPaletteIndexBuilder {
                 id = "setting:interface_preset",
                 route = CommandPaletteSettingRoute.INTERFACE_PRESET,
                 subtitle = "菜单布局 · 简洁、进阶、完整",
-                aliases = listOf("菜单布局", "会话菜单", "界面预设", "menu layout", "interface preset", "preset", "kjsz"),
-                keywords = listOf("新手", "入门", "简洁", "进阶", "完整", "完整功能", "常规设置", "高级设置", "beginner", "advanced", "full"),
+                aliases = InterfaceSearchTerms.preset,
+                keywords = InterfaceSearchTerms.presetKeywords,
                 icon = AppIconName.Menu,
+                scope = scope,
+            )
+        items +=
+            settingItem(
+                id = "setting:usage_guide",
+                route = CommandPaletteSettingRoute.USAGE_GUIDE,
+                subtitle = "试用对话示例，重看或关闭操作提示",
+                aliases = InterfaceSearchTerms.guide,
+                icon = AppIconName.Help,
                 scope = scope,
             )
         items +=
@@ -1540,9 +1549,15 @@ internal class CommandPaletteSearchEngine(
                 )
         }
 
+        // A section name is also a discovery keyword for menu preferences. Respect the full name even after frequent use.
+        val exactSection =
+            SettingsSectionLink.entries
+                .firstOrNull { normalizeText(it.title) == normalizedQuery || normalizeText(it.english) == normalizedQuery }
+                ?.let { CommandPaletteTarget.OpenSettingsSection(it) }
         return hits
             .sortedWith(
-                compareByDescending<CommandPaletteSearchHit> { it.score }
+                compareByDescending<CommandPaletteSearchHit> { it.item.isAvailable && it.item.target == exactSection }
+                    .thenByDescending { it.score }
                     .thenByDescending { it.item.isAvailable }
                     .thenByDescending { it.usageCount }
                     .thenByDescending { it.lastUsedAtMs }

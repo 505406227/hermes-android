@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -195,6 +197,12 @@ class DesignIntegrationDeviceTest {
             ui.onNodeWithText("选择助手开始对话").performScrollTo().performClick()
             ui.onNodeWithText("出行助手").performScrollTo().performClick()
             ui.onNodeWithText("试用对话示例").performScrollTo().performClick()
+            for (idea in OnboardingDefaults.starterIdeas) {
+                ui
+                    .onNodeWithTag("use-example-${idea.id}")
+                    .assertHasClickAction()
+                    .assertContentDescriptionEquals("将「${idea.title}」加入资料助手的草稿")
+            }
             val example = ui.onNodeWithTag("use-example-plan_day")
             example.performScrollTo().performClick()
             ui.onNodeWithText("未能保存草稿。请重试。").performScrollTo().assertIsDisplayed()

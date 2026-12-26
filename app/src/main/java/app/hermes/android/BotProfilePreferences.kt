@@ -68,8 +68,10 @@ internal class BotProfilePreferences(
     val activeMode: UsageMode get() = visibleMode.value
 
     fun setUsageMode(mode: UsageMode) {
-        prefs.edit { putString(scope + "usageMode", mode.name) }
-        visibleMode.value = mode
+        prefs.withPreferenceWriter<Unit> {
+            prefs.edit { putString(scope + "usageMode", mode.name) }
+            visibleMode.value = mode
+        }
     }
 
     fun lastMessageTabIsGroups(): Boolean = prefs.getBoolean(scope + "messageGroups", false)
@@ -81,7 +83,7 @@ internal class BotProfilePreferences(
     fun runningInput(): RunningInput = messagePolicy.value
 
     fun setRunningInput(value: RunningInput) {
-        synchronized(prefs) {
+        prefs.withPreferenceWriter {
             prefs.edit { putString(scope + "runningInput", value.name) }
             messagePolicy.value = value
         }
@@ -141,11 +143,13 @@ internal class BotProfilePreferences(
         pending: Boolean,
     ) {
         val key = profileScope(profile) + "creationPending"
-        if (pending) {
-            if (hasUnconfirmedCreation(profile)) throw BotProfileProblem("此 ID 还在核对中。")
-            if (!prefs.commitOrRestore(mapOf(key to true))) throw BotProfileProblem("暂时无法保存本机记录，未提交创建。")
-        } else {
-            prefs.edit { remove(key) }
+        prefs.withPreferenceWriter<Unit> {
+            if (pending) {
+                if (hasUnconfirmedCreation(profile)) throw BotProfileProblem("此 ID 还在核对中。")
+                if (!prefs.commitOrRestore(mapOf(key to true))) throw BotProfileProblem("暂时无法保存本机记录，未提交创建。")
+            } else {
+                prefs.edit { remove(key) }
+            }
         }
     }
 
@@ -189,14 +193,15 @@ internal class BotProfilePreferences(
     internal fun toggleFavoriteKey(
         profile: String,
         entry: String,
-    ): Set<String> {
-        val current = LinkedHashSet(favoriteModels(profile))
-        if (!current.remove(entry) && current.size < MAX_FAVORITE_MODELS) {
-            current.add(entry)
+    ): Set<String> =
+        prefs.withPreferenceWriter {
+            val current = LinkedHashSet(favoriteModels(profile))
+            if (!current.remove(entry) && current.size < MAX_FAVORITE_MODELS) {
+                current.add(entry)
+            }
+            setFavoriteModels(profile, current)
+            current
         }
-        setFavoriteModels(profile, current)
-        return current
-    }
 
     fun modelCatalogSort(profile: String): ModelCatalogSort {
         val raw = prefs.getString(profileScope(profile) + "modelCatalogSort", null) ?: return ModelCatalogSort.DEFAULT
@@ -255,10 +260,11 @@ internal class BotProfilePreferences(
 
     fun hasPromptAssignment(profile: String): Boolean = prefs.contains(profileScope(profile) + "prompt.everyEnabled")
 
-    fun assignAccountPrompts(profile: String): PhonePrompts {
-        if (hasPromptAssignment(profile)) throw BotProfileProblem("此 Bot 已有设置，请先核对。")
-        return prompts().copy(location = false, precision = PhoneLocationPrecision.APPROXIMATE).also { savePrompts(it, profile) }
-    }
+    fun assignAccountPrompts(profile: String): PhonePrompts =
+        prefs.withPreferenceWriter {
+            if (hasPromptAssignment(profile)) throw BotProfileProblem("此 Bot 已有设置，请先核对。")
+            prompts().copy(location = false, precision = PhoneLocationPrecision.APPROXIMATE).also { savePrompts(it, profile) }
+        }
 
     private fun promptScope(profile: String?): String = if (profile == null) scope else profileScope(profile) + "prompt."
 

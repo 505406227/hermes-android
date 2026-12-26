@@ -7,16 +7,25 @@ import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
 /** One attachment to one conversation. Never resolve "the current chat" when the user presses Send. */
-internal class BubbleTarget(val session: SessionState) {
+internal class BubbleTarget(
+    val session: SessionState,
+) {
     private val profile = session.botProfile
     private var stored = session.historySessionId
     private var liveId = session.sessionId
 
     fun matches(candidate: SessionState?): Boolean {
-        if (candidate !== session || session.botProfile != profile || profile.isNullOrBlank() ||
-            session.directoryViewOnly || session.hostedRoomKey != null || session.stale ||
-            session.placeholderSid || session.previewUnavailable
-        ) return false
+        if (candidate !== session ||
+            session.botProfile != profile ||
+            profile.isNullOrBlank() ||
+            session.directoryViewOnly ||
+            session.hostedRoomKey != null ||
+            session.stale ||
+            session.placeholderSid ||
+            session.previewUnavailable
+        ) {
+            return false
+        }
         if (stored != null && session.historySessionId != stored && (session.sessionId != liveId || liveId == null)) return false
         if (liveId == null && session.sessionId != null) liveId = session.sessionId
         if (stored == null || stored == liveId && session.sessionId == liveId) stored = session.historySessionId
@@ -39,11 +48,12 @@ internal fun String.isLongBubbleText(): Boolean = length > 4096
 
 /** The preferences are account-local. Compare the exact revision so a closing host cannot erase a newer edit. */
 internal class BubbleDraftStore(
-    private val prefs: SharedPreferences,
+    preferences: SharedPreferences,
     private val currentKey: () -> String?,
 ) {
     constructor(prefs: SharedPreferences, key: String) : this(prefs, { key })
 
+    private val prefs = ChatPreferences.of(preferences)
     private var expected = currentKey()?.let { prefs.getString(it, null) }
 
     fun read(): BubbleRecovery? =
@@ -59,9 +69,9 @@ internal class BubbleDraftStore(
         sending: Boolean = false,
         sync: Boolean = false,
     ): Boolean =
-        synchronized(prefs) {
-            val key = currentKey() ?: return@synchronized false
-            if (expected != prefs.getString(key, null)) return@synchronized false
+        prefs.writing {
+            val key = currentKey() ?: return@writing false
+            if (expected != prefs.getString(key, null)) return@writing false
             val editor = prefs.edit()
             val next =
                 if (value.isEmpty()) {

@@ -192,6 +192,7 @@ internal fun mapCommandPaletteSettingRoute(route: CommandPaletteSettingRoute): P
         -> ParityRoute.Plugins
         CommandPaletteSettingRoute.MESSAGING_CHANNELS -> ParityRoute.MessagingChannels
         CommandPaletteSettingRoute.APPEARANCE_AND_THEME,
+        // Local layout selection is dispatched directly to the preset page before this fallback.
         CommandPaletteSettingRoute.INTERFACE_PRESET,
         -> ParityRoute.ThemeGallery
         CommandPaletteSettingRoute.VOICE_AND_SPEECH -> ParityRoute.LiveVoice
@@ -210,6 +211,7 @@ internal fun mapCommandPaletteSettingRoute(route: CommandPaletteSettingRoute): P
         CommandPaletteSettingRoute.ABOUT_AND_UPDATES,
         -> ParityRoute.SystemDiagnostics
         CommandPaletteSettingRoute.SYSTEM_LOGS -> ParityRoute.LogsViewer
+        CommandPaletteSettingRoute.USAGE_GUIDE -> ParityRoute.OnboardingReplay
     }
 
 internal fun mapCommandPaletteSystemAction(action: CommandPaletteSystemAction): ParityRoute? =
@@ -1973,7 +1975,10 @@ internal fun dispatchParityCommandPaletteTarget(
         route: ParityRoute,
         focus: RouteFocus? = null,
     ) {
-        if (route == ParityRoute.ThemeGallery || route == ParityRoute.GatewayConnections) {
+        if (route == ParityRoute.OnboardingReplay) {
+            // Same local guide as the directory. Bot-specific controls check their own grants.
+            parity.openRoute(route)
+        } else if (route == ParityRoute.ThemeGallery || route == ParityRoute.GatewayConnections) {
             parity.navigation.overlay = NavigationOverlay.Page(route, focus = focus)
         } else if (owner == null || !parity.openForBot(route, owner, focus)) {
             stale()

@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import okhttp3.HttpUrl
 import java.security.MessageDigest
 import java.util.Base64
@@ -15,7 +16,8 @@ internal class AccountStorageScope private constructor(
     internal val avatarFile = "mo.avatars.$key"
     val searchDatabaseName = "mo_local_session_search.$key"
 
-    fun chatPreferences(context: Context) = context.getSharedPreferences(chatFile, Context.MODE_PRIVATE)
+    fun chatPreferences(context: Context): SharedPreferences =
+        ChatPreferences.of(context.getSharedPreferences(chatFile, Context.MODE_PRIVATE))
 
     fun avatarPreferences(context: Context) = context.getSharedPreferences(avatarFile, Context.MODE_PRIVATE)
 

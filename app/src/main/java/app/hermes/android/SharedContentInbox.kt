@@ -26,9 +26,10 @@ import java.util.UUID
 /** The Activity owns this inbox. Destination selection and publishing its draft both run on Main. */
 internal class SharedContentInbox(
     context: Context,
-    private val prefs: SharedPreferences,
+    prefs: SharedPreferences,
     private val scope: CoroutineScope,
 ) {
+    private val prefs = ChatPreferences.of(prefs)
     private val app = context.applicationContext
     private val store = ComposerAttachmentStore(app)
     private val jobs = mutableStateMapOf<String, Job>()
@@ -49,19 +50,19 @@ internal class SharedContentInbox(
         before: SharedContentBatch?,
         text: String,
     ): Boolean =
-        synchronized(prefs) {
-            val current = read() ?: return false
+        prefs.writing {
+            val current = read() ?: return@writing false
             val saved = current.batches.firstOrNull { it.isFirstQuestion && !prefs.contains("recipient:" + it.id) }
-            if (saved != before) return false
-            val next = current.reviseQuestion(before, text) ?: return false
+            if (saved != before) return@writing false
+            val next = current.reviseQuestion(before, text) ?: return@writing false
             write(next)
         }
 
     fun removeFirstQuestion(before: SharedContentBatch): Boolean =
-        synchronized(prefs) {
-            if (!before.isFirstQuestion || prefs.contains("recipient:" + before.id)) return false
-            val current = read() ?: return false
-            if (before !in current.batches) return false
+        prefs.writing {
+            if (!before.isFirstQuestion || prefs.contains("recipient:" + before.id)) return@writing false
+            val current = read() ?: return@writing false
+            if (before !in current.batches) return@writing false
             write(current.copy(batches = current.batches - before))
         }
 
@@ -71,29 +72,39 @@ internal class SharedContentInbox(
         owner: String,
     ) {
         if (source.batches.isEmpty()) return
+        // The transfer lock orders inbox pairs and also excludes the attachment pruner.
         synchronized(transferLock) {
-            for (shown in source.batches) {
-                // Another Activity may have changed or removed the question before login completed.
-                val before = source.read() ?: return
-                val batch = before.batches.singleOrNull { it.id == shown.id } ?: continue
-                val recipient = "recipient:" + batch.id
-                val bound = source.prefs.getString(recipient, null)
-                if (bound != null && bound != owner) continue
-                val assigned =
-                    source.prefs
-                        .edit()
-                        .putString(recipient, owner)
-                        .commit()
-                if (!assigned) return
-                val target = read() ?: return
-                val delivered = "received:" + batch.id
-                if (!prefs.contains(delivered)) {
-                    val next = if (target.handled(batch.id)) target else target.record(batch.id).copy(batches = target.batches + batch)
-                    if (!write(next, prefs.edit().putBoolean(delivered, true))) return
-                }
-                if (!source.write(before.copy(batches = before.batches - batch), source.prefs.edit().remove(recipient))) return
-                prefs.edit().remove(delivered).apply()
+            source.prefs.writing {
+                prefs.writing { acceptLocked(source, owner) }
             }
+        }
+    }
+
+    private fun acceptLocked(
+        source: SharedContentInbox,
+        owner: String,
+    ) {
+        for (shown in source.batches) {
+            // Another Activity may have changed or removed the question before login completed.
+            val before = source.read() ?: return
+            val batch = before.batches.singleOrNull { it.id == shown.id } ?: continue
+            val recipient = "recipient:" + batch.id
+            val bound = source.prefs.getString(recipient, null)
+            if (bound != null && bound != owner) continue
+            val assigned =
+                source.prefs
+                    .edit()
+                    .putString(recipient, owner)
+                    .commit()
+            if (!assigned) return
+            val target = read() ?: return
+            val delivered = "received:" + batch.id
+            if (!prefs.contains(delivered)) {
+                val next = if (target.handled(batch.id)) target else target.record(batch.id).copy(batches = target.batches + batch)
+                if (!write(next, prefs.edit().putBoolean(delivered, true))) return
+            }
+            if (!source.write(before.copy(batches = before.batches - batch), source.prefs.edit().remove(recipient))) return
+            prefs.edit().remove(delivered).apply()
         }
     }
 
@@ -159,12 +170,17 @@ internal class SharedContentInbox(
     ): Boolean {
         val input = parseSharedContentIntent(intent) ?: return false
         if (!scope.isActive) return false
-        val current = read() ?: return true
-        if (current.handled(deliveryId) || deliveryId in jobs) return true
-        if (input is SharedContentInput.Invalid) {
-            if (write(current.record(deliveryId))) notice = input.reason
-            return true
-        }
+        if (deliveryId in jobs) return true
+        val current =
+            prefs.writing {
+                val latest = read() ?: return@writing null
+                if (latest.handled(deliveryId)) return@writing null
+                if (input is SharedContentInput.Invalid) {
+                    if (write(latest.record(deliveryId))) notice = input.reason
+                    return@writing null
+                }
+                latest
+            } ?: return true
         input as SharedContentInput.Payload
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
@@ -198,9 +214,9 @@ internal class SharedContentInbox(
                                         .distinctBy { it.id }
                                         .any { samePendingContent(it, input.text, owned) }
                                 }
-                        synchronized(prefs) {
-                            val latest = read() ?: return@synchronized
-                            if (latest.generation != current.generation || latest.handled(deliveryId)) return@synchronized
+                        prefs.writing {
+                            val latest = read() ?: return@writing
+                            if (latest.generation != current.generation || latest.handled(deliveryId)) return@writing
                             val seen = latest.record(deliveryId)
                             if (repeated) {
                                 write(seen)
@@ -241,19 +257,19 @@ internal class SharedContentInbox(
             },
         canEdit: (SessionState) -> Boolean = { true },
     ): Boolean =
-        synchronized(prefs) {
+        prefs.writing {
             if ((!state.savingPrivateDraft(target) && !AttachmentOwner(target, state.authGeneration).valid(state)) ||
                 !canEdit(target)
             ) {
                 notice = "请先登录并选择可以编辑的会话"
-                return false
+                return@writing false
             }
-            val current = read() ?: return false
+            val current = read() ?: return@writing false
             val batch = current.batches.singleOrNull { it.id == expected.id }
             if (batch == null || batch != expected) {
                 batches = current.batches
                 notice = "内容已变化，请重新选择。"
-                return false
+                return@writing false
             }
             val before = target.draftAttachments
             val merged = before.addingImports(batch.attachments, store::hasFile)
@@ -266,17 +282,17 @@ internal class SharedContentInbox(
                 }
             if (slots > availablePhotoSlots.coerceAtLeast(0)) {
                 notice = if (group) GROUP_ATTACHMENT_NOTICE else "目标草稿最多可附 $MAX_COMPOSER_IMAGES 张图片，请选择其他会话或减少草稿中的图片"
-                return false
+                return@writing false
             }
             if (!target.fitsComposerAttachments(merged)) {
                 notice = target.queueNotice
-                return false
+                return@writing false
             }
             val editor = prefs.edit()
             val draft = appendQueuedText(target.input, batch.text)
             if (!target.writeComposerCheckpoint(editor, target.queue, draft, merged)) {
                 notice = "无法保存到该会话，请重新选择"
-                return false
+                return@writing false
             }
             if (!write(current.copy(batches = current.batches - batch), editor)) {
                 // A failed commit can already have changed the in-memory preferences.
@@ -286,7 +302,7 @@ internal class SharedContentInbox(
                     current.write(this)
                 }
                 batches = current.batches
-                return false
+                return@writing false
             }
             target.setSavedComposer(target.queue, draft, merged)
             notice = null
@@ -294,10 +310,10 @@ internal class SharedContentInbox(
         }
 
     fun discard(id: String): Boolean =
-        synchronized(prefs) {
-            val current = read() ?: return false
-            val batch = current.batches.firstOrNull { it.id == id } ?: return false
-            if (!write(current.copy(batches = current.batches - batch))) return false
+        prefs.writing {
+            val current = read() ?: return@writing false
+            val batch = current.batches.firstOrNull { it.id == id } ?: return@writing false
+            if (!write(current.copy(batches = current.batches - batch))) return@writing false
             notice = null
             true
         }

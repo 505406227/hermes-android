@@ -994,7 +994,9 @@ class SessionState(
 
     /** A deferred resume can resolve an alias onto an already visible session. Its queue follows that owner. */
     internal fun transferQueuedComposerTo(target: SessionState): Boolean {
-        if (this === target || !hasComposerDraft && rewriteText == null) return true
+        if (awaitingDraftCommit || target.awaitingDraftCommit) return false
+        if (this === target) return true
+        if (!hasComposerDraft && rewriteText == null && inputDraftStore?.hasStoredDraft(inputSlot, botProfile) != true) return true
         if (botProfile != target.botProfile ||
             hostedRoomKey != target.hostedRoomKey ||
             inputDraftStore !== target.inputDraftStore ||
@@ -1014,11 +1016,51 @@ class SessionState(
         val store = inputDraftStore ?: return false
         flushEditorDraft()
         target.flushEditorDraft()
-        if (sourceSlot != targetSlot && !store.move(sourceSlot, targetSlot, botProfile)) {
-            queueNotice = "草稿未能转入原会话，已保留原文"
+        val issue = "merge:$sourceSlot"
+        if (sourceSlot != targetSlot) {
+            val move = runCatching { store.move(sourceSlot, targetSlot, botProfile) }
+            if (!move.getOrDefault(false)) {
+                // Both editors need an independent refresh. A cleanup failure must never hide
+                // the original storage failure or prevent the second recovery attempt.
+                var original = move.exceptionOrNull()
+
+                fun recover(action: () -> Unit) {
+                    val failure = runCatching(action).exceptionOrNull() ?: return
+                    val first = original
+                    if (first == null) {
+                        original = failure
+                    } else if (failure !== first) {
+                        first.addSuppressed(failure)
+                    }
+                }
+                recover {
+                    if (target.inputDraftStore === store && target.inputSlot == targetSlot) {
+                        target.reloadDraftFromStore(store, targetSlot)
+                    }
+                }
+                recover {
+                    if (inputDraftStore === store && inputSlot == sourceSlot) {
+                        reloadDraftFromStore(store, sourceSlot)
+                        feedback.report(SessionIssue.DraftStore, "草稿合并未完成，已重新读取两边的草稿。请核对后重试。", issue)
+                    }
+                }
+                original?.let { throw it }
+                return false
+            }
+        }
+        if (target.inputDraftStore === store && target.inputSlot == targetSlot) {
+            target.reloadDraftFromStore(store, targetSlot)
+            target.feedback.resolve(SessionIssue.DraftStore, issue)
+        }
+        if (inputDraftStore !== store || inputSlot != sourceSlot) return false
+        if (sourceSlot != targetSlot && store.hasStoredDraft(sourceSlot, botProfile)) {
+            // A listener may have written a fresh source draft after the committed move.
+            // Returning false keeps that editor reachable instead of removing it as an empty shell.
+            reloadDraftFromStore(store, sourceSlot)
+            feedback.report(SessionIssue.DraftStore, "合并后又有新的草稿，已保留在当前会话。", issue)
             return false
         }
-        target.reloadDraftFromStore(store, targetSlot)
+        feedback.bind(if (sourceSlot == targetSlot) emptyList() else store.readIssues(sourceSlot))
         setSavedComposer(ComposerQueue(), "", emptyList())
         rewriteText = null
         rewriteReply = null
@@ -2919,43 +2961,45 @@ internal fun Root(
         if (!state.logged) return false
         saveReadingPositionNow(state.current)
         val memory = memorySavedSessions()
-        val snapshot = readSavedSessionIndex(prefs)
-        val merged =
-            persistPlan(
-                restored = state.restored,
-                diskHasEntries = snapshot.diskHasEntries,
-                disk = snapshot.entries,
-                memory = memory,
-                replacedDesktopRows = state.sessions.values.mapNotNullTo(mutableSetOf()) { it.replacedDesktopRow },
-            ) ?: return false
-        val curSid =
-            state.current.sessionId
-                ?.takeIf { it.isNotBlank() }
-                ?.let { localSessionSlot(state.current.botProfile, it, state.current.placeholderSid) }
+        return prefs.withPreferenceWriter {
+            val snapshot = readSavedSessionIndex(prefs)
+            val merged =
+                persistPlan(
+                    restored = state.restored,
+                    diskHasEntries = snapshot.diskHasEntries,
+                    disk = snapshot.entries,
+                    memory = memory,
+                    replacedDesktopRows = state.sessions.values.mapNotNullTo(mutableSetOf()) { it.replacedDesktopRow },
+                ) ?: return@withPreferenceWriter false
+            val curSid =
+                state.current.sessionId
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { localSessionSlot(state.current.botProfile, it, state.current.placeholderSid) }
 
-        fun writeIndex(e: SharedPreferences.Editor) {
-            e.putString("mo_current_room:" + accountKey, state.current.hostedRoomKey)
-            e.putString(
-                "mo_current_editor:" + accountKey,
-                newComposerSlot(state.current.botProfile).takeIf { state.current === state.composer },
-            )
-            writeSavedSessionIndex(e, merged, snapshot)
-            // 并集写回时不拿“还没有 sid 的当前会话”去清掉磁盘上的当前指针
-            if (curSid == null) {
-                if (shouldOverwriteSessionList(state.restored, snapshot.diskHasEntries)) e.remove(KEY_CURRENT)
-            } else {
-                e.putString(KEY_CURRENT, curSid)
+            fun writeIndex(e: SharedPreferences.Editor) {
+                e.putString("mo_current_room:" + accountKey, state.current.hostedRoomKey)
+                e.putString(
+                    "mo_current_editor:" + accountKey,
+                    newComposerSlot(state.current.botProfile).takeIf { state.current === state.composer },
+                )
+                writeSavedSessionIndex(e, merged, snapshot)
+                // 并集写回时不拿“还没有 sid 的当前会话”去清掉磁盘上的当前指针
+                if (curSid == null) {
+                    if (shouldOverwriteSessionList(state.restored, snapshot.diskHasEntries)) e.remove(KEY_CURRENT)
+                } else {
+                    e.putString(KEY_CURRENT, curSid)
+                }
+                editComposer?.invoke(e)
             }
-            editComposer?.invoke(e)
+            if (state.returnedDrafts.waiting) return@withPreferenceWriter state.returnedDrafts.commit(prefs, state.drafts, ::writeIndex)
+            val e = prefs.edit()
+            writeIndex(e)
+            if (sync) {
+                return@withPreferenceWriter e.commit()
+            }
+            e.apply()
+            return@withPreferenceWriter true
         }
-        if (state.returnedDrafts.waiting) return state.returnedDrafts.commit(prefs, state.drafts, ::writeIndex)
-        val e = prefs.edit()
-        writeIndex(e)
-        if (sync) {
-            return e.commit()
-        }
-        e.apply()
-        return true
     }
 
     // Before a SID is assigned this table may contain the only copy of each original message.
@@ -2982,37 +3026,40 @@ internal fun Root(
         separateDraft: Boolean = false,
         editComposer: ((SharedPreferences.Editor) -> Unit)? = null,
     ): Boolean {
-        val table =
-            draftTablePut(
-                loadDrafts(),
-                PendingDraft(
-                    text,
-                    key,
-                    System.currentTimeMillis(),
-                    slot,
-                    native,
-                    attachments,
-                    profile,
-                    phonePrompt,
-                    fromQueue,
-                    locationUse,
-                    firstTurn,
-                    separateDraft,
-                ),
-            )
-        val editor = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(table).toString())
-        editComposer?.invoke(editor)
-        return editor.commit()
-    }
-
-    fun clearDraft(slot: String) {
-        val next = draftTableRemove(loadDrafts(), slot)
-        if (next.isEmpty()) {
-            clearDraftBlocking(prefs)
-        } else {
-            writeDraftBlocking(prefs, encodeDraftTable(next).toString())
+        return prefs.withPreferenceWriter {
+            val table =
+                draftTablePut(
+                    loadDrafts(),
+                    PendingDraft(
+                        text,
+                        key,
+                        System.currentTimeMillis(),
+                        slot,
+                        native,
+                        attachments,
+                        profile,
+                        phonePrompt,
+                        fromQueue,
+                        locationUse,
+                        firstTurn,
+                        separateDraft,
+                    ),
+                )
+            val editor = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(table).toString())
+            editComposer?.invoke(editor)
+            return@withPreferenceWriter editor.commit()
         }
     }
+
+    fun clearDraft(slot: String) =
+        prefs.withPreferenceWriter {
+            val next = draftTableRemove(loadDrafts(), slot)
+            if (next.isEmpty()) {
+                clearDraftBlocking(prefs)
+            } else {
+                writeDraftBlocking(prefs, encodeDraftTable(next).toString())
+            }
+        }
 
     /**
      * 只清“该槽位存的确实是这条文本”的槽位（P2）：建会话窗口里 B 的文本写进 s:<key> 后，
@@ -3021,7 +3068,7 @@ internal fun Root(
     fun clearDraftIfText(
         slot: String,
         text: String,
-    ) {
+    ) = prefs.withPreferenceWriter {
         val draft = loadDrafts().firstOrNull { it.slot == slot }
         if (draftSlotHoldsText(draft, text)) clearDraft(slot)
     }

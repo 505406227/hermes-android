@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -23,6 +24,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DeliveryPersistenceTest {
@@ -39,6 +43,8 @@ class DeliveryPersistenceTest {
     ) : ContextWrapper(null) {
         private val open = mutableMapOf<String, SharedPreferences>()
         var failures = 0
+        var onFailedCommit: (() -> Unit)? = null
+        var onCommitted: (() -> Unit)? = null
 
         fun reboot() = Device(root, disk)
 
@@ -56,9 +62,15 @@ class DeliveryPersistenceTest {
                     ChatReadingPositionStoreTest.InMemoryReadingPrefs {
                         if (failures > 0) {
                             failures--
+                            val fault = onFailedCommit
+                            onFailedCommit = null
+                            fault?.invoke()
                             false
                         } else {
                             disk[name] = target.all
+                            val observe = onCommitted
+                            onCommitted = null
+                            observe?.invoke()
                             true
                         }
                     }
@@ -113,6 +125,111 @@ class DeliveryPersistenceTest {
                 val explicit = ChatState(ComposerDraftStore(cold.reboot(), storage)).trackSession("sid", "alpha")
                 assertEquals("first", explicit.queueDispatch(true, NativeSessionActivity.Idle)?.head?.id)
             }
+        }
+    }
+
+    @Test fun newerWriteAndAFailedRollbackDoNotOrphanTheSourceOnRestart() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "newer", false)
+        assertTrue(store.save(alpha, queue.pauseWaiting(), "keep me", listOf(image)))
+        device.failures = 1
+        device.onFailedCommit = {
+            assertTrue(store.save(target, ComposerQueue(), "later edit"))
+            device.failures = 100
+        }
+        assertFalse(store.move(alpha, target, "alpha"))
+        val reopened = ComposerDraftStore(device.reboot(), storage)
+        assertEquals("keep me", reopened.read(alpha))
+        assertEquals(listOf(image), reopened.readAttachments(alpha))
+        assertEquals(queue.pauseWaiting(), reopened.readQueue(alpha))
+        assertEquals("later edit", reopened.read(target))
+        assertTrue(reopened.readAttachments(target).isEmpty())
+        assertEquals(ComposerQueue(), reopened.readQueue(target))
+    }
+
+    @Test fun changingAnAttachmentAfterFailedAliasTransferCannotReauthorizeEitherOpenQueue() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "newer", false)
+        val other = ComposerQueue(listOf(QueuedPrompt("target", "later target")))
+        assertTrue(store.save(alpha, queue, "source", listOf(image)))
+        assertTrue(store.save(target, other, "target", listOf(image)))
+        val state = ChatState(store).apply { logged = true }
+        try {
+            val first = state.trackSession("sid", "alpha")
+            val second = state.trackSession("newer", "alpha")
+            device.failures = 1
+            assertFalse(first.transferQueuedComposerTo(second))
+            assertFalse(store.dispatchPermitted(alpha, queue))
+            assertFalse(store.dispatchPermitted(target, other))
+            first.removeDraftAttachment(image.id)
+            second.removeDraftAttachment(image.id)
+            val cold = ComposerDraftStore(device.reboot(), storage)
+            for (view in listOf(store, cold)) {
+                assertEquals(queue.pauseWaiting(), view.readQueue(alpha))
+                assertEquals(other.pauseWaiting(), view.readQueue(target))
+                assertEquals("source", view.read(alpha))
+                assertEquals("target", view.read(target))
+                assertTrue(view.readAttachments(alpha).isEmpty())
+                assertTrue(view.readAttachments(target).isEmpty())
+            }
+            assertNull(first.queueDispatch(true, NativeSessionActivity.Idle))
+            assertNull(second.queueDispatch(true, NativeSessionActivity.Idle))
+        } finally {
+            state.appScope.cancel()
+        }
+    }
+
+    @Test fun failedAliasMoveDoesNotRevokeANewerIndependentlySavedTargetQueue() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "newer", false)
+        val replacement = ComposerQueue(listOf(QueuedPrompt("new", "unrelated")))
+        assertTrue(store.save(alpha, queue, "source", listOf(image)))
+        device.failures = 1
+        device.onFailedCommit = {
+            assertTrue(ComposerDraftStore(device, storage).save(target, replacement, "new draft"))
+        }
+        assertFalse(store.move(alpha, target, "alpha"))
+        for (view in listOf(store, ComposerDraftStore(device.reboot(), storage))) {
+            assertEquals(replacement, view.readQueue(target))
+            assertEquals("new draft", view.read(target))
+            assertEquals("source", view.read(alpha))
+            assertEquals(queue.pauseWaiting(), view.readQueue(alpha))
+            assertTrue(view.readAttachments(target).isEmpty())
+        }
+    }
+
+    @Test fun failedAliasMoveRevokesTentativeDispatchWithoutLosingEitherBotOnRestart() {
+        val target = localSessionSlot("alpha", "newer", false)
+        for (lostWrites in listOf(1, 100)) {
+            val device = Device(files.newFolder())
+            val store = ComposerDraftStore(device, storage)
+            assertTrue(store.save(alpha, queue, "draft", listOf(image)))
+            assertTrue(store.save(beta, queue, "unrelated"))
+            device.failures = lostWrites
+            assertFalse(store.move(alpha, target, "alpha"))
+            val cold = device.reboot()
+            val reopened = ComposerDraftStore(cold, storage)
+            for (view in listOf(store, reopened)) {
+                assertFalse(view.dispatchPermitted(target, queue))
+                assertFalse(view.dispatchPermitted(alpha, queue))
+                assertEquals(queue.pauseWaiting(), view.readQueue(alpha))
+                assertEquals("draft", view.read(alpha))
+                assertEquals(listOf(image), view.readAttachments(alpha))
+                assertTrue(view.read(target).isEmpty())
+                assertEquals(ComposerQueue(), view.readQueue(target))
+                assertEquals(queue, view.readQueue(beta))
+                assertEquals("unrelated", view.read(beta))
+            }
+            assertTrue(reopened.move(alpha, target, "alpha"))
+            val retried = ComposerDraftStore(cold.reboot(), storage)
+            assertEquals(queue.pauseWaiting(), retried.readQueue(target))
+            assertFalse(retried.dispatchPermitted(target, queue))
+            assertEquals("draft", retried.read(target))
+            assertEquals(listOf(image), retried.readAttachments(target))
+            assertEquals(ComposerQueue(), retried.readQueue(alpha))
         }
     }
 
@@ -362,4 +479,366 @@ class DeliveryPersistenceTest {
                 }
             }
         }
+
+    @Test fun nestedAliasCannotDuplicateTheTentativeQueueInAThirdSlot() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "tip", false)
+        val third = localSessionSlot("alpha", "third", false)
+        assertTrue(store.save(alpha, queue, "first", listOf(image)))
+        device.failures = 1
+        var rejected = false
+        device.onFailedCommit = {
+            val reopened = ComposerDraftStore(device, storage)
+            rejected = !reopened.move(target, third, "alpha")
+            assertFalse(reopened.move(alpha, third, "alpha"))
+        }
+        assertFalse(store.move(alpha, target, "alpha"))
+        assertTrue(rejected)
+        for (view in listOf(store, ComposerDraftStore(device.reboot(), storage))) {
+            assertEquals("first", view.read(alpha))
+            assertEquals(queue.pauseWaiting(), view.readQueue(alpha))
+            assertTrue(view.readQueue(target).entries.isEmpty())
+            assertTrue(view.readQueue(third).entries.isEmpty())
+            assertTrue(view.read(third).isEmpty())
+        }
+    }
+
+    @Test fun deniedQueuesRemainPausedAcrossSameThreadRevocationAndReboot() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "tip", false)
+        assertTrue(store.save(alpha, queue, "draft"))
+        assertTrue(store.save(beta, queue, "outside"))
+        device.failures = 1
+        device.onFailedCommit = {
+            assertTrue(ComposerDraftStore(device, storage).pauseUnauthorizedQueues(setOf("beta")))
+            device.failures = 100
+        }
+        assertFalse(store.move(alpha, target, "alpha"))
+        for (view in listOf(store, ComposerDraftStore(device.reboot(), storage))) {
+            val raw = if (view === store) device else device.reboot()
+            val encoded = storage.chatPreferences(raw).getString("mo_composer_queue:$alpha", null)
+            assertTrue(JSONObject(requireNotNull(encoded)).getBoolean("paused"))
+            assertEquals(queue.pauseWaiting(), view.readQueue(alpha))
+            assertTrue(view.readQueue(target).entries.isEmpty())
+            assertEquals(queue, view.readQueue(beta))
+        }
+    }
+
+    @Test fun thrownCommitRestoresBothEditorsAndDoesNotLeaveDispatchAuthorization() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "tip", false)
+        assertTrue(store.save(alpha, queue, "old", listOf(image)))
+        val fault = IllegalStateException("injected after memory mutation")
+        device.failures = 1
+        device.onFailedCommit = { throw fault }
+        val caught = runCatching { store.move(alpha, target, "alpha") }.exceptionOrNull()
+        assertTrue(caught === fault)
+        assertNull(device.onFailedCommit)
+        for (view in listOf(store, ComposerDraftStore(device.reboot(), storage))) {
+            assertEquals("old", view.read(alpha))
+            assertEquals(listOf(image), view.readAttachments(alpha))
+            assertEquals(queue.pauseWaiting(), view.readQueue(alpha))
+            assertFalse(view.dispatchPermitted(target, queue))
+            assertEquals("", view.read(target))
+        }
+        assertTrue(store.move(alpha, target, "alpha"))
+    }
+
+    @Test fun newerEditsSurviveBothLiveEditorsBeingUsedAfterAFailedMerge() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "tip", false)
+        val latestFile = image.copy(id = "newer")
+        assertTrue(store.save(alpha, queue, "old", listOf(image)))
+        assertTrue(store.save(target, ComposerQueue(), "target", listOf(image)))
+        val state = ChatState(store).apply { logged = true }
+        try {
+            val first = state.trackSession("sid", "alpha")
+            val second = state.trackSession("tip", "alpha")
+            device.failures = 1
+            device.onFailedCommit = {
+                assertTrue(store.save(target, ComposerQueue(), "later", listOf(latestFile)))
+                assertTrue(store.writeRewrite(target, "revised", sync = true))
+                store.write(alpha, "recovered")
+            }
+            assertFalse(first.transferQueuedComposerTo(second))
+            assertEquals("recovered", first.input)
+            assertEquals("later", second.input)
+            assertEquals("revised", second.rewriteText)
+            assertEquals(listOf(latestFile), second.draftAttachments)
+            assertEquals(SessionIssue.DraftStore, first.queueFeedback?.issue)
+            assertTrue(
+                first.queueFeedback
+                    ?.text
+                    .orEmpty()
+                    .contains("合并"),
+            )
+            first.flushEditorDraft()
+            second.flushEditorDraft()
+            second.removeDraftAttachment(image.id)
+            val reopened = ComposerDraftStore(device.reboot(), storage)
+            assertEquals("recovered", reopened.read(alpha))
+            assertEquals(queue.pauseWaiting(), reopened.readQueue(alpha))
+            assertEquals("later", reopened.read(target))
+            assertEquals(listOf(latestFile), reopened.readAttachments(target))
+            assertEquals("revised", reopened.readRewrite(target))
+        } finally {
+            state.appScope.cancel()
+        }
+    }
+
+    @Test fun everyFileWriterMustExcludeUnconfirmedTransferEvenIfAllFurtherWritesFail() {
+        for (kind in listOf("index", "bubble", "initial", "issue", "rewrite", "draft", "pending")) {
+            val device = Device(files.newFolder())
+            val store = ComposerDraftStore(device, storage)
+            val target = localSessionSlot("alpha", "tip", false)
+            assertTrue(store.save(alpha, queue, "earlier", listOf(image)))
+            val prefs = storage.chatPreferences(device)
+            val earlyEditor = prefs.edit()
+            writeSavedSessionIndex(earlyEditor, listOf(SavedSession("unrelated", botProfile = "beta")), readSavedSessionIndex(prefs))
+            if (kind == "initial") assertTrue(store.save("new", ComposerQueue(), "new draft"))
+            val bubble = store.bubble("beta", "sid")
+            device.failures = 1
+            device.onFailedCommit = {
+                when (kind) {
+                    "index" -> assertTrue(earlyEditor.commit())
+                    "bubble" -> assertTrue(bubble.update("newer bubble", sync = true))
+                    "initial" -> assertTrue(store.assignInitialProfile("beta"))
+                    "issue" -> store.recordRecovery(beta, "op", "recovered")
+                    "rewrite" -> assertTrue(store.writeRewrite(beta, "newer rewrite", sync = true))
+                    "draft" -> store.write(beta, "newer edit")
+                    "pending" -> assertTrue(prefs.edit().putString(KEY_DRAFT, "{}").commit())
+                }
+                device.failures = 100
+            }
+            assertFalse(kind, store.move(alpha, target, "alpha"))
+            val cold = device.reboot()
+            val reopened = ComposerDraftStore(cold, storage)
+            assertEquals(kind, "earlier", reopened.read(alpha))
+            assertEquals(kind, listOf(image), reopened.readAttachments(alpha))
+            assertEquals(kind, queue.pauseWaiting(), reopened.readQueue(alpha))
+            assertEquals(kind, "", reopened.read(target))
+            assertEquals(kind, ComposerQueue(), reopened.readQueue(target))
+            when (kind) {
+                "index" -> assertEquals("unrelated", readSavedSessionIndex(storage.chatPreferences(cold)).entries.single().sid)
+                "bubble" -> assertEquals("newer bubble", reopened.bubble("beta", "sid").read()?.text)
+                "initial" -> assertEquals("beta", storage.chatPreferences(cold).getString("mo_composer_initial_bot", null))
+                "issue" -> assertEquals("recovered", reopened.readIssues(beta).single().text)
+                "rewrite" -> assertEquals("newer rewrite", reopened.readRewrite(beta))
+                "draft" -> assertEquals("newer edit", reopened.read(beta))
+                "pending" -> assertEquals("{}", storage.chatPreferences(cold).getString(KEY_DRAFT, null))
+            }
+        }
+    }
+
+    @Test fun otherReadersSeeStableDraftWhileACompetingCommitWaits() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "tip", false)
+        assertTrue(store.save(alpha, queue, "before", listOf(image)))
+        val prefs = storage.chatPreferences(device)
+        val earlyEditor = prefs.edit().putLong("unrelated", 19L)
+        val worker = Executors.newSingleThreadExecutor()
+        val started = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        try {
+            device.failures = 1
+            device.onFailedCommit = {
+                val read = worker.submit<Pair<String, String>> { store.read(alpha) to store.read(target) }
+                assertEquals("before" to "", read.get(5, TimeUnit.SECONDS))
+                val other = worker.submit<Thread> { Thread.currentThread() }.get(5, TimeUnit.SECONDS)
+                worker.execute {
+                    started.countDown()
+                    if (earlyEditor.commit()) completed.countDown()
+                }
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                // The worker must actually reach the write gate, not merely start its task.
+                val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (completed.count == 1L && other.state == Thread.State.RUNNABLE && System.nanoTime() < limit) {
+                    Thread.yield()
+                }
+                assertEquals(Thread.State.WAITING, other.state)
+                assertEquals(1L, completed.count)
+            }
+            assertFalse(store.move(alpha, target, "alpha"))
+            assertTrue(completed.await(5, TimeUnit.SECONDS))
+            val cold = device.reboot()
+            assertEquals(19L, storage.chatPreferences(cold).getLong("unrelated", 0L))
+            val reopened = ComposerDraftStore(cold, storage)
+            assertEquals("before", reopened.read(alpha))
+            assertEquals(listOf(image), reopened.readAttachments(alpha))
+            assertEquals("", reopened.read(target))
+            assertEquals(queue.pauseWaiting(), reopened.readQueue(alpha))
+        } finally {
+            worker.shutdownNow()
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun losingAMoveNeverResurrectsAnOlderBubbleOrDiscardsANewOne() {
+        for (existing in listOf(false, true)) {
+            val device = Device(files.newFolder())
+            val store = ComposerDraftStore(device, storage)
+            val target = localSessionSlot("alpha", "tip", false)
+            assertTrue(store.save(alpha, queue, "before"))
+            val bubble = store.bubble("alpha", "sid")
+            if (existing) assertTrue(bubble.update("previous", sync = true))
+            device.failures = 1
+            device.onFailedCommit = {
+                assertTrue(bubble.update("fresh bubble", sync = true))
+            }
+            assertFalse(store.move(alpha, target, "alpha"))
+            val reopened = ComposerDraftStore(device.reboot(), storage)
+            assertEquals("fresh bubble", reopened.bubble("alpha", "sid").read()?.text)
+            assertNull(reopened.bubble("alpha", "tip").read())
+            assertEquals("before", reopened.read(alpha))
+            assertEquals(ComposerQueue(), reopened.readQueue(target))
+        }
+    }
+
+    @Test fun merelyBuildingAnotherCheckpointCannotAuthorizeARolledBackQueue() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "tip", false)
+        assertTrue(store.save(alpha, queue, "earlier"))
+        val prefs = storage.chatPreferences(device)
+        val early = prefs.edit()
+        store.writeTo(early, alpha, queue, "prepared before")
+        lateinit var nested: SharedPreferences.Editor
+        device.failures = 1
+        device.onFailedCommit = {
+            nested = prefs.edit()
+            store.writeTo(nested, alpha, queue, "prepared during")
+            assertFalse(store.dispatchPermitted(alpha, queue))
+        }
+        assertFalse(store.move(alpha, target, "alpha"))
+        assertEquals("earlier", store.read(alpha))
+        assertEquals(queue.pauseWaiting(), ComposerDraftStore(device.reboot(), storage).readQueue(alpha))
+        for (pending in listOf(early, nested)) {
+            assertTrue(pending.commit())
+            assertFalse(store.dispatchPermitted(alpha, queue))
+            assertEquals(queue.pauseWaiting(), ComposerDraftStore(device.reboot(), storage).readQueue(alpha))
+        }
+        assertTrue(store.save(alpha, queue, "authorized later"))
+        assertTrue(store.dispatchPermitted(alpha, queue))
+    }
+
+    @Test fun failedOrDiscardedEditorDoesNotCreateANewPermission() {
+        val device = Device(files.newFolder())
+        val prefs = storage.chatPreferences(device)
+        val store = ComposerDraftStore(device, storage)
+        val pending = prefs.edit()
+        store.writeTo(pending, alpha, queue, "not confirmed")
+        assertFalse(store.dispatchPermitted(alpha, queue))
+        device.failures = 1
+        assertFalse(pending.commit())
+        assertFalse(store.dispatchPermitted(alpha, queue))
+        assertTrue(prefs.edit().putBoolean("another setting", true).commit())
+        assertEquals(queue.pauseWaiting(), ComposerDraftStore(device.reboot(), storage).readQueue(alpha))
+        val accepted = prefs.edit()
+        store.writeTo(accepted, alpha, queue, "confirmed")
+        assertTrue(accepted.commit())
+        assertEquals(queue, ComposerDraftStore(device.reboot(), storage).readQueue(alpha))
+    }
+
+    @Test fun unrelatedSynchronousCommitDoesNotReverseConfirmedMove() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val target = localSessionSlot("alpha", "tip", false)
+        assertTrue(store.save(alpha, queue, "submitted", listOf(image)))
+        device.onCommitted = {
+            assertTrue(store.save(beta, ComposerQueue(), "unrelated edit"))
+        }
+        assertTrue(store.move(alpha, target, "alpha"))
+        val cold = ComposerDraftStore(device.reboot(), storage)
+        assertEquals("", cold.read(alpha))
+        assertEquals("submitted", cold.read(target))
+        assertEquals(listOf(image), cold.readAttachments(target))
+        assertEquals(queue, cold.readQueue(target))
+        assertEquals("unrelated edit", cold.read(beta))
+    }
+
+    @Test fun aSourceDraftWrittenByAConfirmedListenerStaysReachableInBothEditors() {
+        val raw = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
+        val file =
+            object : SharedPreferences by raw {
+                override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+                    listener?.let(listeners::add)
+                }
+
+                override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+                    listener?.let(listeners::remove)
+                }
+
+                override fun edit(): SharedPreferences.Editor {
+                    val original = this
+                    val delegate = raw.edit()
+                    return object : SharedPreferences.Editor by delegate {
+                        override fun commit(): Boolean {
+                            val prior = raw.all
+                            val ok = delegate.commit()
+                            for (key in prior.keys + raw.all.keys) {
+                                if (prior[key] == raw.all[key]) continue
+                                listeners.toList().forEach { it.onSharedPreferenceChanged(original, key) }
+                            }
+                            return ok
+                        }
+                    }
+                }
+            }
+        val prefs = ChatPreferences.of(file)
+        val store = ComposerDraftStore(prefs)
+        val target = localSessionSlot("alpha", "tip", false)
+        assertTrue(store.save(alpha, ComposerQueue(), "original"))
+        val state = ChatState(store).apply { logged = true }
+        var pending = true
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener { source, key ->
+                assertTrue(prefs === source)
+                if (key == "mo_composer_draft:$alpha" && pending) {
+                    pending = false
+                    assertEquals("", store.read(alpha))
+                    assertEquals("original", store.read(target))
+                    assertTrue(store.save(alpha, ComposerQueue(), "fresh", listOf(image)))
+                }
+            }
+        try {
+            val first = state.trackSession("sid", "alpha")
+            val second = state.trackSession("tip", "alpha")
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            assertFalse(first.transferQueuedComposerTo(second))
+            assertFalse(pending)
+            assertEquals("fresh", first.input)
+            assertEquals(listOf(image), first.draftAttachments)
+            assertEquals("original", second.input)
+            first.removeDraftAttachment(image.id)
+            assertEquals("fresh", store.read(alpha))
+            assertEquals("original", store.read(target))
+        } finally {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            state.appScope.cancel()
+        }
+    }
+
+    @Test fun revocationCancelsPendingQueuePermissionsOnlyForTheRemovedProfile() {
+        val device = Device(files.newFolder())
+        val store = ComposerDraftStore(device, storage)
+        val prefs = storage.chatPreferences(device)
+        val allowed = prefs.edit()
+        val removed = prefs.edit()
+        store.writeTo(allowed, beta, queue, "still available")
+        store.writeTo(removed, alpha, queue, "no longer allowed")
+        assertTrue(store.pauseUnauthorizedQueues(setOf("beta")))
+        assertTrue(allowed.commit())
+        assertTrue(removed.commit())
+        val restarted = ComposerDraftStore(device.reboot(), storage)
+        assertEquals(queue, restarted.readQueue(beta))
+        assertEquals(queue.pauseWaiting(), restarted.readQueue(alpha))
+        assertEquals("no longer allowed", restarted.read(alpha))
+        assertFalse(restarted.dispatchPermitted(alpha, queue))
+    }
 }

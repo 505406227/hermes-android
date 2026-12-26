@@ -39,6 +39,7 @@ internal fun ContextualHelp(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    textModifier: Modifier = Modifier,
     onDismiss: (() -> Unit)? = null,
 ) {
     val dimens = HermesDesign.dimens
@@ -57,7 +58,7 @@ internal fun ContextualHelp(
             Column(Modifier.weight(1f)) {
                 Text(
                     message,
-                    Modifier.padding(top = dimens.spacing.sm, bottom = if (onAction == null) dimens.spacing.sm else 0.dp),
+                    textModifier.padding(top = dimens.spacing.sm, bottom = if (onAction == null) dimens.spacing.sm else 0.dp),
                     style = HermesDesign.textStyles.coachBody,
                 )
                 if (onAction != null && !actionLabel.isNullOrBlank()) {

@@ -319,4 +319,152 @@ class EditorIsolationTest {
         assertEquals("其他 Bot", editor("two").input)
         assertTrue(remote.input.isEmpty())
     }
+
+    @Test fun unconfirmedAliasMoveKeepsBothEditorsAndRetryMergesEachDraftOnce() {
+        var writable = true
+        val memory = ChatReadingPositionStoreTest.InMemoryReadingPrefs { writable }
+        val local = ComposerDraftStore(memory)
+        val first = localSessionSlot("one", "old", false)
+        val second = localSessionSlot("one", "tip", false)
+        val reply = DraftReply("one", "old", MessageReply("assistant", "source", 3, "row"))
+        val waiting = ComposerQueue(listOf(QueuedPrompt("queued", "follow-up")), paused = true)
+        assertTrue(local.save(first, waiting, "earlier", listOf(old)))
+        assertTrue(local.save(second, ComposerQueue(), "latest", listOf(active)))
+        assertTrue(local.writeRewrite(first, "first edit", true, reply))
+        assertTrue(local.writeRewrite(second, "second edit", true))
+        local.recordRecovery(first, "1", "earlier issue")
+        local.recordRecovery(second, "2", "later issue")
+        assertTrue(local.bubble("one", "old").update("first bubble", sending = true, sync = true))
+        assertTrue(local.bubble("one", "tip").update("second bubble", sync = true))
+        val before = memory.all
+        writable = false
+        assertFalse(local.move(first, second, "one"))
+        writable = true
+        assertEquals(before, memory.all)
+        val reopened = ComposerDraftStore(memory)
+        assertTrue(reopened.move(first, second, "one"))
+        assertTrue(reopened.move(first, second, "one"))
+        assertEquals("", reopened.read(first))
+        assertNull(reopened.readRewrite(first))
+        assertNull(reopened.bubble("one", "old").read())
+        assertEquals("latest", reopened.read(second))
+        assertEquals(listOf(active), reopened.readAttachments(second))
+        assertEquals("second edit", reopened.readRewrite(second))
+        assertEquals("second bubble", reopened.bubble("one", "tip").read()?.text)
+        assertEquals(2, reopened.readIssues(second).size)
+        val merged = reopened.readQueue(second)
+        assertTrue(merged.paused && merged.awaitingReview)
+        assertEquals(4, merged.entries.size)
+        assertEquals(waiting.entries.single(), merged.entries.single { !it.draftOnly })
+        assertEquals(listOf(old), merged.entries.single { it.text == "earlier" }.attachments)
+        assertEquals(reply, merged.entries.single { it.text == "first edit" }.reply)
+        assertTrue(merged.entries.single { it.text == "first bubble" }.uncertain)
+    }
+
+    @Test fun unconfirmedAliasMoveDoesNotOverwriteANewerEditOrAnUnrelatedSlot() {
+        var onCommit: (() -> Unit)? = null
+        val memory =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                val duringCommit = onCommit
+                onCommit = null
+                duringCommit?.invoke()
+                duringCommit == null
+            }
+        val local = ComposerDraftStore(memory)
+        val first = localSessionSlot("one", "old", false)
+        val second = localSessionSlot("one", "tip", false)
+        val other = localSessionSlot("two", "old", false)
+        local.write(first, "initial")
+        onCommit = {
+            local.write(second, "later target edit")
+            local.write(other, "other bot")
+        }
+        assertFalse(local.move(first, second, "one"))
+        assertEquals("later target edit", local.read(second))
+        assertEquals("other bot", local.read(other))
+        assertEquals("initial", local.read(first))
+        assertTrue(local.readQueue(second).entries.isEmpty())
+    }
+
+    @Test fun newerCompleteSaveDuringAliasFailureDoesNotInheritRemovedFilesOrAReply() {
+        var onCommit: (() -> Unit)? = null
+        val memory =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                val duringCommit = onCommit
+                onCommit = null
+                duringCommit?.invoke()
+                duringCommit == null
+            }
+        val local = ComposerDraftStore(memory)
+        val first = localSessionSlot("one", "old", false)
+        val second = localSessionSlot("one", "tip", false)
+        val reply = DraftReply("one", "old", MessageReply("assistant", "source", 3, "row"))
+        assertTrue(local.save(first, ComposerQueue(), "earlier", listOf(old)))
+        assertTrue(local.writeRewrite(first, "first edit", true, reply))
+        onCommit = {
+            val newer = ComposerDraftStore(memory)
+            assertTrue(newer.save(first, ComposerQueue(), "replacement", emptyList()))
+            assertTrue(newer.writeRewrite(first, "new edit", true))
+        }
+        assertFalse(local.move(first, second, "one"))
+        assertEquals("replacement", local.read(first))
+        assertEquals(emptyList<ComposerAttachment>(), local.readAttachments(first))
+        assertEquals("new edit", local.readRewrite(first))
+        assertNull(local.readRewriteReply(first))
+        assertTrue(local.read(second).isEmpty())
+        assertTrue(local.readAttachments(second).isEmpty())
+    }
+
+    @Test fun returnedDraftMustFinishSavingBeforeEitherSideCanMerge() {
+        val first = editor()
+        val second =
+            SessionState("second").apply {
+                botProfile = "one"
+                bindDraft(store, localSessionSlot("one", "second", false))
+            }
+        first.input = "first"
+        second.input = "second"
+        val before = prefs.all
+        first.showReturnedDraft(NewChatDraft(ComposerQueue(), "recovered", listOf(old)))
+        assertFalse(first.transferQueuedComposerTo(second))
+        assertEquals(before, prefs.all)
+        assertEquals("recovered", first.input)
+        assertEquals(listOf(old), first.draftAttachments)
+        assertEquals("second", second.input)
+        assertFalse(second.transferQueuedComposerTo(first))
+        assertEquals(before, prefs.all)
+        assertTrue(first.awaitingDraftCommit)
+    }
+
+    @Test fun twoObjectsForOneSlotMustNotDuplicateOrAcknowledgeTheTargetsNotices() {
+        val first = editor()
+        first.input = "keep"
+        val notice = SessionNotice("pending", SessionIssue.Sending, "first")
+        store.writeIssues(first.composerSlot, listOf(notice))
+        val second = editor()
+        val previous = requireNotNull(second.queueFeedback)
+        assertEquals(notice.key, previous.key)
+        assertEquals(notice.text, previous.text)
+        assertTrue(first.transferQueuedComposerTo(second))
+        assertNull(first.queueFeedback)
+        assertEquals("keep", second.input)
+        second.dismissQueueNotice(previous)
+        val after = requireNotNull(second.queueFeedback)
+        assertTrue(previous !== after)
+        assertEquals(notice.key, after.key)
+        assertEquals(notice.text, after.text)
+        val stored = store.readIssues(second.composerSlot).single()
+        assertEquals(notice.key, stored.key)
+        assertEquals(notice.text, stored.text)
+    }
+
+    @Test fun unreadableDestinationIsNotOverwrittenDuringAMove() {
+        val first = editor()
+        first.input = "earlier"
+        val target = localSessionSlot("one", "second", false)
+        assertTrue(prefs.edit().putBoolean("mo_rewrite_reply:$target", true).commit())
+        val before = prefs.all
+        assertFalse(store.move(first.composerSlot, target, "one"))
+        assertEquals(before, prefs.all)
+    }
 }

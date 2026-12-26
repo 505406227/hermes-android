@@ -4,8 +4,12 @@ import android.content.SharedPreferences
 
 private val preferenceTransferLock = Any()
 
+/** Chat files already have a per-file writer. Keep the existing monitor for unrelated stores. */
+internal fun <T> SharedPreferences.withPreferenceWriter(block: () -> T): T =
+    if (this is ChatPreferences) writing(block) else synchronized(this, block)
+
 internal fun SharedPreferences.commitOrRestore(fields: Map<String, Any?>): Boolean =
-    synchronized(this) {
+    withPreferenceWriter {
         val changes = PreferenceChanges()
         changes.stage(this, fields)
         changes.save()
@@ -73,7 +77,7 @@ internal class PreferenceChanges {
                     null
                 }
             } else {
-                synchronized(files[index]) { lockAndRun(index + 1) }
+                files[index].withPreferenceWriter { lockAndRun(index + 1) }
             }
         return if (files.size > 1) {
             synchronized(preferenceTransferLock) { lockAndRun(0) }
