@@ -94,7 +94,66 @@ internal enum class CommandPaletteSettingRoute(
     SYSTEM_BACKUP_AND_EXPORT("备份与恢复", "Backup & Restore"),
     SYSTEM_DEBUG_SHARE("调试反馈共享", "Debug Share"),
     ABOUT_AND_UPDATES("关于与更新", "About & Updates"),
+    USAGE_GUIDE("使用指南", "User Guide"),
     INTERFACE_PRESET("快捷设置", "Quick Settings", ConsolidatedSettingsSection.APPEARANCE),
+}
+
+/** The feature directory and command palette should resolve the same words to the same destinations. */
+internal object InterfaceSearchTerms {
+    val preset =
+        listOf(
+            "菜单布局",
+            "会话菜单",
+            "界面预设",
+            "会话右上角菜单",
+            "右上角菜单",
+            "聊天菜单",
+            "新手模式",
+            "进阶模式",
+            "完整功能设置",
+            "quick settings",
+            "menu layout",
+            "interface preset",
+            "preset",
+            "kjsz",
+        )
+    val presetKeywords =
+        listOf(
+            "新手",
+            "入门",
+            "简洁",
+            "进阶",
+            "完整",
+            "完整功能",
+            "常规设置",
+            "高级设置",
+            "beginner",
+            "advanced",
+            "full",
+        )
+    val guide =
+        listOf(
+            "新手教程",
+            "首次使用",
+            "入门指南",
+            "第一次使用",
+            "新手指南",
+            "重看操作提示",
+            "引导",
+            "手势",
+            "版本说明",
+            "重看",
+            "教程",
+            "使用指南",
+            "使用帮助",
+            "onboarding",
+            "guide",
+            "tips",
+            "help",
+            "getting started",
+            "tutorial",
+            "user guide",
+        )
 }
 
 internal enum class CommandPaletteSystemAction(

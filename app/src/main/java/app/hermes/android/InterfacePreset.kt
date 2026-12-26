@@ -87,16 +87,20 @@ internal fun InterfacePresetRow() {
         modifier = Modifier.testTag("interface-preset"),
         onClick = { open = true },
     )
-    if (!open) return
+    if (open) InterfacePresetDialog { open = false }
+}
+
+@Composable
+internal fun InterfacePresetDialog(onDismiss: () -> Unit) {
     AlertDialog(
-        onDismissRequest = { open = false },
+        onDismissRequest = onDismiss,
         title = { Text("菜单布局") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                InterfacePresetOptions { open = false }
+                InterfacePresetOptions(onChosen = onDismiss)
             }
         },
-        confirmButton = { TextButton(onClick = { open = false }) { Text("取消") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 

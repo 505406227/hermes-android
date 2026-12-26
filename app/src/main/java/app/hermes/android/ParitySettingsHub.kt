@@ -113,7 +113,7 @@ internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
             subtitle = "菜单布局 · 简洁、进阶、完整",
             groupLabel = "常规设置",
             icon = HermesIcon.Mode,
-            keywords = listOf("新手", "入门", "完整功能", "常规设置", "高级设置", "会话菜单", "preset"),
+            keywords = InterfaceSearchTerms.preset + InterfaceSearchTerms.presetKeywords,
         ),
         LocalSettingsSearchEntry(
             localPage = "mode",

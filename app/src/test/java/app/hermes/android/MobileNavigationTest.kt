@@ -16,6 +16,21 @@ import org.junit.Test
 
 class MobileNavigationTest {
     @Test
+    fun directoryDistinguishesMenuLayoutFromTutorialAndPrivateChatMode() {
+        for (query in listOf("完整功能设置", "进阶模式", "新手模式", "会话右上角菜单", "快捷设置", "右上角菜单", "kjsz")) {
+            assertEquals(query, "preset", filterLocalSettingsEntries(query).first().localPage)
+            assertFalse(query, filterParityRouteCatalog(query).any { it.route == ParityRoute.OnboardingReplay })
+        }
+        for (query in listOf("新手教程", "首次使用", "入门指南", "使用指南")) {
+            assertEquals(query, ParityRoute.OnboardingReplay, filterParityRouteCatalog(query).first().route)
+            assertFalse(query, filterLocalSettingsEntries(query).any { it.localPage == "mode" || it.localPage == "preset" })
+        }
+        for (query in listOf("标准界面", "极简私聊")) {
+            assertEquals(query, "mode", filterLocalSettingsEntries(query).first().localPage)
+        }
+    }
+
+    @Test
     fun directorySearchOpensTheChosenLocalPageAfterTabSelectionAndRecreation() {
         val navigation = MobileNavigation(HomePage.Chat, "user", 9)
         val saver = MobileNavigation.saver("user", 9)

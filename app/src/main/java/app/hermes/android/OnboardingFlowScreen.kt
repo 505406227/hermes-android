@@ -6,23 +6,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesDesign
 import kotlinx.coroutines.CancellationException
@@ -44,6 +53,7 @@ internal fun OnboardingFlowScreen(
     onReadProgress: (suspend () -> String)?,
     onClose: () -> Unit,
     services: ServiceAvailability? = null,
+    exampleDestination: ExampleDestination? = null,
 ) {
     val settings by store.state.collectAsState()
     var showTips by rememberSaveable { mutableStateOf(false) }
@@ -103,7 +113,7 @@ internal fun OnboardingFlowScreen(
                 if (availableBots.isEmpty()) {
                     ContextualHelp("当前没有可对话的助手。请检查模型配置或账号权限。")
                 } else {
-                    GuideExamples(activeBot, exampleIssue, onUseExample)
+                    GuideExamples(activeBot, exampleDestination, exampleIssue, onUseExample)
                 }
                 SettingsSectionHeader("连接和权限")
                 SettingsSegmentedGroup {
@@ -171,15 +181,23 @@ internal fun OnboardingFlowScreen(
     }
 }
 
+private class ExampleFailure(
+    val idea: String,
+    val message: String,
+)
+
 @Composable
 private fun GuideExamples(
     bot: String,
+    destination: ExampleDestination?,
     issue: String?,
     onUseExample: (String) -> String?,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var failure by remember(bot, issue) { mutableStateOf<String?>(null) }
-    var applied by remember(bot) { mutableStateOf(false) }
+    // A renamed Bot still owns the same draft. Two unrelated destinations can share a label.
+    val owner = destination ?: bot
+    var failure by remember(owner, issue) { mutableStateOf<ExampleFailure?>(null) }
+    var applied by remember(owner) { mutableStateOf(false) }
     ProfileSettingsRow(
         title = if (expanded) "收起示例" else "试用对话示例",
         value = "先加入 $bot 的当前草稿，由你发送。",
@@ -190,22 +208,46 @@ private fun GuideExamples(
         if (issue != null) {
             ContextualHelp(issue)
         } else {
-            failure?.let { ContextualHelp(it, onDismiss = { failure = null }) }
             OnboardingDefaults.starterIdeas.forEach { example ->
                 SettingsControlSection(example.title) {
                     Text(example.prompt, style = MaterialTheme.typography.bodyMedium)
-                    HermesButton(
-                        text = "加入草稿",
-                        modifier = Modifier.testTag("use-example-${example.id}"),
-                        style = HermesButtonStyle.Tonal,
-                        enabled = !applied,
-                        onClick = {
-                            if (!applied) {
-                                failure = onUseExample(example.prompt)
-                                applied = failure == null
+                    val actions = remember { BringIntoViewRequester() }
+                    Column(
+                        Modifier.fillMaxWidth().bringIntoViewRequester(actions),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val problem = failure?.takeIf { it.idea == example.id }
+                        if (problem != null) {
+                            // An identical error from an explicit retry is a new status for TalkBack.
+                            key(problem) {
+                                ContextualHelp(
+                                    problem.message,
+                                    textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                    onDismiss = { failure = null },
+                                )
                             }
-                        },
-                    )
+                            LaunchedEffect(problem) {
+                                withFrameNanos { }
+                                actions.bringIntoView()
+                            }
+                        }
+                        HermesButton(
+                            text = "加入草稿",
+                            modifier =
+                                Modifier.testTag("use-example-${example.id}").semantics {
+                                    contentDescription = "将「${example.title}」加入${bot}的草稿"
+                                },
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !applied,
+                            onClick = {
+                                if (!applied) {
+                                    val message = onUseExample(example.prompt)
+                                    applied = message == null
+                                    failure = message?.let { ExampleFailure(example.id, it) }
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

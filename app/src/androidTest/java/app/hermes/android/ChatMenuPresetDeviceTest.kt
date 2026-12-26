@@ -4,19 +4,30 @@ import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.After
@@ -81,10 +92,34 @@ class ChatMenuPresetDeviceTest {
         targetContext.deleteSharedPreferences(file)
     }
 
-    private fun mount() {
+    @Composable
+    private fun MenuTestTheme(
+        tallRows: Boolean,
+        content: @Composable () -> Unit,
+    ) {
+        HermesTheme {
+            if (!tallRows) {
+                content()
+                return@HermesTheme
+            }
+            // Make the actual popup scroll, keeping host density, width and dialog styles unchanged.
+            val height = LocalWindowInfo.current.containerSize.height
+            val menuLabel =
+                MaterialTheme.typography.bodyLarge.copy(
+                    lineHeight = with(LocalDensity.current) { (height / 8f).toSp() },
+                    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+                )
+            MaterialTheme(typography = MaterialTheme.typography.copy(bodyLarge = menuLabel), content = content)
+        }
+    }
+
+    private fun mount(
+        tallRows: Boolean = false,
+        showExternalOptions: Boolean = true,
+    ) {
         ui.setContent {
             CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
-                HermesTheme {
+                MenuTestTheme(tallRows) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         ChatOverflowMenu(
                             actions = actions,
@@ -107,7 +142,7 @@ class ChatMenuPresetDeviceTest {
                         ) { remaining, _ ->
                             Text(remaining.joinToString { it.id.name })
                         }
-                        InterfacePresetOptions {}
+                        if (showExternalOptions) InterfacePresetOptions {}
                     }
                 }
             }
@@ -169,6 +204,153 @@ class ChatMenuPresetDeviceTest {
         for (label in listOf("归档会话", "重命名", "置顶会话", "删除会话", "浏览器")) ui.onNodeWithText(label).assertExists()
         tap("最近对话和栏目")
         ui.runOnIdle { assertEquals(listOf("reference", "directory", "recents"), events) }
+    }
+
+    @Test
+    fun layoutChangesInPlaceAndNeverTriggersAConversationAction() {
+        assertTrue(prefs.edit().putString("unrelated", "keep").commit())
+        mount(showExternalOptions = false)
+        val initial = ui.runOnIdle { prefs.all }
+        open()
+        ui.onNodeWithText("菜单布局 · 简洁").assertDoesNotExist()
+        tap("展开全部操作")
+        tap("菜单布局 · 简洁")
+        ui.onNodeWithTag("preset-Simple").assertIsSelected()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("菜单布局").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(initial, prefs.all)
+            assertTrue(events.isEmpty())
+            split = true
+            bubble = true
+        }
+
+        fun select(
+            current: InterfaceMode,
+            next: InterfaceMode,
+            expand: String?,
+        ) {
+            open()
+            val label = "菜单布局 · ${current.label}"
+            if (expand != null) {
+                ui.onNodeWithText(label).assertDoesNotExist()
+                tap(expand)
+            }
+            tap(label)
+            ui.onNodeWithTag("preset-${current.name}").assertIsSelected()
+            choose(next)
+            ui.onNodeWithText("菜单布局").assertDoesNotExist()
+            ui.onNodeWithTag("context-actions").assertDoesNotExist()
+            ui.runOnIdle {
+                assertEquals("keep", prefs.getString("unrelated", null))
+                assertTrue(events.isEmpty())
+                assertTrue(split && bubble)
+            }
+        }
+
+        select(InterfaceMode.Simple, InterfaceMode.Advanced, "展开全部操作")
+        select(InterfaceMode.Advanced, InterfaceMode.Full, "整理与更多操作")
+        select(InterfaceMode.Full, InterfaceMode.Simple, null)
+        open()
+        ui.onNodeWithText("展开全部操作").assertExists()
+        ui.onNodeWithText("关闭分屏").assertExists()
+        ui.onNodeWithText("关闭气泡").assertExists()
+        ui.onNodeWithText("删除会话").assertDoesNotExist()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+    }
+
+    @Test
+    fun fullMenuPreservesScrollWhileOpenButStartsAtNewChatAfterReopening() {
+        mount(tallRows = true)
+        choose(InterfaceMode.Full)
+        val trigger = ui.onNodeWithContentDescription("更多会话操作")
+        trigger.performScrollTo().assertIsDisplayed().performClick()
+        val menu = ui.onNode(hasScrollAction() and hasAnyDescendant(hasText("新对话")))
+
+        fun range() = menu.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+
+        val initial = range()
+        ui.runOnIdle { assertTrue(initial.maxValue() > 0f) }
+        ui.onNodeWithText("删除会话").performScrollTo().assertIsDisplayed()
+        val scrolled = range()
+        val offset = ui.runOnIdle { scrolled.value() }
+        assertTrue(offset > 0f)
+
+        // Recompose with the same number of rows while the popup is open.
+        ui.runOnIdle { bubble = true }
+        ui.onNodeWithText("关闭气泡").assertExists()
+        val updated = range()
+        ui.runOnIdle { assertEquals(offset, updated.value(), 1f) }
+        ui.onNodeWithText("删除会话").assertIsDisplayed().performClick()
+        ui.onNodeWithText("取消").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("context-actions").assertDoesNotExist()
+
+        // open() scrolls to the first row itself and would hide a stale popup offset.
+        trigger.assertIsDisplayed().performClick()
+        ui.onNodeWithText("新对话").assertIsDisplayed()
+        val reopened = range()
+        ui.runOnIdle {
+            assertTrue(reopened.maxValue() > 0f)
+            assertEquals(0f, reopened.value(), 0f)
+            assertTrue(events.isEmpty())
+        }
+    }
+
+    @Test
+    fun closingKeepsTheOffsetUntilDetachedAndReopeningDuringExitStartsAtZero() {
+        var expanded by mutableStateOf(true)
+        var rendered: Boolean? = null
+        ui.setContent {
+            HermesTheme {
+                val show = expanded
+                SideEffect { rendered = show }
+                ContextActionMenu(show, { expanded = false }) {
+                    repeat(60) { index ->
+                        ContextActionItem("操作 $index", R.drawable.ic_browser) {}
+                    }
+                }
+            }
+        }
+        val menu = ui.onNode(hasScrollAction() and hasAnyDescendant(hasText("操作 0")))
+
+        fun position(): Float {
+            val range = menu.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+            return ui.runOnIdle {
+                assertTrue(range.maxValue() > 0f)
+                range.value()
+            }
+        }
+
+        fun changeAndRender(show: Boolean) {
+            ui.runOnIdle { expanded = show }
+            ui.mainClock.advanceTimeByFrame()
+            ui.mainClock.advanceTimeByFrame()
+            ui.runOnIdle { assertEquals(show, rendered) }
+        }
+
+        for (reopenDuringExit in listOf(true, false)) {
+            ui.onNodeWithText("操作 59").performScrollTo().assertIsDisplayed()
+            val offset = position()
+            assertTrue(offset > 0f)
+            ui.mainClock.autoAdvance = false
+            try {
+                changeAndRender(false)
+                // The close has been applied, but the outgoing popup is still attached.
+                assertEquals(offset, position(), 1f)
+                if (reopenDuringExit) {
+                    changeAndRender(true)
+                    assertEquals(0f, position(), 0f)
+                }
+            } finally {
+                ui.mainClock.autoAdvance = true
+            }
+            if (reopenDuringExit) {
+                ui.onNodeWithText("操作 0").assertIsDisplayed()
+                assertEquals(0f, position(), 0f)
+            } else {
+                ui.onNodeWithTag("context-actions").assertDoesNotExist()
+            }
+        }
     }
 
     @Test

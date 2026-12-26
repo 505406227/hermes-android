@@ -30,7 +30,11 @@ internal class LocalDataMigration(
     private val app = context.applicationContext
     private val index = prefs("mo_dashboard_local_spaces")
 
-    private fun prefs(name: String): SharedPreferences = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+    private fun prefs(name: String): SharedPreferences {
+        val raw = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+        // Enumeration and pruning must see the same published draft table as the live account.
+        return if (name.startsWith("mo.chat.") || name == SHARE_INBOX) ChatPreferences.of(raw) else raw
+    }
 
     /** The last credential (and the old inference based on it) never identified the author of shared drafts. */
     fun discardLegacyLoginHint() {

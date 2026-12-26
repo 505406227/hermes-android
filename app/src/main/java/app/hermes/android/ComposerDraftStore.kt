@@ -20,9 +20,11 @@ internal fun JSONObject.editableAttachments(): List<ComposerAttachment> =
 
 /** Unsent composer text belongs to a view slot independently of any submitted message. */
 internal class ComposerDraftStore(
-    private val prefs: SharedPreferences,
+    preferences: SharedPreferences,
     private val delivery: DeliveryEvidence? = null,
 ) {
+    private val prefs = ChatPreferences.of(preferences)
+
     constructor(context: Context, account: AccountStorageScope) : this(
         account.chatPreferences(context),
         DeliveryEvidence(context, account.key, "waiting"),
@@ -30,12 +32,24 @@ internal class ComposerDraftStore(
 
     val initialProfile: String? get() = prefs.getString("mo_composer_initial_bot", null)
 
-    fun assignInitialProfile(profile: String): Boolean = prefs.edit().putString("mo_composer_initial_bot", profile).commit()
+    fun assignInitialProfile(profile: String): Boolean =
+        prefs.writing {
+            val previous = initialProfile
+            if (previous != profile) {
+                // An earlier checkpoint must not become dispatchable again on a later A -> B -> A switch.
+                prefs.cancelGrant(queueKey("new"))
+                if (delivery?.revoke("new") == false) return@writing false
+                // Initial binding can claim unowned text, never another Bot's saved draft.
+                if (previous != null && hasStoredDraft("new", previous)) return@writing false
+            }
+            prefs.edit().putString("mo_composer_initial_bot", profile).commit()
+        }
 
     fun newSlot(profile: String?): String = if (profile == initialProfile) "new" else newComposerSlot(profile)
 
     init {
-        synchronized(prefs) {
+        prefs.writing {
+            if (prefs.movingDraft) return@writing
             if (initialProfile != null &&
                 !listOf(
                     key("new"),
@@ -82,7 +96,9 @@ internal class ComposerDraftStore(
         text: String,
     ) {
         val recovery = SessionNotice(text, SessionIssue.Sending, key)
-        writeIssues(slot, listOf(recovery) + readIssues(slot).filterNot { it.key == recovery.key })
+        prefs.writing {
+            writeIssues(slot, listOf(recovery) + readIssues(slot).filterNot { it.key == recovery.key })
+        }
     }
 
     fun bubble(
@@ -96,6 +112,16 @@ internal class ComposerDraftStore(
     ): BubbleDraftStore =
         BubbleDraftStore(prefs) {
             session.boundDraftSlot(this, profile)?.let { bubbleKey(profile, it) }
+        }
+
+    fun hasStoredDraft(
+        slot: String?,
+        profile: String?,
+    ): Boolean =
+        prefs.writing {
+            if (slot == null) return@writing false
+            if (profile != null && prefs.contains(bubbleKey(profile, slot))) return@writing true
+            archivePreferenceMoves(slot, slot).any { prefs.contains(it.first) }
         }
 
     private fun bubbleKey(
@@ -150,20 +176,31 @@ internal class ComposerDraftStore(
         text: String?,
         sync: Boolean,
         reply: DraftReply? = null,
-    ): Boolean {
-        val editor = prefs.edit()
-        if (text.isNullOrEmpty()) editor.remove(rewriteKey(slot)) else editor.putString(rewriteKey(slot), text)
-        if (text.isNullOrEmpty() || reply == null) {
-            editor.remove(rewriteReplyKey(slot))
-        } else {
-            editor.putString(rewriteReplyKey(slot), JSONObject().apply { writeReply(reply) }.toString())
+    ): Boolean =
+        prefs.writing {
+            val editor = prefs.edit()
+            if (text.isNullOrEmpty()) editor.remove(rewriteKey(slot)) else editor.putString(rewriteKey(slot), text)
+            if (text.isNullOrEmpty() || reply == null) {
+                editor.remove(rewriteReplyKey(slot))
+            } else {
+                editor.putString(rewriteReplyKey(slot), JSONObject().apply { writeReply(reply) }.toString())
+            }
+            if (sync) return@writing editor.commit()
+            editor.apply()
+            true
         }
-        if (sync) return editor.commit()
-        editor.apply()
-        return true
-    }
 
-    private fun ComposerQueue.dispatchIdentity(): String = entries.joinToString("") { "${it.id.length}:${it.id}" }
+    // A pending submission and the initial "new" slot are not namespaced by Bot.
+    // An old grant containing only entry IDs cannot prove which Bot owns these slots.
+    private fun ComposerQueue.dispatchIdentity(
+        slot: String,
+        profile: String?,
+    ): String? {
+        val ids = entries.joinToString("") { "${it.id.length}:${it.id}" }
+        if (slot != "new" && !slot.startsWith("pending:")) return ids
+        if (profile.isNullOrBlank()) return null
+        return "owner:${profile.length}:$profile:$ids"
+    }
 
     fun dispatchPermitted(
         slot: String,
@@ -172,7 +209,8 @@ internal class ComposerDraftStore(
         queue.paused ||
             queue.entries.isEmpty() ||
             queue.awaitingReview ||
-            delivery?.matches(slot, queue.dispatchIdentity()) != false
+            delivery == null ||
+            queue.dispatchIdentity(slot, slotProfile(slot))?.let { delivery.matches(slot, it) } == true
 
     fun readQueue(
         slot: String,
@@ -188,31 +226,41 @@ internal class ComposerDraftStore(
 
     /** Cover evicted sessions, Bot-specific new-chat slots and submissions waiting for their SID. */
     fun pauseUnauthorizedQueues(allowed: Set<String>): Boolean =
-        synchronized(prefs) {
+        prefs.writing {
             val prefix = queueKey("")
-            val pending = readDraftTableWithout(prefs, "").associate { it.createKey to it.botProfile }
-            val pauses = linkedMapOf<String, String>()
-            for ((key, raw) in prefs.all) {
-                if (!key.startsWith(prefix) || raw !is String) continue
-                val slot = key.removePrefix(prefix)
+            val pending = readDraftTableWithout(prefs, "").groupBy { it.createKey }.mapValues { it.value.singleOrNull()?.botProfile }
+
+            fun denied(slot: String): Boolean {
                 val owner =
                     when {
                         slot == "new" -> initialProfile
                         slot.startsWith("pending:") -> pending[slot.removePrefix("pending:")]
                         else -> slot.removePrefix("session:").removePrefix("archive:").sessionProfile()
                     }
-                if (allowed.isNotEmpty() && (owner == null || owner in allowed)) continue
+                return owner == null || owner !in allowed
+            }
+
+            prefs.cancelPendingGrants(allowed)
+            var revoked = true
+            val pauses = linkedMapOf<String, String>()
+            for ((key, raw) in prefs.all) {
+                if (!key.startsWith(prefix) || raw !is String) continue
+                val slot = key.removePrefix(prefix)
+                if (!denied(slot)) continue
                 val stored = runCatching { JSONObject(raw) }.getOrNull() ?: continue
                 if ((stored.optJSONArray("entries")?.length() ?: 0) == 0) continue
-                delivery?.revoke(slot)
+                if (delivery?.revoke(slot) == false) revoked = false
                 if (stored.optBoolean("paused")) continue
                 stored.put("paused", true).remove("resumedTurn")
                 pauses[key] = stored.toString()
             }
-            pauses.isEmpty() ||
-                prefs.commitRevocation {
-                    for ((key, raw) in pauses) putString(key, raw)
-                }
+            // Persist every pause even when revoking a single evidence file failed.
+            val saved =
+                pauses.isEmpty() ||
+                    prefs.commitRevocation {
+                        for ((key, raw) in pauses) putString(key, raw)
+                    }
+            saved && revoked
         }
 
     fun readAttachments(slot: String): List<ComposerAttachment> =
@@ -224,14 +272,15 @@ internal class ComposerDraftStore(
         queue: ComposerQueue,
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
-    ): Boolean {
-        if (queue.paused && queue.entries.isNotEmpty()) {
-            return prefs.commitRevocation { writeTo(this, slot, queue, draft, attachments) }
+    ): Boolean =
+        prefs.writing {
+            if (queue.paused && queue.entries.isNotEmpty()) {
+                return@writing prefs.commitRevocation { writeTo(this, slot, queue, draft, attachments) }
+            }
+            val editor = prefs.edit()
+            writeTo(editor, slot, queue, draft, attachments)
+            editor.commit()
         }
-        val editor = prefs.edit()
-        writeTo(editor, slot, queue, draft, attachments)
-        return editor.commit()
-    }
 
     fun writeTo(
         editor: SharedPreferences.Editor,
@@ -240,15 +289,36 @@ internal class ComposerDraftStore(
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
     ) {
-        if (delivery != null && (queue.entries.isNotEmpty() || prefs.contains(queueKey(slot)))) {
-            if (queue.paused || queue.entries.isEmpty() || queue.awaitingReview) {
-                delivery.revoke(slot)
+        val rawQueue = if (queue == ComposerQueue()) null else queue.encode()
+        if (draft.isEmpty()) editor.remove(key(slot)) else editor.putString(key(slot), draft)
+        if (rawQueue == null) editor.remove(queueKey(slot)) else editor.putString(queueKey(slot), rawQueue)
+        if (editor !is AliasMoveEditor && delivery != null) {
+            if (rawQueue == null || queue.paused || queue.entries.isEmpty() || queue.awaitingReview) {
+                prefs.cancelGrant(queueKey(slot))
+                if (queue.entries.isNotEmpty() || prefs.contains(queueKey(slot))) delivery.revoke(slot)
             } else {
-                delivery.grant(slot, queue.dispatchIdentity())
+                // KEY_DRAFT and the queue may be staged in the same editor. The previous
+                // disk image cannot identify the new pending submission.
+                val owner =
+                    when {
+                        slot == "new" -> prefs.stagedString(editor, "mo_composer_initial_bot")
+                        slot.startsWith("pending:") -> {
+                            val table = prefs.stagedString(editor, KEY_DRAFT)
+                            val entries = decodeDraftTable(table?.let { runCatching { JSONObject(it) }.getOrNull() })
+                            entries.singleOrNull { it.createKey == slot.removePrefix("pending:") }?.botProfile
+                        }
+                        else -> slotProfile(slot)
+                    }
+                val identity = queue.dispatchIdentity(slot, owner)
+                val staged =
+                    prefs.grantAfterCommit(editor, queueKey(slot), rawQueue, owner) {
+                        if (identity == null || owner != slotProfile(slot) || !delivery.grant(slot, identity)) delivery.revoke(slot)
+                    }
+                // An editor from outside this account file has no observable durable commit.
+                // Saving text is still possible, but readQueue will require a manual resume.
+                if (!staged) delivery.revoke(slot)
             }
         }
-        if (draft.isEmpty()) editor.remove(key(slot)) else editor.putString(key(slot), draft)
-        if (queue == ComposerQueue()) editor.remove(queueKey(slot)) else editor.putString(queueKey(slot), queue.encode())
         if (attachments.isEmpty()) {
             editor.remove(attachmentKey(slot))
         } else {
@@ -260,7 +330,7 @@ internal class ComposerDraftStore(
         slot: String,
         text: String,
     ) {
-        synchronized(prefs) {
+        prefs.writing {
             val editor = prefs.edit()
             if (text.isEmpty()) {
                 editor.remove(key(slot))
@@ -277,20 +347,19 @@ internal class ComposerDraftStore(
         to: String,
         boundProfile: String? = null,
     ): Boolean =
-        synchronized(prefs) {
-            if (from == to) return@synchronized true
+        prefs.writing {
+            if (prefs.movingDraft) return@writing false
+            if (from == to) return@writing true
+            val stored = prefs.all
+            val guarded = archivePreferenceMoves(from, to).flatMap { listOf(it.first, it.second) }.toMutableList()
+            if (from == "new" || to == "new") guarded.add("mo_composer_initial_bot")
+            if (guarded.any { it in stored && stored[it] !is String }) return@writing false
             val sourceProfile = slotProfile(from)
             val targetProfile = slotProfile(to)
-            if (sourceProfile != null && targetProfile != null && sourceProfile != targetProfile) return@synchronized false
+            if (sourceProfile != null && targetProfile != null && sourceProfile != targetProfile) return@writing false
             val profile = sourceProfile ?: targetProfile ?: boundProfile
-            if (boundProfile != null && profile != boundProfile) return@synchronized false
-            val hasBubble = profile != null && prefs.contains(bubbleKey(profile, from))
-            if (!hasBubble &&
-                (from != "new" || initialProfile == null) &&
-                archivePreferenceMoves(from, to).none { prefs.contains(it.first) }
-            ) {
-                return@synchronized true
-            }
+            if (boundProfile != null && profile != boundProfile) return@writing false
+            if ((from != "new" || initialProfile == null) && !hasStoredDraft(from, profile)) return@writing true
 
             val text = read(from)
             val source = readQueue(from)
@@ -306,7 +375,15 @@ internal class ComposerDraftStore(
                     source.copy(entries = waiting, paused = waiting.isNotEmpty() && source.paused, resumedTurn = null)
                 }
             val files = readAttachments(from)
-            val editor = prefs.edit()
+            if (profile != null &&
+                listOf(from, to).any {
+                    val key = bubbleKey(profile, it)
+                    key in stored && stored[key] !is String
+                }
+            ) {
+                return@writing false
+            }
+            val editor = AliasMoveEditor()
             if (retained.isEmpty() && from == "new" && initialProfile != null) editor.remove("mo_composer_initial_bot")
             val issues = readIssues(from)
             if (issues.isNotEmpty()) {
@@ -357,7 +434,31 @@ internal class ComposerDraftStore(
             writeTo(editor, to, combined, if (useSource) text else target, if (useSource) files else targetFiles)
             val left = ComposerQueue(entries = retained, paused = retained.isNotEmpty())
             writeTo(editor, from, left, "", emptyList())
-            editor.commit()
+
+            // Revoke before publishing. A crash, false return or thrown commit can leave the
+            // two original queues visible, but neither inherits a tentative dispatch grant.
+            if (delivery != null && (source.entries.isNotEmpty() || destination.entries.isNotEmpty() || combined.entries.isNotEmpty())) {
+                val sourceSafe = source.entries.isEmpty() || delivery.revoke(from)
+                val targetSafe = delivery.revoke(to)
+                if (!sourceSafe || !targetSafe) return@writing false
+            }
+            // A bubble or rewrite created during the commit also belongs to this editor,
+            // even if no old value was present when planning the move.
+            for (key in guarded) {
+                if (key !in editor.changes) editor.changes[key] = stored[key] as String?
+            }
+            if (profile != null) {
+                for (slot in listOf(from, to)) {
+                    val bubble = bubbleKey(profile, slot)
+                    if (bubble !in editor.changes) editor.changes[bubble] = prefs.getString(bubble, null)
+                }
+            }
+            prefs.publish(editor.changes) {
+                if (!combined.paused && !combined.awaitingReview && combined.entries.isNotEmpty()) {
+                    val identity = combined.dispatchIdentity(to, slotProfile(to))
+                    if (delivery != null && (identity == null || !delivery.grant(to, identity))) delivery.revoke(to)
+                }
+            }
         }
 
     /** Return only this not-yet-created conversation. A second edit belongs to its own slot. */
@@ -369,7 +470,7 @@ internal class ComposerDraftStore(
         removeCheckpoint: Boolean,
         now: Long,
     ): Pair<ComposerQueue, Boolean> =
-        synchronized(prefs) {
+        prefs.writing {
             val editor = prefs.edit()
             val pending = "pending:$submissionId"
             val queue = if (submissionId.isBlank()) draft.queue else moveBubble(editor, profile, pending, newSlot, draft.queue)
@@ -393,7 +494,7 @@ internal class ComposerDraftStore(
             slot == "new" -> initialProfile
             slot.startsWith("pending:") ->
                 readDraftTableWithout(prefs, "")
-                    .firstOrNull {
+                    .singleOrNull {
                         it.createKey == slot.removePrefix("pending:")
                     }?.botProfile
             else -> slot.removePrefix("session:").removePrefix("archive:").sessionProfile()
@@ -411,13 +512,13 @@ internal class ComposerDraftStore(
         offer: LegacyDraftOffer,
         current: ComposerQueue,
     ): ComposerQueue? =
-        synchronized(prefs) {
+        prefs.writing {
             val to = offer.slot
             val profile = offer.profile
             val draft = offer.draft
-            if (to != newSlot(profile) || draft != legacyDraft(profile) || current != readQueue(to)) return@synchronized null
+            if (to != newSlot(profile) || draft != legacyDraft(profile) || current != readQueue(to)) return@writing null
             val table = readDraftTableWithout(prefs, "")
-            if (table.count { it == draft } != 1 || draft.createKey.isNotBlank()) return@synchronized null
+            if (table.count { it == draft } != 1 || draft.createKey.isNotBlank()) return@writing null
             val held =
                 QueuedPrompt(
                     Api.newIdempotencyKey(),
@@ -436,7 +537,7 @@ internal class ComposerDraftStore(
             } else {
                 editor.putString(KEY_DRAFT, encodeDraftTable(remaining).toString())
             }
-            if (editor.commit()) return@synchronized next
+            if (editor.commit()) return@writing next
             // A failed SharedPreferences commit may already be visible to in-process readers.
             prefs
                 .edit()
@@ -472,4 +573,50 @@ internal class ComposerDraftStore(
 
         private fun attachmentKey(slot: String): String = "mo_composer_attachments:$slot"
     }
+}
+
+/** Collect exactly the String fields produced by the regular move planner, including removals.
+ * Only publish() touches preferences. This editor cannot accidentally grant delivery rights. */
+private class AliasMoveEditor : SharedPreferences.Editor {
+    val changes = linkedMapOf<String, String?>()
+
+    override fun putString(
+        key: String?,
+        value: String?,
+    ): SharedPreferences.Editor = apply { changes[requireNotNull(key)] = value }
+
+    override fun remove(key: String?): SharedPreferences.Editor = apply { changes[requireNotNull(key)] = null }
+
+    private fun unsupported(): Nothing = error("Draft moves can only change string fields")
+
+    override fun putStringSet(
+        key: String?,
+        values: MutableSet<String>?,
+    ): SharedPreferences.Editor = unsupported()
+
+    override fun putInt(
+        key: String?,
+        value: Int,
+    ): SharedPreferences.Editor = unsupported()
+
+    override fun putLong(
+        key: String?,
+        value: Long,
+    ): SharedPreferences.Editor = unsupported()
+
+    override fun putFloat(
+        key: String?,
+        value: Float,
+    ): SharedPreferences.Editor = unsupported()
+
+    override fun putBoolean(
+        key: String?,
+        value: Boolean,
+    ): SharedPreferences.Editor = unsupported()
+
+    override fun clear(): SharedPreferences.Editor = unsupported()
+
+    override fun apply(): Unit = error("Use publish")
+
+    override fun commit(): Boolean = error("Use publish")
 }

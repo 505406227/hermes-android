@@ -247,6 +247,109 @@ class CommandPaletteTest {
     }
 
     @Test
+    fun offlineMenuAndTutorialQueriesDispatchLocalNavigationWithoutABot() {
+        val scope =
+            CommandPaletteScope(
+                serverOrigin = "https://hermes.example.test",
+                accountId = "alpha",
+                audience = PaletteAudience(1, 2, emptyMap(), null, 1),
+            )
+        val snapshot = CommandPaletteDataSourceSnapshot(scope, connected = false)
+        val sent = mutableListOf<CommandPaletteItem>()
+        val palette =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { _, item -> sent += item },
+            )
+        palette.updateSnapshot(snapshot)
+
+        fun checkQuery(
+            query: String,
+            expected: CommandPaletteSettingRoute,
+        ) {
+            val before = sent.size
+            palette.open(query)
+            palette.retainFirstSubmission().invoke()
+            assertEquals(query, before + 1, sent.size)
+            val item = sent.last()
+            assertEquals(query, CommandPaletteExecutionSafety.NAVIGATE_ONLY, item.safety)
+            val target = item.target as CommandPaletteTarget.OpenSetting
+            assertEquals(query, expected, target.route)
+            assertNull(target.profileId)
+        }
+
+        for (query in listOf("完整功能设置", "进阶模式", "新手模式", "会话右上角菜单", "快捷设置", "右上角菜单", "kjsz")) {
+            checkQuery(query, CommandPaletteSettingRoute.INTERFACE_PRESET)
+        }
+        for (query in listOf("新手教程", "首次使用", "入门指南", "使用指南")) {
+            checkQuery(query, CommandPaletteSettingRoute.USAGE_GUIDE)
+        }
+        val guide = sent.last()
+        val route = mapCommandPaletteSettingRoute((guide.target as CommandPaletteTarget.OpenSetting).route)
+        assertEquals(ParityRoute.OnboardingReplay, route)
+        assertNull(CommandPaletteSettingRoute.USAGE_GUIDE.focus())
+        val page = route.boundPage("default", true) { error("Unexpected Bot lookup") }
+        assertEquals(ParityRoute.OnboardingReplay, page.route)
+        assertNull(page.owner)
+        assertNull(page.profile)
+        assertNull(page.focus)
+        assertFalse(page.awaitingRoster)
+        val before = sent.size
+        palette.open("新手教程")
+        val retained = palette.retainFirstSubmission()
+        palette.updateSnapshot(snapshot.copy(scope = scope.copy(accountId = "beta")))
+        palette.open("新手教程")
+        retained()
+        assertEquals(before, sent.size)
+        assertTrue(palette.submit(guide) is CommandPaletteDispatchResult.BlockedUnavailable)
+        assertEquals(before, sent.size)
+    }
+
+    @Test
+    fun allSharedPhrasesRemainSearchableInThePaletteAndTheDirectory() {
+        val snapshot = sampleSnapshot(connected = false)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val engine = CommandPaletteSearchEngine(CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()))
+
+        fun hits(query: String) =
+            engine
+                .search(items, query, snapshot.scope.storageKey, limit = Int.MAX_VALUE)
+                .filter { it.item.isAvailable }
+                .mapNotNull { (it.item.target as? CommandPaletteTarget.OpenSetting)?.route }
+
+        for (word in InterfaceSearchTerms.preset + InterfaceSearchTerms.presetKeywords) {
+            assertTrue(word, filterLocalSettingsEntries(word).any { it.localPage == "preset" })
+            assertTrue(word, CommandPaletteSettingRoute.INTERFACE_PRESET in hits(word))
+        }
+        for (word in InterfaceSearchTerms.guide) {
+            assertTrue(word, filterParityRouteCatalog(word).any { it.route == ParityRoute.OnboardingReplay })
+            assertTrue(word, CommandPaletteSettingRoute.USAGE_GUIDE in hits(word))
+        }
+    }
+
+    @Test
+    fun frequentMenuVisitsDoNotDisplaceExactSectionNames() {
+        val snapshot = sampleSnapshot(connected = false)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
+        val engine = CommandPaletteSearchEngine(tracker)
+        val preset =
+            items.single {
+                (it.target as? CommandPaletteTarget.OpenSetting)?.route == CommandPaletteSettingRoute.INTERFACE_PRESET
+            }
+        val key = snapshot.scope.storageKey
+        repeat(20) { tracker.recordUse(key, preset.id) }
+        for (section in SettingsSectionLink.entries) {
+            for (query in listOf(section.title, section.english)) {
+                val hits = engine.search(items, query, key)
+                assertEquals(query, CommandPaletteTarget.OpenSettingsSection(section), hits.first().item.target)
+            }
+            val related = engine.search(items, section.title, key).single { it.item.id == preset.id }
+            assertEquals(20, related.usageCount)
+        }
+    }
+
+    @Test
     fun exactSectionNamesOpenTheirOwnGroupsBeforeMenuPreferencesEvenOffline() {
         val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(connected = false))
         val engine = CommandPaletteSearchEngine()

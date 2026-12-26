@@ -352,6 +352,7 @@ internal fun BotProfileCapabilities(
             SkillHubBrowseSheet(
                 profile = profile,
                 client = effectiveCapClient,
+                isCurrentTarget = { skillsHubOpen && (store == null || store.avatarGrant(profile) == grant) },
                 onInstalled = {
                     reloadRemoteSkills()
                     onSkillsChanged?.invoke()
