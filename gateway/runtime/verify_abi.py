@@ -83,7 +83,8 @@ def verify_webrtc_notices(apk):
 
 def scan_tar(tf, rows):
     expected = {"runtime/cli.py", "runtime/boot.py", "app/LICENSE", "app/hermes_cli/main.py",
-                STAMP, "app/hermes_secret_port/__init__.py", "usr/local/bin/python3.14"}
+                STAMP, "app/hermes_sdk/__init__.py", "app/hermes_secret_port/__init__.py",
+                "deps/_quickjs.abi3.so", "usr/local/bin/python3.14"}
     names = set()
     links = set()
     for entry in tf:

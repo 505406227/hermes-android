@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from runtime_payload import REV, VERSION
 
-SOURCE_DIRS = """acp_adapter agent approval bots browser cron gateway hermes_agent hermes_cli hermes_platform hermes_secret_port
+SOURCE_DIRS = """acp_adapter agent approval bots browser cron gateway hermes_agent hermes_cli hermes_platform hermes_sdk hermes_secret_port
 locales persistence plugin-catalog plugins pm providers session_rules speech terminal_backends tools tui_gateway utils""".split()
 INDEX = "https://registry-1.docker.io/v2/library/python/"
 # Termux lists these repositories at https://github.com/termux/termux-packages/wiki/Mirrors.
@@ -238,7 +238,7 @@ def export_wheels(work, sources, cache, offline):
         str(dest),
         *(["--offline"] if offline else []),
     )
-    if len(list((work / "wheels").glob("*.dist-info"))) != 94:
+    if len(list((work / "wheels").glob("*.dist-info"))) != 95:
         raise ValueError("unexpected Python dependency count")
 
 

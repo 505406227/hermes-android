@@ -4,13 +4,13 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 ## 上游
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。同一应用可以连接用户指定的 Webapp，也可以在手机上运行 Hermes。本机模式采用 [Hermes Agent v1.0.8](https://github.com/NousResearch/hermes-agent/tree/a6a705983d77be85fa50121eb5f7768f4f6c321d) 的运行代码，按 [MIT 许可和凭据说明](gateway/notices/Hermes.txt) 分发。用户自行配置模型服务，本项目不提供上游的登录凭据。
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) 由 [Nous Research](https://nousresearch.com/) 开发。同一应用可以连接用户指定的 Webapp，也可以在手机上运行 Hermes。本机模式采用 [Hermes Agent v1.1.1](https://github.com/NousResearch/hermes-agent/tree/4f19896848cf7d09d934ec99c12f1c2e6c7de6ec) 的运行代码，按 [MIT 许可和凭据说明](gateway/notices/Hermes.txt) 分发。用户自行配置模型服务，本项目不提供上游的登录凭据。
 
 ## 内置运行环境
 
-本机模式使用 [Termux](https://github.com/termux/termux-packages/tree/00564e78050100a7d815e82cb7640270845831b1) 提供的 [PRoot](gateway/notices/PRoot.txt)、[talloc](gateway/notices/talloc.txt) 和 [libandroid-shmem](gateway/notices/libandroid-shmem.txt)。PRoot 以独立进程启动。APK 还包含 [CPython](gateway/notices/CPython.txt)、Debian 运行文件和上游锁定的 Python 依赖。
+本机模式使用 [Termux](https://github.com/termux/termux-packages/tree/00564e78050100a7d815e82cb7640270845831b1) 提供的 [PRoot](gateway/notices/PRoot.txt)、[talloc](gateway/notices/talloc.txt) 和 [libandroid-shmem](gateway/notices/libandroid-shmem.txt)。PRoot 以独立进程启动。APK 还包含 [CPython](gateway/notices/CPython.txt)、Debian 运行文件和上游锁定的 Python 依赖（含 MIT 许可的 [quickjs-ng](gateway/notices/quickjs-ng.txt)）。
 
-文档工具使用 python-docx、openpyxl 和 python-pptx。打包的文档依赖还包括 et-xmlfile、lxml、XlsxWriter、pypdf 和 ReportLab。订阅读取使用 Hermes 自带的 [RSS 解析器](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/optional-skills/research/rss-feeds/scripts/feed.py)。[Android 工具代码](gateway/runtime/phone_documents)与上游源码分开存放。
+文档工具使用 python-docx、openpyxl 和 python-pptx。打包的文档依赖还包括 et-xmlfile、lxml、XlsxWriter、pypdf 和 ReportLab。订阅读取使用 Hermes 自带的 [RSS 解析器](https://github.com/NousResearch/hermes-agent/blob/4f19896848cf7d09d934ec99c12f1c2e6c7de6ec/optional-skills/research/rss-feeds/scripts/feed.py)。[Android 工具代码](gateway/runtime/phone_documents)与上游源码分开存放。
 
 手机文件工具采用 [just-bash 3.6.5](https://github.com/vercel-labs/just-bash/tree/d24d395cb311cf79f074dbe87a8bacffc9b804f9) 浏览器版，配合 diff 8.0.4、sprintf-js 1.1.3 和 turndown 7.2.5。[构建脚本](gateway/phone-shell/prepare.py)校验软件包，替换浏览器入口依赖，在离线 Worker 中运行。许可与版权信息见 APK 中的 PhoneShell.txt 和[依赖声明](gateway/notices/PhoneShellModules.txt)。
 

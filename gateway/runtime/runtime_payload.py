@@ -6,8 +6,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.0.8"
-REV = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
+VERSION = "1.1.1"
+REV = "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec"
 STAMP = "app/install-stamp.json"
 
 
@@ -30,7 +30,7 @@ def mobile_files():
 
 def verify(archive):
     expected = {path: source.read_bytes().replace(b"\r\n", b"\n") for path, source, _ in mobile_files()}
-    required = {STAMP, "app/hermes_secret_port/__init__.py", "app/hermes_cli/main.py"}
+    required = {STAMP, "app/hermes_sdk/__init__.py", "app/hermes_secret_port/__init__.py", "app/hermes_cli/main.py"}
     seen = set()
     with tarfile.open(archive, mode="r|gz", bufsize=256 * 1024) as runtime:
         for item in runtime:

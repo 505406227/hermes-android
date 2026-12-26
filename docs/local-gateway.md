@@ -40,7 +40,7 @@
 
 ## 会话与隐私
 
-- 本机模式运行 Hermes Agent 1.0.8。会话、待办和记忆保存在手机里。所选模型服务会收到消息及所需上下文，按其规则计费。应用不含模型权重和个人密钥。
+- 本机模式运行 Hermes Agent 1.1.1。会话、待办和记忆保存在手机里。所选模型服务会收到消息及所需上下文，按其规则计费。应用不含模型权重和个人密钥。
 - API 密钥使用 Android Keystore 保护。账号授权由 Hermes 保存在应用私有目录并负责续期。本机运行进程只接受同一应用的连接。聊天和实时连接使用临时票据。
 - 切换服务器、停止运行或系统回收进程时，正在执行的任务可能中断。
 - 清除模型配置会保留会话。**卸载应用或清除应用数据会删除本机会话、记忆和模型配置。**
@@ -54,7 +54,7 @@
 ./gradlew :app:assembleDebug
 ```
 
-Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.0.8 的固定提交](https://github.com/NousResearch/hermes-agent/tree/a6a705983d77be85fa50121eb5f7768f4f6c321d)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
+Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.1.1 的固定提交](https://github.com/NousResearch/hermes-agent/tree/4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
 
 Termux 主站可能移除旧版软件包。在线构建遇到 HTTP 404 或 410 时，会依次从 [Termux 镜像清单](https://github.com/termux/termux-packages/wiki/Mirrors)中的 `repository.su`、`termux.librehat.com` 请求同一路径，仍按原定的大小上限和 SHA-256 校验。摘要不符时构建立刻失败。若各站均已移除该版本，可将与 `sources.json` 匹配的原始 `.deb` 文件按原文件名放到 `build/hermes-cache`。离线构建不会访问镜像。
 

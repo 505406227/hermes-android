@@ -323,6 +323,7 @@ Python 核心,pyjwt,2.15.1,2.15.1,,,,,,,https://pypi.org/pypi/pyjwt/json
 Python 核心,python-dotenv,1.2.4,1.2.4,,,,,,,https://pypi.org/pypi/python-dotenv/json
 Python 核心,python-multipart,0.0.34,0.0.37,0.0.35 0.0.36,,,,,,https://pypi.org/pypi/python-multipart/json
 Python 核心,qrcode,7.4.2,8.3.1,8.0 8.1 8.2 8.3,,,,,,https://pypi.org/pypi/qrcode/json
+Python 核心,quickjs-ng,0.18.0.2,0.18.0.2,,,,,,,https://pypi.org/pypi/quickjs-ng/json
 Python 核心,requests,2.34.2,2.34.2,,,,,,,https://pypi.org/pypi/requests/json
 Python 核心,resvg-py,0.5.0,0.5.0,,,,,,,https://pypi.org/pypi/resvg-py/json
 Python 核心,rich,14.3.4,15.0.0,,,,,,,https://pypi.org/pypi/rich/json
@@ -336,7 +337,7 @@ Python 核心,uvicorn,0.54.0,0.58.0,0.55.0 0.56.0 0.57.0,,,,,,https://pypi.org/p
 Python 核心,watchfiles,1.3.0,1.3.0,,,,,,,https://pypi.org/pypi/watchfiles/json
 Python 核心,websockets,15.0.1,17.4,16.0 16.1 16.1.1 17.0 17.0.1 17.1 17.2 17.3,,,,,,https://pypi.org/pypi/websockets/json
 中继可选,google-auth,">=2.29,<3",2.63.7,2.30.0 2.31.0 2.32.0 2.33.0 2.34.0 2.35.0 2.36.0 2.37.0 2.38.0 2.39.0 2.40.0 2.40.1 2.40.2 2.40.3 2.41.0 2.41.1 2.42.0 2.42.1 2.43.0 2.44.0 2.45.0 2.47.0 2.48.0 2.49.0 2.49.1 2.49.2 2.50.0 2.51.0 2.52.0 2.53.0 2.54.0 2.55.0 2.55.1 2.55.2 2.56.0 2.56.1 2.56.2 2.56.3 2.57.0 2.57.1 2.58.0 2.58.1 2.59.0 2.59.1 2.60.0 2.61.0 2.62.0 2.62.1 2.62.2 2.63.0 2.63.1 2.63.2 2.63.3 2.63.4 2.63.5 2.63.6,,,,,,https://pypi.org/pypi/google-auth/json
-内置 Agent,NousResearch/hermes-agent,v1.0.8,v1.0.8,,,,,,,https://api.github.com/repos/NousResearch/hermes-agent/releases/latest
+内置 Agent,NousResearch/hermes-agent,v1.1.1,v1.1.1,,,,,,,https://api.github.com/repos/NousResearch/hermes-agent/releases/latest
 技术候选,androidx.camera:camera-core,未直接引入,1.7.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/camera/camera-core/maven-metadata.xml
 技术候选,androidx.credentials:credentials,未直接引入,1.6.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/credentials/credentials/maven-metadata.xml
 技术候选,androidx.webkit:webkit,未直接引入,1.18.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/maven-metadata.xml
