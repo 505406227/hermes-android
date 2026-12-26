@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +41,20 @@ import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconTouchButton
 import app.hermes.android.designsystem.HermesTheme
 
+internal const val EXTRA_BUBBLE_AUTO_VOICE = "hermes.bubble.auto_voice"
+
 /** Pure matte foreground bottom sheet for bubble reply, dictation, draft recovery and confirmations. */
 class SessionReplyActivity : ComponentActivity() {
     private val ticket get() = intent.getStringExtra(PHONE_ASSIST_TOKEN)
+    private var requestingAudioPermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (SessionBubbleHost.editing(ticket) == null) return finish()
+        requestingAudioPermission = savedInstanceState?.getBoolean(KEY_REQUESTING_AUDIO_PERMISSION, false) == true
+        if (SessionBubbleHost.editing(ticket) == null) {
+            SessionBubbleHost.current?.takeIf { !it.isAvailable() }?.close()
+            return finish()
+        }
         configureSheetWindow()
         setFinishOnTouchOutside(true)
         setContent {
@@ -63,6 +71,14 @@ class SessionReplyActivity : ComponentActivity() {
                 val spec = HermesBubbleBoundsSpec.Default
                 val draft = host.draft
                 var listening by remember { mutableStateOf(false) }
+                var autoVoiceConsumed by rememberSaveable { mutableStateOf(false) }
+                val autoVoiceRequested = intent.getBooleanExtra(EXTRA_BUBBLE_AUTO_VOICE, false)
+                LaunchedEffect(draft.recovery != null) {
+                    if (draft.recovery != null) {
+                        autoVoiceConsumed = true
+                        requestingAudioPermission = false
+                    }
+                }
                 val blocked = blockedCommandNotice(draft.text)
                 val sheetShape = RoundedCornerShape(topStart = spec.cornerRadius, topEnd = spec.cornerRadius)
 
@@ -220,6 +236,10 @@ class SessionReplyActivity : ComponentActivity() {
                                 value = draft.text,
                                 recording = { listening = it },
                                 enabled = !draft.sending,
+                                autoStartVoice = autoVoiceRequested && !autoVoiceConsumed,
+                                onAutoVoiceConsumed = { autoVoiceConsumed = true },
+                                onAudioPermissionRequestChange = { requestingAudioPermission = it },
+                                canListen = { SessionBubbleHost.editing(ticket) != null },
                             ) { draft.text = it }
                         }
                         (draft.failure ?: blocked)?.let { message ->
@@ -254,7 +274,13 @@ class SessionReplyActivity : ComponentActivity() {
                                     } else {
                                         null
                                     },
-                                enabled = action != null && !listening && !draft.sending && draft.text.isNotBlank() && blocked == null,
+                                enabled =
+                                    action != null &&
+                                        !listening &&
+                                        !draft.sending &&
+                                        draft.recovery == null &&
+                                        draft.text.isNotBlank() &&
+                                        blocked == null,
                             )
                         }
                     }
@@ -266,7 +292,20 @@ class SessionReplyActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (SessionBubbleHost.editing(ticket) == null) {
+            SessionBubbleHost.current?.takeIf { !it.isAvailable() }?.close()
+            finish()
+            return
+        }
         configureSheetWindow()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (SessionBubbleHost.editing(ticket) == null) {
+            SessionBubbleHost.current?.takeIf { !it.isAvailable() }?.close()
+            finish()
+        }
     }
 
     private fun configureSheetWindow() {
@@ -279,13 +318,27 @@ class SessionReplyActivity : ComponentActivity() {
         window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_REQUESTING_AUDIO_PERMISSION, requestingAudioPermission)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onStop() {
-        if (!isFinishing && !isChangingConfigurations) finish()
+        if (!isFinishing &&
+            !isChangingConfigurations &&
+            (!requestingAudioPermission || SessionBubbleHost.editing(ticket) == null)
+        ) {
+            finish()
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
-        if (!isChangingConfigurations) SessionBubbleHost.editing(ticket)?.dismiss(ticket)
+        if (!isChangingConfigurations) SessionBubbleHost.dismissEditor(ticket)
         super.onDestroy()
+    }
+
+    private companion object {
+        const val KEY_REQUESTING_AUDIO_PERMISSION = "requesting_audio_permission"
     }
 }

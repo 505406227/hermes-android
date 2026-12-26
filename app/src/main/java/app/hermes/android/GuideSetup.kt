@@ -287,6 +287,10 @@ internal fun GuideField(
     value: String,
     recording: (Boolean) -> Unit,
     enabled: Boolean,
+    autoStartVoice: Boolean = false,
+    onAutoVoiceConsumed: () -> Unit = {},
+    onAudioPermissionRequestChange: (Boolean) -> Unit = {},
+    canListen: () -> Boolean = { true },
     change: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -294,6 +298,7 @@ internal fun GuideField(
     val available = remember { SpeechRecognizer.isRecognitionAvailable(context) }
     val currentInput by rememberUpdatedState(value)
     val writable by rememberUpdatedState(enabled)
+    val listenAllowed by rememberUpdatedState(canListen)
     var voice by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var fallback by remember { mutableStateOf(false) }
 
@@ -301,11 +306,11 @@ internal fun GuideField(
         val active = voice
         voice = null
         recording(false)
-        active?.destroy()
+        runCatching { active?.destroy() }
     }
 
     fun listen() {
-        if (voice != null || !available || !writable) return
+        if (voice != null || !available || !writable || !listenAllowed()) return
         fallback = false
         runCatching {
             val mic = SpeechRecognizer.createSpeechRecognizer(context)
@@ -345,7 +350,11 @@ internal fun GuideField(
                                 .orEmpty()
                                 .trim()
                         stop()
-                        if (phrase.isNotEmpty() && writable) change(appendBubbleDictation(currentInput, phrase)) else fallback = true
+                        if (phrase.isNotEmpty() && writable && listenAllowed()) {
+                            change(appendBubbleDictation(currentInput, phrase))
+                        } else {
+                            fallback = true
+                        }
                     }
                 },
             )
@@ -362,16 +371,25 @@ internal fun GuideField(
     }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            if (it) listen() else fallback = true
+            onAudioPermissionRequestChange(false)
+            if (it && listenAllowed()) {
+                listen()
+            } else if (!it) {
+                fallback = true
+            }
         }
 
     fun start() {
-        if (!available) {
-            fallback = true
+        if (!available || !listenAllowed()) {
+            if (!available) fallback = true
         } else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             listen()
         } else {
-            permission.launch(Manifest.permission.RECORD_AUDIO)
+            onAudioPermissionRequestChange(true)
+            runCatching { permission.launch(Manifest.permission.RECORD_AUDIO) }.onFailure {
+                onAudioPermissionRequestChange(false)
+                fallback = true
+            }
         }
     }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -380,7 +398,14 @@ internal fun GuideField(
             androidx.compose.ui.focus
                 .FocusRequester()
         }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) {
+        if (autoStartVoice) {
+            onAutoVoiceConsumed()
+            if (enabled && available) start() else focus.requestFocus()
+        } else {
+            focus.requestFocus()
+        }
+    }
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) stop() }
         owner.lifecycle.addObserver(observer)

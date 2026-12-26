@@ -127,9 +127,19 @@ internal fun answerNativeClarification(
     prompt: Part.Clarify,
     skipAll: Boolean,
     allowed: () -> Boolean,
+) = answerNativeClarificationWithDrafts(scope, session, turn, prompt, skipAll, null, allowed)
+
+internal fun answerNativeClarificationWithDrafts(
+    scope: CoroutineScope,
+    session: SessionState,
+    turn: LiveTurn,
+    prompt: Part.Clarify,
+    skipAll: Boolean,
+    overrideDrafts: Map<String, ClarifyDraft>?,
+    allowed: () -> Boolean,
 ) {
     val id = prompt.requestId
-    val answers = prompt.answers(turn.clarifyDrafts[id].orEmpty())
+    val answers = prompt.answers(overrideDrafts ?: turn.clarifyDrafts[id].orEmpty())
     if (!skipAll && answers.isEmpty()) return
     val native = turn.native ?: return
     var active = prompt

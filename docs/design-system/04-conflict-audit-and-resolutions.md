@@ -506,9 +506,9 @@
   - **Locked Decision**: **Chat-First Root on Compact (`<600dp`)**, moving global `UnreadBadge` drag-clear + `UpdateDot` + Global Workbench (`产物`/`定时任务`) into the Left Drawer while retaining `MobileNavigation.saver()` deep-link restoration and `>=600dp` adaptive layout.
 
 - [x] **D-03 · 【已拍板 (Locked)】 Floating Bubble Working Action Name & In-Bubble Approvals (`GuideBubble.kt` / `SessionReplyActivity.kt` / `R26` — see `C-12`)**
-  - **Status**: **已拍板 (Locked)**
+  - **Status**: **已拍板 (Locked — 2026-12-26 V3 用户实看确认更新，见项目沿革 H12)**
   - **Conflict**: Rendering live tool action names and full Approval/Clarify buttons directly inside a floating overlay conflicts with `GuideBubble` `bubbleAnswer()` isolation and foreground `SessionReplyActivity` / `MainActivity` (`FLAG_SECURE`) security requirements.
-  - **Locked Decision**: Adopt the minimal visual geometry (`2/3` cap, zero avatar/name/`×`, drag-to-bottom dismiss, `5s/10s/18s` edge tuck, answer typewriter) + high-level sanitized status phase, **AND keep Approvals/Clarify & IME/Dictation in foreground `SessionReplyActivity` (`FLAG_SECURE`, explicit Send tap per `R26`)** triggered by tapping a compact `"有待确认请求 · 点开处理"` cue chip in the bubble.
+  - **Locked Decision**: Initial build preserved approvals/clarify behind a cue chip and `SessionReplyActivity`. **2026-12-26 V3 更新（H12，用户实看高保真交互预览拍板）**：去除顶部状态字/圆点/分隔线、常驻底栏和滚动条，改为上下透明 `14dp` 边缘拖拽、底露半行渐隐引导滚动、点击正文展开紧凑 `[回复… 🎤/↑]` 输入胶囊（`TYPE_ACCESSIBILITY_OVERLAY` 因系统限制全部内联输入均回落 `SessionReplyActivity`）；**单次允许/拒绝审批在完整展示已净化（先去 BiDi/控制符再脱敏）、未溢出且含具体目标字段（`command`/`path`/`host`）时直接在气泡底部并排展示 `[拒绝]` / `[允许]`**（代码/不完整编辑预览、无具体目标、摘要溢出或紧视口不可读、以及部分遮挡点击均降级为跳回会话 `[查看修改]`/`[查看详情]`；气泡内高风险单次审批依赖完整可见目标/风险/主机/设备披露，不截断隐藏尾部），**单题单选澄清直接展示一键选项胶囊**，保留 `FLAG_SECURE`、`filterTouchesWhenObscured`、累加式 `FLAG_WINDOW_IS_PARTIALLY_OBSCURED` 防劫持、`SessionBubbleHost.covers()`、`SelfAppControlGuard` 及锁屏/登出/撤权即时销毁。
 
 - [x] **D-04 · 【已拍板 (Locked)】 `UsageMode.Minimal` Copy (`极简`) & Expressive Header/Glass Chrome (`FoldMotion.kt` / `GlassTrack.kt` — see `C-05`)**
   - **Status**: **已拍板 (Locked)**
