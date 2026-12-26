@@ -164,7 +164,8 @@ class ExplicitSkillSearchDeviceTest {
             ui.onNodeWithTag("skill-hub-search-input").performTextReplacement("alpha-query")
             ui.onNodeWithText("搜索").performClick()
         }
-        assertTrue(blocked.await(5, TimeUnit.SECONDS))
+        ui.waitUntil(5_000L) { blocked.count == 0L }
+        assertTrue(requests.isNotEmpty())
         return { ui.runOnIdle { client.value = fixtureClient("other") } }
     }
 

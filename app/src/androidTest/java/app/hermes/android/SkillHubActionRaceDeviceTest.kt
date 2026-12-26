@@ -1,8 +1,10 @@
 package app.hermes.android
 
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -42,6 +44,12 @@ class SkillHubActionRaceDeviceTest {
     private val done = AtomicInteger()
     private val release = CountDownLatch(1)
     private val profile = mutableStateOf("alpha")
+    private val access = mutableStateOf(true)
+    private val navigation = MobileNavigation(HomePage.Chat).apply { overlay = NavigationOverlay.Page(ParityRoute.Plugins) }
+    private val readStarted = CountDownLatch(1)
+    private val nextStarted = CountDownLatch(1)
+    private val releaseNext = CountDownLatch(1)
+    private val reads = AtomicInteger()
     private var installed = false
     private val http =
         OkHttpClient
@@ -59,6 +67,15 @@ class SkillHubActionRaceDeviceTest {
                     when (request.url.encodedPath) {
                         "/api/skills/hub/sources" -> """{"featured":[$item]}"""
                         "/api/skills/hub/search" -> """{"results":[$item]}"""
+                        "/api/skills/hub/preview", "/api/skills/hub/scan" -> {
+                            val old = reads.getAndIncrement() == 0
+                            val marker = if (old) "Old" else "New"
+                            val started = if (old) readStarted else nextStarted
+                            val pending = if (old) release else releaseNext
+                            started.countDown()
+                            check(pending.await(20, TimeUnit.SECONDS))
+                            """{"name":"$marker","identifier":"catalog/demo","skill_md":"$marker preview","summary":"$marker result"}"""
+                        }
                         "/api/skills/hub/install", "/api/skills/hub/uninstall" -> {
                             val buffer = Buffer()
                             requireNotNull(request.body).writeTo(buffer)
@@ -81,6 +98,7 @@ class SkillHubActionRaceDeviceTest {
     @After
     fun close() {
         release.countDown()
+        releaseNext.countDown()
         http.dispatcher.cancelAll()
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()
@@ -97,13 +115,17 @@ class SkillHubActionRaceDeviceTest {
         ui.setContent {
             HermesTheme {
                 val currentProfile = profile.value
-                SkillHubBrowseSheet(
-                    profile = currentProfile,
-                    client = client,
-                    isCurrentTarget = { profile.value == currentProfile },
-                    onInstalled = { done.incrementAndGet() },
-                    onDismiss = { error("Unexpected dismissal") },
-                )
+                val page = navigation.overlay as? NavigationOverlay.Page ?: return@HermesTheme
+                val allowed = access.value
+                key(page) {
+                    SkillHubBrowseSheet(
+                        profile = currentProfile,
+                        client = client,
+                        isCurrentTarget = { navigation.overlay === page && profile.value == currentProfile && allowed },
+                        onInstalled = { done.incrementAndGet() },
+                        onDismiss = { if (navigation.overlay === page) navigation.overlay = null },
+                    )
+                }
             }
         }
     }
@@ -183,6 +205,94 @@ class SkillHubActionRaceDeviceTest {
         assertTrue(calls.none { it.method != "GET" })
         assertOnlyCurrentAction("beta")
     }
+
+    @Test
+    fun sameBotNewOpeningRejectsAttachedOldSearchAndInstall() {
+        mount(false)
+        val install = action()
+        val search = clickButton("搜索")
+        val before = calls.size
+        ui.runOnIdle {
+            // Still the same authorized profile and URL, but a distinct opening.
+            navigation.overlay = NavigationOverlay.Page(ParityRoute.Plugins)
+            assertTrue(install())
+            assertTrue(search())
+        }
+        ui.waitUntil(5_000L) { calls.size > before }
+        action()
+        assertEquals(before + 1, calls.size)
+        assertTrue(calls.all { it.method == "GET" })
+        assertOnlyCurrentAction("alpha")
+    }
+
+    @Test
+    fun replacingTheAccessCallbackLocksTheCurrentResultsEvenWithoutANewProfile() {
+        mount(true)
+        action()
+        val before = calls.size
+        ui.runOnIdle { access.value = false }
+        ui.onNodeWithText("助手或访问权限已变化，请重新打开技能市场。").assertExists()
+        ui.onNodeWithText("卸载").assertDoesNotExist()
+        ui.onNodeWithText("搜索").assertDoesNotExist()
+        ui.runOnIdle { access.value = true }
+        ui.onNodeWithText("助手或访问权限已变化，请重新打开技能市场。").assertExists()
+        ui.onNodeWithText("卸载").assertDoesNotExist()
+        ui.waitForIdle()
+        assertEquals(before, calls.size)
+        assertEquals(0, done.get())
+        ui.onNodeWithText("关闭").performClick()
+        ui.onNodeWithText("技能市场").assertDoesNotExist()
+        ui.runOnIdle { navigation.overlay = NavigationOverlay.Page(ParityRoute.Plugins) }
+        assertOnlyCurrentAction("alpha")
+    }
+
+    @Test
+    fun noCatalogRequestStartsBeforeTheTargetIsAvailable() {
+        access.value = false
+        mount(false)
+        ui.onNodeWithText("助手或访问权限已变化，请重新打开技能市场。").assertExists()
+        ui.waitForIdle()
+        assertTrue(calls.isEmpty())
+    }
+
+    private fun replaceDuringRead(
+        label: String,
+        marker: String,
+    ) {
+        mount(false)
+        action()
+        ui.onNodeWithText(label).performClick()
+        ui.waitUntil(5_000L) { readStarted.count == 0L }
+        ui.onNodeWithTag("skill-hub-search-input").performTextReplacement("next")
+        ui.onNodeWithText("Demo").assertDoesNotExist()
+        // The new search must finish before the old response is released.
+        ui.onNodeWithText("搜索").assertIsEnabled().performClick()
+        action()
+        assertTrue(calls.any { it.url.queryParameter("q") == "next" })
+        ui.onNodeWithText(label).performClick()
+        ui.waitUntil(5_000L) { nextStarted.count == 0L }
+        // Complete the first read while its replacement still owns the lock.
+        release.countDown()
+        ui.waitUntil(5_000L) { http.dispatcher.runningCallsCount() == 1 }
+        ui.waitForIdle()
+        ui.onNodeWithText("Old $marker").assertDoesNotExist()
+        ui.onNodeWithText("New $marker").assertDoesNotExist()
+        ui.onNodeWithText("搜索").assertIsNotEnabled()
+        releaseNext.countDown()
+        ui.waitUntil(5_000L) { http.dispatcher.runningCallsCount() == 0 }
+        ui.waitUntil(5_000L) { runCatching { ui.onNodeWithText("New $marker").assertExists() }.isSuccess }
+        ui.onNodeWithText("Old $marker").assertDoesNotExist()
+        val readPath = if (label == "预览") "preview" else "scan"
+        assertEquals(2, calls.count { it.url.encodedPath == "/api/skills/hub/$readPath" })
+        assertTrue(calls.all { it.method == "GET" })
+        assertEquals(0, done.get())
+    }
+
+    @Test
+    fun changingTheQueryRejectsALatePreview() = replaceDuringRead("预览", "preview")
+
+    @Test
+    fun changingTheQueryRejectsALateScanResult() = replaceDuringRead("安全扫描", "result")
 
     @Test
     fun sameIdentifierNewSearchResultInstanceRejectsOldEntryGate() {

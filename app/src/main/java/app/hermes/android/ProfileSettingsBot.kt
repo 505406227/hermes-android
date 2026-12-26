@@ -74,6 +74,7 @@ internal fun ProfileSettingsBot(
     onShowCapabilities: (() -> Unit)? = null,
     onSkillsChanged: (() -> Unit)? = null,
     initialField: BotProfileField? = null,
+    isCurrentPage: () -> Boolean = { true },
     onMessage: ((String) -> Unit)? = null,
 ) {
     var reading by remember { mutableStateOf(false) }
@@ -132,6 +133,7 @@ internal fun ProfileSettingsBot(
                 onRefresh = onRefreshCapabilities,
                 onSkillsChanged = onSkillsChanged,
                 onBack = { overview = false },
+                isCurrentPage = { overview && isCurrentPage() && (profile ?: store.directory?.defaultProfile) == name },
             )
         }
         return

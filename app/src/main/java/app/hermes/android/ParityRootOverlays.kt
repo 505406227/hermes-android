@@ -1607,6 +1607,7 @@ internal fun ParityRootOverlaysHost(
     // 10. Full-Screen Parity Module Route Host
     (parity.navigation.overlay as? NavigationOverlay.Page)?.let { page ->
         val route = page.route
+        val isCurrentPage = { parity.navigation.overlay === page }
         var helpChild by remember(parity) { mutableStateOf<ParityRoute?>(null) }
         val helpState =
             androidx.compose.runtime.saveable
@@ -1616,7 +1617,7 @@ internal fun ParityRootOverlaysHost(
             activeProfile,
             ::pageOwner,
             pendingRoster(),
-            onDismiss = { if (parity.navigation.overlay === page) parity.activeRoute = null },
+            onDismiss = { if (isCurrentPage()) parity.activeRoute = null },
         ) { boundProfile ->
             val routeEditor = remember(page) { taskAccess.locate(session) }
 
@@ -1632,6 +1633,7 @@ internal fun ParityRootOverlaysHost(
             ParityRouteHost(
                 route = route,
                 routeFocus = page.focus,
+                isCurrentPage = isCurrentPage,
                 capabilitySnapshot = capabilitySnapshots[boundProfile] ?: ProfileCapabilitySnapshot(),
                 reloadCapabilities = { onRefreshPalette(boundProfile, false) },
                 api = api,
@@ -1664,7 +1666,7 @@ internal fun ParityRootOverlaysHost(
                 uiAuth = uiAuth,
                 online = online,
                 onDismiss = {
-                    if (parity.navigation.overlay === page) {
+                    if (isCurrentPage()) {
                         parity.activeRoute = if (route == helpChild) ParityRoute.OnboardingReplay else null
                         helpChild = null
                         parity.activeChatStatusBarConfig = parity.chatStatusBarConfigStore.load()
@@ -1672,7 +1674,7 @@ internal fun ParityRootOverlaysHost(
                 },
                 onSelectBot = onSelectBot,
                 onNavigateRoute = { next ->
-                    if (parity.navigation.overlay === page) {
+                    if (isCurrentPage()) {
                         helpChild = next.takeIf { route == ParityRoute.OnboardingReplay }
                         if (page.owner != null) parity.openForBot(next, page.owner) else parity.openRoute(next)
                     }

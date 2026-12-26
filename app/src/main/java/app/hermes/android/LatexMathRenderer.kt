@@ -236,7 +236,7 @@ internal fun parseStandaloneLatexBlock(rawParagraph: String): LatexBlockExpressi
     if (trimmed.length < 2) return null
     return when {
         trimmed.startsWith("$$") -> {
-            val firstClose = trimmed.indexOf("$$", 2)
+            val firstClose = latexCloseOffset(trimmed, 2, "$$")
             when {
                 firstClose < 0 -> {
                     val inner = trimmed.substring(2)
@@ -255,7 +255,7 @@ internal fun parseStandaloneLatexBlock(rawParagraph: String): LatexBlockExpressi
             }
         }
         trimmed.startsWith("\\[") -> {
-            val firstClose = trimmed.indexOf("\\]", 2)
+            val firstClose = latexCloseOffset(trimmed, 2, "\\]")
             when {
                 firstClose < 0 -> {
                     val inner = trimmed.substring(2)
@@ -273,10 +273,26 @@ internal fun parseStandaloneLatexBlock(rawParagraph: String): LatexBlockExpressi
                 }
             }
         }
-        isStandaloneMathEnvironmentBlock(trimmed) -> {
-            LatexBlockExpression(trimmed, closed = true, result = parseLatexExpression(trimmed))
+        else -> {
+            val name = matchingStandaloneEnvName(trimmed) ?: return null
+            val closer = "\\end{$name}"
+            val close = latexCloseOffset(trimmed, trimmed.indexOf('}') + 1, closer)
+            when {
+                close < 0 ->
+                    LatexBlockExpression(
+                        rawLatex = trimmed,
+                        closed = false,
+                        result = LatexParseResult.Fallback(trimmed, LatexFallbackReason.Unclosed),
+                    )
+                close == trimmed.length - closer.length ->
+                    LatexBlockExpression(
+                        trimmed,
+                        closed = true,
+                        result = parseLatexExpression(trimmed),
+                    )
+                else -> null
+            }
         }
-        else -> null
     }
 }
 
@@ -306,14 +322,12 @@ internal val STANDALONE_MATH_ENVIRONMENTS: Set<String> =
         "subequations",
     )
 
-internal fun isStandaloneMathEnvironmentBlock(trimmed: String): Boolean {
-    if (!trimmed.startsWith("\\begin{")) return false
+internal fun matchingStandaloneEnvName(trimmed: String): String? {
+    if (!trimmed.startsWith("\\begin{")) return null
     val nameEnd = trimmed.indexOf('}', 7)
-    if (nameEnd <= 7) return false
+    if (nameEnd <= 7) return null
     val env = trimmed.substring(7, nameEnd).trim()
-    if (env !in STANDALONE_MATH_ENVIRONMENTS) return false
-    val closer = "\\end{$env}"
-    return trimmed.indexOf(closer, nameEnd + 1) == trimmed.length - closer.length
+    return env.takeIf { it in STANDALONE_MATH_ENVIRONMENTS }
 }
 
 /**
@@ -327,6 +341,7 @@ internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
     val plainBuf = StringBuilder()
     var i = 0
     val n = text.length
+    val delimiters = LatexDelimiters(text)
 
     fun flushPlain() {
         if (plainBuf.isNotEmpty()) {
@@ -336,6 +351,18 @@ internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
     }
 
     while (i < n) {
+        if (text[i] == '\\') {
+            val pairs = latexEscapePairs(text, i)
+            if (pairs > 0) {
+                if (hasLatexPunctuation(text, i + pairs * 2)) {
+                    repeat(pairs) { plainBuf.append('\\') }
+                } else {
+                    plainBuf.append(text, i, i + pairs * 2)
+                }
+                i += pairs * 2
+                continue
+            }
+        }
         if (text[i] == '\\' && i + 1 < n && text[i + 1] == '$') {
             plainBuf.append('$')
             i += 2
@@ -343,7 +370,7 @@ internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
         }
         if (text[i] == '\\' && i + 1 < n && (text[i + 1] == '(' || text[i + 1] == '[')) {
             val closer = if (text[i + 1] == '(') "\\)" else "\\]"
-            val close = findClosingDelimiterMath(text, i + 2, closer)
+            val close = delimiters.onLine(i + 2, closer)
             if (close > i + 2) {
                 val raw = text.substring(i + 2, close).trim()
                 if (raw.isNotEmpty()) {
@@ -360,7 +387,7 @@ internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
         if (text[i] == '$') {
             if (i + 1 < n && text[i + 1] == '$') {
                 // Inline $$...$$ inside a line: handle only if closed on same text without whitespace break
-                val close = text.indexOf("$$", i + 2)
+                val close = delimiters.onLine(i + 2, "$$")
                 if (close > i + 2) {
                     val raw = text.substring(i + 2, close).trim()
                     if (raw.isNotEmpty()) {
@@ -392,16 +419,67 @@ internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
     return out
 }
 
-internal fun findClosingDelimiterMath(
+// A Markdown escape pair renders one literal backslash. Leave any odd last slash for
+// the dollar escape or TeX delimiter itself. Both the masking and drawing passes use this rule.
+internal fun latexEscapePairs(
     text: String,
     start: Int,
-    closer: String,
+): Int {
+    if (text.getOrNull(start + 1) != '\\') return 0
+    var end = start + 2
+    while (end < text.length && text[end] == '\\') end++
+    return (end - start) / 2
+}
+
+internal fun hasLatexPunctuation(
+    text: String,
+    offset: Int,
+): Boolean {
+    val end = if (text.getOrNull(offset) == '\\') offset + 1 else offset
+    return end < text.length && text[end] in "$(["
+}
+
+/**
+ * Monotone queries, with one cached hit (including exhaustion) per supported delimiter.
+ * A line of repeated unmatched openers is scanned once instead of once per opener.
+ */
+internal class LatexDelimiters(
+    private val text: CharSequence,
+) {
+    private val hits = mutableMapOf<String, Int>()
+    private var lineEnd = -1
+
+    fun next(
+        start: Int,
+        token: String,
+    ): Int {
+        val previous = hits[token]
+        if (previous != null && (previous < 0 || previous >= start)) return previous
+        return latexCloseOffset(text, start, token).also { hits[token] = it }
+    }
+
+    fun onLine(
+        start: Int,
+        token: String,
+    ): Int {
+        if (start > lineEnd) {
+            lineEnd = start
+            while (lineEnd < text.length && text[lineEnd] != '\n' && text[lineEnd] != '\r') lineEnd++
+        }
+        val at = next(start, token)
+        return if (at < lineEnd) at else -1
+    }
+}
+
+internal fun latexCloseOffset(
+    text: CharSequence,
+    start: Int,
+    token: String,
 ): Int {
     var i = start
-    while (i + 1 < text.length) {
-        if (text[i] == '\n') return -1
-        if (text[i] == closer[0] && text[i + 1] == closer[1]) return i
-        i++
+    while (i <= text.length - token.length) {
+        if (text[i] == token[0] && text.regionMatches(i, token, 0, token.length)) return i
+        i += if (text[i] == '\\') 2 else 1
     }
     return -1
 }
@@ -417,7 +495,13 @@ internal fun findClosingInlineDollar(
     var i = openIndex + 1
     while (i < n) {
         val c = text[i]
-        if (c == '\n' || c == '`') return -1
+        if (c == '\n' || c == '\r') return -1
+        if (c == '`') {
+            // TeX opening quotes are two grave accents; a Markdown code span stays literal.
+            if (text.getOrNull(i + 1) != '`') return -1
+            i += 2
+            continue
+        }
         if (c == '\\' && i + 1 < n) {
             i += 2
             continue

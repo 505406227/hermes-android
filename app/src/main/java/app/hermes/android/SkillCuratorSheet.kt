@@ -34,6 +34,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -830,23 +831,62 @@ internal fun SkillWriteApprovalDialog(
     )
 }
 
+/** A sheet in a profile-backed screen needs the original, non-null grant. A dedicated
+ * client without a profile store still has its own transport authorization checks. */
+internal fun skillHubTarget(
+    store: BotProfileStore?,
+    profile: String,
+    grant: Long?,
+    visible: () -> Boolean,
+): () -> Boolean = { visible() && (store == null || (grant != null && store.avatarGrant(profile) == grant)) }
+
 internal class SkillHubMutationGate(
     private val isCurrentTarget: () -> Boolean,
 ) {
     var entries: List<SkillHubEntry> by mutableStateOf(emptyList(), referentialEqualityPolicy())
     var searchJob: Job? by mutableStateOf(null)
+    var detailJob: Job? by mutableStateOf(null)
     var busyId: String? by mutableStateOf(null)
+    val busy: Boolean get() = busyId != null || detailJob != null
     var active: Boolean = true
+    private var retired by mutableStateOf(false)
+    val current: Boolean get() = active && !retired && isCurrentTarget()
+
+    fun retire() {
+        retired = true
+        cancelReads()
+        entries = emptyList()
+    }
 
     fun canStart(
         entry: SkillHubEntry,
         expectIdle: Boolean = true,
     ): Boolean =
-        active &&
-            isCurrentTarget() &&
+        current &&
             searchJob == null &&
-            (!expectIdle || busyId == null) &&
+            (!expectIdle || !busy) &&
             entries.any { it === entry }
+
+    fun ownsRequest(entry: SkillHubEntry): Boolean = busyId == entry.identifier && canStart(entry, expectIdle = false)
+
+    fun ownsDetail(
+        job: Job,
+        entry: SkillHubEntry,
+    ): Boolean = detailJob === job && canStart(entry, expectIdle = false)
+
+    fun finishDetail(job: Job) {
+        if (detailJob === job) detailJob = null
+    }
+
+    // A new query can replace reads immediately. A submitted install or uninstall keeps its lock.
+    fun cancelReads() {
+        val search = searchJob
+        val detail = detailJob
+        searchJob = null
+        detailJob = null
+        search?.cancel()
+        detail?.cancel()
+    }
 }
 
 /**
@@ -866,7 +906,8 @@ internal fun SkillHubBrowseSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val readScope = key(profile, client, initial) { rememberCoroutineScope() }
     val latestReadScope by rememberUpdatedState(readScope)
-    val gate = remember(readScope) { SkillHubMutationGate(isCurrentTarget) }
+    val latestTarget by rememberUpdatedState(isCurrentTarget)
+    val gate = remember(readScope) { SkillHubMutationGate { latestTarget() } }
     DisposableEffect(gate) {
         onDispose { gate.active = false }
     }
@@ -876,21 +917,44 @@ internal fun SkillHubBrowseSheet(
     var preview by remember(readScope) { mutableStateOf<SkillHubPreview?>(null) }
     var scan by remember(readScope) { mutableStateOf<SkillHubScanResult?>(null) }
 
-    fun canMutateEntry(
+    fun canStartEntry(
         targetGate: SkillHubMutationGate,
         targetScope: CoroutineScope,
         targetEntry: SkillHubEntry,
-        expectIdle: Boolean,
-    ): Boolean = latestReadScope === targetScope && targetGate.canStart(targetEntry, expectIdle)
+    ): Boolean = latestReadScope === targetScope && targetGate.canStart(targetEntry)
 
-    fun cancelSearch() {
-        val previous = gate.searchJob
-        gate.searchJob = null
-        previous?.cancel()
+    fun <T> readDetail(
+        entry: SkillHubEntry,
+        fallback: String,
+        request: suspend () -> T,
+        display: (T) -> Unit,
+    ) {
+        if (!canStartEntry(gate, readScope, entry)) return
+        error = null
+        val job =
+            readScope.launch(start = CoroutineStart.LAZY) {
+                val owner = requireNotNull(coroutineContext[Job])
+
+                fun current() = isActive && latestReadScope === readScope && gate.ownsDetail(owner, entry)
+
+                try {
+                    if (!current()) return@launch
+                    val result = request()
+                    if (current()) display(result)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    if (current()) error = err.message ?: fallback
+                } finally {
+                    gate.finishDetail(owner)
+                }
+            }
+        gate.detailJob = job
+        job.start()
     }
 
     fun search(requested: String) {
-        if (gate.busyId != null || gate.searchJob != null) return
+        if (gate.busy || gate.searchJob != null || !gate.current || latestReadScope !== readScope) return
         error = null
         notice = null
         gate.entries = emptyList()
@@ -898,9 +962,10 @@ internal fun SkillHubBrowseSheet(
             readScope.launch(start = CoroutineStart.LAZY) {
                 val owner = coroutineContext[Job]
 
-                fun current() = isActive && gate.searchJob === owner
+                fun current() = isActive && gate.current && gate.searchJob === owner && latestReadScope === readScope
 
                 try {
+                    if (!current()) return@launch
                     if (requested.isBlank()) {
                         val sources = client.listSkillHubSources(profile)
                         if (!current()) return@launch
@@ -943,11 +1008,27 @@ internal fun SkillHubBrowseSheet(
     LaunchedEffect(readScope) {
         if (initial == null && query.isBlank()) search("")
     }
+    if (!gate.current) {
+        SideEffect {
+            gate.retire()
+            preview = null
+            scan = null
+            error = null
+            notice = null
+        }
+    }
+
+    fun dismiss() {
+        if (!gate.active || latestReadScope !== readScope) return
+        gate.active = false
+        gate.cancelReads()
+        onDismiss()
+    }
 
     val loading = gate.searchJob != null
     val sheetScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismiss,
         sheetState = sheetState,
         containerColor = sheetScheme.surfaceContainerHigh,
         contentColor = sheetScheme.onSurface,
@@ -969,6 +1050,11 @@ internal fun SkillHubBrowseSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
+            if (!gate.current) {
+                SettingsNoticeCard("助手或访问权限已变化，请重新打开技能市场。", tone = HermesBadgeTone.Danger)
+                HermesButton("关闭", style = HermesButtonStyle.Tonal, onClick = ::dismiss)
+                return@Column
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -978,8 +1064,10 @@ internal fun SkillHubBrowseSheet(
                     query = query,
                     onQueryChange = {
                         if (query != it) {
-                            cancelSearch()
+                            gate.cancelReads()
                             query = it
+                            preview = null
+                            scan = null
                             gate.entries = emptyList()
                             error = null
                             notice = null
@@ -992,7 +1080,7 @@ internal fun SkillHubBrowseSheet(
                 )
                 HermesButton(
                     text = "搜索",
-                    enabled = !loading && gate.busyId == null,
+                    enabled = !loading && !gate.busy,
                     onClick = {
                         focus.clearFocus()
                         search(query)
@@ -1068,57 +1156,27 @@ internal fun SkillHubBrowseSheet(
                                 HermesButton(
                                     text = "预览",
                                     style = HermesButtonStyle.Text,
-                                    enabled = gate.busyId == null,
+                                    enabled = !gate.busy,
                                     onClick = {
-                                        val targetGate = gate
-                                        val targetScope = readScope
-                                        if (!canMutateEntry(targetGate, targetScope, entry, expectIdle = true)) {
-                                            return@HermesButton
-                                        }
-                                        targetGate.busyId = entry.identifier
-                                        error = null
-                                        targetScope.launch {
-                                            try {
-                                                val result = client.previewSkillHub(profile, entry.identifier)
-                                                if (latestReadScope === targetScope) preview = result
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (err: Exception) {
-                                                if (latestReadScope === targetScope) error = err.message ?: "预览失败"
-                                            } finally {
-                                                if (latestReadScope === targetScope && targetGate.busyId == entry.identifier) {
-                                                    targetGate.busyId = null
-                                                }
-                                            }
-                                        }
+                                        readDetail(
+                                            entry,
+                                            "预览失败",
+                                            request = { client.previewSkillHub(profile, entry.identifier) },
+                                            display = { preview = it },
+                                        )
                                     },
                                 )
                                 HermesButton(
                                     text = "安全扫描",
                                     style = HermesButtonStyle.Text,
-                                    enabled = gate.busyId == null,
+                                    enabled = !gate.busy,
                                     onClick = {
-                                        val targetGate = gate
-                                        val targetScope = readScope
-                                        if (!canMutateEntry(targetGate, targetScope, entry, expectIdle = true)) {
-                                            return@HermesButton
-                                        }
-                                        targetGate.busyId = entry.identifier
-                                        error = null
-                                        targetScope.launch {
-                                            try {
-                                                val result = client.scanSkillHub(profile, entry.identifier)
-                                                if (latestReadScope === targetScope) scan = result
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (err: Exception) {
-                                                if (latestReadScope === targetScope) error = err.message ?: "安全扫描失败"
-                                            } finally {
-                                                if (latestReadScope === targetScope && targetGate.busyId == entry.identifier) {
-                                                    targetGate.busyId = null
-                                                }
-                                            }
-                                        }
+                                        readDetail(
+                                            entry,
+                                            "安全扫描失败",
+                                            request = { client.scanSkillHub(profile, entry.identifier) },
+                                            display = { scan = it },
+                                        )
                                     },
                                 )
                                 Spacer(Modifier.weight(1f))
@@ -1126,21 +1184,19 @@ internal fun SkillHubBrowseSheet(
                                     HermesButton(
                                         text = "卸载",
                                         style = HermesButtonStyle.Danger,
-                                        enabled = gate.busyId == null,
+                                        enabled = !gate.busy,
                                         onClick = {
                                             val targetGate = gate
                                             val targetScope = readScope
                                             val targetProfile = profile
                                             val targetClient = client
-                                            if (!canMutateEntry(targetGate, targetScope, entry, expectIdle = true)) {
+                                            if (!canStartEntry(targetGate, targetScope, entry)) {
                                                 return@HermesButton
                                             }
                                             targetGate.busyId = entry.identifier
                                             error = null
                                             scope.launch {
-                                                if (!canMutateEntry(targetGate, targetScope, entry, expectIdle = false) ||
-                                                    targetGate.busyId != entry.identifier
-                                                ) {
+                                                if (latestReadScope !== targetScope || !targetGate.ownsRequest(entry)) {
                                                     if (latestReadScope === targetScope && targetGate.busyId == entry.identifier) {
                                                         targetGate.busyId = null
                                                     }
@@ -1148,14 +1204,16 @@ internal fun SkillHubBrowseSheet(
                                                 }
                                                 try {
                                                     targetClient.uninstallSkillHub(targetProfile, entry.name)
-                                                    if (latestReadScope === targetScope) {
+                                                    if (latestReadScope === targetScope && targetGate.current) {
                                                         notice = "已提交卸载任务：${entry.name}"
                                                         onInstalled()
                                                     }
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (err: Exception) {
-                                                    if (latestReadScope === targetScope) error = err.message ?: "卸载失败"
+                                                    if (latestReadScope === targetScope && targetGate.current) {
+                                                        error = err.message ?: "卸载失败"
+                                                    }
                                                 } finally {
                                                     if (latestReadScope === targetScope && targetGate.busyId == entry.identifier) {
                                                         targetGate.busyId = null
@@ -1167,21 +1225,19 @@ internal fun SkillHubBrowseSheet(
                                 } else {
                                     HermesButton(
                                         text = if (gate.busyId == entry.identifier) "处理中…" else "安装",
-                                        enabled = gate.busyId == null,
+                                        enabled = !gate.busy,
                                         onClick = {
                                             val targetGate = gate
                                             val targetScope = readScope
                                             val targetProfile = profile
                                             val targetClient = client
-                                            if (!canMutateEntry(targetGate, targetScope, entry, expectIdle = true)) {
+                                            if (!canStartEntry(targetGate, targetScope, entry)) {
                                                 return@HermesButton
                                             }
                                             targetGate.busyId = entry.identifier
                                             error = null
                                             scope.launch {
-                                                if (!canMutateEntry(targetGate, targetScope, entry, expectIdle = false) ||
-                                                    targetGate.busyId != entry.identifier
-                                                ) {
+                                                if (latestReadScope !== targetScope || !targetGate.ownsRequest(entry)) {
                                                     if (latestReadScope === targetScope && targetGate.busyId == entry.identifier) {
                                                         targetGate.busyId = null
                                                     }
@@ -1189,14 +1245,16 @@ internal fun SkillHubBrowseSheet(
                                                 }
                                                 try {
                                                     targetClient.installSkillHub(targetProfile, entry.identifier)
-                                                    if (latestReadScope === targetScope) {
+                                                    if (latestReadScope === targetScope && targetGate.current) {
                                                         notice = "已提交安装任务：${entry.name}"
                                                         onInstalled()
                                                     }
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (err: Exception) {
-                                                    if (latestReadScope === targetScope) error = err.message ?: "安装失败"
+                                                    if (latestReadScope === targetScope && targetGate.current) {
+                                                        error = err.message ?: "安装失败"
+                                                    }
                                                 } finally {
                                                     if (latestReadScope === targetScope && targetGate.busyId == entry.identifier) {
                                                         targetGate.busyId = null
@@ -1214,6 +1272,7 @@ internal fun SkillHubBrowseSheet(
         }
     }
 
+    if (!gate.current) return
     preview?.let { item ->
         val dialogScheme = MaterialTheme.colorScheme
         AlertDialog(

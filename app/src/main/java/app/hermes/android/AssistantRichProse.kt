@@ -159,7 +159,8 @@ internal fun AssistantProseBlock(
         } else if (!block.plainSource) {
             // A receipt can extend the unread suffix without changing the text on screen.
             val fragment = partialSource.substring(block.lineStart, visible)
-            remember(fragment) { incrementalRuns.runsFor(fragment) }
+            val continuation = block.isContinuation(partialSource)
+            remember(fragment, continuation) { revealProse(fragment, continuation, incrementalRuns) }
         } else {
             remember(block, partialSource, visible) { block.visibleRuns(partialSource, visible) }
         }

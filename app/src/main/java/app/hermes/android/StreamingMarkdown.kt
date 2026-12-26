@@ -277,14 +277,13 @@ internal class StreamingReplyCache {
         }
         val tail = source.substring(seal.sealedEnd)
         val tailMasked = maskInlineMathForMarkdown(tail)
-        val parseTail = tailMasked?.text ?: tail
-        val useInlineSpans = tail.length >= STREAM_INLINE_SEAL_MIN_LENGTH && isEligibleForInlineSeal(parseTail)
-        val tailTree = (if (useInlineSpans) assistantInlineSpanParser else assistantMarkdownParser).parse(parseTail)
+        if (tailMasked?.hasDisplay == true) return null
+        val useInlineSpans = tailMasked != null || (tail.length >= STREAM_INLINE_SEAL_MIN_LENGTH && isEligibleForInlineSeal(tail))
+        val tailTree = tailMasked?.document ?: (if (useInlineSpans) assistantInlineSpanParser else assistantMarkdownParser).parse(tail)
         val only = tailTree.firstChild
         if (only !is Paragraph || only.next != null || only.sourceSpans.isEmpty()) return null
         val tailImages = mutableListOf<AssistantMarkdownImage>()
-        val rawTailRuns = inlineRuns(only, tailImages)
-        val tailRuns = if (tailMasked != null) unmaskInlineMathRuns(rawTailRuns, tailMasked) else rawTailRuns
+        val tailRuns = inlineRuns(only, tailImages, tailMasked?.let(::MaskedMathCursor))
         if (tailImages.isNotEmpty()) return null
 
         val lastSpan = only.sourceSpans.last()
@@ -548,6 +547,7 @@ internal class StreamingReplyCache {
                 lastBlock.mathBlock == null &&
                 lastBlock.images.isEmpty() &&
                 lastBlock.externalRefs.isEmpty() &&
+                !lastBlock.isContinuation(source) &&
                 lastBlock.end - lastBlock.start >= STREAM_INLINE_SEAL_MIN_LENGTH &&
                 isEligibleForInlineSeal(source.substring(lastBlock.lineStart))
             ) {
@@ -577,9 +577,10 @@ internal class StreamingReplyCache {
     ): InlineParagraphSeal? {
         val blockSlice = source.substring(block.lineStart)
         val masked = maskInlineMathForMarkdown(blockSlice)
+        if (masked?.hasDisplay == true) return null
         val boundary =
             if (masked != null) {
-                val maskedParagraph = assistantInlineSpanParser.parse(masked.text).firstChild as? Paragraph ?: return null
+                val maskedParagraph = masked.document.firstChild as? Paragraph ?: return null
                 val rawBoundary = findInlineSealBoundary(masked.text, maskedParagraph, 0) ?: return null
                 InlineSealBoundary(
                     offset = block.lineStart + rawBoundary.offset,

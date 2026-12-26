@@ -87,6 +87,7 @@ internal fun BotProfileCapabilities(
     initialSkill: String? = null,
     initialMcp: String? = null,
     startOnMcp: Boolean = false,
+    isCurrentPage: () -> Boolean = { true },
 ) {
     SelfAppControlGuard.ProtectScreen()
     BackHandler(onBack = onBack)
@@ -141,7 +142,7 @@ internal fun BotProfileCapabilities(
         var addingRemoteMcp by remember(effectiveCapClient, profile) { mutableStateOf(false) }
         var createSkillOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
         var curatorOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
-        var skillsHubOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
+        var skillsHubOpen by remember(effectiveCapClient, profile, store) { mutableStateOf(false) }
         var writeApprovalOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
         var remoteSkills by remember(effectiveCapClient, profile) { mutableStateOf<List<ManagedSkillItem>?>(null) }
         var remoteSkillsLoading by remember(effectiveCapClient, profile) { mutableStateOf(false) }
@@ -352,7 +353,7 @@ internal fun BotProfileCapabilities(
             SkillHubBrowseSheet(
                 profile = profile,
                 client = effectiveCapClient,
-                isCurrentTarget = { skillsHubOpen && (store == null || store.avatarGrant(profile) == grant) },
+                isCurrentTarget = skillHubTarget(store, profile, grant) { skillsHubOpen && isCurrentPage() },
                 onInstalled = {
                     reloadRemoteSkills()
                     onSkillsChanged?.invoke()

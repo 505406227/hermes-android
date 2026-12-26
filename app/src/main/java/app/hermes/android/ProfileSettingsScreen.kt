@@ -782,6 +782,7 @@ internal fun ProfileSettingsScreen(
                     store = store,
                     initialField = selectedField,
                     profile = activeProfile,
+                    isCurrentPage = { page == "bot" && (selectedProfile ?: initialDefault) == activeProfile },
                     onBack = { if (openBot) onBack() else page = if (fromManagement) "bots" else "" },
                     onChanged = onProfileChanged,
                     onSelectProfile = {
@@ -822,6 +823,7 @@ internal fun ProfileSettingsScreen(
                         snapshot = currentSnapshot ?: ProfileCapabilitySnapshot(),
                         onRefresh = readAgain,
                         onBack = capabilitiesBack,
+                        isCurrentPage = { page == "capabilities" && (selectedProfile ?: initialDefault) == activeProfile },
                     )
                 }
             }
