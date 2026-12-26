@@ -189,7 +189,7 @@ internal fun TemporaryTaskSheet(
                             sessionId = sid,
                         ),
                     LocalNativeApprovalWithReason provides { turn, card, choice, reason ->
-                        answerNativeApproval(scope, session, turn, card, choice, reason, guard)
+                        answerNativeApproval(scope, session, turn, card, choice, reason, allowed = guard)
                     },
                 ) {
                     key(live, prompt.promptSection()) {

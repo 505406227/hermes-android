@@ -2,12 +2,15 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 
-internal enum class GuideRouteStatus { Checking, Ready, Reselect, Offline, Unsupported, Denied, Ambiguous }
+internal const val SERVER_UPGRADE_REQUIRED_MESSAGE =
+    "服务器版本低于 v1.1.1，请先在服务端执行 hermes update 升级到 v1.1.1 及以上"
 
-internal fun PhoneProtocol.route(onlyProfile: Boolean) =
+internal enum class GuideRouteStatus { Checking, Ready, Reselect, Offline, Unsupported, UpgradeRequired, Denied, Ambiguous }
+
+internal fun PhoneProtocol.route(): GuideRouteStatus =
     when {
         !supported -> GuideRouteStatus.Unsupported
-        !profiles && !onlyProfile -> GuideRouteStatus.Ambiguous
+        !profiles || !connections || !allowlist -> GuideRouteStatus.UpgradeRequired
         else -> GuideRouteStatus.Ready
     }
 
@@ -29,7 +32,11 @@ internal fun phoneRouteFailure(error: Exception): GuideRouteStatus =
     }
 
 /** A grant follows the signed-in account and the chosen Bot, never an independently configured model. */
-internal class GuideSource(val account: DashboardAccount, val profile: String, val displayName: String = profile) {
+internal class GuideSource(
+    val account: DashboardAccount,
+    val profile: String,
+    val displayName: String = profile,
+) {
     val authentication = account.api.nativeGateway.authenticationGeneration
     val access = account.api.nativeGateway.phoneProfileAccess(profile)
 

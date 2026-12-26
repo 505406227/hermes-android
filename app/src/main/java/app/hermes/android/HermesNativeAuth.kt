@@ -69,7 +69,14 @@ internal class HermesNativeAuth(
     private val lock = Any()
     private var generation = 0L
     private var active = true
-    private var current = store.read()
+
+    @Volatile private var current = store.read()
+
+    internal val hasActiveCredentialsSnapshot: Boolean
+        get() {
+            val saved = current ?: return false
+            return saved.refreshToken.isNotEmpty() || saved.expiresAtSeconds > System.currentTimeMillis() / 1000
+        }
     val upgradeOwner = current?.takeIf { it.beforeProviderIsolation }?.account
     private var login: Job? = null
     private var rotating: CompletableFuture<NativeCredentials?>? = null
@@ -180,14 +187,22 @@ internal class HermesNativeAuth(
     /** The old client stays disabled even when this same origin is selected again. */
     fun deactivate() = end(clearSlot = false)
 
-    fun clear() = end(clearSlot = true)
+    fun clear() {
+        end(clearSlot = true)
+    }
 
-    private fun end(clearSlot: Boolean) {
+    fun clearAndCapture(): NativeCredentials? = end(clearSlot = true)
+
+    suspend fun revokeOnServer(credentials: NativeCredentials): Boolean = protocol.logout(credentials)
+
+    private fun end(clearSlot: Boolean): NativeCredentials? {
         var attempt: Job? = null
         var calls = emptyList<Call>()
+        var previous: NativeCredentials? = null
         try {
             synchronized(lock) {
-                if (!active) return
+                if (!active) return null
+                previous = current
                 attempt = login
                 login = null
                 current = null
@@ -200,6 +215,7 @@ internal class HermesNativeAuth(
             calls.forEach(Call::cancel)
             if (!clearSlot) synchronized(instances) { instances.remove(origin, this) }
         }
+        return previous
     }
 
     /** Caller holds lock. Old operations may finish, but cannot restore or replace a newer session. */
@@ -317,7 +333,7 @@ internal class HermesNativeAuth(
             }
             val renewed =
                 protocol
-                    .refresh(call, expectedProvider = rejected.provider)
+                    .refresh(call, expectedProvider = rejected.provider, fallbackLoginId = rejected.loginId)
                     ?.takeIf { it.userId == rejected.userId && it.provider == rejected.provider }
             synchronized(lock) {
                 requireGeneration(expected)

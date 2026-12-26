@@ -17,6 +17,8 @@ internal const val ACTION_ANDROID_TTS_SETTINGS: String = "com.android.settings.T
 internal const val DEFAULT_ANDROID_TTS_LEASE: String = "android:conversation"
 internal const val DEFAULT_ANDROID_STT_LEASE: String = "android:voice-input"
 internal const val DEFAULT_LIVE_OUTPUT_RATE: Int = 24_000
+internal const val NOUS_LIVE_MODEL: String = "gpt-live-1.2"
+internal val GPT_LIVE_MODELS: List<String> = listOf("gpt-live-1.2", "gpt-live-1.1", "gpt-live-1")
 internal const val MAX_VOICE_STT_UPLOAD_BYTES: Long = 25L * 1024L * 1024L
 internal const val MAX_LIVE_SDP_BYTES: Int = 256 * 1024
 internal const val FRAMELESS_APPEND_MAX_BYTES: Int = 500
@@ -352,6 +354,7 @@ internal data class LiveVoiceStatus(
     val activeSource: String? = null,
     val greetingEnabled: Boolean = true,
     val fromServerStatus: Boolean = false,
+    val autoCandidates: List<LiveVoiceChatMode> = emptyList(),
 )
 
 @Immutable

@@ -76,7 +76,7 @@ internal fun openAndroidTtsSettings(context: Context): Boolean {
 }
 
 /**
- * Full-duplex Live Voice & Audio Configuration client implementing Hermes v1.0.8 endpoints:
+ * Full-duplex Live Voice & Audio Configuration client implementing Hermes v1.1.1 endpoints:
  * - `GET /api/audio/voice-live/status` (non-secret readiness for VO05)
  * - `POST /api/audio/voice-live/session` (byte-exact CRLF SDP + locked engine payloads)
  * - `POST /api/audio/voice-live/release` (4-state Nous-credits gateway close receipt)
@@ -166,7 +166,7 @@ internal class LiveVoiceClient(
         val url = withOptionalProfile("/api/audio/voice-live/status", profile)
         return try {
             val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
-            // Locked v1.0.8 returns {ok, selected, mode, available, reason, source, model, voice, greeting, engines: {...}}.
+            // Hermes v1.1.1 returns {ok, selected, mode, available, reason, source, model, voice, greeting, engines: {...}}.
             val enginesObj = obj.optJSONObject("engines")
             val engineStatuses =
                 buildMap {
@@ -213,6 +213,14 @@ internal class LiveVoiceClient(
                 activeSource = obj.lvString("source"),
                 greetingEnabled = obj.optBoolean("greeting", true),
                 fromServerStatus = true,
+                autoCandidates =
+                    obj
+                        .optJSONArray("auto_candidates")
+                        ?.toNonBlankStrings()
+                        ?.mapNotNull { LiveVoiceChatMode.normalizeWire(it) }
+                        ?.filter { it in concreteLiveEngines && it != LiveVoiceChatMode.ELEVENLABS_LIVE }
+                        ?.distinct()
+                        .orEmpty(),
             )
         } catch (error: ApiException) {
             if (error.httpCode in setOf(404, 405, 501)) {

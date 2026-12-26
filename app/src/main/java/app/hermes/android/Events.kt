@@ -109,6 +109,13 @@ sealed interface Part {
         val risk: String? = null,
         val toolName: String? = null,
         val device: ToolDevice? = null,
+        val runsOn: String? = null,
+        val boundary: ApprovalBoundary? = null,
+        val why: String? = null,
+        val ruleProposal: ApprovalRuleProposal? = null,
+        val effect: ApprovalEffect? = null,
+        val jobs: List<ApprovalJobInfo> = emptyList(),
+        val jobsUnavailable: Boolean = false,
     ) : Part
 
     data class Clarify(
@@ -253,6 +260,48 @@ data class ClarifyQuestion(
     val multiSelect: Boolean,
 )
 
+data class ApprovalJobInfo(
+    val index: Int,
+    val name: String = "",
+    val summary: String = "",
+)
+
+data class ApprovalBoundaryMounts(
+    val scope: String,
+    val source: String,
+    val paths: List<String> = emptyList(),
+    val hostAccess: Boolean? = null,
+    val pathsTruncated: Boolean = false,
+)
+
+data class ApprovalBoundaryNetwork(
+    val policy: String,
+    val source: String,
+)
+
+data class ApprovalBoundary(
+    val host: String,
+    val availability: String,
+    val mounts: ApprovalBoundaryMounts,
+    val network: ApprovalBoundaryNetwork,
+)
+
+data class ApprovalRuleProposal(
+    val kind: String,
+    val scope: String,
+    val patternKeys: List<String>,
+)
+
+data class ApprovalEffect(
+    val action: String,
+    val recipients: List<String> = emptyList(),
+    val account: String? = null,
+    val reversible: Boolean? = null,
+    val unreadable: List<String> = emptyList(),
+    val recipientsTruncated: Boolean = false,
+    val unreadableTruncated: Boolean = false,
+)
+
 /** 审批请求（approval.request） */
 data class ApprovalInfo(
     val requestId: String,
@@ -270,6 +319,13 @@ data class ApprovalInfo(
     val risk: String? = null,
     val toolName: String? = null,
     val device: ToolDevice? = null,
+    val runsOn: String? = null,
+    val boundary: ApprovalBoundary? = null,
+    val why: String? = null,
+    val ruleProposal: ApprovalRuleProposal? = null,
+    val effect: ApprovalEffect? = null,
+    val jobs: List<ApprovalJobInfo> = emptyList(),
+    val jobsUnavailable: Boolean = false,
 ) {
     fun toPart(resolved: String? = null): Part.Approval =
         Part.Approval(
@@ -289,6 +345,13 @@ data class ApprovalInfo(
             risk = risk,
             toolName = toolName,
             device = device,
+            runsOn = runsOn,
+            boundary = boundary,
+            why = why,
+            ruleProposal = ruleProposal,
+            effect = effect,
+            jobs = jobs,
+            jobsUnavailable = jobsUnavailable,
         )
 }
 

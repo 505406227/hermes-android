@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -26,23 +27,25 @@ internal data class PhoneProtocol(
     val supported: Boolean,
     val profiles: Boolean,
     val connections: Boolean,
+    val allowlist: Boolean = false,
 ) {
     fun addressedTo(
         expected: String,
         claimed: Any?,
     ): Boolean {
-        if (!supported) return false
-        if (profiles) return claimed is String && claimed == expected
-        return claimed == null || claimed == expected
+        if (!supported || !profiles || !connections || !allowlist) return false
+        return claimed is String && claimed == expected
     }
 
     fun accepts(
         expected: String,
         claimed: Any?,
-        onlyProfile: Boolean,
-    ): Boolean = (profiles || onlyProfile) && addressedTo(expected, claimed)
+    ): Boolean = addressedTo(expected, claimed)
 
-    fun describe(access: PhoneBridgeAccess): JSONObject {
+    fun describe(
+        access: PhoneBridgeAccess,
+        profile: String,
+    ): JSONObject {
         val kernel = Os.uname()
         check(kernel.sysname == "Linux")
         return JSONObject().apply {
@@ -66,6 +69,7 @@ internal data class PhoneProtocol(
             )
             put("shell_available", access.folder != null)
             put("computer_use", access.computer != null)
+            if (allowlist) put("on_profiles", JSONArray().put(profile))
             if (connections) put("connection_id", access.deviceId)
         }
     }
@@ -73,9 +77,10 @@ internal data class PhoneProtocol(
     companion object {
         fun read(result: JSONObject) =
             PhoneProtocol(
-                result.opt("device_bridge") == true,
-                result.opt("device_bridge_profiles") == true,
-                result.opt("device_bridge_connections") == true,
+                supported = result.opt("device_bridge") == true,
+                profiles = result.opt("device_bridge_profiles") == true,
+                connections = result.opt("device_bridge_connections") == true,
+                allowlist = result.opt("device_bridge_allowlist") == true,
             )
     }
 }
@@ -111,7 +116,7 @@ internal class PhoneEndpoint(
     val profile: String,
     val selected: () -> Boolean,
     val profileAccess: () -> PhoneProfileAccess,
-    val onlyProfile: () -> Boolean,
+    val selectedFast: () -> Boolean,
 ) {
     val folders = PhoneFolders(context)
 
@@ -139,7 +144,6 @@ internal class PhoneEndpoint(
             parent,
             phoneLock = AndroidPhoneLock(context),
             profileAccess = access.profileAccess,
-            onlyProfile = onlyProfile,
             current = {
                 selected() &&
                     (access.folder?.let(folders::current) != false) &&
@@ -258,7 +262,6 @@ internal class PhoneBridge(
     parent: CoroutineScope,
     private val phoneLock: PhoneLock,
     private val profileAccess: PhoneProfileAccess,
-    private val onlyProfile: () -> Boolean,
     private val current: () -> Boolean,
     private val scope: (String) -> PhoneCallScope?,
     private val canWrite: Boolean,
@@ -346,7 +349,9 @@ internal class PhoneBridge(
                 scope(owner.session) == owner &&
                 live(generation) &&
                 (fileLease?.isStillValid() != false) &&
-                (protocol.profiles || onlyProfile())
+                protocol.profiles &&
+                protocol.connections &&
+                protocol.allowlist
 
         fun revoke(except: Job? = null) {
             if (!grants.remove(key, this)) return
@@ -391,7 +396,7 @@ internal class PhoneBridge(
 
     // Socket frames are received in order. Apply withdrawals here, before an
     // IO worker can overtake a queued action. This only removes permission.
-    // The full checks (including legacy single-profile status) still guard
+    // The full checks (including device bridge allowlist & profile status) still guard
     // every execution and reply, outside the socket lock.
     private fun control(
         method: String,
@@ -451,7 +456,7 @@ internal class PhoneBridge(
             tasks.launch(start = CoroutineStart.LAZY) {
                 entered.set(true)
                 try {
-                    if (scope(sid) != owner || !protocol.accepts(profile, params.opt("profile"), onlyProfile()) || !live(ticket)) {
+                    if (scope(sid) != owner || !protocol.accepts(profile, params.opt("profile")) || !live(ticket)) {
                         error(id, 4403)
                         return@launch
                     }

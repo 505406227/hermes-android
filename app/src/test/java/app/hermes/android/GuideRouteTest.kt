@@ -8,18 +8,25 @@ import org.junit.Test
 import java.io.IOException
 
 class GuideRouteTest {
-    @Test fun legacyBridgeNeedsOneVerifiedBotAndAnAbsentBridgeIsUnsupported() {
+    @Test fun preV111BridgeRequiresUpgradeAndAnAbsentBridgeIsUnsupported() {
         val legacy = JSONObject().put("device_bridge", true)
-        assertEquals(GuideRouteStatus.Ready, PhoneProtocol.read(legacy).route(onlyProfile = true))
-        assertEquals(
-            GuideRouteStatus.Ambiguous,
-            PhoneProtocol.read(legacy).route(onlyProfile = false),
-        )
-        val scoped = legacy.put("device_bridge_profiles", true)
-        assertEquals(GuideRouteStatus.Ready, PhoneProtocol.read(scoped).route(onlyProfile = false))
+        assertEquals(GuideRouteStatus.UpgradeRequired, PhoneProtocol.read(legacy).route())
+        val v108Scoped =
+            JSONObject()
+                .put("device_bridge", true)
+                .put("device_bridge_profiles", true)
+                .put("device_bridge_connections", true)
+        assertEquals(GuideRouteStatus.UpgradeRequired, PhoneProtocol.read(v108Scoped).route())
+        val v111 =
+            JSONObject()
+                .put("device_bridge", true)
+                .put("device_bridge_profiles", true)
+                .put("device_bridge_connections", true)
+                .put("device_bridge_allowlist", true)
+        assertEquals(GuideRouteStatus.Ready, PhoneProtocol.read(v111).route())
         assertEquals(
             GuideRouteStatus.Unsupported,
-            PhoneProtocol.read(JSONObject()).route(onlyProfile = true),
+            PhoneProtocol.read(JSONObject()).route(),
         )
     }
 

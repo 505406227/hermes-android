@@ -29,6 +29,9 @@ class InboundRoutingTest {
             "skill/install/translate?source=other",
             "skill/install/translate?repo=other/repo",
             "plugin/install/notes?source=skills-sh",
+            "skill/install/notes?source=skills-sh",
+            "skill/install/notes?source=skills.sh",
+            "skill/install/notes?source=clawhub",
             "skill/install/translate?prompt=extra",
             "blueprint/sample?name=other",
             "connections/done?profile=dawn",
@@ -98,9 +101,12 @@ class InboundRoutingTest {
         assertEquals(listOf(official), catalog.filter(request("catalog")::matchesSkill))
         assertEquals(listOf(git, other), catalog.filter(request("git")::matchesSkill))
         assertEquals(listOf(official, git, other), catalog.filter(request("hub")::matchesSkill))
-        assertEquals("skills-sh", request("skills.sh").hubSource())
-        assertTrue(request("skills-sh").matchesSkill(git.copy(source = "skills.sh")))
-        assertFalse(request("clawhub").matchesSkill(official))
+        assertEquals("all", request("hub").hubSource())
+        assertEquals("official", request("catalog").hubSource())
+        assertEquals("github", request("git").hubSource())
+        assertEquals("lobehub", request("lobehub").hubSource())
+        assertTrue(request("official").matchesSkill(official))
+        assertFalse(request("github").matchesSkill(official))
     }
 
     @Test

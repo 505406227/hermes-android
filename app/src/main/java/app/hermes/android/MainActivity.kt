@@ -11512,7 +11512,15 @@ internal fun Root(
                                                         }
                                                     },
                                                     LocalNativeApprovalWithReason provides { turn, part, choice, reason ->
-                                                        answerNativeApproval(scope, session, turn, part, choice, reason, mayReply)
+                                                        answerNativeApproval(
+                                                            scope,
+                                                            session,
+                                                            turn,
+                                                            part,
+                                                            choice,
+                                                            reason,
+                                                            allowed = mayReply,
+                                                        )
                                                     },
                                                 ) {
                                                     val recovery = parity.errorRecoveryController.recoveries.ticket(session, taskAccess)

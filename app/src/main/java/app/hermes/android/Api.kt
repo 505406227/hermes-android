@@ -100,7 +100,14 @@ class Api internal constructor(
         )
 
     internal val nativeGateway =
-        NativeGateway(origin, client, socketTransport = transport, phone = phone, services = { services }) {
+        NativeGateway(
+            origin,
+            client,
+            socketTransport = transport,
+            phone = phone,
+            services = { services },
+            accountActiveSnapshot = { phone != null || auth?.hasActiveCredentialsSnapshot == true },
+        ) {
             identity?.let { AccountStorageScope.forAccount(origin, it).identity }
         }.also { gateway ->
             photoContext?.let { gateway.installPhoneAccess(it.applicationContext) }
@@ -218,6 +225,14 @@ class Api internal constructor(
         auth?.clear()
         if (phone != null) deactivate()
     }
+
+    internal fun clearSessionAndCapture(): NativeCredentials? {
+        val captured = auth?.clearAndCapture()
+        if (phone != null) deactivate()
+        return captured
+    }
+
+    internal suspend fun revokeCapturedSession(credentials: NativeCredentials): Boolean = auth?.revokeOnServer(credentials) ?: false
 
     internal suspend fun signInWithNous(
         browser: LoginBrowser,
