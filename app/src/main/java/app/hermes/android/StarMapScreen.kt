@@ -1,11 +1,17 @@
 package app.hermes.android
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +24,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -37,11 +46,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,10 +61,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -65,8 +80,13 @@ import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,6 +116,67 @@ internal fun StarMapScreen(
     }
 }
 
+private class PreparedStarMap(
+    val graph: StarMapGraph,
+    val layout: StarMapLayout,
+) {
+    val skills = graph.nodes.count { it.kind == StarMapNodeKind.SKILL }
+}
+
+private val emptyMapScene = PreparedStarMap(StarMapGraph(), computeStarMapLayout(StarMapGraph()))
+
+private suspend fun prepareStarMap(graph: StarMapGraph): PreparedStarMap =
+    withContext(Dispatchers.Default) {
+        PreparedStarMap(graph, computeStarMapLayout(graph) { ensureActive() })
+    }
+
+private class StarMapFrame(
+    val graph: StarMapGraph,
+    val filter: StarMapFilter,
+    val lines: FloatArray? = null,
+)
+
+private fun buildStarMapFrame(
+    scene: PreparedStarMap,
+    filter: StarMapFilter,
+): StarMapFrame {
+    val visible = if (filter == StarMapFilter()) scene.graph else filterStarMapGraph(scene.graph, filter)
+    if (visible.edges.size < 512) return StarMapFrame(visible, filter)
+    val buffer = FloatArray(visible.edges.size * 4)
+    var written = 0
+    val positions = scene.layout.positions
+    for (edge in visible.edges) {
+        val start = positions[edge.source] ?: continue
+        val end = positions[edge.target] ?: continue
+        buffer[written++] = start.x
+        buffer[written++] = start.y
+        buffer[written++] = end.x
+        buffer[written++] = end.y
+    }
+    val lines = if (written == buffer.size) buffer else buffer.copyOf(written)
+    return StarMapFrame(visible, filter, lines)
+}
+
+@Composable
+private fun rememberStarMapFrame(
+    scene: PreparedStarMap,
+    filter: StarMapFilter,
+): StarMapFrame? {
+    if (scene.graph.nodes.size <= 160 && scene.graph.edges.size < 512) {
+        return remember(scene, filter) { buildStarMapFrame(scene, filter) }
+    }
+    var frame by remember(scene) { mutableStateOf<StarMapFrame?>(null) }
+    val requested by rememberUpdatedState(filter)
+    // Keep each frame coherent. During playback only the newest waiting filter needs to run.
+    LaunchedEffect(scene) {
+        snapshotFlow { requested }.conflate().collect { next ->
+            val rendered = withContext(Dispatchers.Default) { buildStarMapFrame(scene, next) }
+            if (requested == next) frame = rendered
+        }
+    }
+    return frame
+}
+
 @Composable
 private fun StarMapContent(
     profile: String,
@@ -107,8 +188,8 @@ private fun StarMapContent(
     BackHandler(onBack = onBack)
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    var liveGraph by remember(profile) { mutableStateOf<StarMapGraph?>(null) }
-    var importedPreview by remember(profile) { mutableStateOf<StarMapGraph?>(null) }
+    var liveGraph by remember(profile) { mutableStateOf<PreparedStarMap?>(null) }
+    var importedPreview by remember(profile) { mutableStateOf<PreparedStarMap?>(null) }
     var loading by remember(profile) { mutableStateOf(true) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
     val liveFilter = remember { mutableStateOf(StarMapFilter()) }
@@ -122,8 +203,12 @@ private fun StarMapContent(
     var panX by remember(profile) { mutableFloatStateOf(0f) }
     var panY by remember(profile) { mutableFloatStateOf(0f) }
     var zoom by remember(profile) { mutableFloatStateOf(1f) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+    var loadGeneration by remember { mutableIntStateOf(0) }
 
     fun loadGraph() {
+        loadJob?.cancel()
+        val token = ++loadGeneration
         loading = true
         error = null
         liveGraph = null
@@ -132,27 +217,38 @@ private fun StarMapContent(
             selectedNodeId = null
             playing = false
         }
-        scope.launch {
-            try {
-                val graph = client.getLearningGraph(profile)
-                liveFilter.value = liveFilter.value.forRefreshedGraph(graph)
-                liveGraph = graph
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: Exception) {
-                error = err.message ?: "无法加载记忆星图"
-            } finally {
-                loading = false
+        val job =
+            scope.launch {
+                try {
+                    val graph = client.getLearningGraph(profile)
+                    if (token != loadGeneration) return@launch
+                    val prepared = prepareStarMap(graph)
+                    if (token != loadGeneration) return@launch
+                    liveFilter.value = liveFilter.value.forRefreshedGraph(graph)
+                    liveGraph = prepared
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    if (token == loadGeneration) {
+                        error = err.message ?: "无法加载记忆星图"
+                    }
+                } finally {
+                    if (token == loadGeneration) loading = false
+                    if (loadJob === coroutineContext[Job]) loadJob = null
+                }
             }
-        }
+        loadJob = job
     }
 
     LaunchedEffect(profile, client) { loadGraph() }
 
-    val activeSource = importedPreview ?: liveGraph ?: StarMapGraph()
-    val layout = remember(activeSource) { computeStarMapLayout(activeSource) }
+    val active = importedPreview ?: liveGraph ?: emptyMapScene
+    val activeSource = active.graph
+    val layout = active.layout
     val hasTimeline = layout.maxTimestamp > layout.minTimestamp
-    LaunchedEffect(playing, hasTimeline) {
+    val frame = rememberStarMapFrame(active, filter)
+    val renderedFilter by rememberUpdatedState(frame?.filter)
+    LaunchedEffect(active, playing, hasTimeline) {
         if (!playing) return@LaunchedEffect
         if (!hasTimeline) {
             playing = false
@@ -164,14 +260,17 @@ private fun StarMapContent(
         while (playing) {
             delay(50L)
             if (!playing) break
+            // Do not outrun the worker on a large graph, or it might never publish a frame.
+            if (renderedFilter != filter) continue
             val next = (filter.timelineProgress + 0.015f).coerceAtMost(1f)
             filter = filter.copy(timelineProgress = next)
             if (next >= 1f) playing = false
         }
     }
 
-    val filteredGraph = remember(activeSource, filter) { filterStarMapGraph(activeSource, filter) }
-    val selectedNode = remember(activeSource, selectedNodeId) { activeSource.nodes.find { it.id == selectedNodeId } }
+    val pendingFrame = frame?.filter != filter
+    val filteredGraph = frame?.graph ?: emptyMapScene.graph
+    val selectedNode = remember(active, selectedNodeId) { selectedNodeId?.let { id -> activeSource.nodes.find { it.id == id } } }
     val isPreviewMode = importedPreview != null
 
     Column(
@@ -251,13 +350,13 @@ private fun StarMapContent(
                 HermesFilterChip(
                     label = "技能",
                     selected = filter.kind == StarMapNodeKind.SKILL,
-                    count = activeSource.nodes.count { it.kind == StarMapNodeKind.SKILL },
+                    count = active.skills,
                     onClick = { filter = filter.copy(kind = StarMapNodeKind.SKILL) },
                 )
                 HermesFilterChip(
                     label = "记忆",
                     selected = filter.kind == StarMapNodeKind.MEMORY,
-                    count = activeSource.nodes.count { it.kind == StarMapNodeKind.MEMORY },
+                    count = activeSource.nodes.size - active.skills,
                     onClick = { filter = filter.copy(kind = StarMapNodeKind.MEMORY) },
                 )
                 StarMapNodeState.entries.forEach { state ->
@@ -270,16 +369,18 @@ private fun StarMapContent(
             }
 
             if (activeSource.clusters.size > 1) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    HermesFilterChip(
-                        label = "全部分类",
-                        selected = filter.category == null,
-                        onClick = { filter = filter.copy(category = null) },
-                    )
-                    activeSource.clusters.forEach { cluster ->
+                    item {
+                        HermesFilterChip(
+                            label = "全部分类",
+                            selected = filter.category == null,
+                            onClick = { filter = filter.copy(category = null) },
+                        )
+                    }
+                    items(activeSource.clusters) { cluster ->
                         HermesFilterChip(
                             label = cluster.category.ifBlank { "未分类" },
                             selected = filter.category == cluster.category,
@@ -302,13 +403,17 @@ private fun StarMapContent(
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
-            if (loading && !isPreviewMode) {
+            if (frame == null || loading && !isPreviewMode) {
                 Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                     HermesShimmerList(count = 4, lines = 2)
                 }
             } else if (!isPreviewMode && liveGraph == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     HermesButton("重新加载星图", onClick = ::loadGraph)
+                }
+            } else if (pendingFrame && !playing) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("正在筛选节点…")
                 }
             } else if (filteredGraph.nodes.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
@@ -320,7 +425,7 @@ private fun StarMapContent(
                 }
             } else {
                 StarMapCanvas(
-                    graph = filteredGraph,
+                    frame = frame,
                     layout = layout,
                     selectedNodeId = selectedNodeId,
                     panX = panX,
@@ -331,7 +436,13 @@ private fun StarMapContent(
                         panX += dx
                         panY += dy
                     },
-                    onSelectNode = { nodeId -> selectedNodeId = nodeId },
+                    onTouch = { playing = false },
+                    onSelectNode = { nodeId ->
+                        if (frame.filter == filter) {
+                            if (nodeId != null) playing = false
+                            selectedNodeId = nodeId
+                        }
+                    },
                 )
             }
 
@@ -362,7 +473,10 @@ private fun StarMapContent(
             }
         }
 
-        val currentTs = starMapTimelineCutoff(layout.minTimestamp, layout.maxTimestamp, filter.timelineProgress)
+        val readingFrame = playing && frame != null
+        val progress = if (readingFrame) frame.filter.timelineProgress else filter.timelineProgress
+        val updating = pendingFrame && !readingFrame
+        val currentTs = starMapTimelineCutoff(layout.minTimestamp, layout.maxTimestamp, progress)
         val date = remember(currentTs) { formatStarMapEpochDate(currentTs) }
         val count = filteredGraph.nodes.size
         val total = activeSource.nodes.size
@@ -390,13 +504,13 @@ private fun StarMapContent(
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "$count/$total · $date",
+                    text = if (updating) "正在筛选 · $date" else "$count/$total · $date",
                     style = MaterialTheme.typography.labelSmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Slider(
-                value = filter.timelineProgress,
+                value = progress,
                 onValueChange = {
                     playing = false
                     filter = filter.copy(timelineProgress = it)
@@ -415,7 +529,7 @@ private fun StarMapContent(
                         .testTag("star-map-timeline")
                         .semantics {
                             contentDescription = "星图回放时间"
-                            stateDescription = "$date，显示 $count 个节点，共 $total 个"
+                            stateDescription = if (updating) "$date，正在筛选" else "$date，显示 $count 个节点，共 $total 个"
                         },
             )
         }
@@ -447,7 +561,7 @@ private fun StarMapContent(
 
     if (showLayoutShareDialog) {
         StarMapLayoutShareDialog(
-            graph = activeSource,
+            graph = activeSource.takeIf { it.nodes.isNotEmpty() },
             onImportPreview = { decoded ->
                 playing = false
                 importedPreview = decoded
@@ -460,6 +574,7 @@ private fun StarMapContent(
 
     if (showRawExportDialog && !isPreviewMode && liveGraph != null && !loading) {
         StarMapRawExportDialog(
+            label = label,
             graph = activeSource,
             onDismiss = { showRawExportDialog = false },
         )
@@ -468,13 +583,14 @@ private fun StarMapContent(
 
 @Composable
 private fun StarMapCanvas(
-    graph: StarMapGraph,
+    frame: StarMapFrame,
     layout: StarMapLayout,
     selectedNodeId: String?,
     panX: Float,
     panY: Float,
     zoom: Float,
     onTransform: (dx: Float, dy: Float, scale: Float) -> Unit,
+    onTouch: () -> Unit,
     onSelectNode: (String?) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -487,7 +603,13 @@ private fun StarMapCanvas(
     val profileMemColor = scheme.secondary
     val archivedColor = scheme.outline
     val pinnedHalo = semantic.warning
-    val latestGraph by rememberUpdatedState(graph)
+    val graph = frame.graph
+    val linePaint =
+        remember(edgeColor) {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = edgeColor.toArgb() }
+        }
+    val latestFrame by rememberUpdatedState(frame)
+    val latestTouch by rememberUpdatedState(onTouch)
     val latestLayout by rememberUpdatedState(layout)
     val latestPanX by rememberUpdatedState(panX)
     val latestPanY by rememberUpdatedState(panY)
@@ -499,17 +621,27 @@ private fun StarMapCanvas(
         modifier =
             Modifier
                 .fillMaxSize()
+                .testTag("star-map-canvas")
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, gestureZoom, _ ->
                         latestTransform(pan.x, pan.y, gestureZoom)
                     }
                 }.pointerInput(Unit) {
-                    detectTapGestures { tap ->
-                        val g = latestGraph
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        val pressed = latestFrame
                         val lay = latestLayout
                         val z = latestZoom
                         val cx = size.width / 2f + latestPanX
                         val cy = size.height / 2f + latestPanY
+                        latestTouch()
+                        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                        up.consume()
+                        // A touch belongs to the frame under the finger, never to a later replay step.
+                        if (pressed !== latestFrame || lay !== latestLayout) return@awaitEachGesture
+                        val tap = down.position
+                        val g = pressed.graph
                         val hit =
                             g.nodes.minByOrNull { node ->
                                 val pt = lay.positions[node.id] ?: return@minByOrNull Float.MAX_VALUE
@@ -542,24 +674,45 @@ private fun StarMapCanvas(
             )
         }
 
-        // Edges
-        graph.edges.forEach { edge ->
-            val src = layout.positions[edge.source] ?: return@forEach
-            val dst = layout.positions[edge.target] ?: return@forEach
-            val connected = selectedNodeId != null && (edge.source == selectedNodeId || edge.target == selectedNodeId)
-            drawLine(
-                color = if (connected) highlightEdgeColor else edgeColor,
-                start = Offset(center.x + src.x * zoom, center.y + src.y * zoom),
-                end = Offset(center.x + dst.x * zoom, center.y + dst.y * zoom),
-                strokeWidth = if (connected) 3f else 1.5f,
-            )
+        // Batch dense edge geometry on Android. Pan and zoom only change the canvas transform.
+        val lines = frame.lines
+        if (lines != null) {
+            drawIntoCanvas { canvas ->
+                val target = canvas.nativeCanvas
+                val checkpoint = target.save()
+                try {
+                    target.translate(center.x, center.y)
+                    target.scale(zoom, zoom)
+                    linePaint.strokeWidth = 1.5f / zoom
+                    target.drawLines(lines, linePaint)
+                } finally {
+                    target.restoreToCount(checkpoint)
+                }
+            }
+        }
+        if (lines == null || selectedNodeId != null) {
+            graph.edges.forEach { edge ->
+                val connected = selectedNodeId != null && (edge.source == selectedNodeId || edge.target == selectedNodeId)
+                if (lines != null && !connected) return@forEach
+                val src = layout.positions[edge.source] ?: return@forEach
+                val dst = layout.positions[edge.target] ?: return@forEach
+                drawLine(
+                    color = if (connected) highlightEdgeColor else edgeColor,
+                    start = Offset(center.x + src.x * zoom, center.y + src.y * zoom),
+                    end = Offset(center.x + dst.x * zoom, center.y + dst.y * zoom),
+                    strokeWidth = if (connected) 3f else 1.5f,
+                )
+            }
         }
 
-        // Nodes
+        val diamond = Path()
+        val diamondOutline = Stroke(width = 1.5f)
         graph.nodes.forEach { node ->
             val pt = layout.positions[node.id] ?: return@forEach
             val pos = Offset(center.x + pt.x * zoom, center.y + pt.y * zoom)
             val r = (pt.radius * zoom).coerceIn(7f, 44f)
+            val margin = r + 11f
+            if (pos.x < -margin || pos.x > size.width + margin || pos.y < -margin || pos.y > size.height + margin) return@forEach
             val isSelected = node.id == selectedNodeId
             val baseColor =
                 when {
@@ -586,16 +739,14 @@ private fun StarMapCanvas(
             }
 
             if (node.kind == StarMapNodeKind.MEMORY) {
-                val diamond =
-                    Path().apply {
-                        moveTo(pos.x, pos.y - r)
-                        lineTo(pos.x + r, pos.y)
-                        lineTo(pos.x, pos.y + r)
-                        lineTo(pos.x - r, pos.y)
-                        close()
-                    }
+                diamond.reset()
+                diamond.moveTo(pos.x, pos.y - r)
+                diamond.lineTo(pos.x + r, pos.y)
+                diamond.lineTo(pos.x, pos.y + r)
+                diamond.lineTo(pos.x - r, pos.y)
+                diamond.close()
                 drawPath(path = diamond, color = baseColor)
-                drawPath(path = diamond, color = Color.White.copy(alpha = 0.55f), style = Stroke(width = 1.5f))
+                drawPath(path = diamond, color = Color.White.copy(alpha = 0.55f), style = diamondOutline)
             } else {
                 drawCircle(color = baseColor, radius = r, center = pos)
                 if (node.state == StarMapNodeState.DRAFT) {
@@ -667,8 +818,8 @@ internal fun StarMapNodeInspectorSheet(
         loading = true
         error = null
         try {
-            val loaded = client.getLearningNode(profile, node.id)
-            check(loaded.ok && loaded.id == node.id) { "无法读取节点正文" }
+            val loaded = client.getLearningNode(profile, node.id, node.kind)
+            check(loaded.ok && loaded.id == node.id && loaded.kind == node.kind) { "无法读取节点正文" }
             detail = loaded
             draftContent = loaded.content
         } catch (cancelled: CancellationException) {
@@ -774,12 +925,14 @@ internal fun StarMapNodeInspectorSheet(
                     HermesButton(
                         text = if (busy) "保存中…" else "保存更改",
                         enabled = !busy && draftContent.isNotBlank(),
-                        onClick = {
+                        onClick = save@{
+                            if (busy || !editing || detail == null || draftContent.isBlank()) return@save
+                            val draft = draftContent
+                            busy = true
                             scope.launch {
-                                busy = true
                                 error = null
                                 try {
-                                    val result = client.updateLearningNode(profile, node.id, draftContent)
+                                    val result = client.updateLearningNode(profile, node.id, draft)
                                     check(result.ok) { result.message.ifBlank { "保存失败" } }
                                     onMutated()
                                 } catch (cancelled: CancellationException) {
@@ -861,15 +1014,16 @@ internal fun StarMapNodeInspectorSheet(
                 if (isSkill) {
                     "归档后该技能不会自动加载，随时可在技能养护中恢复。已固定技能需先取消固定。"
                 } else {
-                    "删除后该条目将从 ${node.memorySource.fileName.ifBlank { "记忆" }} 永久移除，无法撤销。"
+                    "将从 $profile 的 ${node.memorySource.fileName.ifBlank { "记忆" }} 永久移除「${node.label}」，无法撤销。"
                 },
             confirmLabel = if (isSkill) "确认归档" else "确认永久删除",
             destructive = true,
             confirmEnabled = !busy,
             onDismiss = { if (!busy) confirmDelete = false },
-            onConfirm = {
+            onConfirm = delete@{
+                if (busy || !confirmDelete || detail == null || readOnlyPreview) return@delete
+                busy = true
                 scope.launch {
-                    busy = true
                     error = null
                     try {
                         val result = client.deleteLearningNode(profile, node.id)
@@ -896,15 +1050,46 @@ internal fun StarMapNodeInspectorSheet(
  */
 @Composable
 private fun StarMapLayoutShareDialog(
-    graph: StarMapGraph,
-    onImportPreview: (StarMapGraph) -> Unit,
+    graph: StarMapGraph?,
+    onImportPreview: (PreparedStarMap) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var tab by remember { mutableStateOf(0) } // 0=生成分享码, 1=导入布局码
-    val encoded = remember(graph) { StarMapShareCodec.encode(graph) }
+    // A late server response must not switch away from a pasted code.
+    var sharing by remember { mutableStateOf(graph != null) }
+    val tab = if (sharing && graph != null) 0 else 1
+    var shareCode by remember(graph) { mutableStateOf<String?>(null) }
+    var shareError by remember(graph) { mutableStateOf<String?>(null) }
     var importText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tab, graph) {
+        if (graph == null || tab != 0 || shareCode != null) return@LaunchedEffect
+        try {
+            shareCode = withContext(Dispatchers.Default) { StarMapShareCodec.encodeForSharing(graph) }
+        } catch (stop: CancellationException) {
+            throw stop
+        } catch (err: StarMapShareCodeException) {
+            shareError = err.message ?: "无法生成布局码，请检查星图大小。"
+        } catch (_: Exception) {
+            shareError = "无法生成布局码，请检查星图大小。"
+        }
+    }
+    LaunchedEffect(pending, tab) {
+        val code = pending ?: return@LaunchedEffect
+        if (tab != 1) return@LaunchedEffect
+        try {
+            val decoded = withContext(Dispatchers.Default) { StarMapShareCodec.decode(code) }
+            val prepared = prepareStarMap(decoded)
+            if (pending == code && tab == 1) onImportPreview(prepared)
+        } catch (stop: CancellationException) {
+            throw stop
+        } catch (_: Exception) {
+            importError = "无法读取布局码，请检查内容是否完整。"
+        } finally {
+            if (pending == code) pending = null
+        }
+    }
 
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
@@ -913,56 +1098,77 @@ private fun StarMapLayoutShareDialog(
         shape = RoundedCornerShape(28.dp),
         title = { Text("分享星图布局", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HermesSegmentedControl(
-                    options = listOf("分享布局码", "导入预览"),
-                    selectedIndex = tab,
-                    onSelect = { tab = it },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (graph == null) {
+                    Text("当前没有可分享的布局。你仍可粘贴布局码，在本机预览。")
+                } else {
+                    HermesSegmentedControl(
+                        options = listOf("分享布局码", "导入预览"),
+                        selectedIndex = tab,
+                        onSelect = {
+                            if (it != tab) pending = null
+                            sharing = it == 0
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (tab == 0) {
                     SettingsNoticeCard(
-                        text = "隐私保护：分享码仅包含节点类型、相对位置、状态、标题、分类与连线，不包含个人记忆正文。",
+                        text = "记忆标题已替换为编号，不包含个人记忆正文。技能名称、分类、时间、使用情况和连线仍可见。",
                         tone = HermesBadgeTone.Success,
                     )
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 160.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                .verticalScroll(rememberScrollState())
-                                .padding(10.dp),
-                    ) {
-                        Text(encoded, style = HermesCodeTextStyle)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HermesButton(
-                            text = "复制布局码",
-                            leadingIcon = AppIconName.Copy,
-                            style = HermesButtonStyle.Tonal,
-                            modifier = Modifier.weight(1f),
-                            onClick = { copyTextWithToast(context, "Hermes 星图布局码", encoded, "已复制布局码") },
-                        )
-                        HermesButton(
-                            text = "系统分享",
-                            leadingIcon = AppIconName.Share,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val intent =
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, encoded)
+                    shareError?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+                    val encoded = shareCode
+                    if (encoded != null) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 160.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                        ) {
+                            Text(encoded.take(4096), style = HermesCodeTextStyle)
+                        }
+                        if (encoded.length > 4096) {
+                            Text("这里只预览开头，复制和分享使用完整布局码（共 ${encoded.length} 个字符）。")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HermesButton(
+                                text = "复制布局码",
+                                leadingIcon = AppIconName.Copy,
+                                style = HermesButtonStyle.Tonal,
+                                modifier = Modifier.weight(1f),
+                                onClick = { copyTextWithToast(context, "Hermes 星图布局码", encoded, "已复制布局码") },
+                            )
+                            HermesButton(
+                                text = "系统分享",
+                                leadingIcon = AppIconName.Share,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val intent =
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, encoded)
+                                        }
+                                    try {
+                                        context.startActivity(Intent.createChooser(intent, "分享星图布局"))
+                                    } catch (_: Exception) {
+                                        shareError = "无法打开系统分享，可尝试复制布局码。"
                                     }
-                                context.startActivity(Intent.createChooser(intent, "分享星图布局"))
-                            },
-                        )
+                                },
+                            )
+                        }
+                    } else if (shareError == null) {
+                        Text("正在生成布局码…")
                     }
                 } else {
                     importError?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
                     OutlinedTextField(
                         value = importText,
+                        enabled = pending == null,
                         onValueChange = {
                             importText = it
                             importError = null
@@ -980,61 +1186,95 @@ private fun StarMapLayoutShareDialog(
         confirmButton = {
             if (tab == 1) {
                 TextButton(
-                    enabled = importText.isNotBlank(),
+                    enabled = importText.isNotBlank() && pending == null,
                     onClick = {
-                        try {
-                            val decoded = StarMapShareCodec.decode(importText)
-                            onImportPreview(decoded)
-                        } catch (err: StarMapShareCodeException) {
-                            importError = err.message ?: "无效的布局分享码"
+                        if (pending == null) {
+                            importError = null
+                            pending = importText
                         }
                     },
-                ) { Text("解析预览") }
+                ) { Text(if (pending == null) "解析预览" else "正在解析…") }
             }
         },
     )
 }
 
-/**
- * Strictly separated Raw Export dialog requiring explicit user confirmation because it includes
- * personal `MEMORY.md` / `USER.md` prose.
- */
+internal fun privateStarMapClip(text: String): ClipData =
+    ClipData.newPlainText("Hermes 星图数据", text).apply {
+        description.extras =
+            PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+    }
+
 @Composable
-private fun StarMapRawExportDialog(
+internal fun StarMapRawExportDialog(
+    label: String,
     graph: StarMapGraph,
     onDismiss: () -> Unit,
+    writeClip: ((ClipData) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var confirmed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var confirmed by remember(graph) { mutableStateOf(false) }
+    var copying by remember(graph) { mutableStateOf(false) }
+    var failed by remember(graph) { mutableStateOf(false) }
 
     SettingsConfirmDialog(
         title = "导出原始星图与记忆数据",
-        confirmLabel = "确认导出 JSON",
+        confirmLabel = if (copying) "正在准备…" else "复制 JSON",
         destructive = true,
-        confirmEnabled = confirmed,
+        confirmEnabled = confirmed && !copying,
         onDismiss = onDismiss,
-        onConfirm = {
-            val raw = formatRawStarMapExportJson(graph)
-            copyTextWithToast(context, "Hermes 原始记忆备份", raw, "已复制原始 JSON 备份到剪贴板")
-            onDismiss()
+        onConfirm = copy@{
+            if (!confirmed || copying) return@copy
+            copying = true
+            failed = false
+            scope.launch {
+                try {
+                    val raw = withContext(Dispatchers.Default) { formatRawStarMapExportJson(graph) }
+                    val clip = privateStarMapClip(raw)
+                    if (writeClip == null) {
+                        checkNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+                    } else {
+                        writeClip(clip)
+                    }
+                    onDismiss()
+                } catch (stop: CancellationException) {
+                    throw stop
+                } catch (_: Exception) {
+                    failed = true
+                } finally {
+                    copying = false
+                }
+            }
         },
         body = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsNoticeCard(
                     text =
-                        "高敏感隐私提醒：原始 JSON 导出将包含你的个人记忆完整正文（共 ${graph.memory.size} 条），请勿公开分享！" +
-                            "如需分享星图结构，请改用“分享星图布局”。",
+                        "将把「$label」的星图和 ${graph.memory.size} 条记忆卡片复制到系统剪贴板。" +
+                            "卡片含私人原文，长记忆可能被截短，不能用作完整备份。请勿公开分享。",
                     tone = HermesBadgeTone.Danger,
                 )
+                if (failed) {
+                    SettingsNoticeCard("未能复制星图数据。请检查剪贴板或数据大小。", tone = HermesBadgeTone.Danger)
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = confirmed,
+                                enabled = !copying,
+                                role = Role.Checkbox,
+                                onValueChange = { confirmed = it },
+                            ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
-                    Text(
-                        text = "我已确认此次导出包含个人记忆原文，并仅用于个人备份",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Checkbox(checked = confirmed, onCheckedChange = null, enabled = !copying)
+                    Text("我确认将这些私人数据复制到剪贴板", style = MaterialTheme.typography.bodySmall)
                 }
             }
         },

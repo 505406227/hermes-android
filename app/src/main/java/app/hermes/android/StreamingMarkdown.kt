@@ -276,12 +276,15 @@ internal class StreamingReplyCache {
             return null
         }
         val tail = source.substring(seal.sealedEnd)
-        val useInlineSpans = tail.length >= STREAM_INLINE_SEAL_MIN_LENGTH && isEligibleForInlineSeal(tail)
-        val tailTree = (if (useInlineSpans) assistantInlineSpanParser else assistantMarkdownParser).parse(tail)
+        val tailMasked = maskInlineMathForMarkdown(tail)
+        val parseTail = tailMasked?.text ?: tail
+        val useInlineSpans = tail.length >= STREAM_INLINE_SEAL_MIN_LENGTH && isEligibleForInlineSeal(parseTail)
+        val tailTree = (if (useInlineSpans) assistantInlineSpanParser else assistantMarkdownParser).parse(parseTail)
         val only = tailTree.firstChild
         if (only !is Paragraph || only.next != null || only.sourceSpans.isEmpty()) return null
         val tailImages = mutableListOf<AssistantMarkdownImage>()
-        val tailRuns = inlineRuns(only, tailImages)
+        val rawTailRuns = inlineRuns(only, tailImages)
+        val tailRuns = if (tailMasked != null) unmaskInlineMathRuns(rawTailRuns, tailMasked) else rawTailRuns
         if (tailImages.isNotEmpty()) return null
 
         val lastSpan = only.sourceSpans.last()
@@ -293,7 +296,7 @@ internal class StreamingReplyCache {
         for (run in tailRuns) {
             if (!hasLinks && (run.style.url != null || "://" in run.text)) hasLinks = true
             if (!hasSpecialSyntax &&
-                (run.style.strikethrough || '$' in run.text || "\\(" in run.text || "~~" in run.text)
+                (run.style.strikethrough || '$' in run.text || "\\(" in run.text || "\\[" in run.text || "~~" in run.text)
             ) {
                 hasSpecialSyntax = true
             }
@@ -322,7 +325,7 @@ internal class StreamingReplyCache {
             }
         val parts = listOf(MessagePart(0, source, updatedBlocks, oldPart.fences, null))
         val nextSeal =
-            if (useInlineSpans) {
+            if (useInlineSpans && tailMasked == null) {
                 advanceParagraphSeal(source, only, seal) ?: seal
             } else {
                 seal
@@ -572,14 +575,26 @@ internal class StreamingReplyCache {
         blockIndex: Int,
         block: AssistantRichBlock,
     ): InlineParagraphSeal? {
-        val boundary = findInlineSealBoundary(source, paragraph, treeBaseOffset) ?: return null
+        val blockSlice = source.substring(block.lineStart)
+        val masked = maskInlineMathForMarkdown(blockSlice)
+        val boundary =
+            if (masked != null) {
+                val maskedParagraph = assistantInlineSpanParser.parse(masked.text).firstChild as? Paragraph ?: return null
+                val rawBoundary = findInlineSealBoundary(masked.text, maskedParagraph, 0) ?: return null
+                InlineSealBoundary(
+                    offset = block.lineStart + rawBoundary.offset,
+                    runs = unmaskInlineMathRuns(rawBoundary.runs, masked),
+                )
+            } else {
+                findInlineSealBoundary(source, paragraph, treeBaseOffset) ?: return null
+            }
         if (boundary.offset <= block.start) return null
         var hasLinks = false
         var hasSpecialSyntax = false
         for (run in boundary.runs) {
             if (!hasLinks && (run.style.url != null || "://" in run.text)) hasLinks = true
             if (!hasSpecialSyntax &&
-                (run.style.strikethrough || '$' in run.text || "\\(" in run.text || "~~" in run.text)
+                (run.style.strikethrough || '$' in run.text || "\\(" in run.text || "\\[" in run.text || "~~" in run.text)
             ) {
                 hasSpecialSyntax = true
             }

@@ -224,7 +224,7 @@ internal class BotProfilePreferences(
                 if (before.runningInput != after.runningInput) put(scope + "runningInput", after.runningInput.name)
             }
         if (keys.isNotEmpty()) {
-            changes.stage(prefs, keys) { messagePolicy.value = after.runningInput }
+            changes.stage(prefs, keys) { messagePolicy.value = storedRunningInput() }
         }
     }
 

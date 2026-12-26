@@ -9099,6 +9099,18 @@ internal fun Root(
                     onCloudPin = shelves::pin,
                     onCloudArchive = shelves::archive,
                     onGroupArchive = shelves::archive,
+                    retainEdit = { profile, keys ->
+                        val grant = profiles.avatarGrant(profile)
+                        val retained = sprint.captureSessionRecheck(profile, keys)
+                        val current: () -> Boolean = {
+                            taskAccess.active &&
+                                grant != null &&
+                                profiles.avatarGrant(profile) == grant &&
+                                !sprint.isDirectoryDenied(profile) &&
+                                retained()
+                        }
+                        current
+                    },
                     shelfIssue = shelves::issue,
                 )
             val currentServerOriginKey = api.origin.toString()
@@ -13622,7 +13634,18 @@ internal fun Root(
                                 onClaimLegacy = onClaimLegacy?.let { claim -> { leaveWorkspace(claim) } },
                                 themePreferences = activity.themePreferences,
                                 storage =
-                                    remember(accountKey, botPreferences, displaySettings, localSearch, workspaces, pageAuth) {
+                                    remember(
+                                        accountKey,
+                                        botPreferences,
+                                        displaySettings,
+                                        localSearch,
+                                        workspaces,
+                                        dashboardAccount,
+                                        api,
+                                        pageAuth,
+                                        api.nativeGateway.authenticationGeneration,
+                                    ) {
+                                        val gatewayAuth = api.nativeGateway.authenticationGeneration
                                         StorageAccess(
                                             accountKey,
                                             PersonalSettingsStore(
@@ -13635,7 +13658,13 @@ internal fun Root(
                                             workspaces,
                                             TemporaryFiles(ctx.cacheDir, ctx.filesDir),
                                             api.sentPhotos(),
-                                        ) { state.logged && state.authGeneration == pageAuth }
+                                            SettingsFileGrant(accountKey, dashboardAccount ?: api, pageAuth, gatewayAuth),
+                                        ) {
+                                            state.logged &&
+                                                state.authGeneration == pageAuth &&
+                                                api.nativeGateway.authenticationGeneration == gatewayAuth &&
+                                                (dashboardAccount == null || activity.dashboard.account === dashboardAccount)
+                                        }
                                     },
                                 accountInfo = accountInfo ?: api.userId?.let { AuthAccountInfo(authenticated = true, subject = it) },
                                 snapshotProfile = settingsProfile,

@@ -400,7 +400,14 @@ internal fun filterStarMapGraph(
 internal fun computeStarMapLayout(
     graph: StarMapGraph,
     canvasRadius: Float = 360f,
+): StarMapLayout = computeStarMapLayout(graph, canvasRadius) {}
+
+internal fun computeStarMapLayout(
+    graph: StarMapGraph,
+    canvasRadius: Float = 360f,
+    checkActive: () -> Unit,
 ): StarMapLayout {
+    checkActive()
     val (minTs, maxTs) = starMapTimestampBounds(graph.nodes)
     val span = max(0L, maxTs - minTs)
     val rings =
@@ -468,32 +475,85 @@ internal fun computeStarMapLayout(
             )
         }
 
-    // Light bounded collision relaxation + radial anchoring so nearby nodes stay legible.
+    // Resolve links once. All edges still contribute to the layout in every pass.
     val indexById = working.withIndex().associate { it.value.id to it.index }
-    val iterations = if (working.size > 160) 12 else 28
-    repeat(iterations) {
-        for (i in working.indices) {
-            val a = working[i]
-            for (j in i + 1 until working.size) {
-                val b = working[j]
-                val dx = b.x - a.x
-                val dy = b.y - a.y
-                val dist = hypot(dx, dy).coerceAtLeast(0.01f)
-                val minDist = a.radius + b.radius + 14f
-                if (dist < minDist) {
-                    val push = (minDist - dist) * 0.35f
-                    val nx = dx / dist
-                    val ny = dy / dist
-                    a.x -= nx * push
-                    a.y -= ny * push
-                    b.x += nx * push
-                    b.y += ny * push
+    val ends = IntArray(graph.edges.size * 2)
+    var endCount = 0
+    for (edge in graph.edges) {
+        val from = indexById[edge.source] ?: continue
+        val to = indexById[edge.target] ?: continue
+        ends[endCount++] = from
+        ends[endCount++] = to
+    }
+
+    val dense = working.size > 160
+    val spacing = if (dense) sqrt(640f / working.size).coerceIn(0.15f, 1f) else 1f
+
+    fun separate(
+        a: MutablePoint,
+        b: MutablePoint,
+    ) {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val minDist = (a.radius + b.radius + 14f) * spacing
+        val squared = dx * dx + dy * dy
+        if (squared >= minDist * minDist) return
+        val dist = (if (dense) sqrt(squared) else hypot(dx, dy)).coerceAtLeast(0.01f)
+        val push = (minDist - dist) * 0.35f
+        val nx = dx / dist
+        val ny = dy / dist
+        a.x -= nx * push
+        a.y -= ny * push
+        b.x += nx * push
+        b.y += ny * push
+    }
+
+    // A cell is at least one collision diameter across. The one-cell border lets
+    // us visit all nine neighbouring buckets without checking bounds per pair.
+    val extent = canvasRadius * 1.02f
+    val cell = max((2f * working.maxOf { it.radius } + 14f) * spacing, extent / 64f)
+    val side = (2f * extent / cell).toInt().coerceIn(0, 128) + 3
+    val heads = if (dense) IntArray(side * side) else IntArray(0)
+    val next = if (dense) IntArray(working.size) else IntArray(0)
+    val iterations = if (dense) 12 else 28
+    repeat(iterations) { pass ->
+        checkActive()
+        if (!dense) {
+            for (i in working.indices) {
+                for (j in i + 1 until working.size) separate(working[i], working[j])
+            }
+        } else {
+            heads.fill(-1)
+            // Co-timed nodes can fall into a single cell. Bound the local sample
+            // and alternate traversal so dense buckets never become all-pairs.
+            val start = working.size * pass / iterations
+            for (step in working.indices) {
+                if (step % 1024 == 0) checkActive()
+                val i = if (pass % 2 == 0) (start + step) % working.size else (start + working.size - step) % working.size
+                val point = working[i]
+                val x = ((point.x + extent) / cell).toInt().coerceIn(0, side - 3) + 1
+                val y = ((point.y + extent) / cell).toInt().coerceIn(0, side - 3) + 1
+                val bucket = y * side + x
+                for (row in y - 1..y + 1) {
+                    val mid = row * side + x
+                    for (slot in mid - 1..mid + 1) {
+                        var j = heads[slot]
+                        var sampled = 0
+                        while (j >= 0 && sampled < 6) {
+                            separate(point, working[j])
+                            j = next[j]
+                            sampled++
+                        }
+                    }
                 }
+                next[i] = heads[bucket]
+                heads[bucket] = i
             }
         }
-        for (edge in graph.edges) {
-            val ai = indexById[edge.source] ?: continue
-            val bi = indexById[edge.target] ?: continue
+        for (i in 0 until endCount step 2) {
+            if (i % 8192 == 0) checkActive()
+            val ai = ends[i]
+            val bi = ends[i + 1]
             val a = working[ai]
             val b = working[bi]
             val dx = b.x - a.x
@@ -533,13 +593,14 @@ internal fun computeStarMapLayout(
 }
 
 /**
- * Explicit raw JSON backup export that INCLUDES personal memory prose (`memory[]`).
+ * Raw JSON includes the personal text provided in memory cards. The service may truncate long entries.
  * Must NEVER be triggered by "Share Layout (HML v3)"; requires explicit user confirmation.
  */
 internal fun formatRawStarMapExportJson(graph: StarMapGraph): String {
     val root = JSONObject()
     root.put("format", "hermes-starmap-raw-v1")
     root.put("includes_personal_memory_prose", true)
+    root.put("memory_cards_may_be_truncated", true)
     root.put(
         "nodes",
         JSONArray().apply {

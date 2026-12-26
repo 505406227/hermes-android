@@ -89,7 +89,9 @@ class HermesThemePreferences(
     internal val storage: SharedPreferences,
     private val hasWallpaper: (String) -> Boolean = { false },
 ) {
-    var config by mutableStateOf(load(KEY_ACTIVE) ?: HermesThemePackSpec())
+    internal fun storedAppearance(): HermesThemePackSpec = load(KEY_ACTIVE) ?: HermesThemePackSpec()
+
+    var config by mutableStateOf(storedAppearance())
         private set
 
     var favorite by mutableStateOf(load(KEY_FAVORITE))
@@ -118,10 +120,10 @@ class HermesThemePreferences(
     }
 
     internal fun useAppearance(value: HermesThemePackSpec): Boolean {
-        if (config == value) return true
+        if (config == value && storedAppearance() == value) return true
         val changes = PreferenceChanges()
         stageTransfer(changes, value)
-        return changes.save()
+        return synchronized(storage) { changes.save() }
     }
 
     internal fun stageTransfer(
@@ -129,7 +131,11 @@ class HermesThemePreferences(
         next: HermesThemePackSpec,
     ) {
         val selection = next.asSelection()
-        changes.stage(storage, mapOf(KEY_ACTIVE to selection.toManifestJson(local = true).toString())) { config = selection }
+        val encoded = selection.toManifestJson(local = true).toString()
+        changes.stage(storage, mapOf(KEY_ACTIVE to encoded)) {
+            // A newer direct edit can win before the importing page publishes its disk commit.
+            if (storage.getString(KEY_ACTIVE, null) == encoded) config = selection
+        }
     }
 
     fun summary(): String = config.summary()
@@ -180,7 +186,7 @@ internal class ThemeLibrary(
         val changes = PreferenceChanges()
         if (updated != entryRecords.value) stageInstalled(changes, updated)
         if (selection != preferences.config) preferences.stageTransfer(changes, selection)
-        return changes.save()
+        return synchronized(preferences.storage) { changes.save() }
     }
 
     fun install(packs: List<HermesThemePackSpec>): Boolean =
@@ -202,7 +208,7 @@ internal class ThemeLibrary(
         if (preferences.config.installedKey == key) {
             preferences.stageTransfer(changes, preferences.config.withThemePack(HermesThemePack.Window))
         }
-        return changes.save()
+        return synchronized(preferences.storage) { changes.save() }
     }
 
     fun restoreInstalled(
@@ -220,7 +226,7 @@ internal class ThemeLibrary(
         val changes = PreferenceChanges()
         if (updated != entryRecords.value) stageInstalled(changes, updated)
         if (targetConfig != preferences.config) preferences.stageTransfer(changes, targetConfig)
-        return changes.save()
+        return synchronized(preferences.storage) { changes.save() }
     }
 
     private fun mergeEntries(

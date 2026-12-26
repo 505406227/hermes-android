@@ -52,7 +52,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -703,6 +702,7 @@ internal data class SidebarMutationCallbacks(
     val onCloudPin: ((SessionSidebarItem, Boolean) -> Unit)? = null,
     val onCloudArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
     val onGroupArchive: ((SessionSidebarItem, Boolean) -> Unit)? = null,
+    val retainEdit: ((String, Set<String>) -> () -> Boolean)? = null,
     val shelfIssue: ((SessionSidebarItem) -> ControlIssue?)? = null,
 )
 
@@ -2936,6 +2936,7 @@ internal fun SidebarSessionRow(
     pendingApprovalSessionKeys: Set<String> = emptySet(),
     multiSelectMode: Boolean = false,
     selectedForDelete: Boolean = false,
+    mutations: SidebarMutationCallbacks = LocalSidebarMutations.current,
     onToggleSelectForDelete: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2945,7 +2946,6 @@ internal fun SidebarSessionRow(
     val haptics = LocalHapticFeedback.current
     val reducedMotion = rememberReducedMotion()
     val organization = LocalSessionOrganization.current
-    val mutations = LocalSidebarMutations.current
     val effectiveItem =
         remember(item, pendingApprovalSessionKeys) {
             if (item != null && !item.hasPendingApproval && item.matchesPendingApproval(pendingApprovalSessionKeys)) {
@@ -2985,12 +2985,11 @@ internal fun SidebarSessionRow(
             if (multiSelectMode && effectiveItem != null) assessBulkDeleteEligibility(effectiveItem, localShelf) else null
         }
 
-    var contextMenuOpen by remember(row.key) { mutableStateOf(false) }
-    var renameEditingId by remember(row.key) { mutableStateOf<Pair<String, String>?>(null) }
+    val physical = effectiveItem?.let(::resolveSidebarPhysicalSessionId)
+    var contextMenuOpen by remember(row.key, physical, multiSelectMode) { mutableStateOf(false) }
+    var renameEditingId by remember(row.key, multiSelectMode) { mutableStateOf<Pair<String, String>?>(null) }
     val pressSide = remember(row.key) { MenuPressSide() }
-    var deleteDialogOpen by remember(row.key) { mutableStateOf(false) }
-    var mutationBusy by remember(row.key) { mutableStateOf(false) }
-    var mutationError by remember(row.key) { mutableStateOf<String?>(null) }
+    var deleteEditingId by remember(row.key, multiSelectMode) { mutableStateOf<Pair<String, String>?>(null) }
 
     val archiveWidthPx = with(density) { SIDEBAR_SWIPE_ARCHIVE_WIDTH.toPx() }
     val deleteWidthPx = with(density) { SIDEBAR_SWIPE_DELETE_WIDTH.toPx() }
@@ -3069,8 +3068,7 @@ internal fun SidebarSessionRow(
                 if (swipePolicy.showDelete) {
                     add(
                         CustomAccessibilityAction("删除会话") {
-                            mutationError = null
-                            deleteDialogOpen = true
+                            deleteEditingId = physical
                             true
                         },
                     )
@@ -3078,7 +3076,7 @@ internal fun SidebarSessionRow(
                 if (actionPolicy.canRename) {
                     add(
                         CustomAccessibilityAction("重命名") {
-                            renameEditingId = resolveSidebarPhysicalSessionId(effectiveItem)
+                            renameEditingId = physical
                             true
                         },
                     )
@@ -3220,8 +3218,7 @@ internal fun SidebarSessionRow(
                                 .clickable(role = Role.Button) {
                                     animateSwipeTo(0f)
                                     latestOnRevealChanged(false)
-                                    mutationError = null
-                                    deleteDialogOpen = true
+                                    deleteEditingId = physical
                                 }.semantics { contentDescription = "删除会话" },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -3464,7 +3461,7 @@ internal fun SidebarSessionRow(
                         icon = simpleIcon(AppIconName.Edit),
                     ) {
                         contextMenuOpen = false
-                        renameEditingId = resolveSidebarPhysicalSessionId(effectiveItem)
+                        renameEditingId = physical
                     }
                 }
                 if (actionPolicy.canArchive) {
@@ -3484,15 +3481,14 @@ internal fun SidebarSessionRow(
                         enabled = actionPolicy.canDelete,
                     ) {
                         contextMenuOpen = false
-                        mutationError = null
-                        deleteDialogOpen = true
+                        deleteEditingId = physical
                     }
                 }
             }
         }
     }
 
-    if (renameEditingId != null && effectiveItem != null) {
+    if (renameEditingId != null) {
         SessionEditDialog(
             operation = ChatEdit.Rename,
             item = effectiveItem,
@@ -3504,65 +3500,16 @@ internal fun SidebarSessionRow(
         )
     }
 
-    if (deleteDialogOpen && effectiveItem != null && swipePolicy.showDelete && mutations.onDelete != null) {
-        val assess = remember(effectiveItem, localShelf) { assessSessionDelete(effectiveItem, localShelf) }
-        AlertDialog(
-            onDismissRequest = { if (!mutationBusy) deleteDialogOpen = false },
-            containerColor = scheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = {
-                Text(
-                    text = "删除这条会话？",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = assess.warningText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    if (!mutationError.isNullOrBlank()) {
-                        SettingsNoticeCard(text = mutationError.orEmpty(), tone = HermesBadgeTone.Danger)
-                    }
-                }
-            },
-            confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "取消",
-                        onClick = { deleteDialogOpen = false },
-                        style = HermesButtonStyle.Tonal,
-                        enabled = !mutationBusy,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text = if (mutationBusy) "删除中…" else "确认删除",
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            mutationBusy = true
-                            mutationError = null
-                            scope.launch {
-                                val res = mutations.onDelete.invoke(effectiveItem)
-                                mutationBusy = false
-                                res
-                                    .onSuccess { deleteDialogOpen = false }
-                                    .onFailure { err ->
-                                        mutationError = "请先确认会话是否已删除"
-                                    }
-                            }
-                        },
-                        style = HermesButtonStyle.Danger,
-                        enabled = !mutationBusy,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            },
+    if (deleteEditingId != null) {
+        SessionEditDialog(
+            operation = ChatEdit.Delete,
+            item = effectiveItem,
+            editingId = deleteEditingId,
+            mutations = mutations,
+            policy = actionPolicy,
+            deleteTitle = "删除这条会话？",
+            deleteLabel = "确认删除",
+            dismiss = { deleteEditingId = null },
         )
     }
 }

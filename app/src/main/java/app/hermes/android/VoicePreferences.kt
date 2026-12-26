@@ -247,6 +247,28 @@ internal data class AccountVoices(
             else -> copy(bots = bots + (profile to value))
         }
 
+    // Imports only own these two fields. Never restore network permissions or Bot state from disk here.
+    fun withStoredPlayback(prefs: SharedPreferences): AccountVoices {
+        val stored = read(prefs).defaults
+        return copy(defaults = defaults.copy(rate = stored.rate, skipCode = stored.skipCode))
+    }
+
+    fun editCurrent(
+        prefs: SharedPreferences,
+        profile: String?,
+        current: () -> Boolean,
+        transform: (VoiceOverrides) -> VoiceOverrides,
+    ): AccountVoices? =
+        synchronized(prefs) {
+            if (!current()) return@synchronized null
+            val base = withStoredPlayback(prefs)
+            val choice = transform(base.overrides(profile))
+            if (!choice.valid || !current()) return@synchronized null
+            val next = base.updated(profile, choice)
+            if (next != base && !next.save(prefs, profile)) return@synchronized null
+            next.takeIf { current() }
+        }
+
     fun save(
         prefs: SharedPreferences,
         profile: String?,

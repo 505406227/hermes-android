@@ -303,6 +303,7 @@ class CardAChatFeaturesTest {
             profile: String = row.profile,
             revision: Long = 7,
             lineage: List<String>? = null,
+            title: String? = null,
         ) {
             enqueue(
                 JSONObject()
@@ -323,6 +324,7 @@ class CardAChatFeaturesTest {
                     .apply {
                         unread?.let { put("unread", it) }
                         lineage?.let { put("_lineage_ids", JSONArray(it)) }
+                        title?.let { put("title", it) }
                     },
             )
         }
@@ -553,6 +555,56 @@ class CardAChatFeaturesTest {
                         assertEquals(setOf(first.key), batch.selection)
                         assertEquals(BatchPhase.Unconfirmed, batch.rows.getValue(first.key).phase)
                     }
+                }
+            }
+        }
+
+    @Test
+    fun singleDeleteReadsButCannotConfirmNewSegmentsOrADifferentTitle() =
+        runBlocking {
+            for (expanded in listOf(true, false)) {
+                withDashboardTestApi { server, api ->
+                    with(BatchFixture(server, api)) {
+                        val first = target()
+                        detail(
+                            first,
+                            lineage = if (expanded) listOf(first.id, "new-part") else listOf(first.id),
+                            title = if (expanded) first.title else "Renamed elsewhere",
+                        )
+                        enqueue(deletion(first, "new-part"))
+                        val result = access.deleteAfterSingleReview(first) { fail("Unexpected hint") }
+                        assertReads(first)
+                        assertEquals(2, server.requestCount)
+                        assertTrue(result.exceptionOrNull() is SessionDeletionReviewChanged)
+                        assertTrue(removed.isEmpty())
+                        assertEquals(listOf(first.profile), changed)
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun singleDeleteAcceptsAlreadyReviewedSegmentsAndAnAbsentOrNormalizedTitle() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val original = target()
+                    val first = original.copy(keys = original.keys + profileSessionKey(original.profile, "known-part"))
+                    detail(first, lineage = listOf("known-part", first.id), title = "  ${first.title} ")
+                    enqueue(deletion(first, "known-part"))
+                    assertTrue(access.deleteAfterSingleReview(first) {}.isSuccess)
+                    assertReads(first)
+                    assertEquals("DELETE", server.takeRequest().method)
+                    assertEquals(listOf(first.profile to setOf(first.id, "known-part")), removed)
+
+                    val next = target(id = "s2")
+                    detail(next)
+                    enqueue(deletion(next))
+                    assertTrue(access.deleteAfterSingleReview(next) {}.isSuccess)
+                    assertReads(next)
+                    assertEquals("DELETE", server.takeRequest().method)
+                    assertEquals(next.profile to setOf(next.id), removed.last())
+                    assertEquals(6, server.requestCount)
                 }
             }
         }

@@ -6,22 +6,34 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal enum class ChatEdit { Rename, Delete }
@@ -295,6 +307,38 @@ internal fun ChatOverflowMenu(
     SessionEditDialog(operation, item, editingId, mutations, policy) { edit = null }
 }
 
+/** A stable sidebar key can move to another physical tip after compression. */
+internal class SessionEditReview(
+    private val operation: ChatEdit,
+    private val target: Pair<String, String>?,
+    item: SessionSidebarItem?,
+    retain: ((String, Set<String>) -> () -> Boolean)? = null,
+) {
+    val initialTitle = item?.title
+    private val keys = item?.takeIf { operation == ChatEdit.Delete }?.deletionReviewKeys()
+
+    private val retained =
+        target?.let { (profile, id) ->
+            retain?.invoke(profile, keys.orEmpty() + profileSessionKey(profile, id))
+        }
+
+    fun allows(
+        item: SessionSidebarItem?,
+        policy: SidebarRowActionPolicy,
+    ): Boolean {
+        if (target == null || item == null || resolveSidebarPhysicalSessionId(item) != target || retained?.invoke() == false) return false
+        return when (operation) {
+            ChatEdit.Rename -> policy.canRename
+            ChatEdit.Delete ->
+                policy.canDelete &&
+                    policy.deleteAssessment?.canDelete == true &&
+                    policy.deleteAssessment.warningText.isNotBlank() &&
+                    item.title == initialTitle &&
+                    item.deletionReviewKeys() == keys
+        }
+    }
+}
+
 @Composable
 internal fun SessionEditDialog(
     operation: ChatEdit,
@@ -304,14 +348,20 @@ internal fun SessionEditDialog(
     policy: SidebarRowActionPolicy,
     initialTitle: String? = null,
     onSaved: () -> Unit = {},
+    deleteTitle: String = "删除会话？",
+    deleteLabel: String = "删除",
     dismiss: () -> Unit,
 ) {
-    val physical = item?.let(::resolveSidebarPhysicalSessionId)
     val deleting = operation == ChatEdit.Delete
-    if (item == null || physical == null || editingId != physical || (if (deleting) !policy.canDelete else !policy.canRename)) {
+    val review = remember(operation, editingId) { SessionEditReview(operation, editingId, item, mutations.retainEdit) }
+    var expired by remember(review) { mutableStateOf(false) }
+    val current by rememberUpdatedState(!expired && review.allows(item, policy))
+    if (item == null || !current) {
+        // Once withdrawn, a confirmation cannot reappear when access or an old row returns.
+        SideEffect { expired = true }
         HermesConfirmDialog(
             title = "会话状态已变化",
-            impact = "请重新选择操作。",
+            impact = "请核对会话列表，再重新选择操作。",
             confirmLabel = "知道了",
             onConfirm = { dismiss() },
             onDismiss = { dismiss() },
@@ -320,16 +370,74 @@ internal fun SessionEditDialog(
     }
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
-    var title by remember(editingId) { mutableStateOf(initialTitle?.takeIf { it.isNotBlank() } ?: item.title) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val largeText = LocalDensity.current.fontScale >= 1.5f
+    var title by remember(review) { mutableStateOf(initialTitle?.takeIf { it.isNotBlank() } ?: item.title) }
+    var error by remember(review) { mutableStateOf<String?>(null) }
+    var busy by remember(review) { mutableStateOf(false) }
+    var finished by remember(review) { mutableStateOf(false) }
+
+    fun canSubmit(): Boolean =
+        !busy &&
+            !finished &&
+            !expired &&
+            if (deleting) error == null else title.isNotBlank() && title.trim() != item.title
+
+    fun cancelEdit() {
+        if (busy || finished) return
+        finished = true
+        dismiss()
+    }
+
+    fun submit() {
+        if (!current || !canSubmit()) return
+        if (!review.allows(item, policy)) {
+            expired = true
+            return
+        }
+        val requested = title.trim()
+        busy = true
+        error = null
+        if (deleting) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        scope.launch {
+            val result =
+                try {
+                    if (!current || !review.allows(item, policy)) {
+                        expired = true
+                        return@launch
+                    }
+                    if (deleting) {
+                        mutations.onDelete?.invoke(item)
+                    } else {
+                        mutations.onRename?.invoke(item, requested)
+                    }
+                } catch (stop: CancellationException) {
+                    throw stop
+                } catch (failure: Exception) {
+                    Result.failure(failure)
+                } finally {
+                    busy = false
+                }
+            if (!current) return@launch
+            if (result?.isSuccess == true) {
+                finished = true
+                onSaved()
+                dismiss()
+            } else if (result?.exceptionOrNull() is SessionDeletionReviewChanged) {
+                expired = true
+            } else {
+                error = if (deleting) "请先确认会话是否已删除" else "请检查会话标题是否已更改"
+            }
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = { if (!busy) dismiss() },
+        onDismissRequest = ::cancelEdit,
         containerColor = scheme.surfaceContainerHigh,
         shape = RoundedCornerShape(28.dp),
         title = {
             Text(
-                if (deleting) "删除会话？" else "重命名会话",
+                if (deleting) deleteTitle else "重命名会话",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
@@ -337,65 +445,78 @@ internal fun SessionEditDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (deleting) {
+                Column(
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("session-edit-body"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (deleting) {
+                        Text(
+                            policy.deleteAssessment?.warningText.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    } else {
+                        if (item.title != review.initialTitle) {
+                            Text("当前标题已更新为「${item.title}」。保存会覆盖这个标题。", style = MaterialTheme.typography.bodySmall)
+                        }
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { if (!busy) title = it },
+                            enabled = !busy,
+                            label = { Text("会话标题") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                error?.let {
                     Text(
-                        policy.deleteAssessment?.warningText.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = scheme.onSurfaceVariant,
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        enabled = !busy,
-                        label = { Text("会话标题") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        it,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
                     )
                 }
-                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error) }
             }
         },
         confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            val cancel: @Composable (Modifier) -> Unit = { modifier ->
                 HermesButton(
                     text = "取消",
                     style = HermesButtonStyle.Tonal,
                     enabled = !busy,
-                    onClick = { dismiss() },
-                    modifier = Modifier.weight(1f),
+                    onClick = ::cancelEdit,
+                    modifier = modifier,
                 )
+            }
+            val confirm: @Composable (Modifier) -> Unit = { modifier ->
                 HermesButton(
-                    text = if (deleting) "删除" else "保存",
+                    text =
+                        when {
+                            deleting && busy -> "删除中…"
+                            deleting -> deleteLabel
+                            busy -> "保存中…"
+                            else -> "保存"
+                        },
                     style = if (deleting) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
-                    enabled = !busy && (deleting || title.isNotBlank() && title.trim() != item.title),
-                    onClick = {
-                        if (!busy) {
-                            busy = true
-                            error = null
-                            scope.launch {
-                                val result =
-                                    if (deleting) {
-                                        mutations.onDelete?.invoke(item)
-                                    } else {
-                                        mutations.onRename?.invoke(item, title.trim())
-                                    }
-                                if (result?.isSuccess == true) {
-                                    onSaved()
-                                    dismiss()
-                                } else {
-                                    error = if (deleting) "请先确认会话是否已删除" else "请检查会话标题是否已更改"
-                                }
-                                busy = false
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
+                    enabled = canSubmit(),
+                    onClick = ::submit,
+                    modifier = modifier,
+                    maxLines = Int.MAX_VALUE,
+                    centerWrappedLabel = true,
                 )
+            }
+            if (largeText) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    confirm(Modifier.fillMaxWidth())
+                    cancel(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    cancel(Modifier.weight(1f))
+                    confirm(Modifier.weight(1f))
+                }
             }
         },
     )

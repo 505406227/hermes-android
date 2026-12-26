@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -56,7 +58,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 internal const val LATEX_MAX_LENGTH = 2_000
-internal const val LATEX_MAX_DEPTH = 12
+internal const val LATEX_MAX_DEPTH = 24
 
 internal enum class LatexFallbackReason {
     Unclosed,
@@ -70,6 +72,12 @@ internal enum class LatexMatrixKind {
     CASES,
     ALIGNED,
     GATHERED,
+}
+
+internal enum class LatexStackBrace {
+    NONE,
+    OVERBRACE,
+    UNDERBRACE,
 }
 
 internal enum class LatexAccentKind {
@@ -149,6 +157,37 @@ internal sealed interface LatexNode {
         val rows: List<List<LatexNode>>,
         val kind: LatexMatrixKind = LatexMatrixKind.MATRIX,
     ) : LatexNode
+
+    @Immutable
+    data class Boxed(
+        val body: LatexNode,
+    ) : LatexNode
+
+    @Immutable
+    data class Styled(
+        val body: LatexNode,
+        val bold: Boolean = false,
+        val upright: Boolean = false,
+    ) : LatexNode
+
+    @Immutable
+    data class Stack(
+        val base: LatexNode,
+        val over: LatexNode? = null,
+        val under: LatexNode? = null,
+        val brace: LatexStackBrace = LatexStackBrace.NONE,
+    ) : LatexNode
+
+    @Immutable
+    data class Cancel(
+        val body: LatexNode,
+        val to: LatexNode? = null,
+    ) : LatexNode
+
+    @Immutable
+    data class Tag(
+        val label: LatexNode,
+    ) : LatexNode
 }
 
 @Immutable
@@ -197,43 +236,93 @@ internal fun parseStandaloneLatexBlock(rawParagraph: String): LatexBlockExpressi
     if (trimmed.length < 2) return null
     return when {
         trimmed.startsWith("$$") -> {
-            if (trimmed.length >= 4 && trimmed.endsWith("$$")) {
-                val inner = trimmed.substring(2, trimmed.length - 2).trim()
-                if (inner.isEmpty()) return null
-                LatexBlockExpression(inner, closed = true, result = parseLatexExpression(inner))
-            } else {
-                val inner = trimmed.substring(2)
-                LatexBlockExpression(
-                    rawLatex = trimmed,
-                    closed = false,
-                    result = LatexParseResult.Fallback(inner.ifBlank { trimmed }, LatexFallbackReason.Unclosed),
-                )
+            val firstClose = trimmed.indexOf("$$", 2)
+            when {
+                firstClose < 0 -> {
+                    val inner = trimmed.substring(2)
+                    LatexBlockExpression(
+                        rawLatex = trimmed,
+                        closed = false,
+                        result = LatexParseResult.Fallback(inner.ifBlank { trimmed }, LatexFallbackReason.Unclosed),
+                    )
+                }
+                firstClose != trimmed.length - 2 -> null
+                else -> {
+                    val inner = trimmed.substring(2, firstClose).trim()
+                    if (inner.isEmpty()) return null
+                    LatexBlockExpression(inner, closed = true, result = parseLatexExpression(inner))
+                }
             }
         }
         trimmed.startsWith("\\[") -> {
-            if (trimmed.length >= 4 && trimmed.endsWith("\\]")) {
-                val inner = trimmed.substring(2, trimmed.length - 2).trim()
-                if (inner.isEmpty()) return null
-                LatexBlockExpression(inner, closed = true, result = parseLatexExpression(inner))
-            } else {
-                val inner = trimmed.substring(2)
-                LatexBlockExpression(
-                    rawLatex = trimmed,
-                    closed = false,
-                    result = LatexParseResult.Fallback(inner.ifBlank { trimmed }, LatexFallbackReason.Unclosed),
-                )
+            val firstClose = trimmed.indexOf("\\]", 2)
+            when {
+                firstClose < 0 -> {
+                    val inner = trimmed.substring(2)
+                    LatexBlockExpression(
+                        rawLatex = trimmed,
+                        closed = false,
+                        result = LatexParseResult.Fallback(inner.ifBlank { trimmed }, LatexFallbackReason.Unclosed),
+                    )
+                }
+                firstClose != trimmed.length - 2 -> null
+                else -> {
+                    val inner = trimmed.substring(2, firstClose).trim()
+                    if (inner.isEmpty()) return null
+                    LatexBlockExpression(inner, closed = true, result = parseLatexExpression(inner))
+                }
             }
+        }
+        isStandaloneMathEnvironmentBlock(trimmed) -> {
+            LatexBlockExpression(trimmed, closed = true, result = parseLatexExpression(trimmed))
         }
         else -> null
     }
 }
 
+internal val STANDALONE_MATH_ENVIRONMENTS: Set<String> =
+    setOf(
+        "equation",
+        "equation*",
+        "align",
+        "align*",
+        "aligned",
+        "gather",
+        "gather*",
+        "gathered",
+        "multline",
+        "multline*",
+        "eqnarray",
+        "eqnarray*",
+        "flalign",
+        "flalign*",
+        "alignat",
+        "alignat*",
+        "cases",
+        "rcases",
+        "dcases",
+        "drcases",
+        "split",
+        "subequations",
+    )
+
+internal fun isStandaloneMathEnvironmentBlock(trimmed: String): Boolean {
+    if (!trimmed.startsWith("\\begin{")) return false
+    val nameEnd = trimmed.indexOf('}', 7)
+    if (nameEnd <= 7) return false
+    val env = trimmed.substring(7, nameEnd).trim()
+    if (env !in STANDALONE_MATH_ENVIRONMENTS) return false
+    val closer = "\\end{$env}"
+    return trimmed.indexOf(closer, nameEnd + 1) == trimmed.length - closer.length
+}
+
 /**
- * Splits a plain prose text string into plain segments and inline LaTeX math segments (`$...$` and `\(...\)`).
- * Strictly guards against currency values like `$5 到 $10`, `USD $100`, `$5-$10`, and unclosed `$`.
+ * Splits a plain prose text string into plain segments and inline LaTeX math segments
+ * (`$...$`, `$$...$$`, `\(...\)`, and single-line `\[...\]`).
+ * Strictly guards against currency values like `$5 到 $10`, `USD $100`, `$5-$10`, `$1,000$`, and unclosed `$`.
  */
 internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
-    if ('$' !in text && "\\(" !in text) return listOf(InlineMathSegment.Plain(text))
+    if ('$' !in text && "\\(" !in text && "\\[" !in text) return listOf(InlineMathSegment.Plain(text))
     val out = mutableListOf<InlineMathSegment>()
     val plainBuf = StringBuilder()
     var i = 0
@@ -252,8 +341,9 @@ internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
             i += 2
             continue
         }
-        if (text[i] == '\\' && i + 1 < n && text[i + 1] == '(') {
-            val close = findClosingParenMath(text, i + 2)
+        if (text[i] == '\\' && i + 1 < n && (text[i + 1] == '(' || text[i + 1] == '[')) {
+            val closer = if (text[i + 1] == '(') "\\)" else "\\]"
+            val close = findClosingDelimiterMath(text, i + 2, closer)
             if (close > i + 2) {
                 val raw = text.substring(i + 2, close).trim()
                 if (raw.isNotEmpty()) {
@@ -302,20 +392,21 @@ internal fun splitInlineLatexSegments(text: String): List<InlineMathSegment> {
     return out
 }
 
-private fun findClosingParenMath(
+internal fun findClosingDelimiterMath(
     text: String,
     start: Int,
+    closer: String,
 ): Int {
     var i = start
     while (i + 1 < text.length) {
         if (text[i] == '\n') return -1
-        if (text[i] == '\\' && text[i + 1] == ')') return i
+        if (text[i] == closer[0] && text[i + 1] == closer[1]) return i
         i++
     }
     return -1
 }
 
-private fun findClosingInlineDollar(
+internal fun findClosingInlineDollar(
     text: String,
     openIndex: Int,
 ): Int {
@@ -326,7 +417,7 @@ private fun findClosingInlineDollar(
     var i = openIndex + 1
     while (i < n) {
         val c = text[i]
-        if (c == '\n') return -1
+        if (c == '\n' || c == '`') return -1
         if (c == '\\' && i + 1 < n) {
             i += 2
             continue
@@ -344,10 +435,11 @@ private fun findClosingInlineDollar(
     return -1
 }
 
-private fun isLikelyMathNotCurrency(inner: String): Boolean {
+internal fun isLikelyMathNotCurrency(inner: String): Boolean {
     if (inner.isBlank()) return false
-    // Pure monetary amount such as "100" or "12.50" without math symbols is unlikely to be inline math.
-    if (PURE_CURRENCY_NUMBER.matches(inner.trim())) return false
+    // Thousands-grouped monetary amounts such as "1,000" or "12,500.00" are unlikely to be inline math.
+    // Plain numbers like "$0$", "$1$", "$3.14$" or "$-1$" are valid mathematical expressions.
+    if (THOUSANDS_CURRENCY_NUMBER.matches(inner.trim())) return false
     // Reject obvious Chinese prose sentence caught between two unrelated '$' signs.
     val cjkCount = inner.count { it in '\u4e00'..'\u9fff' }
     if (cjkCount > 0 && "\\text" !in inner && "\\mathrm" !in inner) return false
@@ -427,6 +519,14 @@ private class LatexRecursiveParser(
             }
         }
         if (sub == null && sup == null) return base
+        if (base is LatexNode.Stack && base.brace == LatexStackBrace.OVERBRACE && sup != null && base.over == null) {
+            val stacked = base.copy(over = sup)
+            return if (sub != null) LatexNode.Script(stacked, sub, null) else stacked
+        }
+        if (base is LatexNode.Stack && base.brace == LatexStackBrace.UNDERBRACE && sub != null && base.under == null) {
+            val stacked = base.copy(under = sub)
+            return if (sup != null) LatexNode.Script(stacked, null, sup) else stacked
+        }
         return if (base is LatexNode.BigOp && base.lower == null && base.upper == null) {
             base.copy(lower = sub, upper = sup)
         } else {
@@ -463,12 +563,16 @@ private class LatexRecursiveParser(
             }
             '\\' -> parseCommand(depth)
             else -> {
-                pos++
+                val cp = src.codePointAt(pos)
+                val charCount = Character.charCount(cp)
+                val glyph = src.substring(pos, pos + charCount)
+                pos += charCount
                 when {
-                    c.isLetter() -> LatexNode.Symbol(c.toString(), italic = true)
-                    c == '-' -> LatexNode.Symbol("−")
-                    c == '*' -> LatexNode.Symbol("·")
-                    else -> LatexNode.Symbol(c.toString())
+                    Character.isLetter(cp) -> LatexNode.Symbol(glyph, italic = cp !in 0x1D400..0x1D7FF)
+                    cp == '-'.code -> LatexNode.Symbol("−")
+                    cp == '*'.code -> LatexNode.Symbol("·")
+                    cp == '\''.code -> LatexNode.Symbol("′")
+                    else -> LatexNode.Symbol(glyph)
                 }
             }
         }
@@ -537,22 +641,104 @@ private class LatexRecursiveParser(
                 val body = parseRequiredArg(depth + 1)
                 return LatexNode.Sqrt(idx, body)
             }
-            "text", "textrm", "mathrm", "operatorname", "mbox" -> {
+            "boxed", "fbox" -> {
+                val body = parseRequiredArg(depth + 1)
+                return LatexNode.Boxed(body)
+            }
+            "text", "textrm", "mbox", "textup", "textnormal", "textit", "texttt", "textsf", "emph" -> {
                 val text = readRawBraceGroup()
                 return LatexNode.TextRun(text, bold = false)
             }
-            "mathbf", "textbf", "boldsymbol", "bm" -> {
+            "mathrm", "operatorname" -> {
+                val text = readRawBraceGroup()
+                return LatexNode.TextRun(text, bold = false)
+            }
+            "textbf" -> {
+                val text = readRawBraceGroup()
+                return LatexNode.TextRun(text, bold = true)
+            }
+            "mathbf", "boldsymbol", "bm", "pmb" -> {
                 val arg = parseRequiredArg(depth + 1)
-                return LatexNode.TextRun(arg.flattenPlain(), bold = true)
+                return LatexNode.Styled(arg, bold = true, upright = cmd != "boldsymbol" && cmd != "bm")
             }
             "mathbb" -> {
                 val rawLetters = readRawBraceGroup()
                 val mapped = rawLetters.map { BLACKBOARD_MAP[it] ?: it.toString() }.joinToString("")
                 return LatexNode.Symbol(mapped, italic = false)
             }
-            "mathcal", "mathit", "mathsf", "mathtt" -> {
+            "mathcal", "mathit", "mathsf", "mathtt", "mathfrak", "mathscr" -> {
                 val arg = parseRequiredArg(depth + 1)
                 return arg
+            }
+            "overset", "stackrel" -> {
+                val over = parseRequiredArg(depth + 1)
+                val base = parseRequiredArg(depth + 1)
+                return LatexNode.Stack(base = base, over = over)
+            }
+            "underset" -> {
+                val under = parseRequiredArg(depth + 1)
+                val base = parseRequiredArg(depth + 1)
+                return LatexNode.Stack(base = base, under = under)
+            }
+            "overbrace" -> {
+                val base = parseRequiredArg(depth + 1)
+                return LatexNode.Stack(base = base, brace = LatexStackBrace.OVERBRACE)
+            }
+            "underbrace" -> {
+                val base = parseRequiredArg(depth + 1)
+                return LatexNode.Stack(base = base, brace = LatexStackBrace.UNDERBRACE)
+            }
+            "xrightarrow", "xleftarrow" -> {
+                skipWhitespace()
+                val under =
+                    if (pos < src.length && src[pos] == '[') {
+                        pos++
+                        val inside = parseSequence(setOf("]"), depth + 1)
+                        if (pos >= src.length || src[pos] != ']') throw LatexFallbackException(LatexFallbackReason.UnbalancedBraces)
+                        pos++
+                        LatexNode.Group(inside)
+                    } else {
+                        null
+                    }
+                val over = parseRequiredArg(depth + 1)
+                val arrow = if (cmd == "xrightarrow") "⟶" else "⟵"
+                return LatexNode.Stack(base = LatexNode.Symbol(arrow), over = over, under = under)
+            }
+            "cancel", "bcancel", "xcancel" -> {
+                val body = parseRequiredArg(depth + 1)
+                return LatexNode.Cancel(body = body)
+            }
+            "cancelto" -> {
+                val to = parseRequiredArg(depth + 1)
+                val body = parseRequiredArg(depth + 1)
+                return LatexNode.Cancel(body = body, to = to)
+            }
+            "tag" -> {
+                val label = parseRequiredArg(depth + 1)
+                return LatexNode.Tag(label = label)
+            }
+            "label" -> {
+                readRawBraceGroup()
+                return LatexNode.TextRun("")
+            }
+            "color" -> {
+                readRawBraceGroup()
+                return LatexNode.TextRun("")
+            }
+            "textcolor" -> {
+                readRawBraceGroup()
+                return parseRequiredArg(depth + 1)
+            }
+            "smash" -> {
+                skipWhitespace()
+                if (pos < src.length && src[pos] == '[') {
+                    val closeBracket = src.indexOf(']', pos + 1)
+                    if (closeBracket > pos) pos = closeBracket + 1
+                }
+                return parseRequiredArg(depth + 1)
+            }
+            "mathrel", "mathbin", "mathord", "mathopen", "mathclose", "mathpunct", "mathop", "mathclap", "mathllap", "mathrlap" -> {
+                return parseRequiredArg(depth + 1)
             }
             "hat", "widehat" -> return LatexNode.Accent("\u0302", parseRequiredArg(depth + 1), LatexAccentKind.HAT)
             "bar" -> return LatexNode.Accent("\u0304", parseRequiredArg(depth + 1), LatexAccentKind.BAR)
@@ -567,7 +753,20 @@ private class LatexRecursiveParser(
                 readRawBraceGroup()
                 return LatexNode.TextRun(" ")
             }
-            "left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "middle" -> {
+            "vphantom" -> {
+                readRawBraceGroup()
+                return LatexNode.TextRun("")
+            }
+            "kern", "mkern" -> {
+                skipWhitespace()
+                while (pos < src.length && (src[pos].isDigit() || src[pos] in "+-." || src[pos].isLetter())) pos++
+                return LatexNode.TextRun(" ")
+            }
+            "enspace", "thinspace", "medspace", "thickspace" -> return LatexNode.TextRun(" ")
+            "negthinspace", "strut", "allowbreak", "mathstrut" -> return LatexNode.TextRun("")
+            "left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr",
+            "biggl", "biggr", "Biggl", "Biggr", "bigm", "Bigm", "biggm", "Biggm", "middle",
+            -> {
                 skipWhitespace()
                 if (pos >= src.length) throw LatexFallbackException(LatexFallbackReason.Unclosed)
                 if (src[pos] == '.') {
@@ -633,23 +832,33 @@ private class LatexRecursiveParser(
         val env = readRawBraceGroup().trim()
         val (leftDelim, rightDelim, kind) =
             when (env) {
-                "pmatrix" -> Triple("(", ")", LatexMatrixKind.MATRIX)
-                "bmatrix" -> Triple("[", "]", LatexMatrixKind.MATRIX)
-                "Bmatrix" -> Triple("{", "}", LatexMatrixKind.MATRIX)
-                "vmatrix" -> Triple("|", "|", LatexMatrixKind.MATRIX)
-                "Vmatrix" -> Triple("‖", "‖", LatexMatrixKind.MATRIX)
+                "pmatrix", "pmatrix*" -> Triple("(", ")", LatexMatrixKind.MATRIX)
+                "bmatrix", "bmatrix*" -> Triple("[", "]", LatexMatrixKind.MATRIX)
+                "Bmatrix", "Bmatrix*" -> Triple("{", "}", LatexMatrixKind.MATRIX)
+                "vmatrix", "vmatrix*" -> Triple("|", "|", LatexMatrixKind.MATRIX)
+                "Vmatrix", "Vmatrix*" -> Triple("‖", "‖", LatexMatrixKind.MATRIX)
                 "matrix", "smallmatrix", "array" -> Triple("", "", LatexMatrixKind.MATRIX)
-                "cases" -> Triple("{", "", LatexMatrixKind.CASES)
-                "rcases" -> Triple("", "}", LatexMatrixKind.CASES)
-                "aligned", "align", "align*", "split" -> Triple("", "", LatexMatrixKind.ALIGNED)
+                "cases", "dcases" -> Triple("{", "", LatexMatrixKind.CASES)
+                "rcases", "drcases" -> Triple("", "}", LatexMatrixKind.CASES)
+                "aligned", "align", "align*", "split", "equation", "equation*",
+                "eqnarray", "eqnarray*", "multline", "multline*", "flalign", "flalign*",
+                "alignat", "alignat*", "subequations",
+                -> Triple("", "", LatexMatrixKind.ALIGNED)
                 "gathered", "gather", "gather*" -> Triple("", "", LatexMatrixKind.GATHERED)
                 else -> throw LatexFallbackException(LatexFallbackReason.UnsupportedMacro)
             }
-        if (env == "array") {
+        if (env == "array" || env == "alignat" || env == "alignat*") {
             skipWhitespace()
             if (pos < src.length && src[pos] == '{') {
-                // Consume column alignment spec like {ccc}
+                // Consume column alignment spec like {ccc} or column count like {2}
                 readRawBraceGroup()
+            }
+        }
+        if (env.endsWith("matrix*")) {
+            skipWhitespace()
+            if (pos < src.length && src[pos] == '[') {
+                val closeBracket = src.indexOf(']', pos + 1)
+                if (closeBracket > pos) pos = closeBracket + 1
             }
         }
         val endMarker = "\\end{$env}"
@@ -739,6 +948,17 @@ internal fun LatexNode.flattenPlain(): String =
         is LatexNode.Accent -> body.flattenPlain() + mark
         is LatexNode.Matrix ->
             rows.joinToString("; ") { row -> row.joinToString(", ") { it.flattenPlain() } }
+        is LatexNode.Boxed -> body.flattenPlain()
+        is LatexNode.Styled -> body.flattenPlain()
+        is LatexNode.Stack ->
+            buildString {
+                append(base.flattenPlain())
+                under?.let { append("_(").append(it.flattenPlain()).append(")") }
+                over?.let { append("^(").append(it.flattenPlain()).append(")") }
+            }
+        is LatexNode.Cancel ->
+            if (to != null) "${body.flattenPlain()}→${to.flattenPlain()}" else body.flattenPlain()
+        is LatexNode.Tag -> "(${label.flattenPlain()})"
     }
 
 internal fun AnnotatedString.Builder.appendInlineLatex(
@@ -754,7 +974,7 @@ internal fun AnnotatedString.Builder.appendInlineLatex(
         }
         is LatexParseResult.Parsed -> {
             for (node in res.nodes) {
-                appendInlineLatexNode(node, baseFontSize)
+                appendInlineLatexNode(node, p, baseFontSize)
             }
         }
     }
@@ -762,6 +982,7 @@ internal fun AnnotatedString.Builder.appendInlineLatex(
 
 private fun AnnotatedString.Builder.appendInlineLatexNode(
     node: LatexNode,
+    p: Palette,
     baseFontSize: TextUnit,
 ) {
     when (node) {
@@ -787,39 +1008,39 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                 append(node.text)
             }
         }
-        is LatexNode.Group -> node.children.forEach { appendInlineLatexNode(it, baseFontSize) }
+        is LatexNode.Group -> node.children.forEach { appendInlineLatexNode(it, p, baseFontSize) }
         is LatexNode.Script -> {
-            appendInlineLatexNode(node.base, baseFontSize)
+            appendInlineLatexNode(node.base, p, baseFontSize)
             val scriptSize = (baseFontSize.value * 0.72f).coerceAtLeast(10f).sp
             node.sub?.let {
                 withStyle(SpanStyle(fontSize = scriptSize, baselineShift = BaselineShift.Subscript)) {
-                    appendInlineLatexNode(it, scriptSize)
+                    appendInlineLatexNode(it, p, scriptSize)
                 }
             }
             node.sup?.let {
                 withStyle(SpanStyle(fontSize = scriptSize, baselineShift = BaselineShift.Superscript)) {
-                    appendInlineLatexNode(it, scriptSize)
+                    appendInlineLatexNode(it, p, scriptSize)
                 }
             }
         }
         is LatexNode.Fraction -> {
             val subSize = (baseFontSize.value * 0.86f).coerceAtLeast(11f).sp
             withStyle(SpanStyle(fontSize = subSize, baselineShift = BaselineShift(0.18f))) {
-                appendInlineLatexNode(node.numerator, subSize)
+                appendInlineLatexNode(node.numerator, p, subSize)
             }
             withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append("⁄") }
             withStyle(SpanStyle(fontSize = subSize, baselineShift = BaselineShift(-0.14f))) {
-                appendInlineLatexNode(node.denominator, subSize)
+                appendInlineLatexNode(node.denominator, p, subSize)
             }
         }
         is LatexNode.Binom -> {
             val subSize = (baseFontSize.value * 0.78f).coerceAtLeast(10f).sp
             withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append("(") }
             withStyle(SpanStyle(fontSize = subSize, baselineShift = BaselineShift.Superscript)) {
-                appendInlineLatexNode(node.top, subSize)
+                appendInlineLatexNode(node.top, p, subSize)
             }
             withStyle(SpanStyle(fontSize = subSize, baselineShift = BaselineShift.Subscript)) {
-                appendInlineLatexNode(node.bottom, subSize)
+                appendInlineLatexNode(node.bottom, p, subSize)
             }
             withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append(")") }
         }
@@ -827,11 +1048,11 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
             val idxSize = (baseFontSize.value * 0.68f).coerceAtLeast(9.5f).sp
             node.index?.let {
                 withStyle(SpanStyle(fontSize = idxSize, baselineShift = BaselineShift.Superscript)) {
-                    appendInlineLatexNode(it, idxSize)
+                    appendInlineLatexNode(it, p, idxSize)
                 }
             }
             withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append("√(") }
-            appendInlineLatexNode(node.radicand, baseFontSize)
+            appendInlineLatexNode(node.radicand, p, baseFontSize)
             withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append(")") }
         }
         is LatexNode.BigOp -> {
@@ -839,12 +1060,12 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
             val limSize = (baseFontSize.value * 0.72f).coerceAtLeast(10f).sp
             node.lower?.let {
                 withStyle(SpanStyle(fontSize = limSize, baselineShift = BaselineShift.Subscript)) {
-                    appendInlineLatexNode(it, limSize)
+                    appendInlineLatexNode(it, p, limSize)
                 }
             }
             node.upper?.let {
                 withStyle(SpanStyle(fontSize = limSize, baselineShift = BaselineShift.Superscript)) {
-                    appendInlineLatexNode(it, limSize)
+                    appendInlineLatexNode(it, p, limSize)
                 }
             }
         }
@@ -862,10 +1083,58 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                     if (rIdx > 0) append("; ")
                     row.forEachIndexed { cIdx, cell ->
                         if (cIdx > 0) append(", ")
-                        appendInlineLatexNode(cell, baseFontSize)
+                        appendInlineLatexNode(cell, p, baseFontSize)
                     }
                 }
                 append(node.rightDelimiter)
+            }
+        }
+        is LatexNode.Boxed -> {
+            withStyle(SpanStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, background = p.field)) {
+                appendInlineLatexNode(node.body, p, baseFontSize)
+            }
+        }
+        is LatexNode.Styled -> {
+            withStyle(
+                SpanStyle(
+                    fontWeight = if (node.bold) FontWeight.SemiBold else null,
+                    fontStyle = if (node.upright) FontStyle.Normal else null,
+                ),
+            ) {
+                appendInlineLatexNode(node.body, p, baseFontSize)
+            }
+        }
+        is LatexNode.Stack -> {
+            val noteSize = (baseFontSize.value * 0.72f).coerceAtLeast(10f).sp
+            appendInlineLatexNode(node.base, p, baseFontSize)
+            node.under?.let {
+                withStyle(SpanStyle(fontSize = noteSize, baselineShift = BaselineShift.Subscript)) {
+                    appendInlineLatexNode(it, p, noteSize)
+                }
+            }
+            node.over?.let {
+                withStyle(SpanStyle(fontSize = noteSize, baselineShift = BaselineShift.Superscript)) {
+                    appendInlineLatexNode(it, p, noteSize)
+                }
+            }
+        }
+        is LatexNode.Cancel -> {
+            withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                appendInlineLatexNode(node.body, p, baseFontSize)
+            }
+            node.to?.let {
+                val toSize = (baseFontSize.value * 0.7f).coerceAtLeast(9.5f).sp
+                withStyle(SpanStyle(fontSize = toSize, baselineShift = BaselineShift.Superscript)) {
+                    append("→")
+                    appendInlineLatexNode(it, p, toSize)
+                }
+            }
+        }
+        is LatexNode.Tag -> {
+            withStyle(SpanStyle(fontFamily = FontFamily.Serif, color = p.ink2)) {
+                append("  (")
+                appendInlineLatexNode(node.label, p, baseFontSize)
+                append(")")
             }
         }
     }
@@ -1015,15 +1284,29 @@ private fun LatexNodeView(
             val scriptSize = (fontSize.value * 0.72f).coerceAtLeast(10f).sp
             Row(verticalAlignment = Alignment.CenterVertically) {
                 LatexNodeView(node.base, color, fontSize)
-                Column(
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.Start,
-                ) {
-                    if (node.sup != null) {
-                        LatexNodeView(node.sup, color, scriptSize)
+                when {
+                    node.sup != null && node.sub == null -> {
+                        Box(Modifier.padding(bottom = (fontSize.value * 0.42f).dp)) {
+                            LatexNodeView(node.sup, color, scriptSize)
+                        }
                     }
-                    if (node.sub != null) {
-                        LatexNodeView(node.sub, color, scriptSize)
+                    node.sub != null && node.sup == null -> {
+                        Box(Modifier.padding(top = (fontSize.value * 0.35f).dp)) {
+                            LatexNodeView(node.sub, color, scriptSize)
+                        }
+                    }
+                    else -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            horizontalAlignment = Alignment.Start,
+                        ) {
+                            if (node.sup != null) {
+                                LatexNodeView(node.sup, color, scriptSize)
+                            }
+                            if (node.sub != null) {
+                                LatexNodeView(node.sub, color, scriptSize)
+                            }
+                        }
                     }
                 }
             }
@@ -1109,8 +1392,107 @@ private fun LatexNodeView(
         is LatexNode.Matrix -> {
             LatexMatrixView(matrix = node, color = color, fontSize = fontSize)
         }
+        is LatexNode.Boxed -> {
+            Box(
+                modifier =
+                    Modifier
+                        .border(1.dp, color.copy(alpha = 0.78f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                LatexNodeView(node = node.body, color = color, fontSize = fontSize)
+            }
+        }
+        is LatexNode.Styled -> {
+            val styledNode =
+                when {
+                    node.body is LatexNode.Symbol ->
+                        node.body.copy(
+                            bold = node.body.bold || node.bold,
+                            italic = if (node.upright) false else node.body.italic,
+                        )
+                    node.body is LatexNode.TextRun -> node.body.copy(bold = node.body.bold || node.bold)
+                    else -> node.body
+                }
+            if (styledNode !== node.body) {
+                LatexNodeView(node = styledNode, color = color, fontSize = fontSize)
+            } else {
+                LatexNodeView(node = applyLatexStyle(node.body, node.bold, node.upright), color = color, fontSize = fontSize)
+            }
+        }
+        is LatexNode.Stack -> {
+            val noteSize = (fontSize.value * 0.68f).coerceAtLeast(10f).sp
+            Column(
+                modifier = Modifier.width(IntrinsicSize.Max).padding(horizontal = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                if (node.over != null) LatexNodeView(node.over, color, noteSize)
+                if (node.brace == LatexStackBrace.OVERBRACE) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(color.copy(alpha = 0.7f)))
+                }
+                LatexNodeView(node.base, color, fontSize)
+                if (node.brace == LatexStackBrace.UNDERBRACE) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(color.copy(alpha = 0.7f)))
+                }
+                if (node.under != null) LatexNodeView(node.under, color, noteSize)
+            }
+        }
+        is LatexNode.Cancel -> {
+            val toSize = (fontSize.value * 0.68f).coerceAtLeast(9.5f).sp
+            Row(verticalAlignment = Alignment.Top) {
+                Box(
+                    modifier =
+                        Modifier.drawWithContent {
+                            drawContent()
+                            drawLine(
+                                color = color.copy(alpha = 0.85f),
+                                start = Offset(0f, size.height),
+                                end = Offset(size.width, 0f),
+                                strokeWidth = 1.3.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        },
+                ) {
+                    LatexNodeView(node.body, color, fontSize)
+                }
+                node.to?.let {
+                    Box(Modifier.padding(start = 1.dp, bottom = 6.dp)) {
+                        LatexNodeView(it, color, toSize)
+                    }
+                }
+            }
+        }
+        is LatexNode.Tag -> {
+            Row(
+                modifier = Modifier.padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("(", color = color.copy(alpha = 0.78f), fontFamily = FontFamily.Serif, fontSize = fontSize, softWrap = false)
+                LatexNodeView(node.label, color.copy(alpha = 0.78f), fontSize)
+                Text(")", color = color.copy(alpha = 0.78f), fontFamily = FontFamily.Serif, fontSize = fontSize, softWrap = false)
+            }
+        }
     }
 }
+
+private fun applyLatexStyle(
+    node: LatexNode,
+    bold: Boolean,
+    upright: Boolean,
+): LatexNode =
+    when (node) {
+        is LatexNode.Symbol -> node.copy(bold = node.bold || bold, italic = if (upright) false else node.italic)
+        is LatexNode.TextRun -> node.copy(bold = node.bold || bold)
+        is LatexNode.Group -> node.copy(children = node.children.map { applyLatexStyle(it, bold, upright) })
+        is LatexNode.Script ->
+            node.copy(
+                base = applyLatexStyle(node.base, bold, upright),
+                sub = node.sub?.let { applyLatexStyle(it, bold, upright) },
+                sup = node.sup?.let { applyLatexStyle(it, bold, upright) },
+            )
+        else -> node
+    }
 
 @Composable
 private fun LatexAccentView(
@@ -1350,7 +1732,7 @@ private fun LatexStretchyDelimiter(
     }
 }
 
-private val PURE_CURRENCY_NUMBER = Regex("""^(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?$""")
+private val THOUSANDS_CURRENCY_NUMBER = Regex("""^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$""")
 
 private val BLACKBOARD_MAP =
     mapOf(
@@ -1403,6 +1785,14 @@ private val BIG_OPERATORS =
         "inf" to "inf",
         "max" to "max",
         "min" to "min",
+        "argmax" to "arg max",
+        "argmin" to "arg min",
+        "oiint" to "∯",
+        "bigvee" to "⋁",
+        "bigwedge" to "⋀",
+        "bigsqcup" to "⨆",
+        "bigodot" to "⨀",
+        "biguplus" to "⨄",
     )
 
 private val UPRIGHT_FUNCTIONS =
@@ -1416,18 +1806,47 @@ private val UPRIGHT_FUNCTIONS =
         "arcsin" to "arcsin",
         "arccos" to "arccos",
         "arctan" to "arctan",
+        "arccot" to "arccot",
+        "arcsec" to "arcsec",
+        "arccsc" to "arccsc",
         "sinh" to "sinh",
         "cosh" to "cosh",
         "tanh" to "tanh",
+        "coth" to "coth",
+        "sech" to "sech",
+        "csch" to "csch",
+        "arcsinh" to "arcsinh",
+        "arccosh" to "arccosh",
+        "arctanh" to "arctanh",
         "log" to "log",
         "ln" to "ln",
         "lg" to "lg",
         "exp" to "exp",
         "arg" to "arg",
+        "deg" to "deg",
         "det" to "det",
         "dim" to "dim",
+        "dom" to "dom",
+        "ran" to "ran",
+        "rank" to "rank",
+        "tr" to "tr",
+        "Tr" to "Tr",
+        "diag" to "diag",
+        "span" to "span",
+        "sgn" to "sgn",
+        "sign" to "sign",
+        "Var" to "Var",
+        "Cov" to "Cov",
+        "Corr" to "Corr",
         "gcd" to "gcd",
+        "lcm" to "lcm",
         "ker" to "ker",
+        "hom" to "hom",
+        "Hom" to "Hom",
+        "id" to "id",
+        "supp" to "supp",
+        "vol" to "vol",
+        "proj" to "proj",
         "Pr" to "Pr",
         "mod" to "mod",
         "bmod" to "mod",
@@ -1596,4 +2015,81 @@ private val GREEK_AND_SYMBOLS =
         "blacksquare" to "■",
         "dagger" to "†",
         "ddagger" to "‡",
+        "leqslant" to "⩽",
+        "geqslant" to "⩾",
+        "leqq" to "≦",
+        "geqq" to "≧",
+        "nless" to "≮",
+        "ngtr" to "≯",
+        "nleq" to "≰",
+        "ngeq" to "≱",
+        "lvert" to "|",
+        "rvert" to "|",
+        "lVert" to "‖",
+        "rVert" to "‖",
+        "vert" to "|",
+        "Vert" to "‖",
+        "impliedby" to "⟸",
+        "gets" to "←",
+        "dotsb" to "⋯",
+        "dotsc" to "…",
+        "dotsi" to "⋯",
+        "dotsm" to "⋯",
+        "dotso" to "…",
+        "coloneqq" to "≔",
+        "eqqcolon" to "≕",
+        "nparallel" to "∦",
+        "nmid" to "∤",
+        "divides" to "∣",
+        "asymp" to "≍",
+        "wr" to "≀",
+        "diamond" to "⋄",
+        "Diamond" to "◇",
+        "triangleleft" to "◁",
+        "triangleright" to "▷",
+        "measuredangle" to "∡",
+        "sphericalangle" to "∢",
+        "ncong" to "≇",
+        "nsim" to "≁",
+        "thickapprox" to "≈",
+        "thicksim" to "∼",
+        "backsim" to "∽",
+        "fallingdotseq" to "≒",
+        "risingdotseq" to "≓",
+        "gtrless" to "≷",
+        "lessgtr" to "≶",
+        "lesssim" to "≲",
+        "gtrsim" to "≳",
+        "lll" to "⋘",
+        "ggg" to "⋙",
+        "hookrightarrow" to "↪",
+        "hookleftarrow" to "↩",
+        "twoheadrightarrow" to "↠",
+        "rightharpoonup" to "⇀",
+        "rightharpoondown" to "⇁",
+        "rightleftharpoons" to "⇌",
+        "leftrightarrows" to "⇆",
+        "rightleftarrows" to "⇄",
+        "leadsto" to "⇝",
+        "Uparrow" to "⇑",
+        "Downarrow" to "⇓",
+        "Updownarrow" to "⇕",
+        "checkmark" to "✓",
+        "circledast" to "⊛",
+        "circledcirc" to "⊚",
+        "boxplus" to "⊞",
+        "boxtimes" to "⊠",
+        "boxminus" to "⊟",
+        "uplus" to "⊎",
+        "sqcap" to "⊓",
+        "sqcup" to "⊔",
+        "sqsubseteq" to "⊑",
+        "sqsupseteq" to "⊒",
+        "smallsetminus" to "∖",
+        "complement" to "∁",
+        "imath" to "ı",
+        "jmath" to "ȷ",
+        "varkappa" to "ϰ",
+        "digamma" to "ϝ",
+        "backepsilon" to "϶",
     )

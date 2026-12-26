@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.app.LocaleManager
+import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -20,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -44,6 +47,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -76,6 +80,7 @@ import java.net.Proxy
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Android 14 (API 34+) instrumented Compose & platform verification across parity modules:
@@ -600,7 +605,7 @@ class ParityModulesDeviceTest {
                         ).put(
                             JSONObject()
                                 .put("id", "mem-pref-1")
-                                .put("label", "Coding style")
+                                .put("label", secretMemoryProse)
                                 .put("kind", "memory")
                                 .put("category", "memory")
                                 .put("timestamp", 1_700_100_000L)
@@ -626,7 +631,7 @@ class ParityModulesDeviceTest {
                         JSONObject()
                             .put("source", "profile")
                             .put("timestamp", 1_700_100_000L)
-                            .put("title", "Private Note")
+                            .put("title", secretMemoryProse)
                             .put("body", secretMemoryProse)
                             .put("fingerprint", "abc123456789"),
                     ),
@@ -717,6 +722,18 @@ class ParityModulesDeviceTest {
             } finally {
                 ui.mainClock.autoAdvance = true
             }
+            val canvas = ui.onNodeWithTag("star-map-canvas")
+            val point = computedLayout.positions.getValue("skill-deploy")
+            canvas.performTouchInput { down(center + Offset(point.x, point.y)) }
+            try {
+                timeline.performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+                ui.onNodeWithText("3/3 · ", substring = true).assertIsDisplayed()
+            } finally {
+                canvas.performTouchInput { up() }
+            }
+            ui.onNodeWithText("deploy-helper").assertDoesNotExist()
+            assertEquals(1, server.requestCount)
+            timeline.performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
             search.performTextReplacement("no-such-node")
             ui.onNodeWithText("0/3 · ", substring = true).assertIsDisplayed()
             // Open HML v3 Layout-Only Share dialog and verify zero personal memory prose leakage
@@ -724,6 +741,9 @@ class ParityModulesDeviceTest {
             ui.onNodeWithText("分享布局码").assertIsDisplayed()
             ui.onNodeWithText("不包含个人记忆正文", substring = true).assertIsDisplayed()
 
+            ui.waitUntil(timeoutMillis = 10_000L) {
+                ui.onAllNodes(hasText("HML", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
             val hmlNode =
                 ui
                     .onAllNodes(hasText("HML", substring = true))
@@ -736,6 +756,11 @@ class ParityModulesDeviceTest {
             assertFalse("HML v3 share code must never contain personal prose", hmlCode.contains("999-88-7777"))
 
             val decoded = StarMapShareCodec.decode(hmlCode)
+            val payload = StarMapShareCodec.decodeRawPayloadBytes(hmlCode).toString(Charsets.UTF_8)
+            assertFalse(payload.contains("999-88-7777"))
+            assertFalse(payload.contains("abc123456789"))
+            assertEquals("记忆 1", decoded.nodes.single { it.kind == StarMapNodeKind.MEMORY }.label)
+            assertEquals("deploy-helper", decoded.nodes.first().label)
             assertEquals(3, decoded.nodes.size)
             assertEquals(2, decoded.edges.size)
             assertTrue("Decoded HML v3 layout must have zero personal memory cards", decoded.memory.isEmpty())
@@ -744,6 +769,9 @@ class ParityModulesDeviceTest {
             ui.onNodeWithText("导入预览").performClick()
             ui.onNodeWithTag("star-map-import").performTextReplacement(hmlCode)
             ui.onNodeWithText("解析预览").performClick()
+            ui.waitUntil(timeoutMillis = 10_000L) {
+                ui.onAllNodes(hasText("正在预览导入的布局（仅结构，不含记忆正文）")).fetchSemanticsNodes().isNotEmpty()
+            }
             ui.onNodeWithText("正在预览导入的布局（仅结构，不含记忆正文）").assertIsDisplayed()
             ui.onNodeWithText("3/3 · ", substring = true).assertIsDisplayed()
             ui.onNodeWithContentDescription("导出原始记忆数据").assertIsNotEnabled()
@@ -755,6 +783,16 @@ class ParityModulesDeviceTest {
             assertTrue(SelfAppControlGuard.isProtected)
             val export = ui.onNodeWithContentDescription("导出原始记忆数据")
             export.assertIsEnabled()
+            export.performClick()
+            ui.onNodeWithText("不能用作完整备份", substring = true).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("复制 JSON").assertIsNotEnabled()
+            ui.onNodeWithText("我确认将这些私人数据复制到剪贴板").performScrollTo().performClick()
+            ui.onNodeWithText("复制 JSON").assertIsEnabled()
+            ui.onNodeWithText("取消").performClick()
+            val clip = privateStarMapClip("synthetic")
+            assertTrue(clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+            assertEquals("synthetic", clip.getItemAt(0).text.toString())
+            assertEquals(1, server.requestCount)
             server.enqueue(MockResponse().setResponseCode(403).setBody("{}"))
             ui.onNodeWithContentDescription("刷新星图").performClick()
             ui.waitUntil(timeoutMillis = 10_000L) {
@@ -762,7 +800,131 @@ class ParityModulesDeviceTest {
             }
             export.assertIsNotEnabled()
             ui.onNodeWithText("devops", substring = true).assertDoesNotExist()
+            ui.onNodeWithContentDescription("分享星图布局").performClick()
+            ui.onNodeWithText("分享布局码").assertDoesNotExist()
+            ui.onNodeWithText("复制布局码").assertDoesNotExist()
+            ui.onNodeWithText("系统分享").assertDoesNotExist()
+            ui.onNodeWithTag("star-map-import").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("关闭").performClick()
             assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun lateLiveGraphPreservesImportAndLargeGraphRendersTheLastFilter() {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val keys = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val http =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .readTimeout(30L, TimeUnit.SECONDS)
+                .proxy(Proxy.NO_PROXY)
+                .build()
+        val nodes = JSONArray()
+        repeat(200) { index ->
+            nodes.put(
+                JSONObject()
+                    .put("id", "skill-$index")
+                    .put("kind", "skill")
+                    .put("timestamp", 1_700_000_000L + index * 60L),
+            )
+        }
+        val response = MockResponse().setBody(JSONObject().put("nodes", nodes).toString())
+        MockWebServer().use { server ->
+            server.useHttps(keys.sslSocketFactory(), false)
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val origin = "https://127.0.0.1:${server.port}/".toHttpUrl()
+            val client = MemoryEditorClient(origin, http) { NativeAccountIdentity("device-user", "nous") }
+            val input = ui.onNodeWithTag("star-map-import")
+            val draft = "HML-draft"
+            try {
+                ui.setContent {
+                    HermesTheme { StarMapScreen("alpha", "加载测试", client, onBack = {}) }
+                }
+                ui.onNodeWithContentDescription("分享星图布局").performClick()
+                ui.onNodeWithText("分享布局码").assertDoesNotExist()
+                ui.onNodeWithText("系统分享").assertDoesNotExist()
+                input.performTextReplacement(draft)
+            } finally {
+                server.enqueue(response)
+            }
+            ui.waitUntil(timeoutMillis = 10_000L) {
+                ui.onAllNodes(hasText("分享布局码")).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(draft, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            ui.onNodeWithText("关闭").performClick()
+
+            val search = ui.onNodeWithTag("star-map-search")
+            val timeline = ui.onNodeWithTag("star-map-timeline")
+            search.performClick()
+            search.performTextReplacement("no-match")
+            search.performTextReplacement("skill-199")
+            search.performImeAction()
+            timeline.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+            ui.waitUntil(timeoutMillis = 10_000L) {
+                ui.onAllNodes(hasText("0/200 · ${formatStarMapEpochDate(1_700_000_000L)}")).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("没有符合筛选条件的星图节点").assertIsDisplayed()
+            timeline.performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+            ui.waitUntil(timeoutMillis = 10_000L) {
+                ui.onAllNodes(hasText("1/200 · ${formatStarMapEpochDate(1_700_011_940L)}")).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("没有符合筛选条件的星图节点").assertDoesNotExist()
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun starMapExportRequiresConfirmationAndWritesOnlyTheReviewedGraph() {
+        val clips = mutableListOf<ClipData>()
+        val graph = StarMapGraph(memory = listOf(StarMapMemoryCard(StarMapMemorySource.MEMORY, null, "note", "synthetic private text")))
+        var open by mutableStateOf(true)
+        var reject = true
+        ui.setContent {
+            HermesTheme {
+                if (open) {
+                    StarMapRawExportDialog(
+                        label = "测试助手",
+                        graph = graph,
+                        onDismiss = { open = false },
+                        writeClip = { clip ->
+                            if (reject) error("synthetic clipboard unavailable")
+                            clips.add(clip)
+                        },
+                    )
+                }
+            }
+        }
+        val check = ui.onNodeWithText("我确认将这些私人数据复制到剪贴板")
+        val copy = ui.onNodeWithText("复制 JSON")
+        copy.assertIsNotEnabled()
+        check.performScrollTo().performClick()
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle {
+            assertFalse(open)
+            assertTrue(clips.isEmpty())
+            open = true
+        }
+        copy.assertIsNotEnabled()
+        check.performScrollTo().performClick()
+        copy.performClick()
+        ui.waitUntil(timeoutMillis = 10_000L) {
+            ui.onAllNodes(hasText("未能复制星图数据", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.runOnIdle {
+            assertTrue(open)
+            assertTrue(clips.isEmpty())
+            reject = false
+        }
+        copy.performClick()
+        ui.waitUntil(timeoutMillis = 10_000L) { !open }
+        ui.runOnIdle {
+            val clip = clips.single()
+            assertTrue(clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+            assertEquals(formatRawStarMapExportJson(graph), clip.getItemAt(0).text.toString())
         }
     }
 

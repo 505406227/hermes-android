@@ -67,10 +67,30 @@ internal object StarMapShareCodec {
     private val base64UrlRegex = Regex("^[A-Za-z0-9_-]+$")
 
     /**
-     * Encodes ONLY star-map layout metadata into an opaque, clipboard-safe `HML` v3 share code.
-     * Any `graph.memory` prose cards are strictly dropped.
+     * The service uses the first line of a memory for the node label. Remove it even
+     * when the receiver supplied only nodes and no matching memory cards.
      */
+    fun encodeForSharing(graph: StarMapGraph): String {
+        checkNodeCount(graph)
+        var ordinal = 0
+        val nodes =
+            graph.nodes.map { node ->
+                if (node.kind == StarMapNodeKind.MEMORY ||
+                    node.memorySource != StarMapMemorySource.NONE ||
+                    node.id.startsWith("memory:", ignoreCase = true)
+                ) {
+                    ordinal++
+                    node.copy(label = "记忆 $ordinal", category = "memory")
+                } else {
+                    node
+                }
+            }
+        return encode(StarMapGraph(nodes = nodes, edges = graph.edges))
+    }
+
+    /** Wire codec preserves arbitrary labels. User-facing exports must use [encodeForSharing]. */
     fun encode(graph: StarMapGraph): String {
+        checkNodeCount(graph)
         val bodyWriter = BitWriter()
         writeGraph(bodyWriter, graph)
         val rawBody = bodyWriter.toByteArray()
@@ -155,10 +175,13 @@ internal object StarMapShareCodec {
 
     internal fun indexBits(n: Int): Int = if (n <= 1) 1 else ceil(ln(n.toDouble()) / ln(2.0)).toInt()
 
-    private fun trimLabel(label: String): String =
-        if (label.length > MAX_LABEL_LENGTH) label.substring(0, MAX_LABEL_LENGTH) else label
+    private fun trimLabel(label: String): String = if (label.length > MAX_LABEL_LENGTH) label.substring(0, MAX_LABEL_LENGTH) else label
 
     private fun finiteTs(ts: Long?): Long? = ts?.takeIf { it >= 0L }
+
+    private fun checkNodeCount(graph: StarMapGraph) {
+        if (graph.nodes.size > MAX_NODES) throw StarMapShareCodeException("节点超过 $MAX_NODES 个，无法生成布局码。")
+    }
 
     private fun writeGraph(
         w: BitWriter,
@@ -187,12 +210,16 @@ internal object StarMapShareCodec {
 
         val order = HashMap<String, Int>(graph.nodes.size)
         graph.nodes.forEachIndexed { idx, node -> order[node.id] = idx }
-        val validEdges = graph.edges.filter { it.source in order && it.target in order }
+        // HML v3 omits dangling edges. Apply the reader's limit to the edges actually on the wire.
+        val edgeCount = graph.edges.count { it.source in order && it.target in order }
+        if (edgeCount > MAX_EDGES) throw StarMapShareCodeException("连线超过 $MAX_EDGES 条，无法生成布局码。")
         val bits = indexBits(graph.nodes.size)
-        w.varint(validEdges.size.toLong())
-        for (edge in validEdges) {
-            w.uint(order.getValue(edge.source), bits)
-            w.uint(order.getValue(edge.target), bits)
+        w.varint(edgeCount.toLong())
+        for (edge in graph.edges) {
+            val source = order[edge.source] ?: continue
+            val target = order[edge.target] ?: continue
+            w.uint(source, bits)
+            w.uint(target, bits)
         }
     }
 
@@ -391,26 +418,44 @@ internal object StarMapShareCodec {
         fun id(s: String): Int =
             index.getOrPut(s) {
                 val next = list.size
+                if (next >= MAX_DICT_ENTRIES) throw StarMapShareCodeException("布局码中的不同文本超过 $MAX_DICT_ENTRIES 项。")
                 list.add(s)
                 next
             }
     }
 
     internal class BitWriter {
-        private val bits = ArrayList<Byte>(256)
+        private var bytes = ByteArray(32)
+        private var position = 0
+
+        private fun reserve(bits: Int) {
+            if (bits > MAX_DECOMPRESSED_BYTES * 8 - position) {
+                throw StarMapShareCodeException("布局数据超过 2 MiB，无法生成布局码。")
+            }
+            val required = (position + bits + 7) ushr 3
+            if (required > bytes.size) bytes = bytes.copyOf(max(required, (bytes.size * 2).coerceAtMost(MAX_DECOMPRESSED_BYTES)))
+        }
 
         fun bit(value: Boolean) {
-            bits.add(if (value) 1 else 0)
+            uint(if (value) 1 else 0, 1)
         }
 
         fun uint(
             value: Int,
             width: Int,
         ) {
+            reserve(width)
+            var remaining = width
             var v = value
-            repeat(width) {
-                bits.add((v and 1).toByte())
-                v = v ushr 1
+            while (remaining > 0) {
+                val index = position ushr 3
+                val offset = position and 7
+                val count = minOf(remaining, 8 - offset)
+                val chunk = v and ((1 shl count) - 1)
+                bytes[index] = (bytes[index].toInt() or (chunk shl offset)).toByte()
+                position += count
+                remaining -= count
+                v = v ushr count
             }
         }
 
@@ -420,28 +465,25 @@ internal object StarMapShareCodec {
             do {
                 val group = (v and 0x7FL).toInt()
                 v = v ushr 7
-                bit(v > 0L)
-                uint(group, 7)
+                uint((group shl 1) or (if (v > 0L) 1 else 0), 8)
             } while (v > 0L)
         }
 
         fun str(s: String) {
-            val bytes = s.toByteArray(Charsets.UTF_8)
-            varint(bytes.size.toLong())
-            for (b in bytes) {
-                uint(b.toInt() and 0xFF, 8)
+            if (s.length > MAX_STRING_BYTES) throw StarMapShareCodeException("单条布局文本超过 $MAX_STRING_BYTES 字节。")
+            val encoded = s.toByteArray(Charsets.UTF_8)
+            if (encoded.size > MAX_STRING_BYTES) throw StarMapShareCodeException("单条布局文本超过 $MAX_STRING_BYTES 字节。")
+            varint(encoded.size.toLong())
+            if ((position and 7) == 0) {
+                reserve(encoded.size * 8)
+                encoded.copyInto(bytes, position ushr 3)
+                position += encoded.size * 8
+            } else {
+                for (b in encoded) uint(b.toInt(), 8)
             }
         }
 
-        fun toByteArray(): ByteArray {
-            val out = ByteArray((bits.size + 7) ushr 3)
-            for (i in bits.indices) {
-                if (bits[i].toInt() != 0) {
-                    out[i ushr 3] = (out[i ushr 3].toInt() or (1 shl (i and 7))).toByte()
-                }
-            }
-            return out
-        }
+        fun toByteArray(): ByteArray = bytes.copyOf((position + 7) ushr 3)
     }
 
     internal class BitReader(

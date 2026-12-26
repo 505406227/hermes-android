@@ -365,6 +365,143 @@ class MemoryEditorTest {
         assertEquals(listOf("memory:profile:5:fp_user_1"), userEntries.map { it.nodeId })
     }
 
+    @Test
+    fun aConflictingFingerprintNeverBorrowsAnotherCardsNodeEvenIfTheLabelMatches() {
+        val source = StarMapMemorySource.MEMORY
+        val other = StarMapNode("memory:memory:0:other", "Same", StarMapNodeKind.MEMORY, memorySource = source)
+        val wrongSource = other.copy(id = "memory:profile:7:wanted")
+        val cards =
+            listOf(
+                StarMapMemoryCard(source, null, "Same", "truncated", "wanted"),
+                StarMapMemoryCard(source, null, "Same", "other", "other"),
+            )
+        val (entries, _) = splitMemoryChunkEntries(StarMapGraph(nodes = listOf(other, wrongSource), memory = cards))
+        assertEquals(listOf("memory:memory:0:wanted", other.id), entries.map { it.nodeId })
+        val fallback = cards.first().copy(fingerprint = "", title = "Unrelated")
+        val (legacy, _) = splitMemoryChunkEntries(StarMapGraph(nodes = listOf(other), memory = listOf(fallback)))
+        assertTrue(legacy.single().nodeId.isEmpty())
+        val noConflict = StarMapGraph(memory = listOf(fallback))
+        assertEquals("memory:memory:0", splitMemoryChunkEntries(noConflict).first.single().nodeId)
+        val aligned = other.copy(label = fallback.title)
+
+        fun target(vararg nodes: StarMapNode): String {
+            val snapshot = noConflict.copy(nodes = nodes.toList())
+            return splitMemoryChunkEntries(snapshot).first.single().nodeId
+        }
+        assertEquals(aligned.id, target(aligned))
+        val duplicate = aligned.copy(id = "memory:memory:0:duplicate")
+        assertTrue(target(aligned, duplicate).isEmpty())
+        val profile = aligned.copy(id = "memory:profile:0:profile", memorySource = StarMapMemorySource.PROFILE)
+        assertTrue(target(profile).isEmpty())
+    }
+
+    @Test
+    fun repeatedTitlesAndFingerprintsKeepSeparateIdsAcrossSourcesAndUnorderedGraphs() {
+        val memory = StarMapMemorySource.MEMORY
+        val user = StarMapMemorySource.PROFILE
+        val first = StarMapNode("memory:memory:1:shared", "Same", StarMapNodeKind.MEMORY, memorySource = memory)
+        val last = first.copy(id = "memory:memory:7:shared")
+        val profile = first.copy(id = "memory:profile:2:shared", memorySource = user)
+        val card = StarMapMemoryCard(memory, null, "Same", "first", "shared")
+        val cards = listOf(card, card.copy(body = "second"), card.copy(source = user), card.copy(fingerprint = ""))
+        val graph = StarMapGraph(nodes = listOf(profile, first, last), memory = cards)
+        val (regular, personal) = splitMemoryChunkEntries(graph)
+        assertEquals(listOf(first.id, last.id, "memory:memory:3"), regular.map { it.nodeId })
+        assertEquals(profile.id, personal.single().nodeId)
+        val legacy = first.copy(id = "m1")
+        val old = StarMapGraph(nodes = listOf(legacy), memory = listOf(card.copy(fingerprint = "")))
+        assertEquals(legacy.id, splitMemoryChunkEntries(old).first.single().nodeId)
+    }
+
+    @Test
+    fun detailRejectsExplicitMismatchesAndUsesTheGraphTypeOnlyWhenOmitted() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+                val kind = StarMapNodeKind.MEMORY
+                val malformed =
+                    listOf(
+                        """{"id":null}""",
+                        """{"id":""}""",
+                        """{"id":5}""",
+                        """{"id":"other"}""",
+                        """{"kind":"skill"}""",
+                        """{"kind":"unknown"}""",
+                        """{"kind":null}""",
+                        """{"ok":"false"}""",
+                    )
+                for (raw in malformed) {
+                    server.enqueue(jsonResponse(JSONObject(raw).put("content", "text").toString()))
+                    val err = runCatching { client.getLearningNode("alpha", "item", kind) }.exceptionOrNull() as ApiException
+                    assertEquals(502, err.httpCode)
+                    assertEquals("GET", server.takeRequest().method)
+                }
+                server.enqueue(jsonResponse("""{"content":"  "}"""))
+                val legacy = client.getLearningNode("alpha", "item", kind)
+                assertEquals(kind, legacy.kind)
+                assertEquals("  ", legacy.content)
+                assertEquals(malformed.size + 1, server.requestCount)
+            }
+        }
+
+    @Test
+    fun ambiguousWriteReceiptsNeverDiscardTheDraftOrTriggerAnotherWrite() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+                val replies = listOf("{}", """{"ok":"false"}""", """{"ok":true,"id":"other"}""", """{"ok":null}""")
+                for (method in listOf("PUT", "DELETE")) {
+                    for (raw in replies) {
+                        server.enqueue(jsonResponse(raw))
+                        val result =
+                            runCatching {
+                                if (method == "PUT") {
+                                    client.updateLearningNode("alpha", "item", "changed")
+                                } else {
+                                    client.deleteLearningNode("alpha", "item")
+                                }
+                            }
+                        val error = result.exceptionOrNull() as ApiException
+                        assertTrue(error.maybeAccepted)
+                        assertFalse(error.retryable)
+                        assertEquals(method, server.takeRequest().method)
+                    }
+                }
+                assertEquals(replies.size * 2, server.requestCount)
+            }
+        }
+
+    @Test
+    fun nodeWritesRequireAnExplicitReceiptExceptForNoContent() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+                val replies = listOf(200 to "", 200 to "  ", 202 to "", 202 to """{"ok":true}""", 204 to "")
+                for (method in listOf("PUT", "DELETE")) {
+                    for ((code, body) in replies) {
+                        server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+                        val result =
+                            runCatching {
+                                if (method == "PUT") {
+                                    client.updateLearningNode("alpha", "item", "change")
+                                } else {
+                                    client.deleteLearningNode("alpha", "item")
+                                }
+                            }
+                        if (code == 204) {
+                            assertTrue(result.getOrThrow().ok)
+                        } else {
+                            val error = result.exceptionOrNull() as ApiException
+                            assertTrue(error.maybeAccepted)
+                            assertFalse(error.retryable)
+                        }
+                        assertEquals(method, server.takeRequest().method)
+                    }
+                }
+                assertEquals(replies.size * 2, server.requestCount)
+            }
+        }
+
     private fun jsonResponse(body: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

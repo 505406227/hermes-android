@@ -13,6 +13,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -108,19 +109,24 @@ internal fun PromptBlocksScreen(
         return
     }
     if (showLibrary) {
-        PromptLibraryScreen(
-            owner = owner,
-            current = model,
-            profile = profile,
-            library = library,
-            error = failure,
-            onUpdate = ::saveLibrary,
-            onBack = { showLibrary = false },
-            onApply = {
-                onSave(it)
-                showLibrary = false
-            },
-        )
+        val access = LocalPromptFileAccess.current?.takeIf { it.owner == owner }
+        key(access?.grant?.scope, profile) {
+            PromptLibraryScreen(
+                access = access,
+                preferences = preferences,
+                current = model,
+                profile = profile,
+                library = library,
+                error = failure,
+                onUpdate = ::saveLibrary,
+                onRefresh = { savedLibrary = preferences.promptLibrary() },
+                onBack = { showLibrary = false },
+                onApply = {
+                    onSave(it)
+                    showLibrary = false
+                },
+            )
+        }
         return
     }
     ProfileSettingsLayout(

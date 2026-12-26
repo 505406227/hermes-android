@@ -25,6 +25,10 @@ internal enum class SessionBatchAction(
     val inverse: SessionBatchAction? get() = this.field?.let { key -> entries.single { it.field == key && it.value != value } }
 }
 
+/** Snapshot the known deletion scope, including compression segments that must never be used for history routing. */
+internal fun SessionSidebarItem.deletionReviewKeys(): Set<String> =
+    directoryEntry?.allKnownKeys().orEmpty() + directoryEntry?.deletionLineage.orEmpty() + sessionIds
+
 /** Only a verified physical id is sent to Hermes. Every selection and receipt retains the qualified key. */
 internal data class BatchTarget(
     val profile: String,
@@ -75,7 +79,7 @@ internal data class BatchTarget(
         ): BatchTarget? {
             val (profile, id) = resolveSidebarPhysicalSessionId(item) ?: return null
             val row = item.directoryEntry
-            val keys = row?.allKnownKeys().orEmpty() + row?.deletionLineage.orEmpty() + item.sessionIds
+            val keys = item.deletionReviewKeys()
             if (!assessBulkDeleteEligibility(item, null).selectable || row == null && keys.size != 1) return null
             return BatchTarget(
                 profile,
@@ -154,6 +158,37 @@ internal data class BatchRow(
     val segments get() = snapshot?.segments.orEmpty()
 
     override fun toString() = "BatchRow($phase)"
+}
+
+internal class SessionDeletionReviewChanged : Exception()
+
+/** The single dialog predates the GET. A batch has a separate confirmation after reviewing the new data. */
+internal suspend fun SessionBatchAccess.deleteAfterSingleReview(
+    target: BatchTarget,
+    onHint: (String) -> Unit,
+): Result<Unit> {
+    val batch = SessionBatchController(this, listOf(target), setOf(target.key))
+    batch.review(SessionBatchAction.DELETE)
+    if (batch.prepared == listOf(target.key)) {
+        val reviewed = batch.rows.getValue(target.key)
+        val snapshot = reviewed.snapshot ?: return Result.failure(SessionDeletionReviewChanged())
+        val remoteTitle = snapshot.title.trim().withoutUploadTitle()
+        // An absent title is rendered from the original preview. Only compare a real server title.
+        if (remoteTitle.isNotBlank() &&
+            remoteTitle != target.title.trim() ||
+            snapshot.segments.any { profileSessionKey(target.profile, it) !in target.keys }
+        ) {
+            if (batch.visible(reviewed)) changed(target.profile)
+            return Result.failure(SessionDeletionReviewChanged())
+        }
+        batch.confirm()
+    }
+    val row = batch.rows.getValue(target.key)
+    if (row.phase != BatchPhase.Deleted) {
+        return Result.failure(ApiException(row.status.ifBlank { "请重新核对这条对话。" }))
+    }
+    if (row.status != "已删除") onHint(row.status)
+    return Result.success(Unit)
 }
 
 private class BatchStopped : Exception()

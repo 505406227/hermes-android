@@ -154,6 +154,44 @@ internal class CommandPaletteController(
     private var currentSnapshot by mutableStateOf(CommandPaletteDataSourceSnapshot())
     private var indexedItems by mutableStateOf<List<CommandPaletteItem>>(emptyList())
 
+    // Changes to the visible selection do not require rebuilding or re-ranking the index.
+    private var selectionVersion by mutableLongStateOf(0L)
+    private var timelineViewVersion: Long = 0L
+    private var lastTimelineKey: Pair<List<ConversationTimelineNode>, Boolean>? = null
+
+    internal fun syncTimelineView(
+        nodes: List<ConversationTimelineNode>,
+        questionsOnlyReadingMode: Boolean,
+    ) {
+        val next = nodes to questionsOnlyReadingMode
+        val prev = lastTimelineKey
+        if (prev != null && prev != next) {
+            timelineViewVersion++
+        }
+        lastTimelineKey = next
+    }
+
+    internal fun retainTimelineAccess(): () -> Boolean {
+        val results = retainResultAccess()
+        val timeline = timelineViewVersion
+        return { results() && timelineViewVersion == timeline }
+    }
+
+    /** A tap may already be queued when the filter changes, even before Compose removes its old row. */
+    internal fun retainResultAccess(): () -> Boolean {
+        if (!visible || pendingConfirmation != null) return { false }
+        val selection = selectionVersion
+        val data = revision
+        val confirmation = confirmationNumber
+        return {
+            visible &&
+                pendingConfirmation == null &&
+                selectionVersion == selection &&
+                revision == data &&
+                confirmationNumber == confirmation
+        }
+    }
+
     private var resumeQuery = false
     var position: Pair<Int, Int> = 0 to 0
 
@@ -171,6 +209,7 @@ internal class CommandPaletteController(
     }
 
     fun resumeResults() {
+        selectionVersion++
         resumeQuery = true
         pendingConfirmation = null
         blockedNotice = null
@@ -214,6 +253,7 @@ internal class CommandPaletteController(
         initialCategory: CommandPaletteCategory? = null,
         initialQuestionFilter: TopSearchQuestionFilter = TopSearchQuestionFilter.All,
     ) {
+        selectionVersion++
         if (!resumeQuery ||
             initialQuery.isNotEmpty() ||
             initialCategory != null ||
@@ -231,6 +271,8 @@ internal class CommandPaletteController(
     }
 
     fun close() {
+        selectionVersion++
+        lastTimelineKey = null
         resumeQuery = false
         visible = false
         pendingConfirmation = null
@@ -240,6 +282,7 @@ internal class CommandPaletteController(
 
     fun onQueryChange(next: String) {
         if (query != next) {
+            selectionVersion++
             pendingConfirmation = null
             position = 0 to 0
         }
@@ -249,6 +292,7 @@ internal class CommandPaletteController(
 
     fun selectCategory(category: CommandPaletteCategory?) {
         if (selectedCategory != category || questionFilter != TopSearchQuestionFilter.All) {
+            selectionVersion++
             pendingConfirmation = null
             position = 0 to 0
         }
@@ -259,6 +303,7 @@ internal class CommandPaletteController(
 
     fun selectQuestionFilter(next: TopSearchQuestionFilter) {
         if (questionFilter != next || (next != TopSearchQuestionFilter.All && selectedCategory != null)) {
+            selectionVersion++
             pendingConfirmation = null
             position = 0 to 0
         }
@@ -269,7 +314,17 @@ internal class CommandPaletteController(
         blockedNotice = null
     }
 
-    fun submitFirstAvailable() {
+    internal fun retainFirstSubmission(onSubmit: (() -> Unit)? = null): () -> Unit {
+        val current = retainResultAccess()
+        return { if (current()) (onSubmit ?: ::submitFirstAvailable)() }
+    }
+
+    // Bookmark state updates immediately. Do not let the departing row handle another event in the same frame.
+    internal fun invalidateTimelineSelection() {
+        selectionVersion++
+    }
+
+    private fun submitFirstAvailable() {
         if (!visible || pendingConfirmation != null || query.isBlank()) return
         if (questionFilter != TopSearchQuestionFilter.All) return
         val first = currentHits().firstOrNull { it.item.isAvailable } ?: return
@@ -370,6 +425,7 @@ internal class CommandPaletteController(
     }
 
     private fun executeNow(item: CommandPaletteItem): CommandPaletteDispatchResult {
+        selectionVersion++
         visible = false
         resumeQuery = true
         blockedNotice = null
@@ -673,7 +729,7 @@ internal fun CommandPaletteSheet(
                     query = controller.query,
                     onQueryChange = controller::onQueryChange,
                     onClose = controller::close,
-                    onSubmitFirst = controller::submitFirstAvailable,
+                    onSubmitFirst = controller.retainFirstSubmission(),
                     resultCount = controller.visibleResultCount,
                     focusRequester = focusRequester,
                     autoFocus = true,
@@ -778,16 +834,13 @@ private fun TopSearchResultsBody(
             groupCommandPaletteHits(hits, query.isBlank() && category == null)
         }
 
+    val retainsResults = controller.retainResultAccess()
+    // Bookmarks and the reading mode can change without rebuilding the command index.
+    controller.syncTimelineView(filteredTimelineNodes, questionsOnlyReadingMode)
+    val currentQuestion = controller.retainTimelineAccess()
+
     fun submitVisible(item: CommandPaletteItem) {
-        // An IME action or a final touch event can arrive between a state
-        // update and recomposition. Never dispatch a row for an old query.
-        if (controller.visible &&
-            controller.pendingConfirmation == null &&
-            ranked != null &&
-            controller.revision == revision &&
-            controller.query == query &&
-            controller.selectedCategory == category
-        ) {
+        if (ranked != null && retainsResults()) {
             controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
             controller.submit(item)
         }
@@ -901,8 +954,10 @@ private fun TopSearchResultsBody(
                                                     scheme.surfaceContainerLow
                                                 },
                                             ).clickable(role = Role.Button) {
-                                                onToggleQuestionsOnly(!questionsOnlyReadingMode)
-                                                controller.close()
+                                                if (currentQuestion()) {
+                                                    onToggleQuestionsOnly(!questionsOnlyReadingMode)
+                                                    controller.close()
+                                                }
                                             }.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -985,9 +1040,11 @@ private fun TopSearchResultsBody(
                                     onJump =
                                         if (onJumpToTimelineNode != null) {
                                             {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onJumpToTimelineNode(node)
-                                                controller.close()
+                                                if (currentQuestion()) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onJumpToTimelineNode(node)
+                                                    controller.close()
+                                                }
                                             }
                                         } else {
                                             null
@@ -995,8 +1052,11 @@ private fun TopSearchResultsBody(
                                     onToggleBookmark =
                                         if (onToggleTimelineBookmark != null) {
                                             {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onToggleTimelineBookmark(node)
+                                                if (currentQuestion()) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    controller.invalidateTimelineSelection()
+                                                    onToggleTimelineBookmark(node)
+                                                }
                                             }
                                         } else {
                                             null
@@ -1009,12 +1069,7 @@ private fun TopSearchResultsBody(
                             item("all-history") {
                                 TextButton(
                                     onClick = {
-                                        if (controller.visible &&
-                                            controller.pendingConfirmation == null &&
-                                            query == controller.query &&
-                                            revision == controller.revision &&
-                                            category == controller.selectedCategory
-                                        ) {
+                                        if (retainsResults()) {
                                             controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
                                             if (onSearchHistory(query)) controller.close()
                                         }

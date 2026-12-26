@@ -16,10 +16,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -32,7 +34,6 @@ import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesWallpaperKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,12 +41,37 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Resume an approved export after the system picker recreates the activity without saving private text. */
 internal fun exportProof(
     owner: String,
     contents: String,
 ) = phoneTextDigest("${owner.length}:$owner$contents")
+
+// Login counters restart when a new workspace is created. Rotation retains the DashboardAccount,
+// while a new login or process must never inherit a picker result from the previous one.
+internal class SettingsFileGrant(
+    owner: String,
+    login: Any,
+    pageAuth: Int,
+    gatewayAuth: Long,
+) {
+    private companion object {
+        val sessions = WeakHashMap<Any, UUID>()
+    }
+
+    private val session = synchronized(sessions) { sessions.getOrPut(login) { UUID.randomUUID() } }
+    val scope = phoneTextDigest("$session:$pageAuth:$gatewayAuth:$owner")
+    val read = "read:$scope"
+    val write = "write:$scope"
+
+    fun mayReportTo(visible: SettingsFileGrant): Boolean = visible.scope == scope
+}
 
 internal class StorageAccess(
     val owner: String,
@@ -54,21 +80,32 @@ internal class StorageAccess(
     val workbench: WorkspaceReadStores,
     val temporary: TemporaryFiles,
     val photos: SentPhotoStore? = null,
+    val grant: SettingsFileGrant = SettingsFileGrant(owner, personal, 0, 0L),
     val current: () -> Boolean,
 )
 
 internal fun ContentResolver.readSettingsDocument(uri: Uri): String {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+    return readReviewedSettings({}) { openInputStream(uri) }
+}
+
+internal fun readReviewedSettings(
+    checkCurrent: () -> Unit,
+    open: () -> InputStream?,
+): String {
     val data = ByteArrayOutputStream()
-    requireNotNull(openInputStream(uri)).use { input ->
+    checkCurrent()
+    requireNotNull(open()).use { input ->
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         while (true) {
+            checkCurrent()
             val size = input.read(buffer)
             if (size < 0) break
             require(size > 0 && data.size() + size <= MAX_PORTABLE_SETTINGS_BYTES)
             data.write(buffer, 0, size)
         }
     }
+    checkCurrent()
     return data.toByteArray().decodeToString(throwOnInvalidSequence = true)
 }
 
@@ -77,9 +114,57 @@ internal fun ContentResolver.writeSettingsDocument(
     text: String,
 ) {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-    val bytes = text.encodeToByteArray()
-    require(bytes.size in 1..MAX_PORTABLE_SETTINGS_BYTES)
+    val bytes = settingsDocumentBytes(text)
     requireNotNull(openOutputStream(uri, "wt")).use { it.write(bytes) }
+}
+
+private fun settingsDocumentBytes(text: String): ByteArray =
+    text.encodeToByteArray().also { require(it.size in 1..MAX_PORTABLE_SETTINGS_BYTES) }
+
+internal enum class SettingsExportResult(
+    val warning: String?,
+) {
+    Saved(null),
+    Changed("个人配置已变化，请重新确认"),
+    Unconfirmed("未确认保存。所选文件可能已清空或只写入了一部分，请检查文件后再导出。"),
+}
+
+/** The provider may block during open, any write or close. Opening in wt mode may already truncate the file. */
+internal suspend fun writeReviewedSettings(
+    current: () -> Boolean,
+    confirmed: () -> String?,
+    open: () -> OutputStream?,
+): SettingsExportResult {
+    val context = currentCoroutineContext()
+
+    fun authorized(): Boolean {
+        context.ensureActive()
+        return current().also { context.ensureActive() }
+    }
+
+    if (!authorized()) return SettingsExportResult.Changed
+    val text = confirmed() ?: return SettingsExportResult.Changed
+    val bytes = settingsDocumentBytes(text)
+    if (!authorized()) return SettingsExportResult.Changed
+    try {
+        val stream = open() ?: return SettingsExportResult.Unconfirmed
+        stream.use {
+            if (!authorized() || confirmed() != text) return SettingsExportResult.Unconfirmed
+            var offset = 0
+            while (offset < bytes.size) {
+                val count = minOf(DEFAULT_BUFFER_SIZE, bytes.size - offset)
+                if (!authorized()) return SettingsExportResult.Unconfirmed
+                it.write(bytes, offset, count)
+                offset += count
+            }
+        }
+    } catch (stop: CancellationException) {
+        throw stop
+    } catch (_: Exception) {
+        context.ensureActive()
+        return SettingsExportResult.Unconfirmed
+    }
+    return if (authorized()) SettingsExportResult.Saved else SettingsExportResult.Unconfirmed
 }
 
 private class OfflineSummary(
@@ -150,8 +235,75 @@ private fun TemporaryFileRows(
     )
 }
 
+internal enum class SettingsImportStatus(
+    val notice: String,
+    val tone: HermesBadgeTone = HermesBadgeTone.Warning,
+) {
+    Applying("正在导入个人配置…", HermesBadgeTone.Waiting),
+    Applied("个人配置已导入。", HermesBadgeTone.Success),
+    RefreshFailed("个人配置已保存，但界面未完整刷新。请重新打开应用，无需再次导入。"),
+    Failed("设置已变化或保存失败。请先核对当前配置，避免重复导入。"),
+    Unconfirmed("未能确认个人配置是否已保存。请先核对当前配置，避免重复导入。"),
+}
+
+/** Only an unconfirmed document may be previewed again after recreation. Never retain the store or review. */
+internal class SettingsImportSession {
+    var source by mutableStateOf<String?>(null)
+    var status by mutableStateOf<SettingsImportStatus?>(null)
+        private set
+
+    fun clearNotice() {
+        if (status != SettingsImportStatus.Applying) status = null
+    }
+
+    // Called on Main. Consume the preview before dispatching any work, even if the next frame rotates.
+    suspend fun submit(
+        commit: (checkActive: () -> Unit) -> (() -> Unit)?,
+        onPublished: () -> Unit,
+    ) {
+        if (source == null || status == SettingsImportStatus.Applying) return
+        source = null
+        status = SettingsImportStatus.Applying
+        var publish: (() -> Unit)? = null
+        var result = SettingsImportStatus.Unconfirmed
+        try {
+            withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                publish = commit { job.ensureActive() }
+                if (publish == null) result = SettingsImportStatus.Failed
+            }
+        } catch (stop: CancellationException) {
+            throw stop
+        } catch (_: Exception) {
+            result = SettingsImportStatus.Unconfirmed
+        } finally {
+            // Prompt cancellation may discard the dispatcher return value after a successful disk write.
+            // Publish synchronously on the calling Main thread even when the old composition was disposed.
+            publish?.let { apply ->
+                result =
+                    try {
+                        apply()
+                        onPublished()
+                        SettingsImportStatus.Applied
+                    } catch (_: Exception) {
+                        SettingsImportStatus.RefreshFailed
+                    }
+            }
+            status = result
+        }
+    }
+}
+
 @Composable
 internal fun DataAndStorage(
+    access: StorageAccess,
+    onBack: () -> Unit,
+) {
+    key(access.grant.scope) { StorageContent(access, onBack) }
+}
+
+@Composable
+private fun StorageContent(
     access: StorageAccess,
     onBack: () -> Unit,
 ) {
@@ -159,28 +311,39 @@ internal fun DataAndStorage(
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
-    var report by remember(access) { mutableStateOf<String?>(null) }
-    var busy by remember(access) { mutableStateOf(false) }
+    val latestAccess by rememberUpdatedState(access)
+    var report by remember { mutableStateOf<String?>(null) }
+    val importing = retain(access.grant.scope) { SettingsImportSession() }
+    var working by remember { mutableStateOf(false) }
+    val busy = working || importing.status == SettingsImportStatus.Applying
+    var exporting by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        if (!busy && exporting == access.grant.write) {
+            exporting = null
+            report = SettingsExportResult.Unconfirmed.warning
+        }
+    }
     var deleting by remember(access) { mutableStateOf<OfflinePart?>(null) }
     var summary by remember(access) { mutableStateOf<OfflineSummary?>(null) }
     var revision by remember(access) { mutableIntStateOf(0) }
     var choices by rememberSaveable(access.owner) { mutableStateOf<List<String>?>(null) }
-    // Keep only the user-selected document in memory on rotation. Rebuild its review against the new store.
-    var importSource by retain(access.owner) { mutableStateOf<String?>(null) }
     var review by remember(access) { mutableStateOf<ImportReview?>(null) }
     var inspecting by remember(access) { mutableStateOf<PersonalSettings?>(null) }
-    val ownerProof = remember(access.owner) { phoneTextDigest(access.owner) }
-    var fileOwner by rememberSaveable(ownerProof) { mutableStateOf<String?>(null) }
-    var inspectedProof by rememberSaveable(access.owner) { mutableStateOf<String?>(null) }
+    var fileOwner by rememberSaveable(access.grant.scope) { mutableStateOf<String?>(null) }
+    var inspectedProof by rememberSaveable(access.grant.scope) { mutableStateOf<String?>(null) }
     var checking by remember(access) { mutableStateOf(false) }
     val scroll = androidx.compose.foundation.rememberScrollState()
+    LaunchedEffect(importing.status) {
+        if (importing.status != null) scroll.scrollTo(0)
+    }
 
     fun execute(
         error: String,
         run: suspend () -> Unit,
     ) {
-        if (busy || !access.current()) return
-        busy = true
+        if (working || importing.status == SettingsImportStatus.Applying || !access.current()) return
+        importing.clearNotice()
+        working = true
         report = null
         scope.launch {
             try {
@@ -190,7 +353,7 @@ internal fun DataAndStorage(
             } catch (_: Exception) {
                 if (access.current()) report = error
             } finally {
-                busy = false
+                working = false
             }
         }
     }
@@ -221,11 +384,11 @@ internal fun DataAndStorage(
 
     // Only re-open the review if its local inputs still match the exact version the reader saw.
     LaunchedEffect(access) {
-        val source = importSource
+        val source = importing.source
         if (source != null && review == null && access.current()) {
             execute("请重新选择要导入的配置") {
                 val restored = withContext(Dispatchers.IO) { access.personal.preview(source) }
-                if (access.current() && source == importSource) review = restored
+                if (latestAccess === access && access.current() && source == importing.source) review = restored
             }
             return@LaunchedEffect
         }
@@ -233,7 +396,7 @@ internal fun DataAndStorage(
         if (inspecting != null || !access.current()) return@LaunchedEffect
         val restored =
             withContext(Dispatchers.IO) {
-                runCatching { access.personal.snapshot().takeIf { exportProof(access.owner, it.export()) == proof } }.getOrNull()
+                runCatching { access.personal.snapshot().takeIf { exportProof(access.grant.scope, it.export()) == proof } }.getOrNull()
             }
         if (access.current() && inspectedProof == proof) {
             inspecting = restored
@@ -246,17 +409,26 @@ internal fun DataAndStorage(
 
     val read =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            val authorized = fileOwner == ownerProof
+            if (fileOwner != access.grant.read) return@rememberLauncherForActivityResult
             fileOwner = null
-            if (authorized && uri != null) {
+            if (uri != null) {
                 execute("无法读取个人配置，请检查文件类型、版本和内容。") {
                     val (source, parsed) =
                         withContext(Dispatchers.IO) {
-                            val raw = resolver.readSettingsDocument(uri)
+                            val job = currentCoroutineContext()
+                            require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+                            val raw =
+                                readReviewedSettings(
+                                    checkCurrent = {
+                                        job.ensureActive()
+                                        check(latestAccess === access && access.current())
+                                    },
+                                    open = { resolver.openInputStream(uri) },
+                                )
                             raw to access.personal.preview(raw)
                         }
-                    if (access.current()) {
-                        importSource = source
+                    if (latestAccess === access && access.current()) {
+                        importing.source = source
                         review = parsed
                     }
                 }
@@ -265,26 +437,41 @@ internal fun DataAndStorage(
 
     val write =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-            val authorized = fileOwner == ownerProof
+            if (fileOwner != access.grant.write) return@rememberLauncherForActivityResult
             val proof = inspectedProof
             fileOwner = null
-            if (authorized && uri != null && proof != null) {
+            if (uri != null && proof != null) {
+                if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+                    report = "无法导出到所选位置，请重新选择。"
+                    return@rememberLauncherForActivityResult
+                }
                 execute("未确认保存，请重新检查所选文件。") {
-                    val saved =
-                        withContext(Dispatchers.IO) {
-                            val text = access.personal.confirmedExport(access.owner, proof)
-                            currentCoroutineContext().ensureActive()
-                            if (text != null && access.current()) {
-                                resolver.writeSettingsDocument(uri, text)
-                                true
-                            } else {
-                                false
+                    val streamOpened = AtomicBoolean(false)
+                    exporting = access.grant.write
+                    val result =
+                        try {
+                            withContext(Dispatchers.IO) {
+                                writeReviewedSettings(
+                                    current = { latestAccess === access && access.current() },
+                                    confirmed = { access.personal.confirmedExport(access.grant.scope, proof) },
+                                    open = {
+                                        streamOpened.set(true)
+                                        resolver.openOutputStream(uri, "wt")
+                                    },
+                                )
                             }
+                        } catch (stop: CancellationException) {
+                            throw stop
+                        } catch (err: Exception) {
+                            if (!streamOpened.get()) exporting = null
+                            throw err
                         }
-                    if (access.current()) {
+                    val visible = latestAccess
+                    if (access.grant.mayReportTo(visible.grant) && visible.current()) {
+                        exporting = null
                         inspecting = null
                         inspectedProof = null
-                        if (!saved) report = "个人配置已变化，请重新确认"
+                        report = result.warning
                     }
                 }
             }
@@ -301,7 +488,7 @@ internal fun DataAndStorage(
             onBack = {
                 if (busy) return@PersonalSettingsReview
                 review = null
-                importSource = null
+                importing.source = null
                 inspecting = null
                 inspectedProof = null
                 report = null
@@ -309,36 +496,26 @@ internal fun DataAndStorage(
             onConfirm = {
                 if (busy || fileOwner != null || !access.current()) return@PersonalSettingsReview
                 if (preview != null) {
-                    execute("无法应用配置，请重新检查。") {
-                        val done =
-                            withContext(Dispatchers.IO) {
-                                val job = currentCoroutineContext()
-                                val publish =
-                                    access.personal.applyDeferred(preview) {
-                                        job.ensureActive()
-                                        access.current()
-                                    }
-                                val saved = publish != null
-                                if (saved) {
-                                    withContext(NonCancellable + Dispatchers.Main.immediate) {
-                                        publish.invoke()
-                                        if (access.current()) {
-                                            if (preview.before.speech != preview.after.speech) {
-                                                ListeningVoiceSettings.reloadPortable(context, access.owner)
-                                            }
-                                        }
-                                    }
+                    if (latestAccess !== access || review !== preview) return@PersonalSettingsReview
+                    execute("无法确认导入结果，请先核对当前配置。") {
+                        if (latestAccess !== access || !access.current() || review !== preview) return@execute
+                        review = null
+                        importing.submit(
+                            commit = { checkActive ->
+                                access.personal.applyDeferred(preview) {
+                                    checkActive()
+                                    latestAccess === access && access.current()
                                 }
-                                saved
-                            }
-                        if (access.current()) {
-                            review = null
-                            importSource = null
-                            report = if (done) null else "设置已变化或未保存，请重新检查。"
-                        }
+                            },
+                            onPublished = {
+                                if (access.current() && preview.before.speech != preview.after.speech) {
+                                    ListeningVoiceSettings.reloadPortable(context, access.owner)
+                                }
+                            },
+                        )
                     }
                 } else {
-                    fileOwner = ownerProof
+                    fileOwner = access.grant.write
                     runCatching { write.launch("hermes-mobile-preferences.json") }
                         .onFailure {
                             fileOwner = null
@@ -357,6 +534,7 @@ internal fun DataAndStorage(
         refreshing = checking && summary != null,
         onRefresh = { if (!busy && !checking && deleting == null) revision++ },
     ) {
+        importing.status?.let { SettingsNoticeCard(it.notice, tone = it.tone) }
         report?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
         val snapshot = summary
         if (snapshot == null) {
@@ -406,7 +584,7 @@ internal fun DataAndStorage(
                     val (content, proof) =
                         withContext(Dispatchers.IO) {
                             val snapshot = access.personal.snapshot()
-                            snapshot to exportProof(access.owner, snapshot.export())
+                            snapshot to exportProof(access.grant.scope, snapshot.export())
                         }
                     if (access.current()) {
                         inspectedProof = proof
@@ -417,7 +595,8 @@ internal fun DataAndStorage(
             ProfileSettingsRow("导入个人配置", enabled = !busy, index = 1, count = 2) {
                 report = null
                 if (!access.current()) return@ProfileSettingsRow
-                fileOwner = ownerProof
+                importing.clearNotice()
+                fileOwner = access.grant.read
                 runCatching { read.launch(arrayOf("application/json", "text/plain")) }.onFailure {
                     fileOwner = null
                     report = "无法打开系统文件选择器"
@@ -481,7 +660,7 @@ internal fun PersonalSettingsReview(
         backEnabled = !busy,
     ) {
         if (same) {
-            val message = if (review?.skipped == 0) "与当前配置相同" else "没有可应用的更改"
+            val message = if (review.skipped == 0) "与当前配置相同" else "没有可应用的更改"
             SettingsNoticeCard(message, tone = HermesBadgeTone.Neutral)
         }
         if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
@@ -564,6 +743,13 @@ internal fun PersonalSettingsReview(
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
+        if (!incoming) {
+            Text(
+                "开始保存后若中断，所选文件可能变空或不完整。",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
         if (report != null) SettingsNoticeCard(report, tone = HermesBadgeTone.Warning)
         HermesButton(
             text = if (incoming) "确认导入" else "选择保存位置",

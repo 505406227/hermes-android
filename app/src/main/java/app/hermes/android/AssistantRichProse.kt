@@ -576,7 +576,7 @@ private fun AnnotatedString.Builder.appendAssistantRuns(
     for (index in fromIndex until toIndex) {
         val (text, style) = runs[index]
         // Unstyled runs inherit Text's appearance. Avoid a redundant Android span for each one.
-        if (style == plain && (!linksReady || "://" !in text) && '$' !in text && "\\(" !in text) {
+        if (style == plain && (!linksReady || "://" !in text) && !mayContainInlineLatex(text)) {
             append(text)
             continue
         }
@@ -610,23 +610,37 @@ private fun AnnotatedString.Builder.appendAssistantRuns(
                 for (match in plainHttpsUrlRegex.findAll(text)) {
                     val label = match.value.trimEnd('.', ',', ';', '!', '?')
                     val safe = browserUrl(label) ?: continue
-                    append(text.substring(start, match.range.first))
+                    appendTextWithInlineMath(text.substring(start, match.range.first), p, baseFontSize)
                     val linkStyle = TextLinkStyles(SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline))
                     withLink(LinkAnnotation.Url(safe, linkStyle) { open(safe) }) { append(label) }
                     start = match.range.first + label.length
                 }
-                append(text.substring(start))
-            } else if (!style.code && url == null && ('$' in text || "\\(" in text)) {
-                val segments = splitInlineLatexSegments(text)
-                for (segment in segments) {
-                    when (segment) {
-                        is InlineMathSegment.Plain -> append(segment.text)
-                        is InlineMathSegment.Math -> appendInlineLatex(segment, p, baseFontSize)
-                    }
-                }
+                appendTextWithInlineMath(text.substring(start), p, baseFontSize)
+            } else if (!style.code && url == null && mayContainInlineLatex(text)) {
+                appendTextWithInlineMath(text, p, baseFontSize)
             } else {
                 append(text)
             }
+        }
+    }
+}
+
+private fun mayContainInlineLatex(text: String): Boolean = '$' in text || "\\(" in text || "\\[" in text
+
+private fun AnnotatedString.Builder.appendTextWithInlineMath(
+    text: String,
+    p: Palette,
+    baseFontSize: TextUnit,
+) {
+    if (!mayContainInlineLatex(text)) {
+        append(text)
+        return
+    }
+    val segments = splitInlineLatexSegments(text)
+    for (segment in segments) {
+        when (segment) {
+            is InlineMathSegment.Plain -> append(segment.text)
+            is InlineMathSegment.Math -> appendInlineLatex(segment, p, baseFontSize)
         }
     }
 }

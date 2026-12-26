@@ -15,6 +15,12 @@ internal fun SharedPreferences.commitOrRestore(fields: Map<String, Any?>): Boole
 internal class PreferenceChanges {
     private val changes = linkedMapOf<SharedPreferences, MutableMap<String, Any?>>()
     private val published = mutableListOf<() -> Unit>()
+    private val observed = mutableSetOf<SharedPreferences>()
+
+    /** Include read-only parts of the reviewed snapshot in the same ordered lock set. */
+    fun observe(prefs: SharedPreferences) {
+        observed.add(prefs)
+    }
 
     fun stage(
         prefs: SharedPreferences,
@@ -57,7 +63,7 @@ internal class PreferenceChanges {
         storage: SharedPreferences,
         current: () -> Boolean,
     ): (() -> Unit)? {
-        val files = (changes.keys + storage).distinct().sortedBy(System::identityHashCode)
+        val files = (changes.keys + observed + storage).sortedBy(System::identityHashCode)
 
         fun lockAndRun(index: Int): (() -> Unit)? =
             if (index >= files.size) {

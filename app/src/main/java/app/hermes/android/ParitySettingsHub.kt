@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,8 +24,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -162,17 +163,29 @@ internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
             icon = HermesIcon.Info,
             keywords = listOf("费用、系统与关于", "关于", "版本", "许可", "缘起", "about", "开源"),
         ),
-    )
+    ) +
+        SettingsSectionLink.entries.map { section ->
+            LocalSettingsSearchEntry(
+                localPage = section.page,
+                title = section.title,
+                subtitle = section.summary,
+                groupLabel = "设置",
+                icon = HermesIcon.Settings,
+                keywords = listOf(section.english),
+            )
+        }
 
 internal fun filterLocalSettingsEntries(query: String): List<LocalSettingsSearchEntry> {
     val clean = query.trim().lowercase()
     if (clean.isEmpty()) return emptyList()
-    return LOCAL_SETTINGS_SEARCH_ENTRIES.filter { entry ->
-        entry.title.lowercase().contains(clean) ||
-            entry.subtitle.lowercase().contains(clean) ||
-            entry.groupLabel.lowercase().contains(clean) ||
-            entry.keywords.any { it.lowercase().contains(clean) }
-    }
+    val matches =
+        LOCAL_SETTINGS_SEARCH_ENTRIES.filter { entry ->
+            entry.title.lowercase().contains(clean) ||
+                entry.subtitle.lowercase().contains(clean) ||
+                entry.groupLabel.lowercase().contains(clean) ||
+                entry.keywords.any { it.lowercase().contains(clean) }
+        }
+    return matches.sortedByDescending { it.title.equals(clean, ignoreCase = true) }
 }
 
 internal fun filterParityRouteCatalog(
@@ -275,6 +288,38 @@ private class SettingsSubgroupRow(
     val onClick: () -> Unit,
 )
 
+/** Only navigation and positions survive a local child page. Dialogs and pending actions stay in their screen. */
+internal class SettingsOverviewPosition(
+    val preset: InterfaceMode,
+    val group: MutableState<ManagementGroup?>,
+    val section: MutableState<SettingsSectionLink?>,
+    val top: ScrollState,
+    val bottom: ScrollState,
+    val sectionScroll: ScrollState,
+    val groupScroll: ScrollState,
+)
+
+@Composable
+internal fun rememberSettingsOverviewPosition(
+    mode: UsageMode,
+    login: BotProfileStore? = null,
+): SettingsOverviewPosition {
+    val preset = rememberInterfaceMode()
+    return key(mode, preset) {
+        val group = rememberSaveable(login) { mutableStateOf<ManagementGroup?>(null) }
+        val section = rememberSaveable(login) { mutableStateOf<SettingsSectionLink?>(null) }
+        SettingsOverviewPosition(
+            preset,
+            group,
+            section,
+            rememberScrollState(),
+            rememberScrollState(),
+            key(section.value) { rememberScrollState() },
+            key(group.value) { rememberScrollState() },
+        )
+    }
+}
+
 @Composable
 internal fun ManagementOverview(
     server: String,
@@ -297,14 +342,15 @@ internal fun ManagementOverview(
     phoneControlProfile: String? = null,
     phoneControlSlot: (@Composable (index: Int, count: Int) -> Unit)? = null,
     conversationSummary: String = "",
+    position: SettingsOverviewPosition = rememberSettingsOverviewPosition(mode),
 ) {
-    var selected by rememberSaveable { mutableStateOf<ManagementGroup?>(null) }
+    var selected by position.group
+    var section by position.section
     var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
     val standard = mode != UsageMode.Minimal
-    val preset = rememberInterfaceMode()
-    var advancedOpen by rememberSaveable(preset, standard) { mutableStateOf(false) }
-    val wideTopScroll = rememberScrollState()
-    val wideBottomScroll = rememberScrollState()
+    val preset = position.preset
+    val wideTopScroll = position.top
+    val wideBottomScroll = position.bottom
     val moveTop = remember { movableContentOf<@Composable () -> Unit> { it() } }
     val moveBottom =
         remember {
@@ -573,16 +619,23 @@ internal fun ManagementOverview(
                 if (showStorage || onOpenModule != null) add(ManagementGroup.SystemAndData)
             }
         }
-    val showingAdvanced = standard && advancedOpen && advancedGroups.isNotEmpty()
+    val advancedDetails =
+        if (section == SettingsSectionLink.Advanced) {
+            listOf(ManagementGroup.MemoryAndSkills, ManagementGroup.Channels, ManagementGroup.SystemAndData)
+                .filter { subgroupRows(it).isNotEmpty() && (preset == InterfaceMode.Full || it in advancedGroups) }
+        } else {
+            emptyList()
+        }
+    val showingAdvanced = standard && advancedDetails.isNotEmpty()
+    val showingGeneral = standard && section == SettingsSectionLink.General
 
     fun selectGroup(group: ManagementGroup) {
-        advancedOpen = false
+        if (!showingGeneral) section = null
         selected = group
     }
 
     fun closeDetail() {
-        advancedOpen = false
-        selected = null
+        if (selected != null) selected = null else section = null
     }
 
     val serverHeroCard: @Composable () -> Unit = {
@@ -649,6 +702,68 @@ internal fun ManagementOverview(
         }
     }
 
+    val regularRows: @Composable () -> Unit = {
+        val archive = onOpenModule != null || onOpenArchive != null
+        val regularCount = 3 + (if (archive) 1 else 0) + (if (changeMode) 1 else 0)
+        InterfacePresetRow()
+        SettingsSegmentedGroup {
+            ProfileSettingsRow(
+                title = "外观与主题",
+                value = resolvedAppearance,
+                iconRes = HermesIcon.Palette.drawableRes,
+                index = 0,
+                count = regularCount,
+                modifier = Modifier.testTag("manage-AppearanceAndReading"),
+                onClick = {
+                    if (onOpenModule != null) {
+                        onOpenModule(ParityRoute.ThemeGallery)
+                    } else {
+                        onOpenLocal("appearance")
+                    }
+                },
+            )
+            ProfileSettingsRow(
+                title = "聊天与提醒",
+                value = resolvedConversationSubtitle,
+                iconRes = HermesIcon.Chat.drawableRes,
+                index = 1,
+                count = regularCount,
+                onClick = { onOpenLocal("conversations") },
+            )
+            if (archive) {
+                ProfileSettingsRow(
+                    title = "会话归档",
+                    value = subgroupRows(ManagementGroup.ConversationArchive).joinToString("、") { it.title },
+                    iconRes = HermesIcon.Archive.drawableRes,
+                    index = 2,
+                    count = regularCount,
+                    modifier = Modifier.testTag("manage-ConversationArchive"),
+                    onClick = { selectGroup(ManagementGroup.ConversationArchive) },
+                )
+            }
+            ProfileSettingsRow(
+                title = "声音与语言",
+                value = "朗读声音、界面语言与排版",
+                iconRes = HermesIcon.Speaker.drawableRes,
+                index = if (archive) 3 else 2,
+                count = regularCount,
+                modifier = Modifier.testTag("manage-VoiceAndLanguage"),
+                onClick = { selectGroup(ManagementGroup.VoiceAndLanguage) },
+            )
+            if (changeMode) {
+                ProfileSettingsRow(
+                    title = "使用模式",
+                    value = "标准界面或极简私聊",
+                    iconRes = HermesIcon.PanelsVertical.drawableRes,
+                    index = regularCount - 1,
+                    count = regularCount,
+                    modifier = Modifier.testTag("manage-mode"),
+                    onClick = { onOpenLocal("mode") },
+                )
+            }
+        }
+    }
+
     val topGroupsContent: @Composable () -> Unit = {
         if (standard) {
             val scheme = MaterialTheme.colorScheme
@@ -689,66 +804,8 @@ internal fun ManagementOverview(
                 )
             }
 
-            val archive = onOpenModule != null || onOpenArchive != null
-            val regularCount = 3 + (if (archive) 1 else 0) + (if (changeMode) 1 else 0)
             SettingsSectionHeader("常规设置")
-            InterfacePresetRow()
-            SettingsSegmentedGroup {
-                ProfileSettingsRow(
-                    title = "外观与主题",
-                    value = resolvedAppearance,
-                    iconRes = HermesIcon.Palette.drawableRes,
-                    index = 0,
-                    count = regularCount,
-                    modifier = Modifier.testTag("manage-AppearanceAndReading"),
-                    onClick = {
-                        if (onOpenModule != null) {
-                            onOpenModule(ParityRoute.ThemeGallery)
-                        } else {
-                            onOpenLocal("appearance")
-                        }
-                    },
-                )
-                ProfileSettingsRow(
-                    title = "聊天与提醒",
-                    value = resolvedConversationSubtitle,
-                    iconRes = HermesIcon.Chat.drawableRes,
-                    index = 1,
-                    count = regularCount,
-                    onClick = { onOpenLocal("conversations") },
-                )
-                ProfileSettingsRow(
-                    title = "声音与语言",
-                    value = "朗读声音、界面语言与排版",
-                    iconRes = HermesIcon.Speaker.drawableRes,
-                    index = 2,
-                    count = regularCount,
-                    modifier = Modifier.testTag("manage-VoiceAndLanguage"),
-                    onClick = { selectGroup(ManagementGroup.VoiceAndLanguage) },
-                )
-                if (archive) {
-                    ProfileSettingsRow(
-                        title = "会话归档",
-                        value = subgroupRows(ManagementGroup.ConversationArchive).joinToString("、") { it.title },
-                        iconRes = HermesIcon.Archive.drawableRes,
-                        index = 3,
-                        count = regularCount,
-                        modifier = Modifier.testTag("manage-ConversationArchive"),
-                        onClick = { selectGroup(ManagementGroup.ConversationArchive) },
-                    )
-                }
-                if (changeMode) {
-                    ProfileSettingsRow(
-                        title = "使用模式",
-                        value = "标准界面或极简私聊",
-                        iconRes = HermesIcon.PanelsVertical.drawableRes,
-                        index = regularCount - 1,
-                        count = regularCount,
-                        modifier = Modifier.testTag("manage-mode"),
-                        onClick = { onOpenLocal("mode") },
-                    )
-                }
-            }
+            regularRows()
         } else {
             val minimalRows = 2 + (if (changeMode) 1 else 0) + (if (updates != null) 1 else 0)
             var rowIndex = 0
@@ -862,7 +919,7 @@ internal fun ManagementOverview(
                     modifier = Modifier.testTag("advanced-settings"),
                     onClick = {
                         selected = null
-                        advancedOpen = true
+                        section = SettingsSectionLink.Advanced
                     },
                 )
             }
@@ -917,14 +974,7 @@ internal fun ManagementOverview(
                     iconRes = HermesIcon.Info.drawableRes,
                     index = footerIdx,
                     count = footerRows.size,
-                    trailing = {
-                        Text(
-                            text = "v$appVersion",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                        )
-                    },
+                    supportingContent = { SettingsDetailText("v$appVersion") },
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = { onOpenLocal("about") },
                 )
@@ -933,7 +983,7 @@ internal fun ManagementOverview(
     }
 
     BackHandler(enabled = LocalPaneBackEnabled.current) {
-        if (selected != null || showingAdvanced) closeDetail() else onBack()
+        if (selected != null || section != null) closeDetail() else onBack()
     }
 
     BoxWithConstraints(
@@ -945,17 +995,17 @@ internal fun ManagementOverview(
         val wide = canSplitDirectory(maxWidth.value, LocalDensity.current.fontScale) && standard
         val inlineTitle = maxHeight < 340.dp
         val activeSubgroup = selected?.takeIf { standard && it.isSubgroupPage && subgroupRows(it).isNotEmpty() }
-        val hasDetail = showingAdvanced || activeSubgroup != null
-        if (!hasDetail && (selected != null || advancedOpen)) {
-            LaunchedEffect(selected, advancedOpen) { closeDetail() }
+        val hasDetail = showingGeneral || showingAdvanced || activeSubgroup != null
+        if (selected != null && activeSubgroup == null || !hasDetail && section != null) {
+            LaunchedEffect(selected, section) { closeDetail() }
         }
-        val protectSwitchScreen = standard && (wide || !hasDetail)
+        val protectSwitchScreen = standard && !showingGeneral && (wide || !hasDetail)
         if (protectSwitchScreen) {
             SelfAppControlGuard.ProtectScreen()
         }
 
         val homeTopBar: @Composable () -> Unit = {
-            if (inlineTitle && onSearch != null) {
+            if (standard && inlineTitle && onSearch != null) {
                 WorkspaceHeader("设置", null, onBack, onSearch)
             } else {
                 HermesPageTopBar("设置", onBack)
@@ -964,8 +1014,8 @@ internal fun ManagementOverview(
 
         val detail: @Composable () -> Unit = {
             if (showingAdvanced) {
-                ProfileSettingsLayout("高级设置", ::closeDetail) {
-                    advancedGroups.forEach { group ->
+                ProfileSettingsLayout("高级设置", ::closeDetail, scrollState = position.sectionScroll) {
+                    advancedDetails.forEach { group ->
                         SettingsSectionHeader(group.label)
                         SettingsRows(subgroupRows(group))
                     }
@@ -975,12 +1025,17 @@ internal fun ManagementOverview(
                     SettingsSubgroupPage(
                         group = activeSubgroup,
                         rows = subgroupRows(activeSubgroup),
-                        onBack = { selected = null },
+                        scroll = position.groupScroll,
+                        onBack = ::closeDetail,
                     )
+                }
+            } else if (showingGeneral) {
+                ProfileSettingsLayout("常规设置", ::closeDetail, scrollState = position.sectionScroll) {
+                    regularRows()
                 }
             }
         }
-        if (hasDetail && !wide) {
+        if (showingGeneral || hasDetail && !wide) {
             moveDetail(detail)
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -995,7 +1050,7 @@ internal fun ManagementOverview(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (inlineTitle) homeTopBar()
-                            if (onSearch != null) {
+                            if (!inlineTitle && onSearch != null) {
                                 SettingsSearchCapsule(onClick = onSearch)
                             }
                             serverHeroCard()
@@ -1066,14 +1121,26 @@ internal fun ManagementOverview(
 private fun SettingsSubgroupPage(
     group: ManagementGroup,
     rows: List<SettingsSubgroupRow>,
+    scroll: ScrollState,
     onBack: () -> Unit,
 ) {
     ProfileSettingsLayout(
         title = group.label,
         onBack = onBack,
+        scrollState = scroll,
     ) {
         SettingsRows(rows)
     }
+}
+
+@Composable
+private fun SettingsDetailText(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
 }
 
 @Composable
@@ -1082,23 +1149,13 @@ private fun SettingsRows(entries: List<SettingsSubgroupRow>) {
         entries.forEachIndexed { idx, row ->
             ProfileSettingsRow(
                 title = row.title,
-                value = row.subtitle,
                 iconRes = row.icon.drawableRes,
                 index = idx,
                 count = entries.size,
-                trailing =
-                    row.trailing.takeIf(String::isNotBlank)?.let { label ->
-                        {
-                            Text(
-                                text = label,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 108.dp).padding(end = 2.dp),
-                            )
-                        }
-                    },
+                supportingContent = {
+                    if (row.subtitle.isNotBlank()) SettingsDetailText(row.subtitle)
+                    if (row.trailing.isNotBlank()) SettingsDetailText(row.trailing)
+                },
                 modifier = row.tag?.let { Modifier.testTag(it) } ?: Modifier,
                 onClick = row.onClick,
             )
@@ -1160,21 +1217,9 @@ private fun SettingsUpdateOverviewRow(
         iconRes = HermesIcon.Download.drawableRes,
         index = index,
         count = count,
-        trailing = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = "v$appVersion",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                )
-                if (badge != null) {
-                    HermesTonalBadge(text = badge, tone = HermesBadgeTone.Primary)
-                }
-            }
+        supportingContent = {
+            SettingsDetailText("v$appVersion")
+            if (badge != null) HermesTonalBadge(text = badge, tone = HermesBadgeTone.Primary)
         },
         modifier = Modifier.heightIn(min = 48.dp).testTag("manage-updates"),
         onClick = onClick,

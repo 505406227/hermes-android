@@ -80,9 +80,9 @@ internal class PersonalSettingsStore(
     fun snapshot() =
         PersonalSettings(
             templates = preferences.portablePrompts(),
-            appearance = theme.config,
+            appearance = theme.storedAppearance(),
             runningInput = preferences.storedRunningInput(),
-            transcript = display.choice.mode,
+            transcript = display.storedMode(),
             speech = voices?.let(PortableSpeech::read),
         )
 
@@ -182,6 +182,10 @@ internal class PersonalSettingsStore(
         val after = review.after
         if (before == after || runCatching { snapshot() }.getOrNull() != before) return null
         val changes = PreferenceChanges()
+        val revision = display.storedRevision()
+        changes.observe(display.prefs)
+        changes.observe(theme.storage)
+        voices?.let(changes::observe)
         preferences.stageTransfer(changes, before, after)
         if (before.transcript != after.transcript) display.stageTransfer(changes, after.transcript)
         if (before.appearance != after.appearance) theme.stageTransfer(changes, after.appearance)
@@ -189,7 +193,7 @@ internal class PersonalSettingsStore(
         // Encoding a large library can outlive another window's edit. Validate again
         // under the same per-file monitors as direct saves, before writing any file.
         return preferences.commitTransferDeferred(changes) {
-            runCatching { snapshot() }.getOrNull() == before && current()
+            display.storedRevision() == revision && runCatching { snapshot() }.getOrNull() == before && current()
         }
     }
 }

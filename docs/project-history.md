@@ -75,3 +75,11 @@
 - **认证与撤销（`#175946`）**：`NativeCredentials` 与 Keystore 增可选 `loginId`（缺失默认 `null`，无旧迁移债）；从 `/auth/native/token` 与 `/auth/native/refresh` 响应头捕获 `X-Hermes-Login-Id`（优先级：`X-Hermes-Login-Id` 单值头 > 响应体 `login_id` > `fallbackLoginId`）；仅在用户主动退出/移除站点时于 `Dispatchers.IO` 限 3 秒尽力调用 `POST /auth/native/logout`，绝不阻塞离线本地清除。
 - **设备桥接与 `< v1.1.1` 升级提示**：对齐 `device_bridge_allowlist`、`on_profiles`、`connection_id`（含 `mode: "off"` 断开报文）；移除设备桥接的 `onlyProfile` 与 `refreshLegacyPhoneAccess()`/`invalidateLegacyPhoneAccess()`，低于 `v1.1.1`（缺少 `allowlist`/`profiles`/`connections`）的远端服务返回 `GuideRouteStatus.UpgradeRequired` 并提示先执行 `hermes update`；**保留 `NativeChatContract.PlainDesktop`**（`v1.1.1` 独立 `hermes dashboard` 仍在用）及定时任务界面 `onlyProfile` 筛选。
 - **审批、实时语音与技能对齐**：完整审查页与悬浮气泡均渲染 `runs_on`、`boundary`（含 `host_access`、`source` 与路径预览）、`why`、`rule_proposal`、`effect`（含 `对象/账号/是否可撤销：未知` 显式标注）、`jobs` 与 `jobsUnavailable` 提示（气泡端对 `edit`/`editUnavailable`、`host_access`、`scope=host`/`device`/`unknown`、`listed` 路径超 2 项或单项超 60 字、`availability=unavailable`/`unknown`、`network=unrestricted`/`unknown`、`effect`、`jobs`/`jobsUnavailable` 及超长截断占位字段统一路由至完整会话 `[查看详情]`/`[查看修改]`）；`approval.respond` 区分双契约 `include` 语义（`deny` 与无 `jobs` 卡片可省略 `include`；`PlainDesktop` 允许 `[]` 保留 0 项；`SessionAuthority` 要求非空 `include` 才可放行带 `jobs` 卡片、拒绝 `[]`；客户端两套契约对非拒绝的带 `jobs` 卡片均禁止省略 `include`，畸形或不完整的 `jobs` 经 `jobsUnavailable` 强制仅允许拒绝）并收敛仅限 `PlainDesktop` 的 `approval.save_rule`（8 态，协议层已就绪、待界面入口接入）；实时语音同步 `gpt-live-1.2` 模型序常量与 `auto_candidates` 解析（含 `gpt-live`/`grok-live`/`gemini-live`，排除 opt-in 的 `elevenlabs-live`）；移除已废弃技能源 `skills-sh`/`skills.sh`/`clawhub` 并对 `SkillRevoked` HTTP `409` 给出脱敏提示。
+
+## H14 · 12 月 26 日，按使用习惯安排会话菜单和设置
+
+用户希望初次打开就能学会聊天，也能快速选择常用入口。延续 H11 的设置分组和独立授权，调整会话右上角与设置首页的展开程度。首屏保留两个连接入口、来源说明和致谢，入门指南可跳过，也可在标准界面的「使用指南」重看。
+
+工程上采用[简洁、进阶、完整三档菜单布局](design-system/guidance.md#首次使用与快捷设置)，默认简洁。选择保存在本机，适用于所有账号的标准界面。改布局只调整入口位置，已有的极简私聊模式、模型、通知和权限各自独立。会话归档紧邻聊天偏好，系统提示词归入「AI 助手」。
+
+验收分别核对菜单和设置路径、窗口尺寸变化、关闭与返回、账户切换和删除确认。合成会话用于复核目标变化和重复点击，真实服务、真机读屏及升级行为独立登记在[覆盖矩阵](feature-coverage.md)。

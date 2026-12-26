@@ -454,6 +454,42 @@ internal fun ProfileSettingsScreen(
     val primary = store.directory?.defaultProfile
     LaunchedEffect(primary) { if (initialDefault == null) initialDefault = primary }
     val activeProfile = selectedProfile ?: initialDefault
+    // The first roster may fill in both a missing profile and its initial grant. Bind that
+    // first profile to the existing overview, then reset navigation on actual changes.
+    var firstOverviewProfile by rememberSaveable(preferences, store) { mutableStateOf(activeProfile) }
+    LaunchedEffect(activeProfile) {
+        if (firstOverviewProfile == null) firstOverviewProfile = activeProfile
+    }
+    val profileKey = if (firstOverviewProfile == null || firstOverviewProfile == activeProfile) null else activeProfile.orEmpty()
+    val overviewGrant = activeProfile?.let(store::avatarGrant)
+    val profileRemoved = store.directory != null && activeProfile != null && overviewGrant == null
+    val overview =
+        key(
+            storage?.grant?.scope ?: voiceOwner ?: preferences,
+            profileKey,
+            overviewGrant ?: 0L,
+            profileRemoved,
+            store.loginExpired,
+            store.directoryDenied,
+        ) {
+            rememberSettingsOverviewPosition(usageMode, store)
+        }
+    val requestedSection = SettingsSectionLink.entries.firstOrNull { it.page == page }
+    val inSection = overview.group.value != null || overview.section.value != null
+    if (requestedSection != null || page.isEmpty() || page == "settings-detail") {
+        // Keep root-only guidance off nested pages, including when coming back from a child.
+        LaunchedEffect(page, inSection, overview.section) {
+            when {
+                requestedSection != null && page == requestedSection.page -> {
+                    overview.group.value = null
+                    overview.section.value = requestedSection.takeIf { usageMode != UsageMode.Minimal }
+                    page = if (overview.section.value == null) "" else "settings-detail"
+                }
+                page.isEmpty() && inSection -> page = "settings-detail"
+                page == "settings-detail" && !inSection -> page = ""
+            }
+        }
+    }
     val cleanup = cleanupTarget?.takeIf { it.profile == activeProfile && store.directoryVerified && !store.directoryDenied }
     var showEmptyCleanupDialog by remember(cleanup) { mutableStateOf(false) }
     LaunchedEffect(activeProfile) { onSelectedProfileChange?.invoke(activeProfile) }
@@ -843,13 +879,15 @@ internal fun ProfileSettingsScreen(
             }
         }
         "phone" ->
-            ProfileSettingsPrompts(
-                preferences = preferences,
-                chatContract = chatContract.takeIf { sameProfile },
-                profile = activeProfile,
-                owner = voiceOwner,
-                onBack = { page = "" },
-            )
+            ProvidePromptFileAccess(storage) {
+                ProfileSettingsPrompts(
+                    preferences = preferences,
+                    chatContract = chatContract.takeIf { sameProfile },
+                    profile = activeProfile,
+                    owner = voiceOwner ?: storage?.owner,
+                    onBack = { page = "" },
+                )
+            }
         "assist" -> ProfileSettingsAssistance(activeProfile) { page = "" }
         "servers" -> {
             SelfAppControlGuard.ProtectScreen()
@@ -1101,6 +1139,7 @@ internal fun ProfileSettingsScreen(
                     ?: ""
             val activeTheme = themePreferences?.config ?: LocalHermesAppearance.current
             ManagementOverview(
+                position = overview,
                 server = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
                 profile = activeProfileLabel,
                 mode = usageMode,

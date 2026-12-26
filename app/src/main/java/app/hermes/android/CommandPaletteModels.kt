@@ -169,6 +169,16 @@ internal enum class CommandPaletteActiveRunAction(
     INSPECT_ERROR_RECOVERY("查看当前错误与恢复", "Inspect Error Recovery", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
 }
 
+internal enum class SettingsSectionLink(
+    val page: String,
+    val title: String,
+    val english: String,
+    val summary: String,
+) {
+    General("general", "常规设置", "General Settings", "外观、聊天与提醒、会话归档、声音与语言"),
+    Advanced("advanced", "高级设置", "Advanced Settings", "接入聊天软件、系统与数据等"),
+}
+
 /**
  * Exhaustive typed dispatch targets so wiring layers can route every palette hit directly without
  * string parsing.
@@ -231,6 +241,10 @@ internal sealed interface CommandPaletteTarget {
     data class OpenPlugin(
         val pluginId: String,
         val profileId: String? = null,
+    ) : CommandPaletteTarget
+
+    data class OpenSettingsSection(
+        val section: SettingsSectionLink,
     ) : CommandPaletteTarget
 
     data class OpenSetting(

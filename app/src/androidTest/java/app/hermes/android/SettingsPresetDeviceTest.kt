@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.content.Context
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -8,15 +10,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,6 +39,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.designsystem.HermesThemePackSpec
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +62,7 @@ class SettingsPresetDeviceTest {
     private val narrowScroll = ScrollState(0)
     private var screen by mutableStateOf(Screen.Home)
     private var wide by mutableStateOf(false)
+    private var short by mutableStateOf(false)
     private var minimal by mutableStateOf(false)
     private var storage by mutableStateOf(true)
     private var modules by mutableStateOf(true)
@@ -64,6 +74,7 @@ class SettingsPresetDeviceTest {
         // Flush any pending apply() before deleting only this test's private file.
         assertTrue(prefs.edit().clear().commit())
         target.deleteSharedPreferences(file)
+        target.deleteSharedPreferences("mo.workspaces." + UUID.nameUUIDFromBytes(file.toByteArray()))
     }
 
     private fun mount() {
@@ -73,7 +84,7 @@ class SettingsPresetDeviceTest {
                 val scale = minOf(constraints.maxWidth / 800f, constraints.maxHeight / 560f)
                 CompositionLocalProvider(LocalInterfacePreferences provides prefs, LocalDensity provides Density(scale, 1f)) {
                     HermesTheme(HermesThemePackSpec()) {
-                        Box(Modifier.size(if (wide) 760.dp else 360.dp, 520.dp)) {
+                        Box(Modifier.size(if (wide) 760.dp else 360.dp, if (short) 300.dp else 520.dp)) {
                             when (screen) {
                                 Screen.Welcome -> ProjectWelcome(1, { error("Unexpected connection") }, links)
                                 Screen.Home ->
@@ -178,6 +189,15 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithTag("preset-Simple").assertIsSelected()
         ui.onNodeWithTag("preset-Advanced").assertIsNotSelected()
         ui.onNodeWithTag("preset-Full").assertIsNotSelected()
+        ui.onNodeWithText("本机所有账号", substring = true).assertExists()
+        ui.onNodeWithTag("preset-Simple").assert(hasText("「展开全部操作」", substring = true))
+        ui.onNodeWithTag("preset-Advanced").assert(hasText("「整理与更多操作」", substring = true))
+        ui.onNodeWithTag("preset-Full").assert(hasText("「对话工具」", substring = true))
+        for (mode in InterfaceMode.entries) {
+            val option = ui.onNodeWithTag("preset-${mode.name}").performScrollTo().assertIsDisplayed()
+            option.assert(hasText(mode.label)).assert(hasText(mode.description))
+            assertEquals(Role.RadioButton, option.fetchSemanticsNode().config[SemanticsProperties.Role])
+        }
         ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText("菜单布局").assertDoesNotExist()
         ui.runOnIdle { assertTrue(prefs.all.isEmpty()) }
@@ -239,6 +259,47 @@ class SettingsPresetDeviceTest {
     }
 
     @Test
+    fun welcomeKeepsExpandedGuideAndReadingPositionWhenReturningFromAbout() {
+        lateinit var dispatcher: OnBackPressedDispatcher
+        val restoration = StateRestorationTester(ui)
+        restoration.setContent {
+            dispatcher = requireNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+            CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                HermesTheme(HermesThemePackSpec()) {
+                    Box(Modifier.size(360.dp, 520.dp)) {
+                        ProjectWelcome(1, { error("Unexpected connection") }, links)
+                    }
+                }
+            }
+        }
+        choose(InterfaceMode.Advanced)
+        tap("welcome-tutorial")
+        repeat(2) { visit ->
+            val about = ui.onNodeWithText("关于 Hermes").performScrollTo().assertIsDisplayed()
+            val top = about.fetchSemanticsNode().boundsInRoot.top
+            about.performClick()
+            ui.onNodeWithText("项目缘起").performScrollTo().assertIsDisplayed()
+            if (visit == 0) {
+                back()
+            } else {
+                restoration.emulateSavedInstanceStateRestore()
+                ui.onNodeWithText("项目缘起").assertIsDisplayed()
+                ui.runOnIdle { dispatcher.onBackPressed() }
+            }
+            // Do not scroll until the restored position has been checked.
+            val returned = ui.onNodeWithText("关于 Hermes").assertIsDisplayed()
+            assertEquals(top, returned.fetchSemanticsNode().boundsInRoot.top, 1f)
+            ui.onNodeWithText("收起入门指南").assertExists()
+            ui.onNodeWithText("试着聊一句").assertExists()
+            ui.onNodeWithText("按需开启手机能力").assertExists()
+            ui.onNodeWithText("菜单布局 · 进阶").assertExists()
+            ui.runOnIdle { assertEquals(mapOf("standard_menu_preset" to "Advanced"), prefs.all) }
+        }
+        tap("welcome-tutorial")
+        ui.onNodeWithText("试着聊一句").assertDoesNotExist()
+    }
+
+    @Test
     fun welcomeAndReplayShareThePresetWithoutAutoConnectingOrWritingADraft() {
         screen = Screen.Welcome
         mount()
@@ -249,7 +310,12 @@ class SettingsPresetDeviceTest {
         repeat(2) {
             tap("welcome-tutorial")
             ui.onNodeWithText("试着聊一句").performScrollTo().assertIsDisplayed()
-            ui.onNodeWithText("按需开启手机能力").performScrollTo().assertIsDisplayed()
+            val heading = ui.onNodeWithText("按需开启手机能力").performScrollTo().assertIsDisplayed()
+            assertTrue(heading.fetchSemanticsNode().config.contains(SemanticsProperties.Heading))
+            ui
+                .onNodeWithText("在标准界面打开「设置」里的「使用指南」，点「重看操作提示」", substring = true)
+                .performScrollTo()
+                .assertIsDisplayed()
             tap("welcome-tutorial")
             ui.onNodeWithText("试着聊一句").assertDoesNotExist()
         }
@@ -273,6 +339,34 @@ class SettingsPresetDeviceTest {
             assertEquals(List(2) { ParityRoute.OnboardingReplay }, visits)
             assertEquals(OnboardingSnapshot(), guide.state.value)
         }
+    }
+
+    @Test
+    fun compactHeightShowsOnlyOneStandardSearchAndKeepsMinimalChatPrivate() {
+        short = true
+        wide = true
+        minimal = true
+        mount()
+        val icon = ui.onNodeWithContentDescription("搜索对话和功能")
+        val capsule = ui.onNodeWithTag("manage-search-bar")
+        icon.assertDoesNotExist()
+        capsule.assertDoesNotExist()
+        ui.runOnIdle { minimal = false }
+        icon.assertIsDisplayed()
+        capsule.assertDoesNotExist()
+        ui.runOnIdle { wide = false }
+        icon.assertIsDisplayed()
+        capsule.assertDoesNotExist()
+        ui.runOnIdle { minimal = true }
+        icon.assertDoesNotExist()
+        capsule.assertDoesNotExist()
+        ui.runOnIdle {
+            wide = true
+            short = false
+            minimal = false
+        }
+        icon.assertDoesNotExist()
+        capsule.assertIsDisplayed()
     }
 
     @Test
@@ -308,6 +402,12 @@ class SettingsPresetDeviceTest {
     @Test
     fun archiveAndAssistantInstructionsAreNotBuriedUnderVoice() {
         mount()
+        val chat = ui.onNodeWithText("聊天与提醒").fetchSemanticsNode()
+        val archive = ui.onNodeWithTag("manage-ConversationArchive").fetchSemanticsNode()
+        val voice = ui.onNodeWithTag("manage-VoiceAndLanguage").fetchSemanticsNode()
+        val gap = archive.positionInRoot.y - chat.positionInRoot.y - chat.size.height
+        assertTrue(gap in -1f..(chat.size.height / 3f))
+        assertTrue(archive.positionInRoot.y < voice.positionInRoot.y)
         tap("manage-VoiceAndLanguage")
         ui.onNodeWithText("朗读声音").assertExists()
         ui.onNodeWithText("系统提示词").assertDoesNotExist()
@@ -321,6 +421,123 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithText("已归档").assertExists()
         ui.onNodeWithText("自动归档").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf(ParityRoute.AutoArchive), visits) }
+    }
+
+    @Test
+    fun actualChildPagesReturnToTheSameSectionAndDiscardItOnProfileChange() {
+        val preferences = BotProfilePreferences(prefs, file)
+        var roster = listOf("alpha", "beta")
+        val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("Unexpected server read") },
+                { NativeProfileDirectory(roster.first(), roster) },
+            )
+        val access =
+            StorageAccess(
+                file,
+                PersonalSettingsStore(preferences, TranscriptDisplaySettings(prefs), HermesThemePreferences(prefs)),
+                LocalSessionSearch.forTesting(file),
+                WorkspaceReadStores(target, file),
+                TemporaryFiles(target.cacheDir.resolve(file), target.filesDir.resolve(file)),
+                current = { true },
+            )
+        val page = mutableStateOf("")
+        var profile by mutableStateOf<String?>(null)
+        lateinit var dispatcher: OnBackPressedDispatcher
+        ui.setContent {
+            dispatcher = requireNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+            DisposableEffect(profiles) { onDispose(profiles::close) }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scale = minOf(constraints.maxWidth / 360f, constraints.maxHeight / 520f)
+                CompositionLocalProvider(LocalInterfacePreferences provides prefs, LocalDensity provides Density(scale, 1f)) {
+                    HermesTheme {
+                        Box(Modifier.size(360.dp, 520.dp)) {
+                            ProfileSettingsScreen(
+                                store = profiles,
+                                profile = profile,
+                                preferences = preferences,
+                                managementPage = page,
+                                homeScroll = narrowScroll,
+                                storage = access,
+                                onBack = { error("Back escaped settings") },
+                                onSignOut = { error("Unexpected sign out") },
+                                onOpenModule = { error("Unexpected module") },
+                                phoneControlSlot = { _, _ -> },
+                                onUsageMode = { error("Unexpected mode change") },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        ui.runOnIdle { page.value = SettingsSectionLink.General.page }
+        ui.onNodeWithText("常规设置").assertIsDisplayed()
+        // No previous selection. Both late defaults and the matching explicit selection
+        // must keep the section the user just opened while the first roster was pending.
+        runBlocking { profiles.refreshDirectory() }
+        ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
+        ui.runOnIdle { profile = "alpha" }
+        ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
+        ui.runOnIdle { assertEquals("settings-detail", page.value) }
+        back()
+        tap("advanced-settings")
+        ui
+            .onNodeWithText("数据与存储")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui.runOnIdle {
+            assertEquals("storage", page.value)
+            dispatcher.onBackPressed()
+        }
+        ui.onNodeWithText("高级设置").assertIsDisplayed()
+        ui.onNodeWithText("数据与存储").assertIsDisplayed()
+        back()
+        ui.onNodeWithTag("advanced-settings").assertIsDisplayed()
+        tap("manage-Assistants")
+        ui.onNodeWithText("系统提示词").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("phone", page.value) }
+        back()
+        ui.onNodeWithText("当前助手设置").assertExists()
+        ui.runOnIdle { profile = "beta" }
+        ui.onNodeWithTag("manage-Assistants").assertExists()
+        ui.onNodeWithText("当前助手设置").assertDoesNotExist()
+        ui.runOnIdle { profile = "alpha" }
+        ui.onNodeWithText("当前助手设置").assertDoesNotExist()
+        tap("manage-Assistants")
+        ui.onNodeWithText("当前助手设置").assertExists()
+        roster = listOf("beta")
+        runBlocking { profiles.refreshDirectory() }
+        ui.onNodeWithText("当前助手设置").assertDoesNotExist()
+        roster = listOf("alpha", "beta")
+        runBlocking { profiles.refreshDirectory() }
+        ui.onNodeWithText("当前助手设置").assertDoesNotExist()
+
+        ui.runOnIdle { page.value = SettingsSectionLink.General.page }
+        ui.onNodeWithText("常规设置").assertIsDisplayed()
+        ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
+        tap("manage-VoiceAndLanguage")
+        ui.onNodeWithText("朗读声音").assertExists()
+        back()
+        ui.onNodeWithText("常规设置").assertIsDisplayed()
+        ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
+        back()
+        choose(InterfaceMode.Advanced)
+        ui.runOnIdle { page.value = SettingsSectionLink.Advanced.page }
+        ui.onNodeWithText("高级设置").assertIsDisplayed()
+        ui.onNodeWithText("记忆关系图").assertDoesNotExist()
+        ui.onNodeWithText("运行日志").assertExists()
+        back()
+        choose(InterfaceMode.Full)
+        ui.runOnIdle { page.value = SettingsSectionLink.Advanced.page }
+        ui.onNodeWithText("高级设置").assertIsDisplayed()
+        ui.onNodeWithText("运行日志").performScrollTo().assertIsDisplayed()
+        back()
+        ui.onNodeWithTag("manage-SystemAndData").assertExists()
+        ui.runOnIdle {
+            assertEquals("", page.value)
+            assertEquals("Full", prefs.getString("standard_menu_preset", null))
+        }
     }
 
     @Test
