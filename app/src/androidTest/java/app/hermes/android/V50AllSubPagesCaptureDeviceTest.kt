@@ -882,7 +882,7 @@ class V50AllSubPagesCaptureDeviceTest {
                                     exampleIssue = null,
                                     onUseExample = { null },
                                     onSelectBot = { true },
-                                    onManageBot = {},
+                                    onManageBot = { null },
                                     onOpen = {},
                                     onSwitchServer = {},
                                     onRefreshBots = {},

@@ -134,7 +134,8 @@ internal fun MessageList(
         swiped.retain(rows.mapTo(hashSetOf()) { it.key })
     }
     val verified = profiles.directoryVerified && !profiles.directoryDenied && !profiles.loginExpired
-    var edit by remember(profiles, active, minimal, verified, rows.isEmpty()) {
+    // A transient directory refresh failure pauses Save without withdrawing cached read access.
+    var edit by remember(profiles, active, minimal, profiles.directoryDenied, profiles.loginExpired, rows.isEmpty()) {
         mutableStateOf<Pair<Pair<String, String>, ChatEdit>?>(null)
     }
     val currentRows by rememberUpdatedState(rows)
@@ -358,9 +359,19 @@ internal fun MessageList(
         }
     }
     edit?.takeIf { active }?.let { (target, operation) ->
-        val row = rows.singleOrNull { verified && resolveSidebarPhysicalSessionId(it.item) == target }
-        val policy = resolveSidebarRowActionPolicy(row?.item, false, callbacks, row?.shelf)
-        SessionEditDialog(operation, row?.item, target, callbacks, policy) { edit = null }
+        val row =
+            rows.singleOrNull {
+                resolveSidebarPhysicalSessionId(it.item) == target &&
+                    (
+                        verified ||
+                            (
+                                operation == ChatEdit.Rename &&
+                                    profiles.avatarGrant(target.first) != null &&
+                                    callbacks.shelfIssue?.invoke(it.item).renamePause() != null
+                            )
+                    )
+            }
+        SessionListEditDialog(operation, row?.item, target, callbacks, organization) { edit = null }
     }
 }
 

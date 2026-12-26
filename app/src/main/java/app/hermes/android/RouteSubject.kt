@@ -120,13 +120,14 @@ internal fun BoundRoutePage(
     owner: (String) -> TaskOwner?,
     pendingRoster: Boolean,
     onDismiss: () -> Unit,
+    visitKey: Any = page,
     content: @Composable (String) -> Unit,
-) = key(page) {
+) = key(visitKey) {
     val profile = page.profile
     if (profile == null) {
         content(activeProfile)
     } else {
-        var original by remember { mutableStateOf(page.owner) }
+        var original by remember(page) { mutableStateOf(page.owner) }
         val current = owner(profile)
         val initialCheck = original == null && page.awaitingRoster && (pendingRoster || current != null)
         if (initialCheck && current != null) SideEffect { original = current }

@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,11 +45,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
@@ -142,6 +145,48 @@ internal fun ProjectHeading(
         style = HermesDesign.typography.titleLarge,
         color = HermesDesign.colors.onSurface,
     )
+}
+
+/** Inline help stays with this form. It never replays the welcome screen or changes connection state. */
+@Composable
+internal fun ConnectionGuide(
+    local: Boolean,
+    onOpen: () -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    var expanded by remember(local) { mutableStateOf(false) }
+    BackHandler(enabled = expanded) { expanded = false }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(
+            onClick = {
+                if (!expanded) {
+                    onOpen()
+                    focus.clearFocus()
+                }
+                expanded = !expanded
+            },
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = HermesDesign.dimens.sizes.minTouchTarget)
+                    .testTag("connection-guide")
+                    .semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+        ) {
+            Text(if (expanded) "收起入门指南" else "入门指南")
+        }
+        if (expanded) {
+            Text(
+                if (local) {
+                    "在「本地」选择模型服务，再选择或填写模型名。连接失败时，先核对服务地址和认证方式。"
+                } else {
+                    "输入 Hermes 服务器地址，点「连接」后按提示登录。连接失败时，先核对地址和网络。"
+                },
+                modifier = Modifier.testTag(if (local) "connection-guide-local" else "connection-guide-remote"),
+                style = HermesDesign.typography.bodyMedium,
+            )
+            QuickStartGuide()
+        }
+    }
 }
 
 @Composable

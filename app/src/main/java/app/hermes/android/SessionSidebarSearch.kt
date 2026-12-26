@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -115,6 +116,20 @@ internal class SidebarSearchRequestGuard {
     ): Boolean = token == generation && query == activeQuery && profile == activeProfile
 }
 
+/** A matching alias permits navigation, but cannot attest to the source or tip of a saved row. */
+private fun SessionSidebarItem?.searchSource(
+    hitSource: String?,
+    hitId: String,
+): String? {
+    val source = resolveSessionSourceChannel(hitSource, this?.sourceChannel, this?.directoryEntry?.source)
+    if (this == null || isExternalChannelSource(source)) return source
+    val stored = directoryEntry?.storedSessionId ?: localHistoryKey ?: sessionIds.singleOrNull()
+    if (directoryEntry?.isUnknownSource == true || stored.isNullOrBlank() || stored != hitId) return null
+    if (localHistoryKey != null && localHistoryKey != stored) return null
+    if (directoryEntry == null && (stored !in sessionIds || sessionIds.any { it.sessionProfile() != stored.sessionProfile() })) return null
+    return source
+}
+
 internal fun mergeSidebarSearchResults(
     visible: List<SessionSidebarItem>,
     localHits: List<LocalSessionSearchHit>,
@@ -122,6 +137,7 @@ internal fun mergeSidebarSearchResults(
     terms: List<String>,
     selectedBotProfile: String? = null,
     includeExternalChannels: Boolean = false,
+    confirmedTitles: Map<String, String> = emptyMap(),
     onLocalHit: (LocalSessionSearchHit) -> Unit = {},
     onRemoteHit: (RemoteSessionSearchHit) -> Unit = {},
 ): List<SidebarSearchMatchRow> {
@@ -152,22 +168,32 @@ internal fun mergeSidebarSearchResults(
         val known =
             (identities[compositeId] ?: identities[compositeRoot])
                 ?.takeIf { it.resolvedProfileName() == hit.profile }
-        val mergedSource =
-            resolveSessionSourceChannel(hit.source, known?.sourceChannel, known?.directoryEntry?.source)
+        val mergedSource = known.searchSource(hit.source, compositeId)
+        val verifiedTitle =
+            hit.title.takeIf {
+                it.isNotBlank() && isVerifiedDirectSource(mergedSource) && known?.directoryEntry?.storedSessionId == compositeId
+            }
         val entry =
-            known?.directoryEntry?.let { existing ->
-                if (!mergedSource.isNullOrBlank()) existing.copy(source = mergedSource) else existing
-            } ?: DirectorySession(
-                sessionId = compositeId,
-                aliases = setOf(compositeId, compositeRoot),
-                title = hit.title.ifBlank { "未命名会话" },
-                startedAt = hit.lastActiveAt,
-                running = false,
-                lastActiveAt = hit.lastActiveAt,
-                storedSessionId = compositeId,
-                lineageRootId = compositeRoot,
-                source = hit.source,
-            )
+            when {
+                known?.directoryEntry != null ->
+                    known.directoryEntry.copy(
+                        source = mergedSource.orEmpty(),
+                        title = verifiedTitle ?: known.directoryEntry.title,
+                    )
+                known != null && mergedSource.isNullOrBlank() -> null
+                else ->
+                    DirectorySession(
+                        sessionId = compositeId,
+                        aliases = setOf(compositeId, compositeRoot),
+                        title = hit.title.ifBlank { "未命名会话" },
+                        startedAt = hit.lastActiveAt,
+                        running = false,
+                        lastActiveAt = hit.lastActiveAt,
+                        storedSessionId = compositeId,
+                        lineageRootId = compositeRoot,
+                        source = mergedSource.orEmpty(),
+                    )
+            }
         val item =
             known?.copy(
                 title = hit.title.ifBlank { known.title },
@@ -212,7 +238,7 @@ internal fun mergeSidebarSearchResults(
                 identities[entry.storedSessionId] ?: identities[entry.sessionId] ?: identities[entry.lineageRootId]
                     ?: entry.aliases.firstNotNullOfOrNull(identities::get)
             )?.takeIf { it.resolvedProfileName() == profile }
-        val localSource = resolveSessionSourceChannel(entry.source, known?.sourceChannel, known?.directoryEntry?.source)
+        val localSource = known.searchSource(entry.source, entry.storedSessionId)
         if (!channelAllowed(localSource)) continue
         if (known != null &&
             hit.snippet == null &&
@@ -227,14 +253,18 @@ internal fun mergeSidebarSearchResults(
             } else {
                 "session:${entry.lineageRootId}"
             }
+        // A cached snippet can locate a message, but cannot replace a newer title from the directory.
+        val verifiedTitle =
+            confirmedTitles[entry.storedSessionId]?.takeIf {
+                it.isNotBlank() && isVerifiedDirectSource(localSource) && known?.directoryEntry?.storedSessionId == entry.storedSessionId
+            }
         val item =
             known?.copy(
+                title = verifiedTitle ?: known.title,
                 onSelect = { onLocalHit(hit) },
                 sourceChannel = localSource,
                 directoryEntry =
-                    known.directoryEntry?.let { existing ->
-                        if (!localSource.isNullOrBlank()) existing.copy(source = localSource) else existing
-                    },
+                    known.directoryEntry?.let { it.copy(source = localSource.orEmpty(), title = verifiedTitle ?: it.title) },
                 status = if (isExternalChannelSource(localSource)) "仅查看" else known.status,
             ) ?: SessionSidebarItem(
                 key = fallbackKey,
@@ -531,10 +561,26 @@ internal fun SidebarSearchResults(
     }
 
     val terms = remember(query) { sessionSearchTerms(query) }
-    val readableLocal = localHits.filter { remoteSearch?.canRead(it) != false }
-    val readableRemote = remoteHits.filter { remoteSearch?.canRead(it) == true }
+    val titles =
+        remember(remoteSearch, source, query, selectedBotProfile, includeExternalChannels, remoteRetryTick) { SearchResultTitles() }
+    DisposableEffect(titles, remoteSearch) {
+        val remove = remoteSearch?.titleUpdates?.observe(titles)
+        onDispose { remove?.invoke() }
+    }
+    val readableLocal = localHits.filter { remoteSearch?.canRead(it) != false }.map(titles::current)
+    val readableRemote = remoteHits.filter { remoteSearch?.canRead(it) == true }.map(titles::current)
+    val confirmedTitles = titles.confirmed.toMap()
     val matched =
-        remember(visible, readableLocal, readableRemote, terms, selectedBotProfile, includeExternalChannels, remoteSearch) {
+        remember(
+            visible,
+            readableLocal,
+            readableRemote,
+            terms,
+            selectedBotProfile,
+            includeExternalChannels,
+            remoteSearch,
+            confirmedTitles,
+        ) {
             mergeSidebarSearchResults(
                 visible = visible,
                 localHits = readableLocal,
@@ -542,6 +588,7 @@ internal fun SidebarSearchResults(
                 terms = terms,
                 selectedBotProfile = selectedBotProfile,
                 includeExternalChannels = includeExternalChannels,
+                confirmedTitles = confirmedTitles,
                 onLocalHit = { if (remoteSearch?.canRead(it) != false) onHit(it) },
                 onRemoteHit = { hit ->
                     if (remoteSearch?.canRead(hit) != true) return@mergeSidebarSearchResults

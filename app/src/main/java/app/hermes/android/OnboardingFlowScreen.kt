@@ -46,7 +46,7 @@ internal fun OnboardingFlowScreen(
     exampleIssue: String?,
     onUseExample: (String) -> String?,
     onSelectBot: (String) -> Boolean,
-    onManageBot: () -> Unit,
+    onManageBot: () -> String?,
     onOpen: (ParityRoute) -> Unit,
     onSwitchServer: () -> Unit,
     onRefreshBots: suspend () -> Unit,
@@ -60,6 +60,7 @@ internal fun OnboardingFlowScreen(
     var showNotes by rememberSaveable { mutableStateOf(false) }
     var showBots by rememberSaveable { mutableStateOf(false) }
     var problem by remember(activeBot, availableBots) { mutableStateOf<String?>(null) }
+    var managementIssue by remember(exampleDestination) { mutableStateOf<String?>(null) }
     val dims = HermesDesign.dimens
     ProfileSettingsLayout(title = "使用指南", onBack = onClose) {
         Column(
@@ -88,7 +89,7 @@ internal fun OnboardingFlowScreen(
             if (availableBots.isNotEmpty()) {
                 ProfileSettingsRow(
                     title = if (showBots) "收起助手列表" else "选择助手开始对话",
-                    value = activeBot?.let { "当前为 $it" }.orEmpty(),
+                    supportingContent = { activeBot?.let { GuideBotDetail("当前为 $it") } },
                     showChevron = false,
                     onClick = { showBots = !showBots },
                 )
@@ -97,7 +98,7 @@ internal fun OnboardingFlowScreen(
                         availableBots.forEachIndexed { index, (profile, label) ->
                             ProfileSettingsRow(
                                 title = label,
-                                value = if (label == profile) "" else profile,
+                                supportingContent = { if (label != profile) GuideBotDetail(profile) },
                                 index = index,
                                 count = availableBots.size,
                                 onClick = {
@@ -118,8 +119,23 @@ internal fun OnboardingFlowScreen(
                 SettingsSectionHeader("连接和权限")
                 SettingsSegmentedGroup {
                     ProfileSettingsRow("配置 AI 服务商与密钥", index = 0, count = 3) { onOpen(ParityRoute.Providers) }
-                    ProfileSettingsRow("管理助手和默认模型", index = 1, count = 3, onClick = onManageBot)
+                    ProfileSettingsRow("管理助手和默认模型", index = 1, count = 3) {
+                        managementIssue = onManageBot()
+                    }
                     ProfileSettingsRow("手机数据权限", index = 2, count = 3) { onOpen(ParityRoute.MobileGrants) }
+                }
+            }
+            managementIssue?.let { issue ->
+                val notice = remember { BringIntoViewRequester() }
+                ContextualHelp(
+                    issue,
+                    modifier = Modifier.bringIntoViewRequester(notice),
+                    textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    onDismiss = { managementIssue = null },
+                )
+                LaunchedEffect(issue) {
+                    withFrameNanos { }
+                    notice.bringIntoView()
                 }
             }
             ProfileSettingsRow("切换运行方式或服务器", onClick = onSwitchServer)
@@ -187,6 +203,16 @@ private class ExampleFailure(
 )
 
 @Composable
+private fun GuideBotDetail(text: String) {
+    Text(
+        text,
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@Composable
 private fun GuideExamples(
     bot: String,
     destination: ExampleDestination?,
@@ -200,7 +226,7 @@ private fun GuideExamples(
     var applied by remember(owner) { mutableStateOf(false) }
     ProfileSettingsRow(
         title = if (expanded) "收起示例" else "试用对话示例",
-        value = "先加入 $bot 的当前草稿，由你发送。",
+        supportingContent = { GuideBotDetail("先加入 $bot 的当前草稿，由你发送。") },
         showChevron = false,
         onClick = { expanded = !expanded },
     )

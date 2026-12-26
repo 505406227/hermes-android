@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
@@ -49,7 +51,12 @@ class ChatMenuPresetDeviceTest {
     private val prefs = targetContext.getSharedPreferences(file, Context.MODE_PRIVATE)
     private val organization = SessionOrganization(prefs)
     private val events = mutableListOf<String>()
-    private val session = SessionState("chat")
+    private val session =
+        SessionState("chat").apply {
+            botProfile = "alpha"
+            sessionId = "demo-1"
+        }
+    private var archives by mutableStateOf<Map<String, List<DirectorySession>>>(emptyMap())
     private var split by mutableStateOf(false)
     private var bubble by mutableStateOf(false)
     private var row by mutableStateOf(
@@ -128,7 +135,11 @@ class ChatMenuPresetDeviceTest {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         ChatOverflowMenu(
                             actions = actions,
-                            target = { row.takeIf { session.matchesChatMenu(session, 0L) } },
+                            target = {
+                                row
+                                    .takeIf { session.matchesChatMenu(session, 0L) }
+                                    ?.withCurrentChatStatus(listOf(session), archives)
+                            },
                             organization = organization,
                             mutations = callbacks,
                             onNewChat = { events += "new" },
@@ -448,7 +459,109 @@ class ChatMenuPresetDeviceTest {
     }
 
     @Test
+    fun archivePreviewAndAnActiveRunBlockClicksBeforeTheNextComposition() {
+        mountOrganizer()
+        tap("删除会话")
+        val confirm = clickAction("删除", scroll = false)
+        val job = kotlinx.coroutines.Job()
+        try {
+            ui.runOnIdle {
+                session.runJob = job
+                assertTrue(confirm())
+            }
+            acknowledgeChange()
+        } finally {
+            job.cancel()
+        }
+        open()
+        val pin = clickAction("置顶会话")
+        ui.runOnIdle {
+            val id = profileSessionKey("alpha", "demo-1")
+            val entry = DirectorySession(id, setOf(id), row.title, 1L, false, archived = true, source = "gateway")
+            archives = mapOf("alpha" to listOf(entry))
+            assertTrue(pin())
+        }
+        acknowledgeChange()
+        open()
+        ui.onNodeWithText("归档会话").assertDoesNotExist()
+        ui.onNodeWithText("删除会话").assertDoesNotExist()
+        tap("查找聊天记录")
+        ui.runOnIdle { assertEquals(listOf("Search"), events) }
+    }
+
+    @Test
+    fun offlineRenameKeepsTheDraftButNotAuthorizationToSave() {
+        mountOrganizer()
+        tap("重命名")
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextReplacement("暂存")
+        ui.runOnIdle { issue = ControlIssue.Offline }
+        ui.onNodeWithText(ControlIssue.Offline.reason).assertExists()
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        field.performTextReplacement("断网时继续编辑")
+        ui.runOnIdle { issue = null }
+        assertEquals("断网时继续编辑", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+        ui.onNodeWithText("保存").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(listOf("rename:断网时继续编辑"), events) }
+    }
+
+    @Test
+    fun anAcknowledgedSaveDuringAConnectionPauseClosesTheEditorOnce() {
+        val reply = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+        mountOrganizer(reply)
+        tap("重命名")
+        ui.onNode(hasSetTextAction()).performTextReplacement("已提交")
+        ui.onNodeWithText("保存").performClick()
+        ui.onNodeWithText("保存中…").assertExists()
+        ui.runOnIdle { issue = ControlIssue.Offline }
+        ui.onNodeWithText(ControlIssue.Offline.reason).assertExists()
+        ui.runOnIdle { reply.complete(Result.success(Unit)) }
+        ui.onNodeWithText("重命名会话").assertDoesNotExist()
+        ui.runOnIdle { issue = null }
+        ui.onNodeWithText("重命名会话").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(listOf("rename:已提交"), events) }
+    }
+
+    @Test
+    fun aFailedSaveDuringAConnectionPauseKeepsTheWarningAndDraftOnRecovery() {
+        val reply = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+        mountOrganizer(reply)
+        tap("重命名")
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextReplacement("仍在编辑")
+        ui.onNodeWithText("保存").performClick()
+        ui.onNodeWithText("保存中…").assertExists()
+        ui.runOnIdle { issue = ControlIssue.Restricted }
+        ui.onNodeWithText(ControlIssue.Restricted.reason).assertExists()
+        ui.runOnIdle { reply.complete(Result.failure(IllegalStateException())) }
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        ui.runOnIdle { issue = null }
+        ui.onNodeWithText("请检查会话标题是否已更改").assertExists()
+        assertEquals("仍在编辑", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.runOnIdle { assertEquals(listOf("rename:仍在编辑"), events) }
+    }
+
+    @Test
+    fun losingAccessWhenOfflineStillRetiresThePendingRename() {
+        mountOrganizer()
+        tap("重命名")
+        ui.onNode(hasSetTextAction()).performTextReplacement("暂存")
+        ui.runOnIdle { issue = ControlIssue.Restricted }
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        ui.runOnIdle {
+            grant++
+            issue = ControlIssue.Unknown
+        }
+        ui.onNodeWithText("会话状态已变化").assertIsDisplayed()
+        ui.runOnIdle { issue = null }
+        ui.onNodeWithText("保存").assertDoesNotExist()
+        acknowledgeChange()
+    }
+
+    @Test
     fun attachedDeleteConfirmationRechecksTheLiveScopeBeforeRecomposition() {
+        row = row.copy(localHistoryKey = profileSessionKey("alpha", "demo-1"))
         mountOrganizer()
         tap("删除会话")
         val confirm = clickAction("删除", scroll = false)
@@ -464,14 +577,16 @@ class ChatMenuPresetDeviceTest {
     }
 
     private var grant = 1L
+    private var issue by mutableStateOf<ControlIssue?>(null)
 
-    private fun mountOrganizer() {
+    private fun mountOrganizer(receipt: kotlinx.coroutines.CompletableDeferred<Result<Unit>>? = null) {
         mount(
             callbacks =
                 mutations.copy(
+                    shelfIssue = { issue },
                     onRename = { _, title ->
                         events += "rename:$title"
-                        Result.success(Unit)
+                        receipt?.await() ?: Result.success(Unit)
                     },
                     onCloudPin = { item, value ->
                         val id = requireNotNull(resolveSidebarPhysicalSessionId(item)).second

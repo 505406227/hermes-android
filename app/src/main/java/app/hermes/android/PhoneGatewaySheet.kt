@@ -170,6 +170,7 @@ internal fun ConnectionHeader(
     local: Boolean,
     enabled: Boolean,
     onAbout: (() -> Unit)?,
+    onGuideOpen: () -> Unit = {},
     switch: (() -> Unit)?,
 ) {
     val dimens = HermesDesign.dimens
@@ -276,6 +277,44 @@ internal fun ConnectionHeader(
                 enabled = enabled,
                 large = true,
             )
+        }
+        if (enabled) ConnectionGuide(local, onGuideOpen)
+    }
+}
+
+@Composable
+internal fun PhoneConnectionRecovery(
+    problem: String?,
+    lostPhone: Boolean,
+    onRetry: (() -> Unit)?,
+    onRemote: (() -> Unit)?,
+) {
+    val error =
+        problem?.let(::phoneFailure)
+            ?: "本地服务已停止，请重新启动。".takeIf { lostPhone }
+    if (error != null) {
+        SettingsNoticeCard(
+            text = error,
+            modifier = Modifier.testTag("local-error").semantics { liveRegion = LiveRegionMode.Polite },
+            tone = if (problem == "bind_cancelled") HermesBadgeTone.Neutral else HermesBadgeTone.Danger,
+        )
+    }
+    if (onRetry != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HermesButton(
+                text = "重新连接",
+                onClick = onRetry,
+                style = HermesButtonStyle.Tonal,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (onRemote != null) {
+                HermesButton(
+                    text = "连接服务器",
+                    onClick = onRemote,
+                    style = HermesButtonStyle.Text,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -814,34 +853,14 @@ internal fun PhoneGatewaySheet(
                     }
                 }
             } else {
-                val error =
-                    problem?.let(::phoneFailure)
-                        ?: "本地服务已停止，请重新启动。".takeIf { dashboard.lostPhone }
-                if (error != null) {
-                    SettingsNoticeCard(
-                        text = error,
-                        modifier = Modifier.testTag("local-error").semantics { liveRegion = LiveRegionMode.Polite },
-                        tone = if (problem == "bind_cancelled") HermesBadgeTone.Neutral else HermesBadgeTone.Danger,
-                    )
-                }
-                if (settings == null || problem in listOf("closed", "changed", "bind_cancelled")) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HermesButton(
-                            text = "重新连接",
-                            onClick = { attempt++ },
-                            style = HermesButtonStyle.Tonal,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (standalone) {
-                            HermesButton(
-                                text = "连接服务器",
-                                onClick = { dashboard.dismissPhone() },
-                                style = HermesButtonStyle.Text,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                } else {
+                val reconnect = settings == null || problem in listOf("closed", "changed", "bind_cancelled")
+                PhoneConnectionRecovery(
+                    problem = problem,
+                    lostPhone = dashboard.lostPhone,
+                    onRetry = if (reconnect) ({ attempt++ }) else null,
+                    onRemote = if (standalone) dashboard::dismissPhone else null,
+                )
+                if (!reconnect) {
                     if (questions != null && questions.unassignedCount > 0) {
                         SettingsNoticeCard(
                             text = "已收到 ${questions.unassignedCount} 项分享。启动后可加入草稿。",

@@ -70,9 +70,15 @@ class SessionMenuGuardDeviceTest {
     private var revealed by mutableStateOf(false)
     private val writes = mutableListOf<SessionSidebarItem>()
 
-    private fun mountRow(delete: suspend () -> Result<Unit> = { Result.success(Unit) }) {
+    private fun mountRow(
+        resolve: ((SessionSidebarItem) -> SessionSidebarItem?)? = null,
+        rename: (suspend (SessionSidebarItem, String) -> Result<Unit>)? = null,
+        delete: suspend () -> Result<Unit> = { Result.success(Unit) },
+    ) {
         val actions =
             SidebarMutationCallbacks(
+                currentRow = resolve,
+                onRename = rename,
                 onDelete = {
                     writes += it
                     delete()
@@ -115,6 +121,65 @@ class SessionMenuGuardDeviceTest {
         ui.onNodeWithText("知道了").performClick()
         ui.onNodeWithText("会话状态已变化").assertDoesNotExist()
         ui.runOnIdle { assertTrue(writes.isEmpty()) }
+    }
+
+    @Test
+    fun anAttachedDeleteButtonCannotOutrunALiveDraftOrApproval() {
+        mountRow(resolve = { item })
+        for (next in listOf(original.copy(hasLocalDraft = true), original.copy(hasPendingApproval = true))) {
+            requestWithAccessibility()
+            val confirm =
+                checkNotNull(
+                    ui
+                        .onNodeWithText("确认删除")
+                        .fetchSemanticsNode()
+                        .config[SemanticsActions.OnClick]
+                        .action,
+                )
+            ui.runOnIdle {
+                item = next
+                assertTrue(confirm())
+            }
+            dismissInvalidReview()
+            ui.runOnIdle { item = original }
+        }
+    }
+
+    @Test
+    fun anAttachedRenameButtonMustShowTheCurrentDirectoryTitleBeforeOverwritingIt() {
+        val titles = mutableListOf<String>()
+        mountRow(
+            resolve = { item },
+            rename = { row, title ->
+                writes += row
+                titles += title
+                Result.success(Unit)
+            },
+        )
+        ui.onNodeWithText(original.title).performTouchInput { longClick() }
+        ui.onNodeWithText("重命名").performClick()
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextReplacement("修改草稿")
+        val save =
+            checkNotNull(
+                ui
+                    .onNodeWithText("保存")
+                    .fetchSemanticsNode()
+                    .config[SemanticsActions.OnClick]
+                    .action,
+            )
+        ui.runOnIdle {
+            item = original.copy(title = "另一台手机的标题")
+            assertTrue(save())
+        }
+        ui.onNodeWithText("当前标题已更新为「另一台手机的标题」。保存会覆盖这个标题。").assertExists()
+        assertEquals("修改草稿", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.runOnIdle { assertTrue(writes.isEmpty()) }
+        ui.onNodeWithText("保存").performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(item), writes)
+            assertEquals(listOf("修改草稿"), titles)
+        }
     }
 
     @Test

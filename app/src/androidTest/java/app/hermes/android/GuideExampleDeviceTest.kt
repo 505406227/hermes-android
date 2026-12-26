@@ -9,11 +9,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -27,12 +29,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -114,6 +119,225 @@ class GuideExampleDeviceTest {
             hasText(message) and SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite),
             useUnmergedTree = true,
         )
+
+    @Test
+    fun managementFailureIsInlineAndOnlyAnExplicitBackRestoresTheOriginalGuide() {
+        val navigation = MobileNavigation(HomePage.Chat)
+        val first = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
+        navigation.overlay = first
+        val owner = TaskOwner("https://guide.invalid", "test", 3, 1L, "alpha", 8L, 0L to 0L)
+        var permitted = false
+        var current by mutableStateOf(session)
+        ui.setContent {
+            CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                HermesTheme {
+                    val anchor = navigation.guideAnchor
+                    val captured = rememberGuideDestination(anchor, current, 3, "alpha", grant)
+                    val state = key(anchor) { rememberSaveableStateHolder() }
+                    val page = navigation.overlay as? NavigationOverlay.Page
+                    if (page != null) {
+                        BoundRoutePage(
+                            page,
+                            "alpha",
+                            { null },
+                            false,
+                            { error("Unexpected dismissal") },
+                            visitKey = if (page.route == ParityRoute.OnboardingReplay && anchor != null) anchor else page,
+                        ) {
+                            state.SaveableStateProvider("usage-help") {
+                                val original = requireNotNull(captured)
+                                OnboardingFlowScreen(
+                                    store = guide,
+                                    activeBot = label,
+                                    availableBots = listOf("alpha" to label),
+                                    exampleDestination = original,
+                                    exampleIssue = original.rejection(current, 3, "alpha", grant, true),
+                                    onUseExample = { error("Unexpected draft") },
+                                    onSelectBot = { error("Unexpected switch") },
+                                    onManageBot = { navigation.showGuideSettings(page, owner.takeIf { permitted }) },
+                                    onOpen = { error("Unexpected route") },
+                                    onSwitchServer = { error("Unexpected switch") },
+                                    onRefreshBots = { error("Unexpected refresh") },
+                                    onReadProgress = null,
+                                    onClose = { navigation.navigateGuide(page) { navigation.overlay = null } },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        expand()
+        val manage = ui.onNodeWithText("管理助手和默认模型")
+        manage.performScrollTo().performClick()
+        announcement(CHANGED_ROUTE_OWNER).performScrollTo().assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(navigation.overlay === first && navigation.workspace == null)
+            permitted = true
+        }
+        manage.performScrollTo().performClick()
+        manage.assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(navigation.workspace is HermesWorkspace.Settings)
+            current = SessionState("new").apply { botProfile = "alpha" }
+            navigation.closeWorkspace()
+        }
+        ui.onNodeWithText("收起示例").assertExists()
+        ui.onNodeWithText("对话或权限已变更。请重新打开使用指南。").performScrollTo().assertIsDisplayed()
+        announcement(CHANGED_ROUTE_OWNER).assertDoesNotExist()
+        manage.performScrollTo().performClick()
+        manage.assertDoesNotExist()
+        val second = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
+        ui.runOnIdle { navigation.overlay = second }
+        ui.onNodeWithText("收起示例").assertDoesNotExist()
+        expand()
+        button(OnboardingDefaults.starterIdeas.first()).assertIsEnabled()
+        ui.runOnIdle { navigation.navigateGuide(second) { navigation.overlay = null } }
+        manage.assertDoesNotExist()
+        ui.runOnIdle { navigation.closeWorkspace() }
+        manage.assertDoesNotExist()
+        ui.runOnIdle { assertTrue(navigation.overlay == null && navigation.guideAnchor == null) }
+    }
+
+    @Test
+    fun aGuideChildCannotRebindExpandedExamplesToAnotherDraftOrGrant() {
+        var page by mutableStateOf(NavigationOverlay.Page(ParityRoute.OnboardingReplay))
+        var link by mutableStateOf<GuideVisit?>(null)
+        var current by mutableStateOf(session)
+        var permission by mutableStateOf(8L)
+        ui.setContent {
+            CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                HermesTheme {
+                    val shown = page
+                    val visit = shown.guideOpening(link)
+                    val original = rememberGuideDestination(visit, current, 3, "alpha", permission)
+                    val state = key(visit) { rememberSaveableStateHolder() }
+                    BoundRoutePage(
+                        shown,
+                        "alpha",
+                        { null },
+                        false,
+                        { error("Unexpected dismissal") },
+                        visitKey = if (shown.route == ParityRoute.OnboardingReplay && visit != null) visit else shown,
+                    ) {
+                        if (shown.route == ParityRoute.OnboardingReplay) {
+                            state.SaveableStateProvider("usage-help") {
+                                val owner = requireNotNull(original)
+                                OnboardingFlowScreen(
+                                    store = guide,
+                                    activeBot = label,
+                                    availableBots = listOf("alpha" to label),
+                                    exampleDestination = owner,
+                                    exampleIssue = owner.rejection(current, 3, "alpha", permission, true),
+                                    onUseExample = { prompt ->
+                                        attempts += prompt
+                                        owner.rejection(current, 3, "alpha", permission, true).also { error ->
+                                            if (error == null) drafts += prompt
+                                        }
+                                    },
+                                    onSelectBot = { error("Unexpected switch") },
+                                    onManageBot = { error("Unexpected settings") },
+                                    onOpen = { next ->
+                                        page = NavigationOverlay.Page(next)
+                                        link = GuideVisit(page, requireNotNull(visit))
+                                    },
+                                    onSwitchServer = { error("Unexpected switch") },
+                                    onRefreshBots = { error("Unexpected refresh") },
+                                    onReadProgress = null,
+                                    onClose = { error("Unexpected dismissal") },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fun visitTheme(change: () -> Unit) {
+            ui.onNodeWithText("选择主题").performScrollTo().performClick()
+            ui.onNodeWithText("试用对话示例").assertDoesNotExist()
+            ui.runOnIdle {
+                assertEquals(ParityRoute.ThemeGallery, page.route)
+                val parent = requireNotNull(page.guideOpening(link))
+                change()
+                page = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
+                link = GuideVisit(page, parent)
+            }
+            ui.onNodeWithText("收起示例").assertExists()
+        }
+
+        val idea = OnboardingDefaults.starterIdeas.first()
+        expand()
+        visitTheme {}
+        button(idea).assertIsEnabled()
+        visitTheme { permission++ }
+        ui.onNodeWithText("对话或权限已变更。请重新打开使用指南。").performScrollTo().assertIsDisplayed()
+        button(idea).assertDoesNotExist()
+        ui.runOnIdle { page = NavigationOverlay.Page(ParityRoute.OnboardingReplay) }
+        expand()
+        visitTheme { current = SessionState("second").apply { botProfile = "alpha" } }
+        button(idea).assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(attempts.isEmpty())
+            assertTrue(drafts.isEmpty())
+            page = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
+        }
+        expand()
+        button(idea).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(idea.prompt), drafts) }
+    }
+
+    @Test
+    fun identicalBotLabelsHaveFullVisibleIdsAndDistinctActionsAtDoubleFontScale() {
+        val alpha = "a".repeat(59) + "x"
+        val beta = "a".repeat(59) + "y"
+        val bots = listOf(alpha to label, beta to label)
+        val active = guideAssistantName(alpha, label, bots)
+        val selected = mutableListOf<String>()
+        ui.setContent {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scale = minOf(constraints.maxWidth / 340f, constraints.maxHeight / 480f)
+                CompositionLocalProvider(LocalInterfacePreferences provides prefs, LocalDensity provides Density(scale, 2f)) {
+                    HermesTheme {
+                        Box(Modifier.size(320.dp, 456.dp)) {
+                            OnboardingFlowScreen(
+                                store = guide,
+                                activeBot = active,
+                                availableBots = bots,
+                                exampleIssue = null,
+                                onUseExample = { error("Unexpected draft") },
+                                onSelectBot = { selected.add(it) },
+                                onManageBot = { error("Unexpected settings") },
+                                onOpen = { error("Unexpected navigation") },
+                                onSwitchServer = { error("Unexpected switch") },
+                                onRefreshBots = { error("Unexpected refresh") },
+                                onReadProgress = null,
+                                onClose = { error("Unexpected dismissal") },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("选择助手开始对话").performScrollTo().performClick()
+        for (profile in listOf(alpha, beta)) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            ui
+                .onNodeWithText(profile, useUnmergedTree = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val text = layouts.single()
+            assertFalse(text.hasVisualOverflow)
+            assertTrue(text.lineCount > 1)
+            assertEquals(profile.length, text.getLineEnd(text.lineCount - 1, visibleEnd = true))
+            ui.onNodeWithText(profile).assertHasClickAction().performClick()
+        }
+        ui.runOnIdle { assertEquals(listOf(alpha, beta), selected) }
+        expand()
+        val idea = OnboardingDefaults.starterIdeas.first()
+        ui.onNodeWithContentDescription("将「${idea.title}」加入${active}的草稿").performScrollTo().assertIsEnabled()
+    }
 
     @Test
     fun eachNamedActionAddsOnlyItsOwnExampleAndConsumesTheOpening() {

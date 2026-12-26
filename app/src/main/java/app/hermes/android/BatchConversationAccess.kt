@@ -100,7 +100,7 @@ internal fun conversationBatchAccess(
         deleted = deleted,
         unauthorized = unauthorized,
         capture = { target, segments ->
-            sprint.captureDeletionScope(target.profile, keys(target, segments))
+            sprint.captureMutationScope(target.profile, keys(target, segments))
         },
         knownTarget = { owner, id ->
             val key = profileSessionKey(owner.profile, id)

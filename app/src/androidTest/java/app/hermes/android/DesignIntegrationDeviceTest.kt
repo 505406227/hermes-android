@@ -170,7 +170,10 @@ class DesignIntegrationDeviceTest {
                                 chosen = it
                                 true
                             },
-                            onManageBot = { managed++ },
+                            onManageBot = {
+                                managed++
+                                null
+                            },
                             onOpen = { destinations += it },
                             onSwitchServer = { switches++ },
                             onRefreshBots = { error("No implicit reads") },

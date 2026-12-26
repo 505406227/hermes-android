@@ -17,12 +17,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -32,6 +36,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -421,6 +426,105 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithText("已归档").assertExists()
         ui.onNodeWithText("自动归档").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf(ParityRoute.AutoArchive), visits) }
+    }
+
+    @Test
+    fun changingLayoutInsideGeneralRetainsTheScrolledSectionAndItsBackStack() {
+        val preferences = BotProfilePreferences(prefs, file)
+        val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("Unexpected server read") },
+                { NativeProfileDirectory("alpha", listOf("alpha")) },
+            )
+        val page = mutableStateOf(SettingsSectionLink.General.page)
+        lateinit var dispatcher: OnBackPressedDispatcher
+        ui.setContent {
+            dispatcher = requireNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+            DisposableEffect(profiles) { onDispose(profiles::close) }
+            CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                HermesTheme {
+                    Box(Modifier.size(360.dp, 300.dp)) {
+                        ProfileSettingsScreen(
+                            store = profiles,
+                            profile = "alpha",
+                            preferences = preferences,
+                            managementPage = page,
+                            homeScroll = narrowScroll,
+                            onBack = { error("Back escaped settings") },
+                            onSignOut = { error("Unexpected sign out") },
+                            onUsageMode = { error("Unexpected mode change") },
+                            onOpenModule = { error("Unexpected module") },
+                        )
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("常规设置").assertIsDisplayed()
+        ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
+        val list = ui.onNode(hasScrollAction() and hasAnyDescendant(hasTestTag("interface-preset")))
+
+        fun offset(): Float {
+            val range = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+            return ui.runOnIdle { range.value() }
+        }
+
+        // Keep the first row tappable. Never scroll it into view during the position checks.
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 12f) }
+        val before = offset()
+        assertTrue(before > 0f)
+        for (mode in listOf(InterfaceMode.Advanced, InterfaceMode.Full, InterfaceMode.Simple)) {
+            ui.onNodeWithTag("interface-preset").assertIsDisplayed().performClick()
+            tap("preset-${mode.name}")
+            ui.onNodeWithText("菜单布局 · ${mode.label}").assertIsDisplayed()
+            ui.onNodeWithText("常规设置").assertIsDisplayed()
+            ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
+            ui.runOnIdle { assertEquals("settings-detail", page.value) }
+            assertEquals(before, offset(), 1f)
+        }
+        tap("manage-VoiceAndLanguage")
+        ui.onNodeWithText("朗读声音").assertExists()
+        back()
+        ui.onNodeWithText("常规设置").assertIsDisplayed()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithTag("manage-Assistants").assertExists()
+        ui.runOnIdle {
+            assertEquals("", page.value)
+            assertEquals(0, narrowScroll.value)
+        }
+    }
+
+    @Test
+    fun switchingToSimpleOnWideSettingsRetiresTheDisplacedDetailAndFilter() {
+        wide = true
+        short = true
+        mount()
+        choose(InterfaceMode.Full)
+        tap("manage-SystemAndData")
+        ui.onNodeWithText("运行日志").assertExists()
+        ui.onNodeWithTag("management-list").assertDoesNotExist()
+        val left = ui.onNodeWithTag("interface-preset").performScrollTo().assertIsDisplayed()
+        val pane = ui.onNode(hasScrollAction() and hasAnyDescendant(hasTestTag("interface-preset")))
+        val before = pane.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        val top = ui.runOnIdle { before.value() }
+        assertTrue(top > 0f)
+        left.performClick()
+        tap("preset-Simple")
+        ui.onNodeWithText("运行日志").assertDoesNotExist()
+        ui.onNodeWithTag("management-list").assertExists()
+        ui.onNodeWithTag("manage-SystemAndData").assertDoesNotExist()
+        left.assertIsDisplayed()
+        val after = pane.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        ui.runOnIdle { assertEquals(top, after.value(), 1f) }
+        tap("advanced-settings")
+        ui.onNodeWithText("记忆关系图").assertExists()
+        choose(InterfaceMode.Advanced)
+        ui.onNodeWithText("记忆关系图").assertDoesNotExist()
+        ui.onNodeWithText("运行日志").assertDoesNotExist()
+        ui.onNodeWithTag("manage-MemoryAndSkills").assertExists()
+        choose(InterfaceMode.Full)
+        ui.onNodeWithText("运行日志").assertDoesNotExist()
+        ui.onNodeWithTag("manage-SystemAndData").assertExists()
+        ui.runOnIdle { assertTrue(visits.isEmpty()) }
     }
 
     @Test

@@ -408,7 +408,7 @@ internal class ParityRootState(
     }
 
     fun closeAll() {
-        navigation.overlay = null
+        navigation.closeOverlays()
         stopRequest = null
         review = null
         commandPaletteController.close()
@@ -765,7 +765,6 @@ internal fun ParityRootOverlaysHost(
     queueScreen: @Composable (dismiss: () -> Unit) -> Unit,
     interjectionScreen: @Composable (ParityChatOverlay.Interject, () -> Unit) -> Unit,
     onRunScheduled: suspend (RecoveryTicket, ArmedRetryTask) -> Result<Unit>,
-    onOpenAgentManagement: (profile: String?) -> Unit = {},
     onExportSession: () -> Unit = {},
     onReconnectServer: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
@@ -1605,19 +1604,49 @@ internal fun ParityRootOverlaysHost(
     }
 
     // 10. Full-Screen Parity Module Route Host
-    (parity.navigation.overlay as? NavigationOverlay.Page)?.let { page ->
-        val route = page.route
-        val isCurrentPage = { parity.navigation.overlay === page }
-        var helpChild by remember(parity) { mutableStateOf<ParityRoute?>(null) }
-        val helpState =
+    val visiblePage = parity.navigation.overlay as? NavigationOverlay.Page
+    val opening = parity.navigation.guideOpening
+    val helpAnchor = parity.navigation.guideAnchor
+    val guideDestination =
+        rememberGuideDestination(
+            helpAnchor,
+            session,
+            uiAuth,
+            activeProfile,
+            if (opening != null &&
+                opening === visiblePage &&
+                profiles.directoryVerified &&
+                authorizedBots.any { it.first == activeProfile }
+            ) {
+                profiles.avatarGrant(activeProfile)
+            } else {
+                null
+            },
+        )
+    val helpState =
+        key(helpAnchor) {
             androidx.compose.runtime.saveable
                 .rememberSaveableStateHolder()
+        }
+    visiblePage?.let { page ->
+        val route = page.route
+        val isCurrentPage = { parity.navigation.overlay === page }
+
+        fun closePage() {
+            if (!isCurrentPage()) return
+            val returning = opening != null && route != ParityRoute.OnboardingReplay
+            parity.navigation.navigateGuide(page) {
+                parity.activeRoute = if (returning) ParityRoute.OnboardingReplay else null
+            }
+            parity.activeChatStatusBarConfig = parity.chatStatusBarConfigStore.load()
+        }
         BoundRoutePage(
             page,
             activeProfile,
             ::pageOwner,
             pendingRoster(),
-            onDismiss = { if (isCurrentPage()) parity.activeRoute = null },
+            onDismiss = ::closePage,
+            visitKey = if (route == ParityRoute.OnboardingReplay && helpAnchor != null) helpAnchor else page,
         ) { boundProfile ->
             val routeEditor = remember(page) { taskAccess.locate(session) }
 
@@ -1657,26 +1686,27 @@ internal fun ParityRootOverlaysHost(
                 themePreferences = themePreferences,
                 onboardingStore = parity.onboardingStore,
                 helpState = helpState,
+                guideDestination = guideDestination,
                 onUseExample = onUseExample,
-                onManageBot = onOpenAgentManagement,
+                onManageBot = { profile ->
+                    parity.navigation.showGuideSettings(page, taskAccess.owner(profile))
+                },
                 mobileGrantStore = parity.mobileGrantStore,
                 mobileCoordinator = parity.mobileCoordinator,
                 commandCenterSnapshot = commandCenterSnapshot,
                 directorySessions = directorySessions,
                 uiAuth = uiAuth,
                 online = online,
-                onDismiss = {
-                    if (isCurrentPage()) {
-                        parity.activeRoute = if (route == helpChild) ParityRoute.OnboardingReplay else null
-                        helpChild = null
-                        parity.activeChatStatusBarConfig = parity.chatStatusBarConfigStore.load()
-                    }
-                },
+                onDismiss = ::closePage,
                 onSelectBot = onSelectBot,
                 onNavigateRoute = { next ->
-                    if (isCurrentPage()) {
-                        helpChild = next.takeIf { route == ParityRoute.OnboardingReplay }
+                    val navigate: () -> Unit = {
                         if (page.owner != null) parity.openForBot(next, page.owner) else parity.openRoute(next)
+                    }
+                    if (route == ParityRoute.OnboardingReplay) {
+                        parity.navigation.navigateGuide(page, navigate)
+                    } else if (isCurrentPage()) {
+                        navigate()
                     }
                 },
                 onInsertDraft = ::addToOriginal,

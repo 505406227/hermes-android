@@ -475,15 +475,15 @@ internal fun ProfileSettingsScreen(
             rememberSettingsOverviewPosition(usageMode, store)
         }
     val requestedSection = SettingsSectionLink.entries.firstOrNull { it.page == page }
-    val inSection = overview.group.value != null || overview.section.value != null
+    val inSection = overview.group.value != null || overview.section != null
     if (requestedSection != null || page.isEmpty() || page == "settings-detail") {
         // Keep root-only guidance off nested pages, including when coming back from a child.
         LaunchedEffect(page, inSection, overview.section) {
             when {
                 requestedSection != null && page == requestedSection.page -> {
                     overview.group.value = null
-                    overview.section.value = requestedSection.takeIf { usageMode != UsageMode.Minimal }
-                    page = if (overview.section.value == null) "" else "settings-detail"
+                    overview.section = requestedSection.takeIf { usageMode != UsageMode.Minimal }
+                    page = if (overview.section == null) "" else "settings-detail"
                 }
                 page.isEmpty() && inSection -> page = "settings-detail"
                 page == "settings-detail" && !inSection -> page = ""

@@ -144,15 +144,29 @@ internal class MobileNavigation(
 ) {
     var page by mutableStateOf(initial)
     private var activeWorkspace by mutableStateOf<HermesWorkspace?>(null)
+    private var guideSettings by mutableStateOf<GuideSettings?>(null)
+    private var guideLink by mutableStateOf<GuideVisit?>(null)
+    val guideOpening get() = (overlay as? NavigationOverlay.Page)?.guideOpening(guideLink)
+    val guideAnchor get() = guideOpening ?: guideSettings?.opening
     var workspace: HermesWorkspace?
         get() = activeWorkspace
         set(value) {
+            guideSettings = null
             activeWorkspace = value
             directoryOrigin = null
             detailParent = null
             managementPage.value = (value as? HermesWorkspace.Settings)?.startPage().orEmpty()
         }
-    var overlay by mutableStateOf<NavigationOverlay?>(null)
+    private var activeOverlay by mutableStateOf<NavigationOverlay?>(null)
+    var overlay: NavigationOverlay?
+        get() = activeOverlay
+        set(value) {
+            if (value === activeOverlay) return
+            guideLink = null
+            // A fresh guide, including one opened from the palette over Bot Management, replaces the old visit.
+            if (value is NavigationOverlay.Page && value.route == ParityRoute.OnboardingReplay) guideSettings = null
+            activeOverlay = value
+        }
     var filter by mutableStateOf(ConversationFilter.Recent)
     var groups: Boolean
         get() = filter == ConversationFilter.Groups
@@ -226,12 +240,71 @@ internal class MobileNavigation(
             }
     }
 
+    fun closeOverlays() {
+        guideSettings = null
+        overlay = null
+    }
+
+    /** Only direct guide-to-child navigation and the matching Back may share a visit. */
+    fun navigateGuide(
+        from: NavigationOverlay.Page,
+        navigate: () -> Unit,
+    ) {
+        if (overlay !== from) return
+        val opening = guideOpening
+        navigate()
+        val next = overlay as? NavigationOverlay.Page ?: return
+        if (opening == null || next === from) return
+        val leavingGuide = from.route == ParityRoute.OnboardingReplay
+        val returning = next.route == ParityRoute.OnboardingReplay
+        if (leavingGuide != returning) guideLink = GuideVisit(next, opening)
+    }
+
+    /** A temporary child of help. No page, grant or callback is serialized with the workspace. */
+    private class GuideSettings(
+        val previous: HermesWorkspace?,
+        val section: String,
+        val opening: NavigationOverlay.Page,
+    )
+
+    fun showGuideSettings(
+        from: NavigationOverlay.Page,
+        owner: TaskOwner?,
+    ): String? {
+        if (overlay !== from || from.route != ParityRoute.OnboardingReplay || owner == null) return CHANGED_ROUTE_OWNER
+        val opening = guideOpening ?: return CHANGED_ROUTE_OWNER
+        val child =
+            HermesWorkspace.Settings(
+                profile = owner.profile,
+                initialSection = ConsolidatedSettingsSection.MANAGED_PROFILE,
+                openBot = true,
+                requestedOwner = owner,
+            )
+        guideSettings = GuideSettings(activeWorkspace, managementPage.value, opening)
+        overlay = null
+        activeWorkspace = child
+        managementPage.value = child.startPage()
+        return null
+    }
+
     fun showDetail(detail: HermesWorkspace.SidebarPage) {
+        guideSettings = null
         detailParent = (workspace as? HermesWorkspace.Directory)?.tab
         activeWorkspace = detail
     }
 
     fun closeWorkspace() {
+        val guide = guideSettings
+        if (guide != null) {
+            if (overlay != null) return
+            guideSettings = null
+            activeWorkspace = guide.previous
+            managementPage.value = guide.section
+            val back = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
+            overlay = back
+            guideLink = GuideVisit(back, guide.opening)
+            return
+        }
         val prior = detailParent
         detailParent = null
         workspace = prior?.let { HermesWorkspace.Directory(it) }
@@ -265,6 +338,7 @@ internal class MobileNavigation(
     }
 
     fun resumeDetail(detail: HermesWorkspace.SidebarPage) {
+        guideSettings = null
         activeWorkspace = detail
     }
 
