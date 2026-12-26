@@ -379,6 +379,7 @@ internal fun ProfileSettingsRow(
     trailing: (@Composable () -> Unit)? = null,
     showChevron: Boolean = true,
     modifier: Modifier = Modifier,
+    supportingContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -441,18 +442,22 @@ internal fun ProfileSettingsRow(
         ) {
             Text(
                 text = title,
+                modifier = Modifier.fillMaxWidth(),
                 color = titleColor,
                 style = MaterialTheme.typography.titleMedium,
             )
             if (value.isNotEmpty()) {
                 Text(
                     text = value,
+                    modifier = Modifier.fillMaxWidth(),
                     color = valueColor,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            // Names and descriptions share the title's width. Independent actions keep their trailing slot.
+            supportingContent?.invoke()
         }
         trailing?.invoke()
         if (showChevron && onClick != null) {

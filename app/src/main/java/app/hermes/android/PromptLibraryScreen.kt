@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.content.ContentResolver
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -16,13 +15,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -33,7 +35,39 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private fun ContentResolver.readPrompts(uri: Uri): List<SavedPrompt> = decodePromptLibrary(readSettingsDocument(uri))
+internal val LocalPromptFileAccess = staticCompositionLocalOf<StorageAccess?> { null }
+
+@Composable
+internal fun ProvidePromptFileAccess(
+    access: StorageAccess?,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalPromptFileAccess provides access, content = content)
+}
+
+internal fun promptReader(
+    grant: SettingsFileGrant,
+    profile: String?,
+): String = exportProof(grant.read, profile.orEmpty())
+
+internal fun promptExportTicket(
+    reader: String,
+    library: List<SavedPrompt>,
+    selection: String,
+): String? {
+    val text = promptExportText(library, selection) ?: return null
+    return "$selection:" + exportProof("$reader:$selection", text)
+}
+
+internal fun BotProfilePreferences.confirmedPromptExport(
+    reader: String,
+    ticket: String,
+): String? {
+    val selection = ticket.substringBefore(':')
+    val stored = if (selection == "daily") emptyList() else portablePrompts()
+    val text = promptExportText(stored, selection) ?: return null
+    return text.takeIf { ticket == "$selection:" + exportProof("$reader:$selection", text) }
+}
 
 internal fun promptExportText(
     library: List<SavedPrompt>,
@@ -50,12 +84,14 @@ internal fun promptExportText(
 
 @Composable
 internal fun PromptLibraryScreen(
-    owner: String,
+    access: StorageAccess?,
+    preferences: BotProfilePreferences,
     current: PhonePrompts,
     profile: String?,
     library: List<SavedPrompt>,
     error: String?,
     onUpdate: (List<SavedPrompt>) -> Boolean,
+    onRefresh: () -> Unit,
     onBack: () -> Unit,
     onApply: (PhonePrompts) -> Unit,
 ) {
@@ -64,25 +100,50 @@ internal fun PromptLibraryScreen(
     var snippet by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<SavedPrompt?>(null) }
     var remove by remember { mutableStateOf<SavedPrompt?>(null) }
-    var incoming by retain(owner, profile) { mutableStateOf<List<SavedPrompt>?>(null) }
-    val reader = remember(owner, profile) { phoneTextDigest("$owner\u0000${profile.orEmpty()}") }
+    val latest by rememberUpdatedState(access)
+    val reader = remember(access, profile) { access?.let { promptReader(it.grant, profile) } }
+    var incoming by retain(reader) { mutableStateOf<List<SavedPrompt>?>(null) }
     var importing by rememberSaveable(reader) { mutableStateOf<String?>(null) }
     var exporting by rememberSaveable(reader) { mutableStateOf<String?>(null) }
-    var result by remember { mutableStateOf<String?>(null) }
+    var result by rememberSaveable(reader) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val canPick = reader != null && importing == null && exporting == null && !busy
+
+    fun currentAccess(): Boolean = access != null && latest === access && access.current()
+
+    fun canReportToVisible(): Boolean {
+        val visible = latest ?: return false
+        return access != null && access.grant.mayReportTo(visible.grant) && visible.current()
+    }
+
     val openFile =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val expected = importing
             importing = null
-            if (uri == null || expected != reader || busy) return@rememberLauncherForActivityResult
+            if (uri == null || reader == null || expected != reader || busy || !currentAccess()) return@rememberLauncherForActivityResult
             busy = true
             scope.launch {
                 try {
-                    incoming = withContext(Dispatchers.IO) { resolver.readPrompts(uri) }
+                    val items =
+                        withContext(Dispatchers.IO) {
+                            require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+                            val job = currentCoroutineContext()
+                            val raw =
+                                readReviewedSettings(
+                                    checkCurrent = {
+                                        job.ensureActive()
+                                        check(currentAccess())
+                                    },
+                                    open = { resolver.openInputStream(uri) },
+                                )
+                            decodePromptLibrary(raw)
+                        }
+                    if (!currentAccess()) return@launch
+                    incoming = items
                     result = null
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
-                    result = "请选择 2 MB 以内的提示词文件。"
+                    if (currentAccess()) result = "请选择 2 MB 以内的提示词文件。"
                 } finally {
                     busy = false
                 }
@@ -92,22 +153,30 @@ internal fun PromptLibraryScreen(
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
             val ticket = exporting
             exporting = null
-            if (uri == null || ticket == null || busy) return@rememberLauncherForActivityResult
+            if (uri == null || reader == null || ticket == null || busy || !currentAccess()) {
+                return@rememberLauncherForActivityResult
+            }
             busy = true
             scope.launch {
                 try {
+                    // If rotation interrupts the provider, the same login must still see the warning.
+                    result = SettingsExportResult.Unconfirmed.warning
                     val written =
                         withContext(Dispatchers.IO) {
-                            val text = promptExportText(library, ticket.substringBefore(':'))
-                            if (text == null || exportProof(reader, text) != ticket.substringAfter(':')) return@withContext false
-                            currentCoroutineContext().ensureActive()
-                            resolver.writeSettingsDocument(uri, text)
-                            true
+                            require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+                            writeReviewedSettings(
+                                current = ::currentAccess,
+                                confirmed = { preferences.confirmedPromptExport(reader, ticket) },
+                                open = { resolver.openOutputStream(uri, "wt") },
+                            )
                         }
-                    result = if (written) null else "模板已变化，请重新选择"
+                    if (canReportToVisible()) {
+                        result = if (written == SettingsExportResult.Changed) "模板已变化，请重新选择" else written.warning
+                        if (written != SettingsExportResult.Saved && currentAccess()) onRefresh()
+                    }
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
-                    result = "未能导出，请换个位置重试。"
+                    if (canReportToVisible()) result = "未能导出，请换个位置重试。"
                 } finally {
                     busy = false
                 }
@@ -115,15 +184,24 @@ internal fun PromptLibraryScreen(
         }
 
     fun saveFile(selection: String) {
-        if (busy) return
+        val currentReader = reader ?: return
+        if (!canPick || !currentAccess()) return
         busy = true
         scope.launch {
             try {
-                val proof =
+                val ticket =
                     withContext(Dispatchers.IO) {
-                        exportProof(reader, requireNotNull(promptExportText(library, selection)))
+                        promptExportTicket(currentReader, library, selection)?.takeIf {
+                            preferences.confirmedPromptExport(currentReader, it) != null
+                        }
                     }
-                exporting = "$selection:$proof"
+                if (!currentAccess()) return@launch
+                if (ticket == null) {
+                    onRefresh()
+                    result = "模板已变化，请重新选择"
+                    return@launch
+                }
+                exporting = ticket
                 createFile.launch("prompt-library.json")
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -147,7 +225,12 @@ internal fun PromptLibraryScreen(
         if (visible.isEmpty()) Text("还没有常用片段")
         for (item in visible) {
             val builtIn = item === dailyPrompt
-            val choices = if (builtIn) listOf("复制", "导出") else listOf("复制", "导出", "删除")
+            val choices =
+                buildList {
+                    add("复制")
+                    if (canPick) add("导出")
+                    if (!builtIn) add("删除")
+                }
             HermesListRow(
                 title = item.name,
                 subtitle = if (item.snippet) item.blocks.single().body else (if (builtIn) "内置 · " else "") + "${item.blocks.size} 个区块",
@@ -165,7 +248,8 @@ internal fun PromptLibraryScreen(
             )
         }
         Row {
-            TextButton(enabled = !busy, onClick = {
+            TextButton(enabled = canPick, onClick = {
+                if (!currentAccess()) return@TextButton
                 importing = reader
                 runCatching { openFile.launch(arrayOf("application/json", "text/plain")) }.onFailure {
                     importing = null
@@ -174,12 +258,12 @@ internal fun PromptLibraryScreen(
             }) {
                 Text("导入提示词")
             }
-            TextButton(enabled = library.isNotEmpty() && !busy, onClick = { saveFile("all") }) {
+            TextButton(enabled = library.isNotEmpty() && canPick, onClick = { saveFile("all") }) {
                 Text("导出个人库")
             }
         }
         Text(
-            "导出文件含提示词原文，请妥善保管。",
+            "导出文件含提示词原文，请妥善保管。保存中断时文件可能为空或不完整。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -202,7 +286,7 @@ internal fun PromptLibraryScreen(
             dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
-                    if (onUpdate(library - deleted)) remove = null
+                    if (currentAccess() && onUpdate(library - deleted)) remove = null
                 }) { Text("确认删除") }
             },
         )
@@ -228,7 +312,7 @@ internal fun PromptLibraryScreen(
             dismissButton = { TextButton(onClick = { incoming = null }) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
-                    if (onUpdate(combined)) incoming = null
+                    if (currentAccess() && onUpdate(combined)) incoming = null
                 }) { Text("导入 ${items.size} 项") }
             },
         )

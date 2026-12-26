@@ -199,6 +199,40 @@ class HistoryResyncInterleavingTest {
             next.checkWindow(session, 1L)
         }
 
+    @Test fun reachedBeginningSurvivesRepeatedDesktopAppendAndRefreshWithoutAnOlderRead() =
+        runBlocking {
+            var log = Transcript(hidden = setOf(2L, 6L, 10L, 15L))
+            threePages(log)
+            assertTrue(
+                loadEarlierMessages(session) { sid, offset ->
+                    assertEquals("chat", sid)
+                    assertEquals(12, offset)
+                    log.page(offset)
+                },
+            )
+            log.checkWindow(session, 1L)
+            assertTrue(session.reachedBeginning)
+            val token = session.loadMoreToken
+            val unwanted = mutableListOf<Int>()
+            repeat(3) {
+                log = log.append()
+                assertTrue(log.page(0).hasMore)
+                readOnce(log)
+                log.checkWindow(session, 1L)
+                assertTrue(session.reachedBeginning)
+                assertFalse(
+                    loadEarlierMessages(session) { _, offset ->
+                        unwanted += offset
+                        null
+                    },
+                )
+                assertTrue(unwanted.isEmpty())
+                assertFalse(session.loadingMore)
+            }
+            assertEquals(token, session.loadMoreToken)
+            assertEquals(3, verified.size)
+        }
+
     @Test fun forcedRefreshPublishesVerifiedRowsAndHistorySearch() =
         runBlocking {
             val log = Transcript()

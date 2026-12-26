@@ -1,7 +1,10 @@
 package app.hermes.android
 
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -9,6 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.Proxy
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -148,6 +153,40 @@ class StarMapTest {
         val rawExport = formatRawStarMapExportJson(graph)
         assertTrue(rawExport.contains("\"includes_personal_memory_prose\": true"))
         assertTrue(rawExport.contains(sensitiveProse))
+    }
+
+    @Test
+    fun sharingRedactsFirstLinesEvenWhenTheServiceAlsoUsesThemAsNodeLabels() {
+        val secret = "周五带走书桌上的乐谱"
+        val privateCategory = "私人日程"
+        val base = sampleGraph()
+        val masked =
+            base.copy(
+                nodes =
+                    base.nodes.map {
+                        if (it.kind == StarMapNodeKind.MEMORY) it.copy(label = secret, category = privateCategory) else it
+                    },
+                memory = base.memory.map { it.copy(title = secret, body = "$secret\nnever shared") },
+            )
+        for (graph in listOf(masked, masked.copy(memory = emptyList()))) {
+            val code = StarMapShareCodec.encodeForSharing(graph)
+            val inflated = StarMapShareCodec.decodeRawPayloadBytes(code).toString(Charsets.UTF_8)
+            val preview = StarMapShareCodec.decode(code)
+            assertFalse(inflated.contains(secret))
+            assertFalse(inflated.contains("never shared"))
+            assertFalse(inflated.contains(privateCategory))
+            assertFalse(inflated.contains("deadbeef1234"))
+            assertEquals("记忆 1", preview.nodes.last().label)
+            assertEquals("memory", preview.nodes.last().category)
+            assertEquals("skill-a", preview.nodes.first().label)
+            assertEquals(topology(graph), topology(preview))
+            assertEquals(graph.nodes.last().timestamp, preview.nodes.last().timestamp)
+            assertTrue(preview.memory.isEmpty())
+        }
+        assertEquals(secret, masked.nodes.last().label)
+        val raw = formatRawStarMapExportJson(masked)
+        assertTrue(raw.contains(secret))
+        assertTrue(JSONObject(raw).getBoolean("memory_cards_may_be_truncated"))
     }
 
     @Test
@@ -328,6 +367,77 @@ class StarMapTest {
                 val delReq = server.takeRequest()
                 assertEquals("DELETE", delReq.method)
                 assertEquals("deploy-helper", JSONObject(delReq.body.readUtf8()).getString("id"))
+            }
+        }
+
+    @Test
+    fun unreadableNodeDenialsRemainDefinitiveOnReadAndWrite() =
+        runTest {
+            // Exercise the raw response before the signed-in fixture can rotate credentials on a 401.
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+                try {
+                    val client = MemoryEditorClient(server.url("/"), http) { NativeAccountIdentity("test", "local") }
+                    for (code in listOf(401, 403)) {
+                        for (oversized in listOf(false, true)) {
+                            val body = if (oversized) Buffer().write(ByteArray(2 * 1024 * 1024 + 1)) else Buffer().writeByte(0xff)
+                            server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+                            val failure = runCatching { client.getLearningNode("alpha", "item") }.exceptionOrNull() as ApiException
+                            assertEquals(code, failure.httpCode)
+                            assertFalse(failure.retryable)
+                            assertFalse(failure.maybeAccepted)
+                            if (code == 401) assertEquals(LOGIN_EXPIRED_MESSAGE, failure.message)
+                        }
+                    }
+                    assertEquals(4, server.requestCount)
+                } finally {
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+                server.enqueue(MockResponse().setResponseCode(403).setBody(Buffer().writeByte(0xff)))
+                val denied = runCatching { client.updateLearningNode("alpha", "item", "change") }.exceptionOrNull() as ApiException
+                assertEquals(403, denied.httpCode)
+                assertFalse(denied.maybeAccepted)
+                assertFalse(denied.retryable)
+                assertEquals("PUT", server.takeRequest().method)
+                assertEquals(1, server.requestCount)
+            }
+        }
+
+    @Test
+    fun nodeDetailsRequireStringContentButAllowEmptyTextAndBodylessWriteAcknowledgements() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+                val invalid = listOf("", "  ", "{}", """{"ok":true}""", """{"content":null}""", """{"content":1}""", """{"content":[]}""")
+                for (body in invalid) {
+                    server.enqueue(jsonResponse(body))
+                    val failure = runCatching { client.getLearningNode("alpha", "item") }.exceptionOrNull() as ApiException
+                    assertEquals(502, failure.httpCode)
+                    assertEquals("GET", server.takeRequest().method)
+                }
+                server.enqueue(jsonResponse("""{"content":"","sessionId":"legacy"}"""))
+                val empty = client.getLearningNode("alpha", "item")
+                assertTrue(empty.ok)
+                assertEquals("", empty.content)
+                assertEquals("item", empty.id)
+                assertEquals("legacy", empty.linkedSessionId)
+                server.enqueue(jsonResponse("""{"content":"  text  ","session_id":"source","kind":"memory"}"""))
+                val memory = client.getLearningNode("alpha", "item")
+                assertEquals("  text  ", memory.content)
+                assertEquals("source", memory.linkedSessionId)
+                assertEquals(StarMapNodeKind.MEMORY, memory.kind)
+                server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":"restricted node"}"""))
+                val denied = runCatching { client.getLearningNode("alpha", "item") }.exceptionOrNull() as ApiException
+                assertEquals(403, denied.httpCode)
+                assertEquals("restricted node", denied.message)
+                server.enqueue(MockResponse().setResponseCode(204))
+                assertTrue(client.updateLearningNode("alpha", "item", "").ok)
+                assertEquals(invalid.size + 4, server.requestCount)
             }
         }
 

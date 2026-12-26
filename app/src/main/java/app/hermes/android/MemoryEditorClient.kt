@@ -3,7 +3,9 @@ package app.hermes.android
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -11,12 +13,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 internal const val DEFAULT_MEMORY_CHAR_LIMIT = 2200
@@ -198,11 +200,9 @@ internal class MemoryEditorClient(
 
     fun memoryPendingCommand(): String = "/memory pending"
 
-    fun memoryApproveCommand(id: String? = null): String =
-        if (id.isNullOrBlank()) "/memory approve" else "/memory approve ${id.trim()}"
+    fun memoryApproveCommand(id: String? = null): String = if (id.isNullOrBlank()) "/memory approve" else "/memory approve ${id.trim()}"
 
-    fun memoryRejectCommand(id: String? = null): String =
-        if (id.isNullOrBlank()) "/memory reject" else "/memory reject ${id.trim()}"
+    fun memoryRejectCommand(id: String? = null): String = if (id.isNullOrBlank()) "/memory reject" else "/memory reject ${id.trim()}"
 
     // ── Built-in Memory Status & Config ───────────────────────────────────────
 
@@ -357,52 +357,54 @@ internal class MemoryEditorClient(
                 query = query,
             ) as? JSONObject ?: throw invalidCapabilityPayload()
         val fields =
-            json.optJSONArray("fields").mapObjects { row ->
-                val kind = row.optStringTrim("kind").ifBlank { "text" }
-                val rawValue =
-                    if (kind == "secret") {
-                        ""
-                    } else {
-                        when (val v = row.opt("value")) {
-                            null, JSONObject.NULL -> ""
-                            else -> v.toString()
-                        }
-                    }
-                val options =
-                    row.optJSONArray("options").mapObjects { opt ->
-                        MemoryProviderFieldOption(
-                            value = opt.optStringTrim("value"),
-                            label = opt.optStringTrim("label").ifBlank { opt.optStringTrim("value") },
-                            description = opt.optStringTrim("description"),
-                        )
-                    }
-                val whenObj = row.optJSONObject("when")
-                val whenMap =
-                    buildMap {
-                        if (whenObj != null) {
-                            for (k in whenObj.keys()) {
-                                val v = whenObj.opt(k)
-                                if (v != null && v != JSONObject.NULL) put(k, v.toString())
+            json
+                .optJSONArray("fields")
+                .mapObjects { row ->
+                    val kind = row.optStringTrim("kind").ifBlank { "text" }
+                    val rawValue =
+                        if (kind == "secret") {
+                            ""
+                        } else {
+                            when (val v = row.opt("value")) {
+                                null, JSONObject.NULL -> ""
+                                else -> v.toString()
                             }
                         }
-                    }
-                MemoryProviderField(
-                    key = row.optStringTrim("key"),
-                    label = row.optStringTrim("label").ifBlank { row.optStringTrim("key") },
-                    kind = kind,
-                    description = row.optStringTrim("description"),
-                    placeholder = row.optStringTrim("placeholder"),
-                    required = row.opt("required") as? Boolean ?: false,
-                    value = rawValue,
-                    isSet = row.opt("is_set") as? Boolean ?: false,
-                    options = options,
-                    url = row.optStringTrim("url"),
-                    minimum = row.optNullableDouble("minimum"),
-                    maximum = row.optNullableDouble("maximum"),
-                    step = row.optNullableDouble("step"),
-                    whenConditions = whenMap,
-                )
-            }.filter { it.key.isNotEmpty() }
+                    val options =
+                        row.optJSONArray("options").mapObjects { opt ->
+                            MemoryProviderFieldOption(
+                                value = opt.optStringTrim("value"),
+                                label = opt.optStringTrim("label").ifBlank { opt.optStringTrim("value") },
+                                description = opt.optStringTrim("description"),
+                            )
+                        }
+                    val whenObj = row.optJSONObject("when")
+                    val whenMap =
+                        buildMap {
+                            if (whenObj != null) {
+                                for (k in whenObj.keys()) {
+                                    val v = whenObj.opt(k)
+                                    if (v != null && v != JSONObject.NULL) put(k, v.toString())
+                                }
+                            }
+                        }
+                    MemoryProviderField(
+                        key = row.optStringTrim("key"),
+                        label = row.optStringTrim("label").ifBlank { row.optStringTrim("key") },
+                        kind = kind,
+                        description = row.optStringTrim("description"),
+                        placeholder = row.optStringTrim("placeholder"),
+                        required = row.opt("required") as? Boolean ?: false,
+                        value = rawValue,
+                        isSet = row.opt("is_set") as? Boolean ?: false,
+                        options = options,
+                        url = row.optStringTrim("url"),
+                        minimum = row.optNullableDouble("minimum"),
+                        maximum = row.optNullableDouble("maximum"),
+                        step = row.optNullableDouble("step"),
+                        whenConditions = whenMap,
+                    )
+                }.filter { it.key.isNotEmpty() }
         return MemoryProviderConfigSchema(
             name = json.optStringTrim("name").ifBlank { cleanName },
             label = json.optStringTrim("label").ifBlank { cleanName },
@@ -476,18 +478,25 @@ internal class MemoryEditorClient(
 
     suspend fun getLearningGraph(profile: String): StarMapGraph {
         validateCapabilityProfile(profile)
+        val owner = identity() ?: throw ApiException(LOGIN_EXPIRED_MESSAGE, 401)
         val json = executeJson("GET", "/api/learning/graph", profile = profile) as? JSONObject ?: throw invalidCapabilityPayload()
-        return parseStarMapGraph(json)
+        val graph = withContext(Dispatchers.Default) { parseStarMapGraph(json) }
+        if (identity() != owner) throw ApiException("登录状态已更改", 401)
+        return graph
     }
 
     suspend fun loadMemoryEntries(profile: String): Pair<List<MemoryChunkEntry>, List<MemoryChunkEntry>> {
+        val owner = identity() ?: throw ApiException(LOGIN_EXPIRED_MESSAGE, 401)
         val graph = getLearningGraph(profile)
-        return splitMemoryChunkEntries(graph)
+        val entries = withContext(Dispatchers.Default) { splitMemoryChunkEntries(graph) }
+        if (identity() != owner) throw ApiException("登录状态已更改", 401)
+        return entries
     }
 
     suspend fun getLearningNode(
         profile: String,
         nodeId: String,
+        expectedKind: StarMapNodeKind? = null,
     ): StarMapNodeDetail {
         validateCapabilityProfile(profile)
         val cleanId = requireNonBlankField(nodeId, "节点标识")
@@ -498,12 +507,22 @@ internal class MemoryEditorClient(
                 profile = profile,
                 query = mapOf("id" to cleanId),
             ) as? JSONObject ?: throw invalidCapabilityPayload()
+        if (json.has("ok") && json.opt("ok") !is Boolean) throw invalidCapabilityPayload()
+        if (json.has("id") && json.opt("id") != cleanId) throw invalidCapabilityPayload()
+        if (json.has("kind")) {
+            val kind = (json.opt("kind") as? String)?.trim()?.lowercase(Locale.ROOT)
+            if (StarMapNodeKind.entries.none { it.wireValue == kind }) throw invalidCapabilityPayload()
+            if (expectedKind != null && expectedKind.wireValue != kind) throw invalidCapabilityPayload()
+        } else if (expectedKind != null) {
+            // Older servers can omit kind. Retain the selected graph node's type in that case only.
+            json.put("kind", expectedKind.wireValue)
+        }
         return StarMapNodeDetail(
             ok = json.opt("ok") as? Boolean ?: true,
             kind = StarMapNodeKind.fromWire(json.optNullableString("kind")),
             id = json.optStringTrim("id").ifBlank { cleanId },
             label = json.optStringTrim("label").ifBlank { cleanId },
-            content = json.opt("content") as? String ?: "",
+            content = json.opt("content") as? String ?: throw invalidCapabilityPayload(),
             linkedSessionId = json.optNullableString("session_id") ?: json.optNullableString("sessionId"),
         )
     }
@@ -523,10 +542,7 @@ internal class MemoryEditorClient(
         val json =
             executeJson("PUT", "/api/learning/node", profile = profile, body = body) as? JSONObject
                 ?: throw invalidCapabilityPayload()
-        return StarMapNodeMutationResult(
-            ok = json.opt("ok") as? Boolean ?: true,
-            message = sanitizeFreeTextHostPaths(json.optStringTrim("message")),
-        )
+        return json.learningMutationReceipt(cleanId)
     }
 
     suspend fun deleteLearningNode(
@@ -542,10 +558,16 @@ internal class MemoryEditorClient(
         val json =
             executeJson("DELETE", "/api/learning/node", profile = profile, body = body) as? JSONObject
                 ?: throw invalidCapabilityPayload()
-        return StarMapNodeMutationResult(
-            ok = json.opt("ok") as? Boolean ?: true,
-            message = sanitizeFreeTextHostPaths(json.optStringTrim("message")),
-        )
+        return json.learningMutationReceipt(cleanId)
+    }
+
+    private fun JSONObject.learningMutationReceipt(requested: String): StarMapNodeMutationResult {
+        // Bodyless success is normalized by executeJson. An explicit but invalid receipt is not confirmation.
+        val success = opt("ok") as? Boolean
+        if (success == null || has("id") && opt("id") != requested) {
+            throw ApiException("未能确认操作结果，请刷新后核对。", 502, retryable = false, maybeAccepted = true)
+        }
+        return StarMapNodeMutationResult(success, sanitizeFreeTextHostPaths(optStringTrim("message")))
     }
 
     // ── Shared Strict HTTP Execution ──────────────────────────────────────────
@@ -561,6 +583,7 @@ internal class MemoryEditorClient(
         val urlBuilder = buildOriginUrlBuilder(origin, path).addQueryParameter("profile", profile)
         query.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
         val isWrite = method != "GET"
+        val nodeWrite = path == "/api/learning/node" && (method == "PUT" || method == "DELETE")
         val requestBody =
             if (isWrite && body != null) {
                 OneShotRequestBody(body.toString().encodeToByteArray(), jsonMedia)
@@ -620,20 +643,36 @@ internal class MemoryEditorClient(
                                         throw capabilityManagementHttpError(res.code, detail)
                                     }
                                     if (identity() != owner) throw ApiException("登录状态已更改", 401)
+                                    if (nodeWrite && (res.code == 202 || res.code != 204 && rawText.isBlank())) {
+                                        throw ApiException("未能确认操作结果，请刷新后核对。", 502, retryable = false, maybeAccepted = true)
+                                    }
                                     val parsed =
                                         if (rawText.isBlank()) {
                                             JSONObject().put("ok", true)
                                         } else {
                                             StrictJsonReader(rawText).read()
                                         }
-                                    if (parsed is JSONObject && parsed.has("profile") &&
-                                        !parsed.isNull("profile") && parsed.opt("profile") != profile
+                                    if (parsed is JSONObject &&
+                                        parsed.has("profile") &&
+                                        !parsed.isNull("profile") &&
+                                        parsed.opt("profile") != profile
                                     ) {
-                                        throw ApiException("返回的记忆数据与所选 Bot 不一致", 502)
+                                        throw ApiException(
+                                            "返回的记忆数据与所选 Bot 不一致",
+                                            502,
+                                            retryable = !nodeWrite,
+                                            maybeAccepted = isWrite,
+                                        )
                                     }
                                     parsed
                                 }
                             }.recoverCatching { error ->
+                                // A failed body read cannot turn a confirmed access denial into a transient error.
+                                if ((response.code == 401 || response.code == 403) &&
+                                    (error is IOException || error is ApiException && error.httpCode != response.code)
+                                ) {
+                                    throw capabilityManagementHttpError(response.code, null)
+                                }
                                 when (error) {
                                     is ApiException -> throw error
                                     is JSONException,
@@ -660,48 +699,74 @@ internal fun validateMemoryProviderName(raw: String): String {
 }
 
 internal fun splitMemoryChunkEntries(graph: StarMapGraph): Pair<List<MemoryChunkEntry>, List<MemoryChunkEntry>> {
-    val memoryNodesBySource =
-        graph.nodes
-            .filter { it.kind == StarMapNodeKind.MEMORY }
-            .groupBy { it.memorySource }
+    // Index once. Large graphs can carry thousands of memory cards in a different order.
+    val byFingerprint = mutableMapOf<Pair<StarMapMemorySource, String>, ArrayDeque<String>>()
+    val byTitle = mutableMapOf<Pair<StarMapMemorySource, String>, String?>()
+    val byPosition = mutableMapOf<Int, StarMapNode>()
+    val conflicts = mutableSetOf<Int>()
+    for (node in graph.nodes) {
+        if (node.kind != StarMapNodeKind.MEMORY) continue
+        val source = node.memorySource
+        if (node.id.startsWith("memory:")) {
+            val parts = node.id.split(':')
+            val position = parts.getOrNull(2)?.toIntOrNull() ?: continue
+            if (position < 0) continue
+            if (parts.size !in 3..4 || parts[1] != source.wireValue) {
+                conflicts.add(position)
+                continue
+            }
+            if (byPosition.put(position, node) != null) conflicts.add(position)
+            if (parts.size == 4) {
+                byFingerprint.getOrPut(source to parts[3]) { ArrayDeque() }.addLast(node.id)
+            }
+        }
+        val key = source to node.label
+        byTitle[key] = if (key in byTitle) null else node.id
+    }
     val usedNodeIds = HashSet<String>()
-    val ordinalBySource = mutableMapOf<StarMapMemorySource, Int>()
     val memoryList = mutableListOf<MemoryChunkEntry>()
     val userList = mutableListOf<MemoryChunkEntry>()
 
     graph.memory.forEachIndexed { idx, card ->
-        val candidates = memoryNodesBySource[card.source].orEmpty()
         val fp = card.fingerprint.trim()
-        val sourceOrdinal = ordinalBySource[card.source] ?: 0
-        ordinalBySource[card.source] = sourceOrdinal + 1
-
-        val matchedNode =
-            if (fp.isNotEmpty()) {
-                candidates.firstOrNull { it.id !in usedNodeIds && it.id.endsWith(":$fp") }
-            } else {
-                null
-            }
-                ?: card.title.takeIf { it.isNotBlank() }?.let { title ->
-                    candidates.firstOrNull { it.id !in usedNodeIds && it.label == title }
-                }
-                ?: candidates.getOrNull(sourceOrdinal)?.takeIf { it.id !in usedNodeIds }
-
+        val baseId = "memory:${card.source.wireValue}:$idx"
+        // Hermes resolves fingerprints against full text. A label or position cannot override one.
         val matchingNodeId =
-            if (matchedNode != null) {
-                usedNodeIds.add(matchedNode.id)
-                matchedNode.id
-            } else if (fp.isNotEmpty()) {
-                "memory:${card.source.wireValue}:$idx:$fp"
+            if (fp.isNotEmpty()) {
+                val ids = byFingerprint[card.source to fp]
+                while (ids != null && ids.isNotEmpty() && ids.first() in usedNodeIds) ids.removeFirst()
+                ids?.removeFirstOrNull() ?: "$baseId:$fp"
             } else {
-                "memory:${card.source.wireValue}:$idx"
+                val named = card.title.takeIf { it.isNotBlank() }?.let { byTitle[card.source to it] }
+                // Legacy IDs resolve by global position. Never strip a contradictory fingerprint
+                // or silently redirect a card to another position based solely on a title.
+                val indexed = byPosition[idx]
+                val candidate =
+                    when {
+                        idx in conflicts -> null
+                        indexed != null && indexed.memorySource != card.source -> null
+                        indexed != null && card.title.isNotBlank() && indexed.label != indexed.id && indexed.label != card.title -> null
+                        indexed != null -> indexed.id
+                        named != null && named.startsWith("memory:") -> null
+                        else -> named ?: baseId
+                    }
+                candidate?.takeUnless { it in usedNodeIds }
             }
+        if (matchingNodeId != null) usedNodeIds.add(matchingNodeId)
         val entry =
             MemoryChunkEntry(
-                nodeId = matchingNodeId,
+                nodeId = matchingNodeId.orEmpty(),
                 source = card.source,
                 index = idx,
                 fingerprint = fp,
-                title = card.title.ifBlank { card.body.lineSequence().firstOrNull().orEmpty().take(80) },
+                title =
+                    card.title.ifBlank {
+                        card.body
+                            .lineSequence()
+                            .firstOrNull()
+                            .orEmpty()
+                            .take(80)
+                    },
                 body = card.body,
                 timestamp = card.timestamp,
             )

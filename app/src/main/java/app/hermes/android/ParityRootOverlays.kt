@@ -1980,6 +1980,7 @@ internal fun dispatchParityCommandPaletteTarget(
         }
     }
     when (target) {
+        is CommandPaletteTarget.OpenSettingsSection -> onManagementPage(target.section.page, null)
         is CommandPaletteTarget.OpenSetting ->
             when (target.route) {
                 CommandPaletteSettingRoute.CURRENT_MODEL -> onSessionModel(null)

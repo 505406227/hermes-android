@@ -153,13 +153,7 @@ internal fun TopBar(
                             query = searchController.query,
                             onQueryChange = searchController::onQueryChange,
                             onClose = searchController::close,
-                            onSubmitFirst = {
-                                if (onSearchSubmit != null) {
-                                    onSearchSubmit()
-                                } else {
-                                    searchController.submitFirstAvailable()
-                                }
-                            },
+                            onSubmitFirst = searchController.retainFirstSubmission(onSearchSubmit),
                             compactHeight = compactHeight,
                             resultCount = searchController.visibleResultCount,
                             focusRequester = focusRequester,

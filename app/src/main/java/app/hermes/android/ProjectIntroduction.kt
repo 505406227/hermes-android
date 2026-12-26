@@ -310,6 +310,7 @@ internal fun ProjectWelcome(
     val scroll = rememberScrollState()
     val largeText = HermesDesign.windowProfile.metrics.isLargeFont
     var about by rememberSaveable { mutableStateOf(false) }
+    var guideExpanded by rememberSaveable { mutableStateOf(false) }
     BoxWithConstraints(
         Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding(),
         contentAlignment = Alignment.TopCenter,
@@ -382,7 +383,7 @@ internal fun ProjectWelcome(
                 )
                 OfficialMobileLink(links)
             }
-            WelcomeQuickStart()
+            WelcomeQuickStart(guideExpanded) { guideExpanded = !guideExpanded }
             TextButton(
                 onClick = { about = true },
                 modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = HermesDesign.dimens.sizes.minTouchTarget),

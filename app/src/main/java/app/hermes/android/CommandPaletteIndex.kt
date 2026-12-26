@@ -617,6 +617,20 @@ internal object CommandPaletteIndexBuilder {
                 icon = AppIconName.Share,
                 scope = scope,
             )
+        for (section in SettingsSectionLink.entries) {
+            items +=
+                CommandPaletteItem(
+                    id = "setting:section:" + section.page,
+                    category = CommandPaletteCategory.SETTING,
+                    title = section.title,
+                    englishTitle = section.english,
+                    subtitle = section.summary,
+                    aliases = listOf(section.english, section.title),
+                    icon = AppIconName.Settings,
+                    target = CommandPaletteTarget.OpenSettingsSection(section),
+                    scope = scope,
+                )
+        }
         items +=
             settingItem(
                 id = "setting:interface_preset",

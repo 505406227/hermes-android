@@ -133,7 +133,10 @@ internal fun MessageList(
     LaunchedEffect(rows.map { it.key }) {
         swiped.retain(rows.mapTo(hashSetOf()) { it.key })
     }
-    var edit by remember { mutableStateOf<Pair<Pair<String, String>, ChatEdit>?>(null) }
+    val verified = profiles.directoryVerified && !profiles.directoryDenied && !profiles.loginExpired
+    var edit by remember(profiles, active, minimal, verified, rows.isEmpty()) {
+        mutableStateOf<Pair<Pair<String, String>, ChatEdit>?>(null)
+    }
     val currentRows by rememberUpdatedState(rows)
     val visible by rememberUpdatedState(actions.onVisible)
     LaunchedEffect(state, active) {
@@ -202,7 +205,7 @@ internal fun MessageList(
                 val item = row.item
                 val physical = resolveSidebarPhysicalSessionId(item)
                 val policy = resolveSidebarRowActionPolicy(item, isGroup, callbacks, row.shelf)
-                val editable = !minimal && (isGroup || physical != null && profiles.directoryVerified)
+                val editable = active && !minimal && (isGroup || physical != null && verified)
                 val shelfIssue = policy.shelfIssue?.takeUnless { minimal }
                 val pin: (() -> Unit)? =
                     if (editable && policy.canPin && !row.archived) {
@@ -355,7 +358,7 @@ internal fun MessageList(
         }
     }
     edit?.takeIf { active }?.let { (target, operation) ->
-        val row = rows.singleOrNull { resolveSidebarPhysicalSessionId(it.item) == target && profiles.directoryVerified }
+        val row = rows.singleOrNull { verified && resolveSidebarPhysicalSessionId(it.item) == target }
         val policy = resolveSidebarRowActionPolicy(row?.item, false, callbacks, row?.shelf)
         SessionEditDialog(operation, row?.item, target, callbacks, policy) { edit = null }
     }

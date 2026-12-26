@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 
 internal enum class TranscriptDisplayMode(
     val label: String,
@@ -39,32 +40,36 @@ internal data class TranscriptDisplayChoice(
 internal val LocalTranscriptDisplay = compositionLocalOf { TranscriptDisplayChoice() }
 
 internal class TranscriptDisplaySettings(
-    private val prefs: SharedPreferences,
+    internal val prefs: SharedPreferences,
 ) {
-    var choice by mutableStateOf(
-        TranscriptDisplayChoice(
-            TranscriptDisplayMode.entries.firstOrNull { it.name == prefs.getString(MODE_KEY, null) } ?: TranscriptDisplayMode.Collapsed,
-            prefs.getInt(REVISION_KEY, 0),
-        ),
-    )
+    internal fun storedMode(): TranscriptDisplayMode {
+        val name = prefs.getString(MODE_KEY, null)
+        return TranscriptDisplayMode.entries.firstOrNull { it.name == name } ?: TranscriptDisplayMode.Collapsed
+    }
+
+    internal fun storedRevision(): Int = prefs.getInt(REVISION_KEY, 0)
+
+    private fun readChoice() = TranscriptDisplayChoice(storedMode(), storedRevision())
+
+    var choice by mutableStateOf(readChoice())
         private set
 
     fun select(mode: TranscriptDisplayMode) {
-        val next = TranscriptDisplayChoice(mode, choice.revision + 1)
-        prefs
-            .edit()
-            .putString(MODE_KEY, mode.name)
-            .putInt(REVISION_KEY, next.revision)
-            .apply()
-        choice = next
+        synchronized(prefs) {
+            val next = TranscriptDisplayChoice(mode, storedRevision() + 1)
+            prefs.edit {
+                putString(MODE_KEY, mode.name)
+                putInt(REVISION_KEY, next.revision)
+            }
+            choice = next
+        }
     }
 
     internal fun stageTransfer(
         changes: PreferenceChanges,
         mode: TranscriptDisplayMode,
     ) {
-        val next = TranscriptDisplayChoice(mode, choice.revision + 1)
-        changes.stage(prefs, mapOf(MODE_KEY to mode.name, REVISION_KEY to next.revision)) { choice = next }
+        changes.stage(prefs, mapOf(MODE_KEY to mode.name, REVISION_KEY to storedRevision() + 1)) { choice = readChoice() }
     }
 
     private companion object {

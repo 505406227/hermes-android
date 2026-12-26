@@ -247,6 +247,20 @@ class CommandPaletteTest {
     }
 
     @Test
+    fun exactSectionNamesOpenTheirOwnGroupsBeforeMenuPreferencesEvenOffline() {
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(connected = false))
+        val engine = CommandPaletteSearchEngine()
+        for (section in SettingsSectionLink.entries) {
+            assertEquals(section.page, filterLocalSettingsEntries(section.title).first().localPage)
+            for (query in listOf(section.title, section.english)) {
+                val first = engine.search(items, query = query, includeUnavailable = false).first().item
+                assertEquals(query, CommandPaletteTarget.OpenSettingsSection(section), first.target)
+                assertEquals(CommandPaletteExecutionSafety.NAVIGATE_ONLY, first.safety)
+            }
+        }
+    }
+
+    @Test
     fun modelSearchParityCoversAllSevenRequiredDestinationsInChineseAndEnglish() {
         val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
         val engine = CommandPaletteSearchEngine()

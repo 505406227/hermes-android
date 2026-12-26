@@ -491,13 +491,13 @@
 
 ### X. 首次使用与功能发现（`X-01` 至 `X-03`）
 
-原 `51862ce`、`6242ffd` 的六步引导与 `DISC-20` 协议修正保留为历史依据。设计分支曾将首启收敛为两步。本轮将连接以外的选择转入[使用帮助](design-system/guidance.md)。旧版测试结果不覆盖新入口。
+原 `51862ce`、`6242ffd` 的六步引导与 `DISC-20` 协议修正保留为历史依据。设计分支曾将首启收敛为两步。首屏可直接连接，也可按需展开[入门指南并选择菜单布局](design-system/guidance.md#首次使用与快捷设置)。旧版测试结果不覆盖新入口。
 
 | 编号 | 需求 | 当前实现 | 复核范围 | 状态与优先级 |
 | --- | --- | --- | --- | --- |
-| `X-01` | 首次连接、来源说明和进入对话 | `ProjectIntroduction.kt`、`MainActivity.kt` 承接本机或已有服务器。直接进入可用对话，Bot、模型、外观和手机授权按需选择 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`。复验鉴权取消与返回、升级、旧稿归属、外部分享及凭据保护 | `已实现但仍待验证` / P1 |
-| `X-02` | 场景提示、关闭与重看 | `ChatGuidance.kt` 处理未读标记和会话活动手势。`OnboardingFlowScreen.kt` 提供「重看操作提示」与示例加入草稿 | `GuidanceDeviceTest`、`OnboardingTest`。复验受阻判定、取消、读屏、大字、减弱动效、换号与草稿保护。其他场景逐项登记 | `已实现但仍待验证` / P2 |
-| `X-03` | 版本说明与提示偏好 | 「使用指南」打开「使用帮助」。用户主动查看版本说明或切换手势提示。`OnboardingStore.kt` 分开记录操作提示和已读版本 | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 | `已实现但仍待验证` / P3 |
+| `X-01` | 首次连接、来源说明和进入对话 | `ProjectIntroduction.kt` 与 `MainActivity.kt` 保留本机与已有服务器入口、非官方说明和致谢。连接后进入可用对话，Bot、模型、外观和授权按需配置。`InterfacePreset.kt` 的入门指南与快捷设置均可跳过，使用前不要求选择经验等级或授予手机能力 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`、`SettingsPresetDeviceTest`。复验鉴权取消与返回、升级、旧稿归属、外部分享、凭据保护和首次连接到首个任务 | `已实现但仍待验证` / P1 |
+| `X-02` | 场景提示、关闭与重看 | `ChatGuidance.kt` 处理未读标记和会话活动手势。`OnboardingFlowScreen.kt` 的「重看操作提示」复用首屏入门内容。示例由用户主动加入草稿 | `GuidanceDeviceTest`、`OnboardingTest`、`SettingsPresetDeviceTest`。复验受阻判定、取消、系统读屏、大字、减弱动效、换号与草稿保护。其他场景逐项登记 | `已实现但仍待验证` / P2 |
+| `X-03` | 版本说明与提示偏好 | 在标准界面的「使用指南」主动查看版本说明或切换手势提示。`OnboardingStore.kt` 分开记录操作提示和已读版本 | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 | `已实现但仍待验证` / P3 |
 
 ---
 
@@ -554,7 +554,7 @@
 | 编号 | 主题与来源 | 实际契约与现状 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- |
 | `H-UX-01` | 禁止一般内容常驻传统 Scrollbar；Ch.5 | 全部新页面均遵守无常驻滚动条规则；Card D 巡检存量页 | `Card D已接线` / `已实现但仍待验证` / P2 |
-| `H-UX-02` | 竖屏单手重构与渐进式披露信息架构；Ch.5；关联 `R18` | **`@unwire-cron-relay`（`#189`）正在执行 Card D** 按 Ch.5 信息架构树统一挂载全部新页面 | `Card D已接线` / `已实现但仍待验证` / P1 |
+| `H-UX-02` | 竖屏单手重构与渐进式披露信息架构；Ch.5；关联 `R18` | 沿用 Card D（`#189`）的分组入口。`ChatOverflowMenu.kt`、`ParitySettingsHub.kt` 与 `InterfacePreset.kt` 共同呈现三档菜单。用 `ChatMenuPresetDeviceTest`、`SettingsPresetDeviceTest`、`SessionMenuGuardDeviceTest` 核对分组可达性、返回位置、权限变化与单条删除确认。待真机复验单手操作及系统读屏 | `已实现但仍待验证` / P1 |
 | `H-UX-03` | R15 长回复流式输入与长历史首屏渲染性能；关联 `R15, R19` | **`e8ba564` 已推且生效（11/11 + 4/4 单测 PASS）**；L05 `R15StreamingPerformanceDeviceTest` 已完码待 `@verifier-3` 复检（`#218`/`#224`）（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P0 |
 
 ---

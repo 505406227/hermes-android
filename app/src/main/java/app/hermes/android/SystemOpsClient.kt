@@ -308,7 +308,10 @@ internal object LocalLogRedactor {
             Regex("""\bAIza[0-9A-Za-z\-_]{25,}\b""") to "[REDACTED_GOOGLE_KEY]",
             Regex("""\bAKIA[0-9A-Z]{16}\b""") to "[REDACTED_AWS_KEY]",
             Regex("""(https?://)([^/\s:@]+):([^/\s@]+)@""") to "$1[REDACTED]:[REDACTED]@",
-            Regex("""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|session[_-]?token|cookie)\s*([=:])\s*["']?[^\s"',;}{]+["']?""") to
+            Regex(
+                """(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|session[_-]?token|cookie)""" +
+                    """\s*([=:])\s*["']?[^\s"',;}{]+["']?""",
+            ) to
                 "$1$2[REDACTED]",
             Regex("""-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----""") to
                 "[REDACTED_PRIVATE_KEY]",
@@ -885,6 +888,12 @@ internal class SystemOpsClient(
                                     text
                                 }
                             }.recoverCatching { err ->
+                                // A failed body read cannot turn a confirmed access denial into a transient error.
+                                if ((response.code == 401 || response.code == 403) &&
+                                    (err is IOException || err is ApiException && err.httpCode != response.code)
+                                ) {
+                                    throw ApiException(httpMessage(response.code), response.code)
+                                }
                                 when (err) {
                                     is ApiException -> throw err
                                     is CharacterCodingException -> throw ApiException("响应编码无效", 502)

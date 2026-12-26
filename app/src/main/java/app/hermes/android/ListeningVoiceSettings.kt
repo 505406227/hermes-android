@@ -66,7 +66,7 @@ internal object ListeningVoiceSettings {
         ListeningServerTtsBridge.clearForAccountSwitch(context.applicationContext.cacheDir)
         for (key in setOfNotNull(previous, target)) {
             val prefs = context.voicePreferences(key)
-            val offline = AccountVoices.read(prefs).withdrawNetworkModes(prefs)
+            val offline = synchronized(prefs) { AccountVoices.read(prefs).withdrawNetworkModes(prefs) }
             if (key == target) voices = offline
         }
         activeAccountKey = target
@@ -82,12 +82,15 @@ internal object ListeningVoiceSettings {
     ): Boolean {
         if (owner != activeAccountKey || !loaded || profile?.isBlank() == true) return false
         val previous = voices
-        val choice = transform(previous.overrides(profile))
-        if (!choice.valid) return false
-        val next = previous.updated(profile, choice)
-        if (next == previous) return true
-        if (!next.save(context.voicePreferences(owner), profile)) return false
-        publish(context, next)
+        val prefs = context.voicePreferences(owner)
+        val next =
+            previous.editCurrent(
+                prefs,
+                profile,
+                current = { owner == activeAccountKey && loaded && voices === previous },
+                transform = transform,
+            ) ?: return false
+        if (next != previous) publish(context, next)
         return true
     }
 
@@ -97,8 +100,10 @@ internal object ListeningVoiceSettings {
         owner: String,
     ) {
         if (owner != activeAccountKey || !loaded) return
-        val latest = PortableSpeech.read(context.voicePreferences(owner))
-        publish(context, voices.copy(defaults = voices.defaults.copy(rate = latest.rate, skipCode = latest.skipCode)))
+        val previous = voices
+        val prefs = context.voicePreferences(owner)
+        val latest = synchronized(prefs) { previous.withStoredPlayback(prefs) }
+        if (owner == activeAccountKey && loaded && voices === previous) publish(context, latest)
     }
 
     private fun publish(

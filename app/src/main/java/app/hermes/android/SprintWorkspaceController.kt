@@ -4344,15 +4344,7 @@ internal class SprintWorkspaceController(
         val target =
             BatchTarget.from(item, owner)
                 ?: return Result.failure(ApiException("所选会话暂不可删除"))
-        val batch = SessionBatchController(access, listOf(target), setOf(target.key))
-        batch.review(SessionBatchAction.DELETE)
-        if (batch.prepared == listOf(target.key)) batch.confirm()
-        val row = batch.rows.getValue(target.key)
-        if (row.phase != BatchPhase.Deleted) {
-            return Result.failure(ApiException(row.status.ifBlank { "请重新核对这条对话。" }))
-        }
-        if (row.status != "已删除" && isCurrentAuth(authGen)) onHint(row.status)
-        return Result.success(Unit)
+        return access.deleteAfterSingleReview(target) { if (isCurrentAuth(authGen)) onHint(it) }
     }
 
     fun patchRemoteShelf(

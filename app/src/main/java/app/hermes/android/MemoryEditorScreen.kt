@@ -28,6 +28,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -46,6 +48,7 @@ import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -67,12 +70,30 @@ internal fun MemoryEditorScreen(
     onBack: (() -> Unit)? = null,
 ) {
     SelfAppControlGuard.ProtectScreen()
+    key(profile, client) {
+        MemoryEditorContent(profile, client, embedded, onOpenStarMap, onSendSlashCommand, onBack)
+    }
+}
+
+private fun Exception.isMemoryAccessDenied() = this is ApiException && (httpCode == 401 || httpCode == 403)
+
+@Composable
+private fun MemoryEditorContent(
+    profile: String,
+    client: MemoryEditorClient,
+    embedded: Boolean,
+    onOpenStarMap: (() -> Unit)?,
+    onSendSlashCommand: ((String) -> Unit)?,
+    onBack: (() -> Unit)?,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var status by remember(profile) { mutableStateOf<MemoryStatusSnapshot?>(null) }
     var memoryEntries by remember(profile) { mutableStateOf<List<MemoryChunkEntry>>(emptyList()) }
     var userEntries by remember(profile) { mutableStateOf<List<MemoryChunkEntry>>(emptyList()) }
-    var loading by remember(profile) { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(false) }
+    var entriesUnavailable by remember { mutableStateOf(false) }
+    var reload by remember { mutableStateOf<Job?>(null) }
     var busy by remember(profile) { mutableStateOf(false) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
     var notice by remember(profile) { mutableStateOf<String?>(null) }
@@ -81,30 +102,54 @@ internal fun MemoryEditorScreen(
     var resetConfirmTarget by remember(profile) { mutableStateOf<MemoryResetTarget?>(null) }
     var configProvider by remember(profile) { mutableStateOf<MemoryProviderOption?>(null) }
 
+    fun accessDenied() {
+        reload?.cancel()
+        editingEntry = null
+        configProvider = null
+        resetConfirmTarget = null
+        status = null
+        memoryEntries = emptyList()
+        userEntries = emptyList()
+        notice = null
+        error = "当前无法访问这份记忆，请检查登录状态和助手权限。"
+    }
+
     fun loadAll() {
-        scope.launch {
-            loading = true
-            error = null
-            try {
-                status = client.getMemoryStatus(profile, includeConfig = true)
-                val (memList, usrList) =
-                    try {
-                        client.loadMemoryEntries(profile)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        emptyList<MemoryChunkEntry>() to emptyList()
+        if (loading) return
+        loading = true
+        error = null
+        entriesUnavailable = false
+        status = null
+        memoryEntries = emptyList()
+        userEntries = emptyList()
+        reload =
+            scope.launch {
+                try {
+                    status = client.getMemoryStatus(profile, includeConfig = true)
+                    val (memList, usrList) =
+                        try {
+                            client.loadMemoryEntries(profile)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (err: Exception) {
+                            if (err.isMemoryAccessDenied()) throw err
+                            entriesUnavailable = true
+                            emptyList<MemoryChunkEntry>() to emptyList()
+                        }
+                    memoryEntries = memList
+                    userEntries = usrList
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    if (err.isMemoryAccessDenied()) {
+                        accessDenied()
+                    } else {
+                        error = err.message ?: "无法读取记忆状态"
                     }
-                memoryEntries = memList
-                userEntries = usrList
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: Exception) {
-                error = err.message ?: "无法读取记忆状态"
-            } finally {
-                loading = false
+                } finally {
+                    loading = false
+                }
             }
-        }
     }
 
     LaunchedEffect(profile, client) { loadAll() }
@@ -132,21 +177,26 @@ internal fun MemoryEditorScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (embedded) 0.dp else 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = if (embedded) 0.dp else 16.dp)
+                    .testTag(if (loading || status == null) "memory-pending" else "memory-list"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             notice?.let { item { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) } }
             error?.let {
                 item {
                     SettingsNoticeCard(it, tone = HermesBadgeTone.Danger)
-                    HermesButton("重试", style = HermesButtonStyle.Text, onClick = ::loadAll)
+                    HermesButton("重试", style = HermesButtonStyle.Text, enabled = !busy && !loading, onClick = ::loadAll)
                 }
             }
 
-            if (loading && status == null) {
+            if (loading) {
                 item { HermesShimmerList(count = 4, lines = 2) }
             } else {
-                val snap = status ?: MemoryStatusSnapshot()
+                val snap = status ?: return@LazyColumn
                 item {
                     MemoryBudgetOverviewCard(
                         snapshot = snap,
@@ -177,7 +227,11 @@ internal fun MemoryEditorScreen(
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
                                             } catch (err: Exception) {
-                                                error = err.message ?: "保存 MEMORY.md 开关失败"
+                                                if (err.isMemoryAccessDenied()) {
+                                                    accessDenied()
+                                                } else {
+                                                    error = err.message ?: "保存 MEMORY.md 开关失败"
+                                                }
                                             } finally {
                                                 busy = false
                                             }
@@ -206,7 +260,11 @@ internal fun MemoryEditorScreen(
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
                                             } catch (err: Exception) {
-                                                error = err.message ?: "保存 USER.md 开关失败"
+                                                if (err.isMemoryAccessDenied()) {
+                                                    accessDenied()
+                                                } else {
+                                                    error = err.message ?: "保存 USER.md 开关失败"
+                                                }
                                             } finally {
                                                 busy = false
                                             }
@@ -236,7 +294,11 @@ internal fun MemoryEditorScreen(
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
                                             } catch (err: Exception) {
-                                                error = err.message ?: "保存写入审批开关失败"
+                                                if (err.isMemoryAccessDenied()) {
+                                                    accessDenied()
+                                                } else {
+                                                    error = err.message ?: "保存写入审批开关失败"
+                                                }
                                             } finally {
                                                 busy = false
                                             }
@@ -287,18 +349,25 @@ internal fun MemoryEditorScreen(
                     0, 1 -> {
                         val activeEntries = if (fileTab == 0) memoryEntries else userEntries
                         val fileName = if (fileTab == 0) "MEMORY.md" else "USER.md"
-                        if (activeEntries.isEmpty()) {
+                        if (entriesUnavailable) {
+                            item {
+                                SettingsNoticeCard("未能读取记忆条目", tone = HermesBadgeTone.Warning)
+                                HermesButton("重新读取条目", enabled = !busy, onClick = ::loadAll)
+                            }
+                        } else if (activeEntries.isEmpty()) {
                             item {
                                 SettingsNoticeCard("$fileName 当前暂无记忆条目")
                             }
                         } else {
-                            itemsIndexed(activeEntries, key = { _, e -> e.nodeId }) { index, entry ->
+                            itemsIndexed(activeEntries, key = { _, e -> e.index }) { index, entry ->
+                                val canEdit = entry.nodeId.isNotEmpty()
                                 HermesListRow(
                                     title = entry.title.ifBlank { "记忆条目 #${index + 1}" },
-                                    subtitle = entry.body.take(140),
+                                    subtitle = if (canEdit) entry.body.take(140) else "条目标识不一致，请刷新后再编辑。",
                                     modifier = Modifier.hermesSegmentedCard(index, activeEntries.size),
                                     icon = AppIconName.Edit,
-                                    onClick = { editingEntry = entry },
+                                    enabled = !busy && canEdit,
+                                    onClick = { if (canEdit && !loading && !busy) editingEntry = entry },
                                     trailingContent = {
                                         Text(
                                             text = "${entry.body.length} 字",
@@ -363,7 +432,11 @@ internal fun MemoryEditorScreen(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            error = err.message ?: "切换提供方失败"
+                                            if (err.isMemoryAccessDenied()) {
+                                                accessDenied()
+                                            } else {
+                                                error = err.message ?: "切换提供方失败"
+                                            }
                                         } finally {
                                             busy = false
                                         }
@@ -443,7 +516,11 @@ internal fun MemoryEditorScreen(
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (err: Exception) {
-                                                    error = err.message ?: "启用外部提供方失败"
+                                                    if (err.isMemoryAccessDenied()) {
+                                                        accessDenied()
+                                                    } else {
+                                                        error = err.message ?: "启用外部提供方失败"
+                                                    }
                                                 } finally {
                                                     busy = false
                                                 }
@@ -460,25 +537,28 @@ internal fun MemoryEditorScreen(
     }
 
     editingEntry?.let { entry ->
-        MemoryEntryEditorDialog(
-            profile = profile,
-            entry = entry,
-            limit =
-                if (entry.source ==
-                    StarMapMemorySource.PROFILE
-                ) {
-                    status?.userLimit ?: DEFAULT_USER_CHAR_LIMIT
-                } else {
-                    status?.memoryLimit
-                        ?: DEFAULT_MEMORY_CHAR_LIMIT
+        key(entry) {
+            MemoryEntryEditorDialog(
+                profile = profile,
+                entry = entry,
+                limit =
+                    if (entry.source ==
+                        StarMapMemorySource.PROFILE
+                    ) {
+                        status?.userLimit ?: DEFAULT_USER_CHAR_LIMIT
+                    } else {
+                        status?.memoryLimit
+                            ?: DEFAULT_MEMORY_CHAR_LIMIT
+                    },
+                client = client,
+                onAccessDenied = ::accessDenied,
+                onChanged = {
+                    editingEntry = null
+                    loadAll()
                 },
-            client = client,
-            onChanged = {
-                editingEntry = null
-                loadAll()
-            },
-            onDismiss = { editingEntry = null },
-        )
+                onDismiss = { editingEntry = null },
+            )
+        }
     }
 
     resetConfirmTarget?.let { target ->
@@ -512,7 +592,11 @@ internal fun MemoryEditorScreen(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (err: Exception) {
-                        error = err.message ?: "重置记忆失败"
+                        if (err.isMemoryAccessDenied()) {
+                            accessDenied()
+                        } else {
+                            error = err.message ?: "重置记忆失败"
+                        }
                     } finally {
                         busy = false
                     }
@@ -538,6 +622,7 @@ internal fun MemoryEditorScreen(
             profile = profile,
             provider = provider,
             client = client,
+            onAccessDenied = ::accessDenied,
             onUpdated = ::loadAll,
             onDismiss = { configProvider = null },
         )
@@ -634,124 +719,207 @@ private fun MemoryBudgetOverviewCard(
     }
 }
 
+// A legacy position can be reused when another window removes an earlier entry.
+// Some versions include the title in the preview body, others return it separately.
+private fun MemoryChunkEntry.matchesLegacyDetail(detail: StarMapNodeDetail): Boolean {
+    val preview = body.trim()
+    val full = detail.content.trim()
+    if (preview.isEmpty()) return false
+    if (detail.label != nodeId && title.isNotBlank() && detail.label != title) return false
+    if (full.startsWith(preview)) return true
+    return title.isNotBlank() &&
+        full.substringBefore('\n').trim() == title &&
+        full.substringAfter('\n', "").trimStart().startsWith(preview)
+}
+
 @Composable
 private fun MemoryEntryEditorDialog(
     profile: String,
     entry: MemoryChunkEntry,
     limit: Int,
     client: MemoryEditorClient,
+    onAccessDenied: () -> Unit,
     onChanged: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var content by remember(entry.nodeId) { mutableStateOf(entry.body) }
-    var loading by remember(entry.nodeId) { mutableStateOf(true) }
-    var saving by remember(entry.nodeId) { mutableStateOf(false) }
-    var confirmDelete by remember(entry.nodeId) { mutableStateOf(false) }
-    var error by remember(entry.nodeId) { mutableStateOf<String?>(null) }
+    // Null means no verified detail. An empty string is a valid server response.
+    var content by remember { mutableStateOf<String?>(null) }
+    val positional = entry.fingerprint.isBlank() && entry.nodeId.startsWith("memory:")
+    var original by remember { mutableStateOf<String?>(null) }
+    var needsReload by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableStateOf(false) }
 
-    LaunchedEffect(entry.nodeId, profile) {
-        loading = true
+    fun reportFailure(
+        err: Exception,
+        fallback: String,
+    ) {
+        if (err.isMemoryAccessDenied()) {
+            content = null
+            onAccessDenied()
+        } else {
+            error = err.message?.takeIf(String::isNotBlank) ?: fallback
+        }
+    }
+
+    LaunchedEffect(retry) {
         try {
-            val detail = client.getLearningNode(profile, entry.nodeId)
-            if (detail.content.isNotBlank()) content = detail.content
+            val detail = client.getLearningNode(profile, entry.nodeId, StarMapNodeKind.MEMORY)
+            check(detail.ok && detail.id == entry.nodeId && detail.kind == StarMapNodeKind.MEMORY) {
+                "无法核实记忆条目，请重新读取。"
+            }
+            if (positional && !entry.matchesLegacyDetail(detail)) {
+                needsReload = true
+                error = "正文与列表预览不一致，请重新加载列表后核对。"
+                return@LaunchedEffect
+            }
+            original = detail.content
+            content = detail.content
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            // Fall back to graph preview body if node detail fetch fails.
+        } catch (err: Exception) {
+            reportFailure(err, "无法读取记忆正文")
         } finally {
             loading = false
         }
     }
 
+    fun submit(delete: Boolean) {
+        val draft = content ?: return
+        if (needsReload || saving || loading || delete != confirmDelete || (!delete && draft.isBlank())) return
+        saving = true
+        error = null
+        scope.launch {
+            var awaitingReceipt = false
+            try {
+                if (positional) {
+                    // A final comparison narrows the race. The legacy API has no atomic conditional write.
+                    val latest = client.getLearningNode(profile, entry.nodeId, StarMapNodeKind.MEMORY)
+                    if (!latest.ok ||
+                        latest.id != entry.nodeId ||
+                        latest.kind != StarMapNodeKind.MEMORY ||
+                        latest.content != original ||
+                        !entry.matchesLegacyDetail(latest)
+                    ) {
+                        confirmDelete = false
+                        needsReload = true
+                        error = "条目已变化或无法核实，本次未写入。请先复制需要保留的内容，再重新加载列表。"
+                        return@launch
+                    }
+                    awaitingReceipt = true
+                }
+                val result =
+                    if (delete) {
+                        client.deleteLearningNode(profile, entry.nodeId)
+                    } else {
+                        client.updateLearningNode(profile, entry.nodeId, draft)
+                    }
+                awaitingReceipt = false
+                check(result.ok) { result.message.ifBlank { if (delete) "删除记忆条目失败" else "保存记忆条目失败" } }
+                content = null
+                onChanged()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                confirmDelete = false
+                val ambiguous = awaitingReceipt || (err is ApiException && err.maybeAccepted)
+                if (ambiguous && !err.isMemoryAccessDenied()) {
+                    needsReload = true
+                    error =
+                        if (awaitingReceipt) {
+                            "操作可能已生效，请勿重复提交。请先复制需要保留的内容，再重新加载列表核对。"
+                        } else {
+                            err.message?.takeIf(String::isNotBlank)
+                                ?: "未能确认操作结果，请勿重复提交。请先复制需要保留的内容，再重新加载列表核对。"
+                        }
+                } else {
+                    reportFailure(err, if (delete) "删除记忆条目失败" else "保存记忆条目失败")
+                }
+            } finally {
+                saving = false
+            }
+        }
+    }
+
     val scheme = MaterialTheme.colorScheme
+    val draft = content
     AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
+        onDismissRequest = { if (!saving && !needsReload) onDismiss() },
         containerColor = scheme.surfaceContainerHigh,
         shape = RoundedCornerShape(28.dp),
         title = {
             Text(
-                if (confirmDelete) {
-                    "删除该记忆条目？"
-                } else {
-                    "编辑记忆条目"
-                },
+                text = if (confirmDelete) "删除该记忆条目？" else "编辑记忆条目",
                 style = MaterialTheme.typography.titleMedium,
                 color = scheme.onSurface,
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("$profile · ${entry.source.fileName} · ${entry.title}", style = MaterialTheme.typography.bodySmall)
                 error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-                if (confirmDelete) {
-                    Text(
-                        text = "确认后将立即从 ${entry.source.fileName.ifBlank { "记忆" }} 永久移除该条记忆，无法撤销。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                } else {
+                if (loading) {
+                    Text("正在读取记忆正文")
+                } else if (confirmDelete) {
+                    Text("将永久删除服务器上的这条记忆，无法撤销。")
+                } else if (draft != null) {
                     OutlinedTextField(
-                        value = content,
-                        onValueChange = { content = it },
+                        value = draft,
+                        onValueChange = { if (!saving && !needsReload) content = it },
+                        readOnly = needsReload,
                         minLines = 5,
                         maxLines = 12,
                         enabled = !saving,
-                        label = { Text("记忆内容（当前 ${content.length} 字 / 上限 $limit）") },
-                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("记忆内容（整份 ${entry.source.fileName} 上限 $limit 字）") },
+                        modifier = Modifier.fillMaxWidth().testTag("memory-entry-content"),
                     )
                 }
             }
         },
         dismissButton = {
-            if (confirmDelete) {
+            if (!needsReload && draft == null) {
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            } else if (confirmDelete) {
                 TextButton(enabled = !saving, onClick = { confirmDelete = false }) { Text("返回编辑") }
-            } else {
+            } else if (!needsReload) {
                 TextButton(
                     enabled = !saving,
-                    onClick = { confirmDelete = true },
+                    onClick = {
+                        if (!saving) {
+                            error = null
+                            confirmDelete = true
+                        }
+                    },
                 ) { Text("删除条目", color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
-            if (confirmDelete) {
-                TextButton(
-                    enabled = !saving,
-                    onClick = {
-                        scope.launch {
-                            saving = true
-                            error = null
-                            try {
-                                client.deleteLearningNode(profile, entry.nodeId)
-                                onChanged()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "删除记忆条目失败"
-                            } finally {
-                                saving = false
+            if (needsReload) {
+                TextButton(onClick = onChanged) { Text("重新加载列表") }
+            } else if (draft == null) {
+                if (!loading) {
+                    TextButton(
+                        onClick = {
+                            if (!loading) {
+                                loading = true
+                                error = null
+                                retry = !retry
                             }
-                        }
-                    },
-                ) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+                        },
+                    ) { Text("重新读取正文") }
+                }
+            } else if (confirmDelete) {
+                TextButton(enabled = !saving, onClick = { submit(true) }) {
+                    Text("确认删除", color = MaterialTheme.colorScheme.error)
+                }
             } else {
-                TextButton(
-                    enabled = !saving && !loading && content.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            saving = true
-                            error = null
-                            try {
-                                client.updateLearningNode(profile, entry.nodeId, content)
-                                onChanged()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "保存记忆条目失败"
-                            } finally {
-                                saving = false
-                            }
-                        }
-                    },
-                ) { Text(if (saving) "保存中…" else "保存") }
+                TextButton(enabled = !saving && draft.isNotBlank(), onClick = { submit(false) }) {
+                    Text(if (saving) "保存中…" else "保存")
+                }
             }
         },
     )
@@ -763,6 +931,7 @@ private fun ExternalMemoryProviderSheet(
     profile: String,
     provider: MemoryProviderOption,
     client: MemoryEditorClient,
+    onAccessDenied: () -> Unit,
     onUpdated: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -790,7 +959,11 @@ private fun ExternalMemoryProviderSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                error = err.message ?: "无法读取提供方配置"
+                if (err.isMemoryAccessDenied()) {
+                    onAccessDenied()
+                } else {
+                    error = err.message ?: "无法读取提供方配置"
+                }
             } finally {
                 loading = false
             }
@@ -866,7 +1039,11 @@ private fun ExternalMemoryProviderSheet(
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (err: Exception) {
-                                    error = err.message ?: "执行 setup 失败"
+                                    if (err.isMemoryAccessDenied()) {
+                                        onAccessDenied()
+                                    } else {
+                                        error = err.message ?: "执行 setup 失败"
+                                    }
                                 } finally {
                                     busy = false
                                 }
@@ -966,7 +1143,11 @@ private fun ExternalMemoryProviderSheet(
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (err: Exception) {
-                                    error = err.message ?: "保存提供方配置失败"
+                                    if (err.isMemoryAccessDenied()) {
+                                        onAccessDenied()
+                                    } else {
+                                        error = err.message ?: "保存提供方配置失败"
+                                    }
                                 } finally {
                                     busy = false
                                 }
