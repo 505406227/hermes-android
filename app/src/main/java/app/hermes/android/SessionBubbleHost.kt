@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.app.AppOpsManager
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -7,6 +8,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +49,263 @@ internal fun canDispatchBubbleReply(
         text.isNotBlank() &&
         blockedCommandNotice(text) == null
 
+/** Verifies the dispatched approval/clarify matches the exact rendered turn and prompt instance. */
+internal fun matchesShownBubblePrompt(
+    expectedTurn: LiveTurn?,
+    currentTurn: LiveTurn?,
+    expectedPrompt: Part?,
+    currentPrompt: Part?,
+): Boolean = expectedTurn != null && expectedTurn === currentTurn && expectedPrompt != null && expectedPrompt === currentPrompt
+
+private val bidiAndControlRegex =
+    Regex(
+        "[" +
+            "\u034F\u061C\u00AD\u115F\u1160\u17B4\u17B5\u180E\u2800" +
+            "\u200B\u200E\u200F\u2028\u2029\u202A-\u202E" +
+            "\u2060-\u2064\u2066-\u206F\u3164\uFEFF\uFFA0" +
+            "\u0000-\u0008\u000B-\u000D\u000E-\u001F\u007F-\u009F" +
+            "]",
+    )
+
+private val singleLineBreakRegex = Regex("""[\r\n\t\u000B\u000C\u0085\u2028\u2029]+""")
+
+private val multilineBreakRegex = Regex("""\r\n|[\r\u000B\u000C\u0085\u2028\u2029]""")
+
+private val unicodeSpaceRegex = Regex("""[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]""")
+
+private val multiSpaceRegex = Regex("""\s+""")
+
+private fun isCheckInvisibleCodePoint(cp: Int): Boolean =
+    Character.getType(cp) == Character.FORMAT.toInt() ||
+        cp == 0x2065 ||
+        cp in 0xFE00..0xFE0F ||
+        cp in 0xE0000..0xE007F ||
+        cp in 0xE0100..0xE01EF
+
+private fun stripCheckInvisibleCodePoints(raw: String): String {
+    var i = 0
+    var found = false
+    while (i < raw.length) {
+        val cp = raw.codePointAt(i)
+        if (isCheckInvisibleCodePoint(cp)) {
+            found = true
+            break
+        }
+        i += Character.charCount(cp)
+    }
+    if (!found) return raw
+    return buildString(raw.length) {
+        var idx = 0
+        while (idx < raw.length) {
+            val cp = raw.codePointAt(idx)
+            val step = Character.charCount(cp)
+            if (!isCheckInvisibleCodePoint(cp)) append(raw, idx, idx + step)
+            idx += step
+        }
+    }
+}
+
+private fun trimBubbleSpaces(raw: String): String = raw.trim { it.isWhitespace() || Character.isSpaceChar(it) }
+
+internal fun sanitizeBubbleApprovalText(raw: String): String = raw.replace(multilineBreakRegex, "\n").replace(bidiAndControlRegex, "")
+
+internal fun normalizeBubbleCheckText(raw: String): String =
+    stripCheckInvisibleCodePoints(sanitizeBubbleApprovalText(raw)).replace(unicodeSpaceRegex, " ")
+
+internal fun isBubbleVisuallyBlank(raw: String): Boolean = normalizeBubbleCheckText(raw).isBlank()
+
+private val targetSchemePrefixRegex = Regex("""^[A-Za-z][A-Za-z0-9+.-]*://""")
+
+private val redactedPunctuationChars = setOf('@', '/', ':', '?', '#', '=', '&', '\'', '"', '-', '_', '.', ',')
+
+private fun isRedactedKeyChar(ch: Char): Boolean = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-'
+
+/** Strictly linear O(n) stripper for `[REDACTED]` and `key = "[REDACTED]"` spans without backtracking. */
+private fun stripRedactedTokensLinear(input: String): String {
+    val token = "[REDACTED]"
+    var searchFrom = 0
+    var first = input.indexOf(token, searchFrom)
+    if (first < 0) return input
+    val out = StringBuilder(input.length)
+    var copiedUntil = 0
+    while (first >= 0) {
+        var tokenStart = first
+        var tokenEnd = first + token.length
+        var p = first - 1
+        val quote =
+            if (p >= copiedUntil && (input[p] == '\'' || input[p] == '"')) {
+                input[p].also { p-- }
+            } else {
+                null
+            }
+        while (p >= copiedUntil && (input[p] == ' ' || input[p] == '\t')) p--
+        if (p >= copiedUntil && input[p] == '=') {
+            p--
+            while (p >= copiedUntil && (input[p] == ' ' || input[p] == '\t')) p--
+            val keyEnd = p + 1
+            while (p >= copiedUntil && isRedactedKeyChar(input[p])) p--
+            val keyStart = p + 1
+            if (keyStart < keyEnd) {
+                tokenStart = keyStart
+                if (quote != null && tokenEnd < input.length && input[tokenEnd] == quote) {
+                    tokenEnd++
+                }
+            }
+        }
+        out.append(input, copiedUntil, tokenStart)
+        copiedUntil = tokenEnd
+        searchFrom = tokenEnd
+        first = input.indexOf(token, searchFrom)
+    }
+    out.append(input, copiedUntil, input.length)
+    return out.toString()
+}
+
+internal fun isConcreteApprovalTarget(value: String): Boolean {
+    val normalized = trimBubbleSpaces(normalizeBubbleCheckText(value))
+    if (normalized.isEmpty()) return false
+    val withoutScheme = normalized.replaceFirst(targetSchemePrefixRegex, "")
+    val stripped = stripRedactedTokensLinear(withoutScheme).replace("[路径已隐藏]", "")
+    return stripped.any { !it.isWhitespace() && it !in redactedPunctuationChars }
+}
+
+private fun sanitizeSingleLineMeta(raw: String): String = trimBubbleSpaces(normalizeBubbleCheckText(raw.replace(singleLineBreakRegex, " ")))
+
+private fun sanitizeAndRedactMeta(raw: String): String = sanitizeSingleLineMeta(redactApprovalCredentials(sanitizeSingleLineMeta(raw)))
+
+private fun sanitizeAndRedactMultiline(raw: String): String =
+    trimBubbleSpaces(sanitizeBubbleApprovalText(redactApprovalCredentials(normalizeBubbleCheckText(raw))))
+
+private fun sanitizeAndRedactHost(raw: String): String =
+    sanitizeSingleLineMeta(raw)
+        .takeIf { !isBubbleVisuallyBlank(it) }
+        ?.let(::sanitizeApprovalHost)
+        ?.let(::sanitizeSingleLineMeta)
+        .orEmpty()
+
+internal fun approvalHasIdentifyingTarget(prompt: Part.Approval): Boolean {
+    if (prompt.edit != null || prompt.editUnavailable) return false
+    val cleanCommand = sanitizeAndRedactMultiline(prompt.command)
+    val cleanPath = prompt.path?.let(::sanitizeAndRedactMeta).orEmpty()
+    val cleanHost = prompt.host?.let(::sanitizeAndRedactHost).orEmpty()
+    return isConcreteApprovalTarget(cleanCommand) ||
+        isConcreteApprovalTarget(cleanPath) ||
+        isConcreteApprovalTarget(cleanHost)
+}
+
+internal fun buildBubbleDirectApproval(
+    prompt: Part.Approval,
+    contract: NativeChatContract?,
+    canAnswer: Boolean = true,
+): BubbleDirectApproval {
+    val isEdit = prompt.edit != null || prompt.editUnavailable
+    val cleanToolName = prompt.toolName?.let(::sanitizeAndRedactMeta).orEmpty()
+    val cleanCommand = sanitizeAndRedactMultiline(prompt.command)
+    val cleanPath = prompt.path?.let(::sanitizeAndRedactMeta).orEmpty()
+    val cleanAccess = prompt.access?.let(::sanitizeAndRedactMeta).orEmpty()
+    val cleanHost = prompt.host?.let(::sanitizeAndRedactHost).orEmpty()
+    val cleanRisk = prompt.risk?.let(::sanitizeAndRedactMeta).orEmpty()
+    val cleanDevice =
+        prompt.device
+            ?.zh
+            ?.let(::sanitizeAndRedactMeta)
+            ?.takeIf { !isBubbleVisuallyBlank(it) }
+    val cleanDescription = sanitizeAndRedactMultiline(prompt.description)
+    val lines =
+        buildList {
+            if (isEdit) {
+                add(sanitizeAndRedactMeta(buildEditApprovalSafeSummary(prompt.edit, prompt.editUnavailable)))
+                cleanDevice?.let { add("设备：$it") }
+                if (cleanRisk.isNotEmpty()) add("风险：$cleanRisk")
+            } else {
+                if (cleanToolName.isNotEmpty() && cleanToolName != cleanCommand.trim()) {
+                    add("工具：$cleanToolName")
+                }
+                if (!isBubbleVisuallyBlank(cleanCommand)) {
+                    add("命令：${cleanCommand.replace("\n", "\n  ")}")
+                }
+                if (cleanPath.isNotEmpty()) add("路径：$cleanPath")
+                if (cleanAccess.isNotEmpty()) add("权限：$cleanAccess")
+                if (cleanHost.isNotEmpty()) add("主机：$cleanHost")
+                cleanDevice?.let { add("设备：$it") }
+                if (cleanRisk.isNotEmpty()) add("风险：$cleanRisk")
+                if (!isBubbleVisuallyBlank(cleanDescription) && cleanDescription.trim() != cleanCommand.trim()) {
+                    add("说明：${cleanDescription.replace("\n", "\n  ")}")
+                }
+            }
+        }
+    val hasTargetContext =
+        !isEdit &&
+            (
+                isConcreteApprovalTarget(cleanCommand) ||
+                    isConcreteApprovalTarget(cleanPath) ||
+                    isConcreteApprovalTarget(cleanHost)
+            )
+    val sanitizedSummary = lines.joinToString("\n").trim()
+    val finalSummary = sanitizedSummary.ifEmpty { "确认执行此操作？" }
+    val canRespondNow = canAnswer && contract != null
+    val canInline =
+        canRespondNow &&
+            !isEdit &&
+            hasTargetContext &&
+            !isBubbleVisuallyBlank(sanitizedSummary) &&
+            "once" in prompt.choices &&
+            prompt.canRespond("once", contract)
+    val canDeny = canRespondNow && "deny" in prompt.choices && prompt.canRespond("deny", contract)
+    return BubbleDirectApproval(
+        requestId = prompt.requestId,
+        summary = finalSummary,
+        canApproveInline = canInline,
+        allowChoice = "once",
+        canDenyInline = canDeny,
+        isEditPreview = isEdit,
+    )
+}
+
+internal fun buildBubbleDirectClarify(prompt: Part.Clarify): BubbleDirectClarify? {
+    if (prompt.batch || prompt.questions.size != 1) return null
+    val q = prompt.questions.single()
+    if (q.multiSelect || q.choices.isEmpty()) return null
+    // Fail closed if any choice is blank/invisible-only so we never silently alter the option set.
+    if (q.choices.any(::isBubbleVisuallyBlank)) return null
+    val displayOptions = mutableListOf<String>()
+    val collisionKeys = mutableSetOf<String>()
+    val displayKeys = mutableSetOf<String>()
+    for (raw in q.choices) {
+        val normalized = sanitizeSingleLineMeta(raw)
+        val rawRecommended = raw.trim { it <= ' ' }.endsWith(CLARIFY_RECOMMENDED_LABEL)
+        val normalizedRecommended = normalized.endsWith(CLARIFY_RECOMMENDED_LABEL)
+        if (normalizedRecommended != rawRecommended) return null
+        val value = trimBubbleSpaces(normalized.clarifyChoiceValue())
+        val collisionKey = value.replace(unicodeSpaceRegex, " ").replace(multiSpaceRegex, " ").trim()
+        val displayLabel = if (normalizedRecommended) "$value（推荐）" else value
+        val displayKey = displayLabel.replace(unicodeSpaceRegex, " ").replace(multiSpaceRegex, " ").trim()
+        if (isBubbleVisuallyBlank(value) ||
+            collisionKey.isEmpty() ||
+            !collisionKeys.add(collisionKey) ||
+            !displayKeys.add(displayKey)
+        ) {
+            return null
+        }
+        displayOptions += displayLabel
+    }
+    return BubbleDirectClarify(
+        requestId = prompt.requestId,
+        questionId = q.qid,
+        question = sanitizeSingleLineMeta(q.question).takeIf { !isBubbleVisuallyBlank(it) } ?: "请选择一项",
+        options = displayOptions,
+        rawOptions = q.choices,
+    )
+}
+
+private class BubbleEmission(
+    val presentation: BubblePresentation,
+    val action: ComposerAction?,
+    val turn: LiveTurn?,
+    val approval: Part.Approval?,
+    val clarify: Part.Clarify?,
+)
+
 /** The original ChatState owns sending, receipt reconciliation, recovery and the reply stream. */
 internal class SessionBubbleHost(
     private val activity: MainActivity,
@@ -66,12 +326,18 @@ internal class SessionBubbleHost(
     private val auth = state.authGeneration
     private val app = activity.applicationContext
     private val screenLock = app.getSystemService(KeyguardManager::class.java)
+    private val appOps by lazy { app.getSystemService(AppOpsManager::class.java) }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var opListener: AppOpsManager.OnOpChangedListener? = null
     private var overlay: GuideBubble? = null
     private var watcher: Job? = null
     private var registered = false
     private var editor by mutableStateOf<String?>(null)
     private var shownInlineAction: ComposerAction? = null
     private var shownInlineTurn: LiveTurn? = null
+    private var shownPromptTurn: LiveTurn? = null
+    private var shownApproval: Part.Approval? = null
+    private var shownClarify: Part.Clarify? = null
     private val lockReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -79,6 +345,8 @@ internal class SessionBubbleHost(
                 intent: Intent?,
             ) = close()
         }
+
+    fun isAvailable(): Boolean = available()
 
     private fun available(): Boolean {
         if (!state.logged ||
@@ -89,6 +357,11 @@ internal class SessionBubbleHost(
             screenLock.isKeyguardLocked
         ) {
             return false
+        }
+        val activeOverlay = overlay
+        if (activeOverlay != null) {
+            if (!activeOverlay.isAccessibilityOverlay && !Settings.canDrawOverlays(app)) return false
+            if (activeOverlay.isAccessibilityOverlay && PhoneAssistService.active == null) return false
         }
         val candidate = state.sessions[session.key] ?: state.composer.takeIf { it === session }
         return target.matches(candidate) && allowed(session)
@@ -105,7 +378,7 @@ internal class SessionBubbleHost(
             GuideBubble(
                 context = context,
                 close = ::close,
-                write = ::edit,
+                write = { edit(autoVoice = false) },
                 appearance = appearance,
                 inlineReplySupported = inlineAllowed,
                 openSession = ::openFromBubble,
@@ -119,6 +392,10 @@ internal class SessionBubbleHost(
                     }
                 },
                 hasRecoveryDraft = { draft.recovery != null },
+                onRequestVoiceSheet = { edit(autoVoice = true) },
+                onApproveChoice = ::answerApprovalFromBubble,
+                onClarifyOption = ::answerClarifyFromBubble,
+                canOpenInlineReply = { editor == null },
             )
         overlay = view
         if (runCatching {
@@ -134,6 +411,24 @@ internal class SessionBubbleHost(
             close()
             PhoneAssist.notice(activity, "请允许 Hermes 显示悬浮窗")
             return
+        }
+        if (!view.isAccessibilityOverlay) {
+            val listener =
+                AppOpsManager.OnOpChangedListener { op, packageName ->
+                    if (op == AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW && packageName == app.packageName) {
+                        mainHandler.post {
+                            if (current === this@SessionBubbleHost && !available()) close()
+                        }
+                    }
+                }
+            runCatching {
+                appOps?.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, app.packageName, listener)
+                opListener = listener
+            }
+            if (!available()) {
+                close()
+                return
+            }
         }
         watcher =
             state.appScope.launch {
@@ -151,48 +446,139 @@ internal class SessionBubbleHost(
                             val answer = normalizeBubbleReply(session.bubbleAnswer())
                             val currentAction = action
                             val currentTurn = session.live
-                            shownInlineAction = currentAction
-                            shownInlineTurn = currentTurn
                             val sendText =
                                 currentAction?.let {
                                     if (draft.text.isLongBubbleText()) "${it.label}全文" else it.label
                                 }
                             val sendEnabled = currentAction != null && !draft.sending && draft.recovery == null
-                            when {
-                                prompt != null ->
-                                    BubblePresentation(
-                                        text = "有待确认请求 · 点开处理",
-                                        state = if (prompt is Part.Clarify) HermesBubbleState.Clarify else HermesBubbleState.Approval,
-                                        appearance = appearance,
-                                        actionLabel = sendText,
-                                        actionEnabled = sendEnabled,
-                                        statusNotice = draft.failure,
-                                        hasRecoveryDraft = draft.recovery != null,
-                                    )
-                                busy && answer == null ->
-                                    BubblePresentation(
-                                        text = "处理中",
-                                        state = HermesBubbleState.Working,
-                                        appearance = appearance,
-                                        actionLabel = sendText,
-                                        actionEnabled = sendEnabled,
-                                        statusNotice = draft.failure,
-                                        hasRecoveryDraft = draft.recovery != null,
-                                    )
-                                else ->
-                                    BubblePresentation(
-                                        text = answer ?: "回复",
-                                        state = if (busy) HermesBubbleState.Streaming else HermesBubbleState.Reading,
-                                        appearance = appearance,
-                                        actionLabel = sendText,
-                                        actionEnabled = sendEnabled,
-                                        statusNotice = draft.failure,
-                                        hasRecoveryDraft = draft.recovery != null,
-                                    )
-                            }
+                            val promptRequestId =
+                                when (prompt) {
+                                    is Part.Approval -> prompt.requestId
+                                    is Part.Clarify -> prompt.requestId
+                                    else -> null
+                                }
+                            val promptFeedback =
+                                promptRequestId
+                                    ?.let { currentTurn?.promptFeedback?.get(it) }
+                                    ?.takeIf(String::isNotBlank)
+                            val conn = currentTurn?.native?.connection
+                            val awaiting =
+                                promptRequestId != null &&
+                                    prompt is Part.Clarify &&
+                                    conn != null &&
+                                    currentTurn.awaitingClarify[promptRequestId] === conn
+                            val promptBusy = promptRequestId != null && (session.approvalBusy != null || awaiting)
+                            val emission =
+                                when {
+                                    prompt is Part.Approval -> {
+                                        val nativeStream = currentTurn?.native
+                                        val contract = nativeStream?.connection?.contract
+                                        val canAnswer = nativeStream?.connection != null && nativeStream.canAnswer(prompt)
+                                        val direct = buildBubbleDirectApproval(prompt, contract, canAnswer = canAnswer)
+                                        BubbleEmission(
+                                            presentation =
+                                                BubblePresentation(
+                                                    text = direct.summary,
+                                                    state = HermesBubbleState.Approval,
+                                                    appearance = appearance,
+                                                    actionLabel = sendText,
+                                                    actionEnabled = sendEnabled,
+                                                    statusNotice = promptFeedback ?: draft.failure,
+                                                    hasRecoveryDraft = draft.recovery != null,
+                                                    directApproval = direct,
+                                                    promptBusy = promptBusy,
+                                                ),
+                                            action = currentAction,
+                                            turn = currentTurn,
+                                            approval = prompt,
+                                            clarify = null,
+                                        )
+                                    }
+                                    prompt is Part.Clarify -> {
+                                        val nativeStream = currentTurn?.native
+                                        val canAnswer = nativeStream?.connection != null && nativeStream.canAnswer(prompt)
+                                        val direct = if (canAnswer) buildBubbleDirectClarify(prompt) else null
+                                        val text =
+                                            direct?.question
+                                                ?: prompt.questions
+                                                    .firstOrNull()
+                                                    ?.question
+                                                    ?.let(::sanitizeSingleLineMeta)
+                                                    ?.takeIf { !isBubbleVisuallyBlank(it) }
+                                                ?: "请选择"
+                                        BubbleEmission(
+                                            presentation =
+                                                BubblePresentation(
+                                                    text = text,
+                                                    state = HermesBubbleState.Clarify,
+                                                    appearance = appearance,
+                                                    actionLabel = sendText,
+                                                    actionEnabled = sendEnabled,
+                                                    statusNotice = promptFeedback ?: draft.failure,
+                                                    hasRecoveryDraft = draft.recovery != null,
+                                                    directClarify = direct,
+                                                    promptBusy = promptBusy,
+                                                ),
+                                            action = currentAction,
+                                            turn = currentTurn,
+                                            approval = null,
+                                            clarify = if (direct != null) prompt else null,
+                                        )
+                                    }
+                                    busy && answer == null ->
+                                        BubbleEmission(
+                                            presentation =
+                                                BubblePresentation(
+                                                    text = "",
+                                                    state = HermesBubbleState.Thinking,
+                                                    appearance = appearance,
+                                                    actionLabel = sendText,
+                                                    actionEnabled = sendEnabled,
+                                                    statusNotice = draft.failure,
+                                                    hasRecoveryDraft = draft.recovery != null,
+                                                ),
+                                            action = currentAction,
+                                            turn = currentTurn,
+                                            approval = null,
+                                            clarify = null,
+                                        )
+                                    else ->
+                                        BubbleEmission(
+                                            presentation =
+                                                BubblePresentation(
+                                                    text = answer.orEmpty(),
+                                                    state = if (busy) HermesBubbleState.Streaming else HermesBubbleState.Reading,
+                                                    appearance = appearance,
+                                                    actionLabel = sendText,
+                                                    actionEnabled = sendEnabled,
+                                                    statusNotice = draft.failure,
+                                                    hasRecoveryDraft = draft.recovery != null,
+                                                ),
+                                            action = currentAction,
+                                            turn = currentTurn,
+                                            approval = null,
+                                            clarify = null,
+                                        )
+                                }
+                            emission
                         }
-                    }.collect { value ->
-                        if (value == null) close() else view.update(value)
+                    }.collect { emitted ->
+                        if (emitted == null) {
+                            close()
+                        } else {
+                            // Clear prior prompt refs before update() so a thrown update never leaves stale targets.
+                            shownInlineAction = null
+                            shownInlineTurn = null
+                            shownPromptTurn = null
+                            shownApproval = null
+                            shownClarify = null
+                            view.update(emitted.presentation)
+                            shownInlineAction = emitted.action
+                            shownInlineTurn = emitted.turn
+                            shownPromptTurn = emitted.turn
+                            shownApproval = emitted.approval
+                            shownClarify = emitted.clarify
+                        }
                     }
                 } finally {
                     close()
@@ -200,9 +586,13 @@ internal class SessionBubbleHost(
             }
     }
 
-    private fun edit() {
+    private fun edit(autoVoice: Boolean = false) {
         if (!available()) return close()
-        if (current !== this || editor != null) return
+        if (current !== this) return
+        if (editor != null) {
+            openFromBubble()
+            return
+        }
         overlay?.releaseFocus()
         val ticket = UUID.randomUUID().toString()
         editor = ticket
@@ -210,9 +600,88 @@ internal class SessionBubbleHost(
             app.startActivity(
                 Intent(app, SessionReplyActivity::class.java)
                     .putExtra(PHONE_ASSIST_TOKEN, ticket)
+                    .putExtra(EXTRA_BUBBLE_AUTO_VOICE, autoVoice)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
             )
         }.onFailure { editor = null }
+    }
+
+    private fun answerApprovalFromBubble(
+        requestId: String,
+        choice: String,
+    ) {
+        if (current !== this || !available()) return close()
+        if (editor != null) {
+            openFromBubble()
+            return
+        }
+        if (choice != "once" && choice != "deny") return
+        val turn = session.live ?: return
+        val native = turn.native
+        val prompt =
+            turn.parts
+                .filterIsInstance<Part.Approval>()
+                .lastOrNull { it.requestId == requestId && it.pendingQuestionOrApproval() } ?: return
+        if (native == null || native.connection == null || !native.canAnswer(prompt)) {
+            openFromBubble()
+            return
+        }
+        if (!matchesShownBubblePrompt(shownPromptTurn, turn, shownApproval, prompt)) {
+            openFromBubble()
+            return
+        }
+        if (choice != "deny" && (prompt.edit != null || prompt.editUnavailable || !approvalHasIdentifyingTarget(prompt))) {
+            openFromBubble()
+            return
+        }
+        answerNativeApproval(
+            scope = state.appScope,
+            session = session,
+            turn = turn,
+            prompt = prompt,
+            choice = choice,
+            allowed = { current === this && editor == null && available() },
+        )
+    }
+
+    private fun answerClarifyFromBubble(
+        requestId: String,
+        questionId: String,
+        option: String,
+    ) {
+        if (current !== this || !available()) return close()
+        if (editor != null) {
+            openFromBubble()
+            return
+        }
+        val turn = session.live ?: return
+        val native = turn.native ?: return
+        val prompt =
+            turn.parts
+                .filterIsInstance<Part.Clarify>()
+                .lastOrNull { it.requestId == requestId && it.pendingQuestionOrApproval() } ?: return
+        if (native.connection == null || !native.canAnswer(prompt)) {
+            openFromBubble()
+            return
+        }
+        if (prompt.batch || prompt.questions.size != 1) return
+        if (!matchesShownBubblePrompt(shownPromptTurn, turn, shownClarify, prompt)) {
+            openFromBubble()
+            return
+        }
+        val question = prompt.questions.single()
+        if (question.qid != questionId || question.multiSelect || option !in question.choices) return
+        val conn = native.connection
+        if (session.approvalBusy != null || !native.canAnswer(prompt) || (conn != null && turn.awaitingClarify[requestId] === conn)) return
+        answerNativeClarificationWithDrafts(
+            scope = state.appScope,
+            session = session,
+            turn = turn,
+            prompt = prompt,
+            skipAll = false,
+            overrideDrafts = mapOf(questionId to ClarifyDraft(choices = listOf(option))),
+            allowed = { current === this && editor == null && available() },
+        )
     }
 
     fun dismiss(id: String?) {
@@ -231,11 +700,17 @@ internal class SessionBubbleHost(
 
     private fun openFromBubble() {
         if (current !== this || !available()) return close()
+        val prevEditor = editor
+        shownApproval = null
+        shownClarify = null
+        overlay?.releaseFocus()
         visit(session)
-        activity.startActivity(
-            Intent(activity, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-        )
+        runCatching {
+            activity.startActivity(
+                Intent(activity, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
+        }.onSuccess { dismiss(prevEditor) }
     }
 
     fun send(
@@ -338,6 +813,13 @@ internal class SessionBubbleHost(
         editor = null
         shownInlineAction = null
         shownInlineTurn = null
+        shownPromptTurn = null
+        shownApproval = null
+        shownClarify = null
+        opListener?.let { listener ->
+            opListener = null
+            runCatching { appOps?.stopWatchingMode(listener) }
+        }
         if (registered) {
             registered = false
             runCatching { app.unregisterReceiver(lockReceiver) }
@@ -354,7 +836,15 @@ internal class SessionBubbleHost(
         var current by mutableStateOf<SessionBubbleHost?>(null)
             private set
 
-        fun editing(id: String?) = current?.takeIf { id != null && it.editor == id }
+        fun editing(id: String?) = current?.takeIf { id != null && it.editor == id && it.isAvailable() }
+
+        fun dismissEditor(id: String?) {
+            current?.dismiss(id)
+        }
+
+        fun closeIfAccessibilityOverlay() {
+            current?.takeIf { it.overlay?.isAccessibilityOverlay == true }?.close()
+        }
 
         fun covers(bounds: Rect) = current?.overlay?.covers(bounds) == true
 

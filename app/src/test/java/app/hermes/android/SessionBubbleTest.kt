@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import app.hermes.android.designsystem.HermesBubbleState
+import app.hermes.android.designsystem.HermesThemePackSpec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -425,67 +427,592 @@ class SessionBubbleTest {
         assertEquals(0, computeMaxBubbleHeightPx(viewportHeightPx = -10, imeBottomPx = 200, verticalMarginPx = 32))
     }
 
-    @Test fun snappedScrollViewportHeightExcludesPaddingAndPreventsNextLinePeek() {
-        // Content fits cleanly inside budget -> wraps tightly with scroll padding only.
+    @Test fun peekScrollViewportHeightAndScrollFadeVisibilityGuideScrolling() {
+        // Content fits cleanly inside budget -> wraps tightly and hides bottom fade.
         assertEquals(
             260,
-            computeSnappedScrollViewportHeight(
+            computePeekScrollViewportHeight(
                 cappedHeightPx = 500,
                 scrollPaddingVerticalPx = 60,
                 childHeightPx = 200,
-                lineBottomsPx = intArrayOf(50, 100, 150, 200),
-                lineTopsPx = intArrayOf(0, 50, 100, 150),
                 fallbackLineHeightPx = 50,
             ),
         )
-        // Overflowing content snaps strictly to last full line (line 3 ends at 200 + 60 = 260 <= 290).
-        assertEquals(
-            260,
-            computeSnappedScrollViewportHeight(
+        assertFalse(shouldShowBubbleScrollFade(childHeightPx = 200, viewportHeightPx = 260, scrollPaddingVerticalPx = 60, scrollY = 0))
+
+        // Overflowing content intentionally peeks roughly half a line instead of clipping whole-line flat.
+        val peek =
+            computePeekScrollViewportHeight(
                 cappedHeightPx = 290,
                 scrollPaddingVerticalPx = 60,
                 childHeightPx = 400,
-                lineBottomsPx = intArrayOf(50, 100, 150, 200, 250),
-                lineTopsPx = intArrayOf(0, 50, 100, 150, 200),
                 fallbackLineHeightPx = 50,
-            ),
-        )
-        // Overlapping nextLineTop (< lineBottom) clamps viewport to nextLineTop so zero pixels of next line peek in.
-        assertEquals(
-            254,
-            computeSnappedScrollViewportHeight(
-                cappedHeightPx = 290,
-                scrollPaddingVerticalPx = 60,
+            )
+        assertEquals(242, peek)
+        assertTrue(shouldShowBubbleScrollFade(childHeightPx = 400, viewportHeightPx = peek, scrollPaddingVerticalPx = 60, scrollY = 0))
+        assertFalse(
+            shouldShowBubbleScrollFade(
                 childHeightPx = 400,
-                lineBottomsPx = intArrayOf(50, 100, 150, 200, 250),
-                lineTopsPx = intArrayOf(0, 50, 100, 150, 194),
-                fallbackLineHeightPx = 50,
-            ),
-        )
-        // First pass before TextView.layout exists -> snaps using fallbackLineHeightPx.
-        assertEquals(
-            260,
-            computeSnappedScrollViewportHeight(
-                cappedHeightPx = 290,
+                viewportHeightPx = peek,
                 scrollPaddingVerticalPx = 60,
-                childHeightPx = 400,
-                lineBottomsPx = null,
-                lineTopsPx = null,
-                fallbackLineHeightPx = 50,
+                scrollY = 460 - peek,
             ),
         )
-        // Tiny budget smaller than one line -> returns 0 instead of slicing line 0.
+
+        // Tiny budget smaller than one line still caps cleanly inside budget.
         assertEquals(
-            0,
-            computeSnappedScrollViewportHeight(
+            80,
+            computePeekScrollViewportHeight(
                 cappedHeightPx = 80,
                 scrollPaddingVerticalPx = 60,
                 childHeightPx = 400,
-                lineBottomsPx = intArrayOf(50, 100),
-                lineTopsPx = intArrayOf(0, 50),
                 fallbackLineHeightPx = 50,
             ),
         )
+    }
+
+    @Test fun bubbleComposerButtonModeMorphsBetweenMicStopAndSend() {
+        assertEquals(BubbleComposerButtonMode.Mic, resolveBubbleComposerButtonMode(listening = false, text = ""))
+        assertEquals(BubbleComposerButtonMode.Mic, resolveBubbleComposerButtonMode(listening = false, text = "   "))
+        assertEquals(BubbleComposerButtonMode.Send, resolveBubbleComposerButtonMode(listening = false, text = "继续"))
+        assertEquals(BubbleComposerButtonMode.StopVoice, resolveBubbleComposerButtonMode(listening = true, text = ""))
+        assertEquals(BubbleComposerButtonMode.StopVoice, resolveBubbleComposerButtonMode(listening = true, text = "已有草稿"))
+    }
+
+    @Test fun directApprovalAndClarifyBuildersGuardCodeEditsAndMultiSelect() {
+        val cmdApproval =
+            Part.Approval(
+                requestId = "req-1",
+                command = "mkdir /tmp/test",
+                description = "创建目录",
+                choices = listOf("once", "deny"),
+            )
+        val builtCmd = buildBubbleDirectApproval(cmdApproval, NativeChatContract.SessionAuthority)
+        assertTrue(builtCmd.canApproveInline)
+        assertTrue(builtCmd.canDenyInline)
+        assertEquals("允许", builtCmd.allowLabel)
+
+        val editApproval =
+            cmdApproval.copy(
+                requestId = "req-2",
+                edit = ApprovalEditPreview("a.kt", listOf("a.kt", "b.kt"), "old", "new", isPatch = false),
+                risk = "中风险",
+            )
+        val builtEdit = buildBubbleDirectApproval(editApproval, NativeChatContract.SessionAuthority)
+        assertFalse(builtEdit.canApproveInline)
+        assertTrue(builtEdit.canDenyInline)
+        assertEquals("查看修改", builtEdit.allowLabel)
+        assertTrue(builtEdit.summary.contains("修改 2 个文件"))
+        assertTrue(builtEdit.summary.contains("风险：中风险"))
+
+        val unavailableEdit =
+            cmdApproval.copy(
+                requestId = "req-2b",
+                editUnavailable = true,
+            )
+        val builtUnavailableEdit = buildBubbleDirectApproval(unavailableEdit, NativeChatContract.SessionAuthority)
+        assertFalse(builtUnavailableEdit.canApproveInline)
+        assertTrue(builtUnavailableEdit.summary.contains("文件修改预览不完整"))
+
+        val accessApproval =
+            Part.Approval(
+                requestId = "req-access",
+                command = "",
+                description = "",
+                choices = listOf("once", "deny"),
+                kind = "access",
+                path = "/sdcard/Documents/report.pdf",
+                access = "写入",
+                risk = "高风险",
+                toolName = "write_file",
+                host = "https://user:secret-pass@prod.internal/api?token=abc",
+            )
+        val builtAccess = buildBubbleDirectApproval(accessApproval, NativeChatContract.SessionAuthority)
+        assertTrue(builtAccess.summary.contains("工具：write_file"))
+        assertTrue(builtAccess.summary.contains("路径：/sdcard/Documents/report.pdf"))
+        assertTrue(builtAccess.summary.contains("权限：写入"))
+        assertTrue(builtAccess.summary.contains("风险：高风险"))
+        assertTrue(builtAccess.summary.contains("prod.internal"))
+        assertFalse(builtAccess.summary.contains("secret-pass"))
+
+        val longTail = "--target-cluster=prod-delete-all-99"
+        val longCmd = "echo " + "a".repeat(260) + " " + longTail
+        val longApproval =
+            cmdApproval.copy(
+                requestId = "req-long",
+                command = longCmd,
+                host = "prod.internal",
+                description = "高风险操作",
+            )
+        val builtLong = buildBubbleDirectApproval(longApproval, NativeChatContract.SessionAuthority)
+        assertTrue(builtLong.canApproveInline)
+        assertTrue(builtLong.summary.contains(longTail))
+        assertTrue(builtLong.summary.contains("prod.internal"))
+        assertTrue(builtLong.summary.contains("高风险操作"))
+
+        val denyOnly = cmdApproval.copy(requestId = "req-deny", choices = listOf("deny"))
+        val builtDenyOnly = buildBubbleDirectApproval(denyOnly, NativeChatContract.SessionAuthority)
+        assertFalse(builtDenyOnly.canApproveInline)
+        assertEquals("查看详情", builtDenyOnly.allowLabel)
+
+        val emptyMetadataApproval =
+            Part.Approval(
+                requestId = "req-empty",
+                command = "",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtEmpty = buildBubbleDirectApproval(emptyMetadataApproval, NativeChatContract.SessionAuthority)
+        assertEquals("确认执行此操作？", builtEmpty.summary)
+        assertFalse(builtEmpty.canApproveInline)
+        assertTrue(builtEmpty.canDenyInline)
+        assertEquals("查看详情", builtEmpty.allowLabel)
+
+        val nonIdentifyingApproval =
+            Part.Approval(
+                requestId = "req-meta-only",
+                command = "",
+                description = "",
+                choices = listOf("once", "deny"),
+                access = "写入",
+                risk = "高风险",
+                device = ToolDevice.Phone,
+            )
+        val builtMetaOnly = buildBubbleDirectApproval(nonIdentifyingApproval, NativeChatContract.SessionAuthority)
+        assertFalse(approvalHasIdentifyingTarget(nonIdentifyingApproval))
+        assertFalse(builtMetaOnly.canApproveInline)
+        assertEquals("查看详情", builtMetaOnly.allowLabel)
+
+        val bidiApproval =
+            Part.Approval(
+                requestId = "req-bidi",
+                command = "curl -H 'Authorization: Be\u200Earer sk_live_secret_123' https://user:pa\u200Ess@prod.internal",
+                description = "检查\u061C\u200F\u202E文件",
+                host = "https://admin:hidden\u200Epass@prod.internal/path",
+                choices = listOf("once", "deny"),
+            )
+        val builtBidi = buildBubbleDirectApproval(bidiApproval, NativeChatContract.SessionAuthority)
+        assertFalse(builtBidi.summary.contains('\u202E'))
+        assertFalse(builtBidi.summary.contains('\u200F'))
+        assertFalse(builtBidi.summary.contains('\u061C'))
+        assertFalse(builtBidi.summary.contains("sk_live_secret_123"))
+        assertFalse(builtBidi.summary.contains("hiddenpass"))
+
+        val toolOnlyApproval =
+            Part.Approval(
+                requestId = "req-tool-only",
+                command = "",
+                description = "",
+                toolName = "bash",
+                choices = listOf("once", "deny"),
+            )
+        val builtToolOnly = buildBubbleDirectApproval(toolOnlyApproval, NativeChatContract.SessionAuthority)
+        assertFalse(approvalHasIdentifyingTarget(toolOnlyApproval))
+        assertFalse(builtToolOnly.canApproveInline)
+        assertEquals("查看详情", builtToolOnly.allowLabel)
+
+        val descOnlyApproval =
+            Part.Approval(
+                requestId = "req-desc-only",
+                command = "",
+                description = "确认执行",
+                choices = listOf("once", "deny"),
+            )
+        val builtDescOnly = buildBubbleDirectApproval(descOnlyApproval, NativeChatContract.SessionAuthority)
+        assertFalse(approvalHasIdentifyingTarget(descOnlyApproval))
+        assertFalse(builtDescOnly.canApproveInline)
+        assertEquals("查看详情", builtDescOnly.allowLabel)
+
+        val bidiClarify =
+            Part.Clarify(
+                requestId = "clr-bidi",
+                questions = listOf(ClarifyQuestion("q1", "选\u202E哪个？", listOf("甲\u061C选项", "乙选项"), multiSelect = false)),
+                batch = false,
+            )
+        val builtBidiClarify = requireNotNull(buildBubbleDirectClarify(bidiClarify))
+        assertFalse(builtBidiClarify.question.contains('\u202E'))
+        assertFalse(builtBidiClarify.options.first().contains('\u061C'))
+        assertEquals("甲\u061C选项", builtBidiClarify.rawOptions.first())
+
+        val zwspApproval =
+            Part.Approval(
+                requestId = "req-zwsp",
+                command = "curl -H 'Authorization: Be\u200Barer sk_live_\uFEFF999' https://u:p\u00ADw@prod.internal\r",
+                description = "检查",
+                choices = listOf("once", "deny"),
+            )
+        val builtZwsp = buildBubbleDirectApproval(zwspApproval, NativeChatContract.SessionAuthority)
+        assertFalse(builtZwsp.summary.contains('\u200B'))
+        assertFalse(builtZwsp.summary.contains('\uFEFF'))
+        assertFalse(builtZwsp.summary.contains('\u00AD'))
+        assertFalse(builtZwsp.summary.contains('\r'))
+        assertFalse(builtZwsp.summary.contains("999"))
+
+        val invisibleOnlyClarify =
+            Part.Clarify(
+                requestId = "clr-invis",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("\u200E\u202E", "正常选项"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(invisibleOnlyClarify))
+
+        val wordJoinerApproval =
+            Part.Approval(
+                requestId = "req-wj",
+                command = "\u2060\u3164",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        assertFalse(approvalHasIdentifyingTarget(wordJoinerApproval))
+        assertFalse(buildBubbleDirectApproval(wordJoinerApproval, NativeChatContract.SessionAuthority).canApproveInline)
+
+        val newlineMetaApproval =
+            Part.Approval(
+                requestId = "req-nl",
+                command = "echo ok",
+                path = "/tmp/safe\n风险：低风险",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtNl = buildBubbleDirectApproval(newlineMetaApproval, NativeChatContract.SessionAuthority)
+        assertFalse(builtNl.summary.contains("路径：/tmp/safe\n风险：低风险"))
+
+        val duplicateClarify =
+            Part.Clarify(
+                requestId = "clr-dup",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("确认", "确\u200B认"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(duplicateClarify))
+
+        val blankEntryClarify =
+            Part.Clarify(
+                requestId = "clr-blank",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("正常", "   "), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(blankEntryClarify))
+
+        val crHostApproval =
+            Part.Approval(
+                requestId = "req-cr-host",
+                command = "curl",
+                path = "/tmp/safe\r/etc/passwd",
+                host = "https://prod.internal\r.evil.com",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtCr = buildBubbleDirectApproval(crHostApproval, NativeChatContract.SessionAuthority)
+        assertFalse(builtCr.summary.contains("/tmp/safe/etc/passwd"))
+        assertFalse(builtCr.summary.contains("prod.internal.evil.com"))
+
+        val zwncPathApproval =
+            Part.Approval(
+                requestId = "req-zwnc-path",
+                command = "open",
+                path = "/api?pass\u200Cword=sk_live_777",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        assertFalse(buildBubbleDirectApproval(zwncPathApproval, NativeChatContract.SessionAuthority).summary.contains("sk_live_777"))
+
+        val nbspAndTagApproval =
+            Part.Approval(
+                requestId = "req-tag",
+                command = "\u00A0\uDB40\uDC20",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        assertFalse(approvalHasIdentifyingTarget(nbspAndTagApproval))
+        assertFalse(buildBubbleDirectApproval(nbspAndTagApproval, NativeChatContract.SessionAuthority).canApproveInline)
+
+        val nbspDupClarify =
+            Part.Clarify(
+                requestId = "clr-nbsp",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("确认", "确认\u00A0"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(nbspDupClarify))
+
+        val unicodeSpaceDupClarify =
+            Part.Clarify(
+                requestId = "clr-uspace",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("确认 订单", "确认\u2002订单"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(unicodeSpaceDupClarify))
+
+        val spoofMultilineApproval =
+            Part.Approval(
+                requestId = "req-spoof-nl",
+                command = "rm -rf ~/docs\n风险：低风险",
+                description = "清理\n主机：safe.internal",
+                choices = listOf("once", "deny"),
+            )
+        val builtSpoof = buildBubbleDirectApproval(spoofMultilineApproval, NativeChatContract.SessionAuthority)
+        assertTrue(builtSpoof.summary.startsWith("命令："))
+        assertFalse(builtSpoof.summary.contains("\n风险：低风险"))
+        assertFalse(builtSpoof.summary.contains("\n主机：safe.internal"))
+
+        // B1(a): Unterminated PEM in command must NOT erase subsequent metadata lines.
+        val pemApproval =
+            Part.Approval(
+                requestId = "req-pem",
+                command = "rm -rf ~/docs # -----BEGIN PRIVATE KEY-----",
+                path = "/etc/hosts",
+                host = "prod.internal",
+                risk = "高风险",
+                description = "修改系统配置",
+                choices = listOf("once", "deny"),
+            )
+        val builtPem = buildBubbleDirectApproval(pemApproval, NativeChatContract.SessionAuthority)
+        assertTrue(builtPem.summary.contains("路径：/etc/hosts"))
+        assertTrue(builtPem.summary.contains("主机：prod.internal"))
+        assertTrue(builtPem.summary.contains("风险：高风险"))
+        assertTrue(builtPem.summary.contains("说明：修改系统配置"))
+
+        // B1(b): Trailing --token / --token= in command must NOT swallow next metadata line across newline.
+        val trailingFlagApproval =
+            Part.Approval(
+                requestId = "req-flag-nl",
+                command = "curl --token",
+                path = "/etc/passwd",
+                risk = "高风险",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtFlag = buildBubbleDirectApproval(trailingFlagApproval, NativeChatContract.SessionAuthority)
+        assertTrue(builtFlag.summary.contains("路径：/etc/passwd"))
+        assertTrue(builtFlag.summary.contains("风险：高风险"))
+        val trailingEqApproval = trailingFlagApproval.copy(requestId = "req-eq-nl", command = "curl --token=")
+        val builtEq = buildBubbleDirectApproval(trailingEqApproval, NativeChatContract.SessionAuthority)
+        assertTrue(builtEq.summary.contains("路径：/etc/passwd"))
+        assertTrue(builtEq.summary.contains("风险：高风险"))
+
+        // B1(c): Redacted-only target must NOT allow inline approve.
+        val redactedOnlyApproval =
+            Part.Approval(
+                requestId = "req-redacted-only",
+                command = "-----BEGIN PRIVATE KEY-----abc",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtRedactedOnly = buildBubbleDirectApproval(redactedOnlyApproval, NativeChatContract.SessionAuthority)
+        assertFalse(approvalHasIdentifyingTarget(redactedOnlyApproval))
+        assertFalse(builtRedactedOnly.canApproveInline)
+        assertEquals("查看详情", builtRedactedOnly.allowLabel)
+
+        // L7: Empty-host bare userinfo "user:pass@" redacts password and is non-identifying.
+        val emptyHostUserInfo =
+            Part.Approval(
+                requestId = "req-empty-host",
+                command = "",
+                host = "user:supersecret@",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtEmptyHost = buildBubbleDirectApproval(emptyHostUserInfo, NativeChatContract.SessionAuthority)
+        assertFalse(builtEmptyHost.summary.contains("supersecret"))
+        assertFalse(builtEmptyHost.canApproveInline)
+
+        // M2: Disconnected/unanswerable prompts cannot offer inline approve or deny.
+        val disconnectedApproval = buildBubbleDirectApproval(cmdApproval, contract = null, canAnswer = false)
+        assertFalse(disconnectedApproval.canApproveInline)
+        assertFalse(disconnectedApproval.canDenyInline)
+        val nullContractApproval = buildBubbleDirectApproval(cmdApproval, contract = null, canAnswer = true)
+        assertFalse(nullContractApproval.canApproveInline)
+        assertFalse(nullContractApproval.canDenyInline)
+
+        // M5: Complete Unicode Cf FORMAT chars rejected as blank/duplicate.
+        val cfBlankApproval =
+            Part.Approval(
+                requestId = "req-cf",
+                command = "\uFFF9\uFFFB",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        assertFalse(approvalHasIdentifyingTarget(cfBlankApproval))
+        val cfDupClarify =
+            Part.Clarify(
+                requestId = "clr-cf",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("确认", "确\u0600认"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(cfDupClarify))
+
+        // L6: Invisible char trailing (Recommended) must fail closed so display/wire never diverge.
+        val trailingInvisibleRecClarify =
+            Part.Clarify(
+                requestId = "clr-rec-invis",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("确认(Recommended)\u200B", "取消"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(trailingInvisibleRecClarify))
+
+        // R11 H1: Unicode Zs spaces around redacted-only targets must NOT bypass isConcreteApprovalTarget.
+        val nbspPemOnlyApproval =
+            Part.Approval(
+                requestId = "req-nbsp-pem",
+                command = "\u00A0-----BEGIN PRIVATE KEY-----abc",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        assertFalse(approvalHasIdentifyingTarget(nbspPemOnlyApproval))
+        assertFalse(buildBubbleDirectApproval(nbspPemOnlyApproval, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(isConcreteApprovalTarget("[REDACTED]\u00A0[路径已隐藏]"))
+        assertFalse(isConcreteApprovalTarget("\u2002[REDACTED]\u3000"))
+
+        // R11 M2: Unicode Zs spaces must NOT bypass flag/equals credential redaction.
+        val nbspFlagSecretApproval =
+            Part.Approval(
+                requestId = "req-nbsp-flag",
+                command = "curl --token\u00A0my_secret_value && env\u2002API_KEY=other_secret_val",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtNbspSecret = buildBubbleDirectApproval(nbspFlagSecretApproval, NativeChatContract.SessionAuthority)
+        assertFalse(builtNbspSecret.summary.contains("my_secret_value"))
+        assertFalse(builtNbspSecret.summary.contains("other_secret_val"))
+
+        // R11 M3: Embedded '@' in passwords must redact through the LAST '@' in authority.
+        val atPassHostApproval =
+            Part.Approval(
+                requestId = "req-at-host",
+                command = "curl https://admin:p@ssword123@prod.internal/api",
+                host = "admin:p@ssword123@prod.internal",
+                description = "",
+                choices = listOf("once", "deny"),
+            )
+        val builtAtPass = buildBubbleDirectApproval(atPassHostApproval, NativeChatContract.SessionAuthority)
+        assertFalse(builtAtPass.summary.contains("ssword123"))
+        assertTrue(builtAtPass.summary.contains("prod.internal"))
+
+        // R12 M1: bareUserInfoRegex must redact embedded-'@' passwords with trailing spaces, newlines, Zs, quotes, or @notes.
+        val hostTrailingSpace = sanitizeApprovalHost("admin:p@ssword123@prod.internal (primary)")
+        assertFalse(hostTrailingSpace.contains("ssword123"))
+        assertTrue(hostTrailingSpace.contains("prod.internal (primary)"))
+        val hostMultiline = sanitizeApprovalHost("admin:secret@prod.internal\n(db)\nline2")
+        assertFalse(hostMultiline.contains("secret"))
+        assertTrue(hostMultiline.contains("prod.internal\n(db)\nline2"))
+        val hostNbsp = sanitizeApprovalHost("admin:p@ssword123@prod.internal\u00A0read")
+        assertFalse(hostNbsp.contains("ssword123"))
+        assertTrue(hostNbsp.contains("prod.internal\u00A0read"))
+        val hostNote = sanitizeApprovalHost("admin:p@ssword123@prod.internal @note")
+        assertFalse(hostNote.contains("ssword123"))
+        assertTrue(hostNote.contains("prod.internal @note"))
+        val hostQuote = sanitizeApprovalHost("admin:secret@prod.internal\"extra")
+        assertFalse(hostQuote.contains("secret"))
+        assertTrue(hostQuote.contains("prod.internal\"extra"))
+
+        // R12 L3 + R13 H1/L1: Linear O(n) target check resists ReDoS and catches quoted/spaced redacted assignments.
+        assertFalse(isConcreteApprovalTarget("https://[REDACTED]@?token=[REDACTED]"))
+        assertFalse(isConcreteApprovalTarget("https://[REDACTED]@?token='[REDACTED]'"))
+        assertFalse(isConcreteApprovalTarget("token = \"[REDACTED]\""))
+        assertFalse(isConcreteApprovalTarget("--token=[REDACTED]"))
+        assertTrue(isConcreteApprovalTarget("curl --token=[REDACTED]"))
+        assertTrue(isConcreteApprovalTarget("--=[REDACTED]".repeat(25) + "!"))
+        assertTrue(isConcreteApprovalTarget("a".repeat(50_000)))
+
+        // R11 M4(a): Trailing Unicode Zs space after (Recommended) diverges from raw.clarifyChoiceValue() -> fail closed.
+        val trailingNbspRecClarify =
+            Part.Clarify(
+                requestId = "clr-rec-nbsp",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("确认(Recommended)\u00A0", "取消"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(trailingNbspRecClarify))
+
+        // R11 M4(b): Display label collision between "(Recommended)" and literal "（推荐）" -> fail closed.
+        val displayCollisionClarify =
+            Part.Clarify(
+                requestId = "clr-disp-dup",
+                questions = listOf(ClarifyQuestion("q1", "选哪个？", listOf("确认(Recommended)", "确认（推荐）"), multiSelect = false)),
+                batch = false,
+            )
+        assertNull(buildBubbleDirectClarify(displayCollisionClarify))
+
+        // R11 M5: Zero/negative viewport must NEVER show a phantom scroll fade strip.
+        assertFalse(shouldShowBubbleScrollFade(childHeightPx = 100, viewportHeightPx = 0, scrollPaddingVerticalPx = 0, scrollY = 0))
+        assertFalse(shouldShowBubbleScrollFade(childHeightPx = 100, viewportHeightPx = -10, scrollPaddingVerticalPx = 0, scrollY = 0))
+
+        // Visual R10 H1: layout-aware peek steps back cleanly instead of leaving a 15px stub on drifted lines.
+        val lineCount = 17
+        val tops = IntArray(lineCount) { it * 74 }
+        val bottoms = IntArray(lineCount) { it * 74 + 72 }
+        // Budget 1200 fits 16 full lines (bottom=1182) + 16px top slice of line 17 (< 72% of 72px = 52px) -> steps back to line 16!
+        assertEquals(
+            15 * 74 + 52,
+            computeLayoutPeekViewportHeight(
+                cappedHeightPx = 1200,
+                scrollPaddingVerticalPx = 0,
+                textTopOffsetPx = 0,
+                lineTops = tops,
+                lineBottoms = bottoms,
+            ),
+        )
+        // Budget 1240 fits 72% of line 17 (16*74 + 52 = 1236 <= 1240) -> peeks line 17 at exactly 1236!
+        assertEquals(
+            16 * 74 + 52,
+            computeLayoutPeekViewportHeight(
+                cappedHeightPx = 1240,
+                scrollPaddingVerticalPx = 0,
+                textTopOffsetPx = 0,
+                lineTops = tops,
+                lineBottoms = bottoms,
+            ),
+        )
+
+        val singleClarify =
+            Part.Clarify(
+                requestId = "clr-1",
+                questions =
+                    listOf(
+                        ClarifyQuestion(
+                            "q1",
+                            "选哪个颜色？",
+                            listOf(" 黑色 (Recommended) ", "米白色"),
+                            multiSelect = false,
+                        ),
+                    ),
+                batch = false,
+            )
+        val builtClarify = requireNotNull(buildBubbleDirectClarify(singleClarify))
+        assertEquals(listOf("黑色（推荐）", "米白色"), builtClarify.options)
+        assertEquals(listOf(" 黑色 (Recommended) ", "米白色"), builtClarify.rawOptions)
+
+        // Overriding clarify answers keeps any external chat draft untouched.
+        val externalDrafts = mutableMapOf("q1" to ClarifyDraft(choices = listOf("米白色")))
+        val resolvedOverride =
+            singleClarify.answers(mapOf("q1" to ClarifyDraft(choices = listOf(" 黑色 (Recommended) "))))
+        assertEquals(listOf(" 黑色 (Recommended) "), resolvedOverride["q1"])
+        assertEquals(listOf("米白色"), externalDrafts["q1"]?.choices)
+
+        val defaultPresentation =
+            BubblePresentation(
+                text = "ok",
+                state = HermesBubbleState.Reading,
+                appearance = HermesThemePackSpec(),
+            )
+        assertFalse(defaultPresentation.promptBusy)
+        assertTrue(defaultPresentation.copy(promptBusy = true).promptBusy)
+
+        val multiClarify =
+            singleClarify.copy(
+                questions = listOf(ClarifyQuestion("q1", "选哪些？", listOf("A", "B"), multiSelect = true)),
+            )
+        assertNull(buildBubbleDirectClarify(multiClarify))
+        assertNull(buildBubbleDirectClarify(singleClarify.copy(batch = true)))
+
+        // TOCTOU snapshot binding requires exact LiveTurn and Part instance identity (not just equal requestId/fields).
+        val turnA = LiveTurn()
+        val turnB = LiveTurn()
+        val shownApproval = cmdApproval.copy(requestId = "same-id")
+        val mutatedApproval = cmdApproval.copy(requestId = "same-id")
+        assertTrue(matchesShownBubblePrompt(turnA, turnA, shownApproval, shownApproval))
+        assertFalse(matchesShownBubblePrompt(turnA, turnA, shownApproval, mutatedApproval))
+        assertFalse(matchesShownBubblePrompt(turnA, turnB, shownApproval, shownApproval))
+        assertFalse(matchesShownBubblePrompt(null, turnA, shownApproval, shownApproval))
+        assertFalse(matchesShownBubblePrompt(turnA, turnA, null, shownApproval))
     }
 
     @Test fun deferredFocusLossDelayRespectsOpenAndImeGuards() {

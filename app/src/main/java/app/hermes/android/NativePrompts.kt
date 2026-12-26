@@ -402,9 +402,12 @@ private val pemPrivateKeyRegex =
     Regex("-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----|$)")
 private val urlUserInfoRegex =
     Regex(
-        """(?i)\b((?:https?|ftps?|sftp|ssh|postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqps?|wss?)://)[^/\s:@]{1,128}:[^/\s@]{1,256}@([^/\s?#"'`<>]*)(/[^\s?#"'`<>]*)?(\?[^\s#"'`<>]*)?(?:#[^\s"'`<>]*)?""",
+        """(?i)\b((?:https?|ftps?|sftp|ssh|postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqps?|wss?)://)[^/\s:@]{1,128}:[^/\s?#"'`<>]{1,256}@([^/\s@?#"'`<>]*)(/[^\s?#"'`<>]*)?(\?[^\s#"'`<>]*)?(?:#[^\s"'`<>]*)?""",
     )
-private val bareUserInfoRegex = Regex("^([^/\\s:@]{1,128}):([^/\\s@]{1,256})@(.+)$")
+private val bareUserInfoRegex =
+    Regex(
+        "^([^/\\s:@]{1,128}):([^/\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000?#\"'`<>]{1,256})@([^/\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000@?#\"'`<>]*(?:[/?#\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`<>][\\s\\S]*)?)$",
+    )
 private val authHeaderRegex =
     Regex("(?i)\\b(Authorization\\s*:\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)([^\\s\"'`,;]{4,})")
 private val apiKeyHeaderRegex =
@@ -417,11 +420,11 @@ private val sensitiveQueryParamRegex =
     )
 private val sensitiveEqualsAssignRegex =
     Regex(
-        "(?i)(^|[\\s;,({])((?:--?)?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))(\\s*=\\s*)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\"'`;|&)]+))",
+        "(?i)(^|[\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000;,({])((?:--?)?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))([ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]*=[ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]*)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`;|&)]+))",
     )
 private val sensitiveFlagSpaceRegex =
     Regex(
-        "(?i)(^|[\\s;,({])(--?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))(\\s+)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\"'`;|&)]+))",
+        "(?i)(^|[\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000;,({])(--?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))([ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]+)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`;|&)]+))",
     )
 private val sensitiveJsonSecretRegex =
     Regex(

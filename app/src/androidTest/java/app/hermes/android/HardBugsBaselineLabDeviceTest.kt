@@ -968,46 +968,14 @@ class HardBugsBaselineLabDeviceTest {
         val report = JSONObject()
         val longText =
             buildString {
-                repeat(12) { i ->
-                    append("第${i + 1}段：这是一条用于验证悬浮气泡长文完整阅读与滚动手势分离的中文回复，确认没有三行截断、腰斩半行或三百八十字硬截断。\n\n")
+                repeat(15) { i ->
+                    append("第${i + 1}段：这是一条用于验证极简悬浮气泡 V3 长文完整阅读、无滚动条底露半行渐隐与双边缘拖拽的中文回复。\n")
                 }
             }.trimEnd()
         val shortText = "好的，已帮你查好明天的日程。"
         report.put("source_text_length", longText.length)
         val overlayAllowed = Settings.canDrawOverlays(targetCtx)
         report.put("system_alert_window_granted", overlayAllowed)
-
-        fun verifyWholeLineSnap(
-            scroll: ScrollView,
-            tv: TextView,
-            out: JSONObject,
-        ) {
-            val layout = tv.layout ?: return
-            val contentViewport = (scroll.height - scroll.paddingTop - scroll.paddingBottom).coerceAtLeast(0)
-            if (tv.height <= contentViewport) {
-                out.put("whole_line_snap_ok", true)
-                out.put("overflowing", false)
-                return
-            }
-            var sliced = false
-            var lastFitBottom = 0
-            for (line in 0 until layout.lineCount) {
-                val top = layout.getLineTop(line)
-                val bottom = layout.getLineBottom(line)
-                if (bottom <= contentViewport) {
-                    lastFitBottom = bottom
-                } else if (top < contentViewport) {
-                    sliced = true
-                    break
-                } else {
-                    break
-                }
-            }
-            out.put("overflowing", true)
-            out.put("content_viewport_px", contentViewport)
-            out.put("last_fit_bottom_px", lastFitBottom)
-            out.put("whole_line_snap_ok", !sliced)
-        }
 
         fun probeMode(
             label: String,
@@ -1031,23 +999,36 @@ class HardBugsBaselineLabDeviceTest {
                 val root = rootField.get(b) as LinearLayout
                 val tvField = GuideBubble::class.java.getDeclaredField("message").apply { isAccessible = true }
                 val tv = tvField.get(b) as TextView
+                val fadeField = GuideBubble::class.java.getDeclaredField("scrollFadeBottom").apply { isAccessible = true }
+                val fade = fadeField.get(b) as View
+                val topField = GuideBubble::class.java.getDeclaredField("topDragStrip").apply { isAccessible = true }
+                val bottomField = GuideBubble::class.java.getDeclaredField("bottomDragStrip").apply { isAccessible = true }
+                val topStrip = topField.get(b) as View
+                val bottomStrip = bottomField.get(b) as View
                 out.put("max_lines", tv.maxLines)
                 out.put("rendered_text_len", tv.text.length)
+                out.put("top_drag_strip_clickable", topStrip.isClickable)
+                out.put("bottom_drag_strip_clickable", bottomStrip.isClickable)
                 val scroll = findFirstScrollView(root)
                 out.put("has_scroll_view", scroll != null)
                 if (scroll != null) {
-                    verifyWholeLineSnap(scroll, tv, out)
+                    out.put("vertical_scrollbar_enabled", scroll.isVerticalScrollBarEnabled)
+                    out.put("scroll_fade_visible_before_scroll", fade.visibility == View.VISIBLE)
                     val beforeY = scroll.scrollY
                     scroll.scrollTo(0, 480)
                     out.put("scroll_before_y", beforeY)
                     out.put("scroll_after_y", scroll.scrollY)
+                    val child = scroll.getChildAt(0)
+                    val bottomTarget = ((child?.height ?: 0) + scroll.paddingTop + scroll.paddingBottom - scroll.height).coerceAtLeast(0)
+                    scroll.scrollTo(0, bottomTarget)
+                    out.put("scroll_fade_visible_at_bottom", fade.visibility == View.VISIBLE)
                     scroll.scrollTo(0, 0)
                 }
                 val windowField = GuideBubble::class.java.getDeclaredField("window").apply { isAccessible = true }
                 val overlayWin = windowField.get(b) as AssistOverlayWindow
                 out.put("focus_toggle_true_ok", overlayWin.setFocusable(true))
                 out.put("focus_toggle_false_ok", overlayWin.setFocusable(false))
-                out.put("shot_path", saveBitmap(root, "postfix_bubble_$label.png"))
+                out.put("shot_path", saveBitmap(root, "v3_bubble_$label.png"))
                 b.close()
             }
             return out
@@ -1056,6 +1037,20 @@ class HardBugsBaselineLabDeviceTest {
         val service = runCatching { ensureAccessibilityBound() }.getOrNull()
         if (service != null) {
             report.put("type_accessibility_overlay", probeMode("a11y_overlay", service))
+            var darkA11y: GuideBubble? = null
+            inst.runOnMainSync {
+                val darkSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Dark)
+                val created = GuideBubble(service, close = {}, write = {}, appearance = darkSpec)
+                darkA11y = created
+                if (created.show()) created.update(BubblePresentation(longText, HermesBubbleState.Reading, darkSpec))
+            }
+            Thread.sleep(450)
+            inst.runOnMainSync {
+                val b = darkA11y ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_a11y_overlay_dark.png")
+                b.close()
+            }
         }
         if (overlayAllowed) {
             report.put("type_application_overlay", probeMode("app_overlay", targetCtx))
@@ -1083,11 +1078,11 @@ class HardBugsBaselineLabDeviceTest {
                 val b = darkBubble ?: return@runOnMainSync
                 val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
                 val root = rootField.get(b) as LinearLayout
-                saveBitmap(root, "postfix_bubble_app_overlay_dark.png")
+                saveBitmap(root, "v3_bubble_app_overlay_dark.png")
                 b.close()
             }
 
-            // Real expanded inline editor (both empty-disabled & filled-enabled shots)
+            // Expanded single-row `[回复… 🎤/↑]` pill (Mic when empty, Send when filled) opened via REAL MotionEvent tap!
             var inlineBubble: GuideBubble? = null
             inst.runOnMainSync {
                 val lightSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Light)
@@ -1102,77 +1097,434 @@ class HardBugsBaselineLabDeviceTest {
                     )
                 inlineBubble = created
                 if (created.show()) {
-                    created.update(BubblePresentation(longText.take(260), HermesBubbleState.Reading, lightSpec))
+                    created.update(
+                        BubblePresentation(
+                            longText,
+                            HermesBubbleState.Reading,
+                            lightSpec,
+                        ),
+                    )
                 }
             }
-            // Wait for WindowManager attach frame before calling setFocusable(true) inside openInlineEditor().
             Thread.sleep(450)
             inst.runOnMainSync {
                 val b = inlineBubble ?: return@runOnMainSync
-                GuideBubble::class.java
-                    .getDeclaredMethod("openInlineEditor")
-                    .apply { isAccessible = true }
-                    .invoke(b)
+                val scrollField = GuideBubble::class.java.getDeclaredField("bodyScroll").apply { isAccessible = true }
+                val scroll = scrollField.get(b) as ScrollView
+                val downTime = android.os.SystemClock.uptimeMillis()
+                val x = (scroll.width / 2f).coerceAtLeast(10f)
+                val y = (scroll.height / 2f).coerceAtLeast(10f)
+                val down = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
+                val up = android.view.MotionEvent.obtain(downTime, downTime + 40L, android.view.MotionEvent.ACTION_UP, x, y, 0)
+                scroll.dispatchTouchEvent(down)
+                scroll.dispatchTouchEvent(up)
+                down.recycle()
+                up.recycle()
             }
+            // Wait long enough for posted mPerformClick to run and prove zero double-toggle!
             Thread.sleep(500)
             inst.runOnMainSync {
                 val b = inlineBubble ?: return@runOnMainSync
                 val editingField = GuideBubble::class.java.getDeclaredField("inlineEditing").apply { isAccessible = true }
                 val panelField = GuideBubble::class.java.getDeclaredField("inlinePanel").apply { isAccessible = true }
-                val triggerField = GuideBubble::class.java.getDeclaredField("replyTrigger").apply { isAccessible = true }
+                val actionBtnField = GuideBubble::class.java.getDeclaredField("inlineActionButton").apply { isAccessible = true }
                 val inputField = GuideBubble::class.java.getDeclaredField("inlineInput").apply { isAccessible = true }
                 val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
                 val panel = panelField.get(b) as View
-                val trigger = triggerField.get(b) as View
+                val actionBtn = actionBtnField.get(b) as View
                 val input = inputField.get(b) as EditText
                 val root = rootField.get(b) as LinearLayout
+                val fadeField = GuideBubble::class.java.getDeclaredField("scrollFadeBottom").apply { isAccessible = true }
+                val fade = fadeField.get(b) as View
                 report.put("inline_editing_active", editingField.getBoolean(b))
                 report.put("inline_panel_visible", panel.visibility == View.VISIBLE)
-                report.put("reply_trigger_gone", trigger.visibility == View.GONE)
-                saveBitmap(root, "postfix_bubble_inline_editor.png")
-                input.setText("帮我查一下明天的日程")
+                report.put("inline_scroll_fade_visible", fade.visibility == View.VISIBLE)
+                report.put("inline_empty_action_desc", actionBtn.contentDescription?.toString().orEmpty())
+                report.put("inline_action_padding_left_px", actionBtn.paddingLeft)
+                report.put("inline_action_width_px", actionBtn.width)
+                saveBitmap(root, "v3_bubble_inline_mic.png")
+                input.setText("黑色款加购物车，别点结算")
                 input.setSelection(input.text.length)
+                report.put("inline_filled_action_desc", actionBtn.contentDescription?.toString().orEmpty())
                 root.measure(
                     View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(targetCtx.resources.displayMetrics.heightPixels * 2 / 3, View.MeasureSpec.AT_MOST),
                 )
                 root.layout(0, 0, root.measuredWidth, root.measuredHeight)
-                saveBitmap(root, "postfix_bubble_inline_editor_filled.png")
+                saveBitmap(root, "v3_bubble_inline_send.png")
                 b.close()
             }
 
-            // Short reply, Approval cue, Working chip, and Standby handle captures
+            // Accessibility overlay tap falls back to foreground sheet (`write`), never inline composer.
+            if (service != null) {
+                var a11yFallbackCalled = 0
+                var a11yTapBubble: GuideBubble? = null
+                inst.runOnMainSync {
+                    val created =
+                        GuideBubble(
+                            context = service,
+                            close = {},
+                            write = { a11yFallbackCalled++ },
+                            appearance = HermesThemePackSpec(),
+                            inlineReplySupported = false,
+                        )
+                    a11yTapBubble = created
+                    if (created.show()) {
+                        created.update(BubblePresentation(shortText, HermesBubbleState.Reading, HermesThemePackSpec()))
+                    }
+                }
+                Thread.sleep(300)
+                inst.runOnMainSync {
+                    val b = a11yTapBubble ?: return@runOnMainSync
+                    val msgField = GuideBubble::class.java.getDeclaredField("message").apply { isAccessible = true }
+                    val msg = msgField.get(b) as TextView
+                    msg.performClick()
+                    report.put("a11y_fallback_calls", a11yFallbackCalled)
+                    b.close()
+                }
+            }
+
+            // Short reply, direct Approval [拒绝]/[允许], edit-routing, Clarify raw option, tight-IME guard, Thinking, Standby
+            var approveCalls = 0
+            var denyCalls = 0
+            var openSessionCalls = 0
+            var clarifyPicked = ""
             var statesBubble: GuideBubble? = null
             inst.runOnMainSync {
                 val lightSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Light)
-                val created = GuideBubble(targetCtx, close = {}, write = {}, appearance = lightSpec)
+                val created =
+                    GuideBubble(
+                        context = targetCtx,
+                        close = {},
+                        write = { openSessionCalls++ },
+                        appearance = lightSpec,
+                        inlineReplySupported = true,
+                        openSession = { openSessionCalls++ },
+                        onInlineSend = { _, onResult -> onResult(true, null) },
+                        onApproveChoice = { _, choice ->
+                            when (choice) {
+                                "once" -> approveCalls++
+                                "deny" -> denyCalls++
+                            }
+                        },
+                        onClarifyOption = { _, _, raw -> clarifyPicked = raw },
+                    )
                 statesBubble = created
                 if (created.show()) {
                     created.update(BubblePresentation(shortText, HermesBubbleState.Reading, lightSpec))
                 }
             }
-            Thread.sleep(400)
+            Thread.sleep(350)
             inst.runOnMainSync {
                 val b = statesBubble ?: return@runOnMainSync
                 val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
-                val root = rootField.get(b) as LinearLayout
-                saveBitmap(root, "postfix_bubble_short_reply.png")
-                b.update(BubblePresentation("待确认：打开日历并查看明日会议安排", HermesBubbleState.Approval, HermesThemePackSpec()))
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_short_reply.png")
+                b.update(
+                    BubblePresentation(
+                        text = "将「云声Pro（¥779）」加入购物车？",
+                        state = HermesBubbleState.Approval,
+                        appearance = HermesThemePackSpec(),
+                        directApproval = BubbleDirectApproval("req-1", "将「云声Pro（¥779）」加入购物车？", canApproveInline = true),
+                    ),
+                )
             }
-            Thread.sleep(400)
+            Thread.sleep(350)
             inst.runOnMainSync {
                 val b = statesBubble ?: return@runOnMainSync
                 val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
-                val root = rootField.get(b) as LinearLayout
-                saveBitmap(root, "postfix_bubble_approval.png")
-                b.update(BubblePresentation("处理中：正在整理明日会议安排", HermesBubbleState.Working, HermesThemePackSpec()))
+                val actionsField = GuideBubble::class.java.getDeclaredField("directActions").apply { isAccessible = true }
+                val actions = actionsField.get(b) as LinearLayout
+                report.put("direct_approval_visible", actions.visibility == View.VISIBLE)
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_approval.png")
+                val row = actions.getChildAt(0) as LinearLayout
+                val denyBtn = row.getChildAt(0)
+                val allowBtn = row.getChildAt(1)
+                report.put("approval_buttons_filter_obscured", denyBtn.filterTouchesWhenObscured && allowBtn.filterTouchesWhenObscured)
+                denyBtn.performClick() // deny
+                allowBtn.performClick() // once
+                val evDownTime = android.os.SystemClock.uptimeMillis()
+                val props =
+                    arrayOf(
+                        android.view.MotionEvent.PointerProperties().apply {
+                            id = 0
+                            toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+                        },
+                    )
+                val coords =
+                    arrayOf(
+                        android.view.MotionEvent.PointerCoords().apply {
+                            x = (allowBtn.width / 2f).coerceAtLeast(4f)
+                            y = (allowBtn.height / 2f).coerceAtLeast(4f)
+                            pressure = 1f
+                            size = 1f
+                        },
+                    )
+
+                fun synthEvent(
+                    action: Int,
+                    timeOffsetMs: Long,
+                    flags: Int,
+                ): android.view.MotionEvent =
+                    android.view.MotionEvent.obtain(
+                        evDownTime,
+                        evDownTime + timeOffsetMs,
+                        action,
+                        1,
+                        props,
+                        coords,
+                        0,
+                        0,
+                        1f,
+                        1f,
+                        0,
+                        0,
+                        android.view.InputDevice.SOURCE_TOUCHSCREEN,
+                        flags,
+                    )
+                val evDown = synthEvent(android.view.MotionEvent.ACTION_DOWN, 0L, 0)
+                val evMove =
+                    synthEvent(
+                        android.view.MotionEvent.ACTION_MOVE,
+                        16L,
+                        android.view.MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED,
+                    )
+                val evUp = synthEvent(android.view.MotionEvent.ACTION_UP, 32L, 0)
+                // Synthetic unobscured ACTION_DOWN arriving before posted mPerformClick must NOT clear latched obscurity!
+                val evPrematureDown = synthEvent(android.view.MotionEvent.ACTION_DOWN, 40L, 0)
+                allowBtn.dispatchTouchEvent(evDown)
+                allowBtn.dispatchTouchEvent(evMove)
+                allowBtn.dispatchTouchEvent(evUp)
+                allowBtn.dispatchTouchEvent(evPrematureDown)
+                evDown.recycle()
+                evMove.recycle()
+                evUp.recycle()
+                evPrematureDown.recycle()
             }
-            Thread.sleep(400)
+            Thread.sleep(150)
+            inst.runOnMainSync {
+                val b = statesBubble ?: return@runOnMainSync
+                report.put("obscured_approve_diverted", approveCalls == 1 && openSessionCalls == 1)
+                if (openSessionCalls == 1) openSessionCalls = 0
+                // Also verify denyBtn diverts when partially obscured.
+                val actionsField = GuideBubble::class.java.getDeclaredField("directActions").apply { isAccessible = true }
+                val denyBtn = ((actionsField.get(b) as LinearLayout).getChildAt(0) as LinearLayout).getChildAt(0)
+                val dTime = android.os.SystemClock.uptimeMillis()
+                val props =
+                    arrayOf(
+                        android.view.MotionEvent.PointerProperties().apply {
+                            id = 0
+                            toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+                        },
+                    )
+                val coords =
+                    arrayOf(
+                        android.view.MotionEvent.PointerCoords().apply {
+                            x = (denyBtn.width / 2f).coerceAtLeast(4f)
+                            y = (denyBtn.height / 2f).coerceAtLeast(4f)
+                            pressure = 1f
+                            size = 1f
+                        },
+                    )
+                val dDown =
+                    android.view.MotionEvent.obtain(
+                        dTime,
+                        dTime,
+                        android.view.MotionEvent.ACTION_DOWN,
+                        1,
+                        props,
+                        coords,
+                        0,
+                        0,
+                        1f,
+                        1f,
+                        0,
+                        0,
+                        android.view.InputDevice.SOURCE_TOUCHSCREEN,
+                        android.view.MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED,
+                    )
+                val dUp =
+                    android.view.MotionEvent.obtain(
+                        dTime,
+                        dTime + 20L,
+                        android.view.MotionEvent.ACTION_UP,
+                        1,
+                        props,
+                        coords,
+                        0,
+                        0,
+                        1f,
+                        1f,
+                        0,
+                        0,
+                        android.view.InputDevice.SOURCE_TOUCHSCREEN,
+                        0,
+                    )
+                denyBtn.dispatchTouchEvent(dDown)
+                denyBtn.dispatchTouchEvent(dUp)
+                dDown.recycle()
+                dUp.recycle()
+            }
+            Thread.sleep(150)
+            inst.runOnMainSync {
+                val b = statesBubble ?: return@runOnMainSync
+                report.put("obscured_deny_diverted", denyCalls == 1 && openSessionCalls == 1)
+                if (openSessionCalls == 1) openSessionCalls = 0
+                // Edit preview must route to session instead of inline approve
+                b.update(
+                    BubblePresentation(
+                        text = "修改文件 a.kt",
+                        state = HermesBubbleState.Approval,
+                        appearance = HermesThemePackSpec(),
+                        directApproval =
+                            BubbleDirectApproval(
+                                "req-edit",
+                                "修改文件 a.kt",
+                                canApproveInline = false,
+                                isEditPreview = true,
+                            ),
+                    ),
+                )
+            }
+            Thread.sleep(250)
+            inst.runOnMainSync {
+                val b = statesBubble ?: return@runOnMainSync
+                val actionsField = GuideBubble::class.java.getDeclaredField("directActions").apply { isAccessible = true }
+                val row = (actionsField.get(b) as LinearLayout).getChildAt(0) as LinearLayout
+                row.getChildAt(1).performClick() // 查看修改 -> openSession
+                // Tight IME budget suppresses inline approval (prevents blind tap when summary collapses <44dp)
+                b.update(
+                    BubblePresentation(
+                        text = "删除临时文件",
+                        state = HermesBubbleState.Approval,
+                        appearance = HermesThemePackSpec(),
+                        directApproval = BubbleDirectApproval("req-tight", "删除临时文件", canApproveInline = true),
+                    ),
+                )
+                val imeField = GuideBubble::class.java.getDeclaredField("imeBottomPx").apply { isAccessible = true }
+                val editingField = GuideBubble::class.java.getDeclaredField("inlineEditing").apply { isAccessible = true }
+                editingField.setBoolean(b, true)
+                imeField.setInt(b, targetCtx.resources.displayMetrics.heightPixels)
+                GuideBubble::class.java
+                    .getDeclaredMethod("layout")
+                    .apply { isAccessible = true }
+                    .invoke(b)
+                val suppressedField = GuideBubble::class.java.getDeclaredField("promptSummarySuppressed").apply { isAccessible = true }
+                report.put("tight_ime_prompt_suppressed", suppressedField.getBoolean(b))
+                val suppressedBtn = (actionsField.get(b) as LinearLayout).getChildAt(0) as? TextView
+                report.put("tight_ime_fallback_text", suppressedBtn?.text?.toString().orEmpty())
+                // Unsuppress transition back to normal clarify height must work cleanly.
+                editingField.setBoolean(b, false)
+                imeField.setInt(b, 0)
+                b.update(
+                    BubblePresentation(
+                        text = "云声 Pro 要加哪个配色？",
+                        state = HermesBubbleState.Clarify,
+                        appearance = HermesThemePackSpec(),
+                        directClarify =
+                            BubbleDirectClarify(
+                                requestId = "clr-1",
+                                questionId = "color",
+                                question = "云声 Pro 要加哪个配色？",
+                                options = listOf("黑色（现货，次日达）", "米白色（预计 3 天发货）"),
+                                rawOptions = listOf("black_raw", "cream_raw"),
+                            ),
+                    ),
+                )
+                report.put("clarify_unsuppressed_ok", !suppressedField.getBoolean(b))
+                // Overflowing long approval summary MUST suppress inline [允许] via real update() (no manual layout()).
+                b.update(
+                    BubblePresentation(
+                        text = longText,
+                        state = HermesBubbleState.Approval,
+                        appearance = HermesThemePackSpec(),
+                        directApproval = BubbleDirectApproval("req-overflow", longText, canApproveInline = true),
+                    ),
+                )
+                report.put("overflow_approval_suppressed", suppressedField.getBoolean(b))
+                // Short approval immediately after must unsuppress back cleanly via update().
+                b.update(
+                    BubblePresentation(
+                        text = "将「云声Pro（¥779）」加入购物车？",
+                        state = HermesBubbleState.Approval,
+                        appearance = HermesThemePackSpec(),
+                        directApproval = BubbleDirectApproval("req-short-after", "将「云声Pro（¥779）」加入购物车？", canApproveInline = true),
+                    ),
+                )
+                report.put("short_approval_unsuppressed_ok", !suppressedField.getBoolean(b))
+                // Mid-typing Clarify -> Approval transition must collapse inlineEditing cleanly.
+                b.update(
+                    BubblePresentation(
+                        text = "云声Pro要加哪个配色？",
+                        state = HermesBubbleState.Clarify,
+                        appearance = HermesThemePackSpec(),
+                        directClarify =
+                            BubbleDirectClarify(
+                                requestId = "clr-mid",
+                                questionId = "color",
+                                question = "云声Pro要加哪个配色？",
+                                options = listOf("黑色", "米白色"),
+                            ),
+                    ),
+                )
+                GuideBubble::class.java
+                    .getDeclaredMethod("openInlineEditor")
+                    .apply { isAccessible = true }
+                    .invoke(b)
+                val openedOnClarify = editingField.getBoolean(b)
+                b.update(
+                    BubblePresentation(
+                        text = "删除临时文件",
+                        state = HermesBubbleState.Approval,
+                        appearance = HermesThemePackSpec(),
+                        directApproval = BubbleDirectApproval("req-mid", "删除临时文件", canApproveInline = true),
+                    ),
+                )
+                report.put("clarify_to_approval_collapsed_inline", openedOnClarify && !editingField.getBoolean(b))
+                // Reading(long) -> Reading(short) must hide scrollFadeBottom synchronously before post().
+                val fadeField = GuideBubble::class.java.getDeclaredField("scrollFadeBottom").apply { isAccessible = true }
+                val fadeView = fadeField.get(b) as View
+                b.update(BubblePresentation(longText, HermesBubbleState.Reading, HermesThemePackSpec()))
+                val fadeVisibleOnLong = fadeView.visibility == View.VISIBLE
+                b.update(BubblePresentation(shortText, HermesBubbleState.Reading, HermesThemePackSpec()))
+                report.put("reading_long_to_short_sync_fade_hidden", fadeVisibleOnLong && fadeView.visibility != View.VISIBLE)
+                // Restore clarify for screenshot + raw callback assertion.
+                b.update(
+                    BubblePresentation(
+                        text = "云声Pro要加哪个配色？",
+                        state = HermesBubbleState.Clarify,
+                        appearance = HermesThemePackSpec(),
+                        directClarify =
+                            BubbleDirectClarify(
+                                requestId = "clr-1",
+                                questionId = "color",
+                                question = "云声Pro要加哪个配色？",
+                                options = listOf("黑色（现货，次日达）", "米白色（预计 3 天发货）"),
+                                rawOptions = listOf("black_raw", "cream_raw"),
+                            ),
+                    ),
+                )
+            }
+            Thread.sleep(350)
             inst.runOnMainSync {
                 val b = statesBubble ?: return@runOnMainSync
                 val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
-                val root = rootField.get(b) as LinearLayout
-                saveBitmap(root, "postfix_bubble_working.png")
+                val actionsField = GuideBubble::class.java.getDeclaredField("directActions").apply { isAccessible = true }
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_clarify.png")
+                val actions = actionsField.get(b) as LinearLayout
+                val clarifyScroll = findFirstScrollView(actions)
+                val list = clarifyScroll?.getChildAt(0) as? LinearLayout
+                list?.getChildAt(0)?.performClick()
+                report.put("approval_once_calls", approveCalls)
+                report.put("approval_deny_calls", denyCalls)
+                report.put("edit_open_session_calls", openSessionCalls)
+                report.put("clarify_picked_raw", clarifyPicked)
+                b.update(BubblePresentation("", HermesBubbleState.Thinking, HermesThemePackSpec()))
+            }
+            Thread.sleep(350)
+            inst.runOnMainSync {
+                val b = statesBubble ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_thinking.png")
                 GuideBubble::class.java
                     .getDeclaredMethod("displayHandle", Boolean::class.javaPrimitiveType)
                     .apply { isAccessible = true }
@@ -1182,8 +1534,155 @@ class HardBugsBaselineLabDeviceTest {
             inst.runOnMainSync {
                 val b = statesBubble ?: return@runOnMainSync
                 val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_standby.png")
+                b.close()
+            }
+
+            // Thinking + inlineEditing must keep full composer width and leave zero running ValueAnimators on close().
+            var thinkingInlineBubble: GuideBubble? = null
+            inst.runOnMainSync {
+                val created =
+                    GuideBubble(
+                        context = targetCtx,
+                        close = {},
+                        write = {},
+                        appearance = HermesThemePackSpec(),
+                        inlineReplySupported = true,
+                        onInlineSend = { _, onResult -> onResult(true, null) },
+                    )
+                thinkingInlineBubble = created
+                if (created.show()) {
+                    created.update(BubblePresentation("", HermesBubbleState.Thinking, HermesThemePackSpec()))
+                }
+            }
+            Thread.sleep(200)
+            inst.runOnMainSync {
+                val b = thinkingInlineBubble ?: return@runOnMainSync
+                GuideBubble::class.java
+                    .getDeclaredMethod("openInlineEditor")
+                    .apply { isAccessible = true }
+                    .invoke(b)
+                val topField = GuideBubble::class.java.getDeclaredField("topDragStrip").apply { isAccessible = true }
+                val topStrip = topField.get(b) as View
+                report.put("thinking_inline_width_px", topStrip.layoutParams.width)
+                b.close()
+                val animField = GuideBubble::class.java.getDeclaredField("dotAnimators").apply { isAccessible = true }
+                val anims = animField.get(b) as List<*>
+                report.put("thinking_inline_close_animators", anims.size)
+            }
+
+            // Dark-mode captures for remaining V3 states (short_reply, approval, clarify, thinking, inline_mic, inline_send)
+            var darkStatesBubble: GuideBubble? = null
+            inst.runOnMainSync {
+                val darkSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Dark)
+                val created =
+                    GuideBubble(
+                        context = targetCtx,
+                        close = {},
+                        write = {},
+                        appearance = darkSpec,
+                        inlineReplySupported = true,
+                        onInlineSend = { _, onResult -> onResult(true, null) },
+                    )
+                darkStatesBubble = created
+                if (created.show()) {
+                    created.update(BubblePresentation(shortText, HermesBubbleState.Reading, darkSpec))
+                }
+            }
+            Thread.sleep(300)
+            inst.runOnMainSync {
+                val b = darkStatesBubble ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                val darkSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Dark)
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_short_reply_dark.png")
+                b.update(
+                    BubblePresentation(
+                        text = "将「云声Pro（¥779）」加入购物车？",
+                        state = HermesBubbleState.Approval,
+                        appearance = darkSpec,
+                        directApproval = BubbleDirectApproval("req-d1", "将「云声Pro（¥779）」加入购物车？", canApproveInline = true),
+                    ),
+                )
+            }
+            Thread.sleep(250)
+            inst.runOnMainSync {
+                val b = darkStatesBubble ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                val darkSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Dark)
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_approval_dark.png")
+                b.update(
+                    BubblePresentation(
+                        text = "云声Pro要加哪个配色？",
+                        state = HermesBubbleState.Clarify,
+                        appearance = darkSpec,
+                        directClarify =
+                            BubbleDirectClarify(
+                                requestId = "clr-d1",
+                                questionId = "color",
+                                question = "云声Pro要加哪个配色？",
+                                options = listOf("黑色（现货，次日达）", "米白色（预计 3 天发货）"),
+                                rawOptions = listOf("black_raw", "cream_raw"),
+                            ),
+                    ),
+                )
+            }
+            Thread.sleep(250)
+            inst.runOnMainSync {
+                val b = darkStatesBubble ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                val darkSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Dark)
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_clarify_dark.png")
+                b.update(BubblePresentation("", HermesBubbleState.Thinking, darkSpec))
+            }
+            Thread.sleep(250)
+            inst.runOnMainSync {
+                val b = darkStatesBubble ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                val darkSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Dark)
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_thinking_dark.png")
+                GuideBubble::class.java
+                    .getDeclaredMethod("displayHandle", Boolean::class.javaPrimitiveType)
+                    .apply { isAccessible = true }
+                    .invoke(b, true)
+            }
+            Thread.sleep(200)
+            inst.runOnMainSync {
+                val b = darkStatesBubble ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                val darkSpec = HermesThemePackSpec(themeMode = app.hermes.android.designsystem.HermesThemeMode.Dark)
+                saveBitmap(rootField.get(b) as LinearLayout, "v3_bubble_standby_dark.png")
+                GuideBubble::class.java
+                    .getDeclaredMethod("displayHandle", Boolean::class.javaPrimitiveType)
+                    .apply { isAccessible = true }
+                    .invoke(b, false)
+                b.update(
+                    BubblePresentation(
+                        longText,
+                        HermesBubbleState.Reading,
+                        darkSpec,
+                    ),
+                )
+                GuideBubble::class.java
+                    .getDeclaredMethod("openInlineEditor")
+                    .apply { isAccessible = true }
+                    .invoke(b)
+            }
+            Thread.sleep(300)
+            inst.runOnMainSync {
+                val b = darkStatesBubble ?: return@runOnMainSync
+                val rootField = GuideBubble::class.java.getDeclaredField("root").apply { isAccessible = true }
+                val inputField = GuideBubble::class.java.getDeclaredField("inlineInput").apply { isAccessible = true }
                 val root = rootField.get(b) as LinearLayout
-                saveBitmap(root, "postfix_bubble_standby.png")
+                val input = inputField.get(b) as EditText
+                saveBitmap(root, "v3_bubble_inline_mic_dark.png")
+                input.setText("黑色款加购物车，别点结算")
+                input.setSelection(input.text.length)
+                root.measure(
+                    View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(targetCtx.resources.displayMetrics.heightPixels * 2 / 3, View.MeasureSpec.AT_MOST),
+                )
+                root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+                saveBitmap(root, "v3_bubble_inline_send_dark.png")
                 b.close()
             }
         }
@@ -1193,14 +1692,49 @@ class HardBugsBaselineLabDeviceTest {
             val mode = report.getJSONObject(modeKey)
             assertTrue("$modeKey attached", mode.optBoolean("attached", false))
             assertEquals("$modeKey rendered_text_len", longText.length, mode.optInt("rendered_text_len", -1))
+            assertFalse("$modeKey vertical_scrollbar_enabled", mode.optBoolean("vertical_scrollbar_enabled", true))
+            assertTrue("$modeKey scroll_fade_visible_before_scroll", mode.optBoolean("scroll_fade_visible_before_scroll", false))
+            assertFalse("$modeKey scroll_fade_visible_at_bottom", mode.optBoolean("scroll_fade_visible_at_bottom", true))
+            assertTrue("$modeKey top_drag_strip_clickable", mode.optBoolean("top_drag_strip_clickable", false))
+            assertTrue("$modeKey bottom_drag_strip_clickable", mode.optBoolean("bottom_drag_strip_clickable", false))
             assertTrue("$modeKey scroll_after_y > 0", mode.optInt("scroll_after_y", 0) > 0)
             assertTrue("$modeKey focus_toggle_true_ok", mode.optBoolean("focus_toggle_true_ok", false))
             assertTrue("$modeKey focus_toggle_false_ok", mode.optBoolean("focus_toggle_false_ok", false))
-            assertTrue("$modeKey whole_line_snap_ok", mode.optBoolean("whole_line_snap_ok", false))
         }
         assertTrue("inline_editing_active", report.optBoolean("inline_editing_active", false))
         assertTrue("inline_panel_visible", report.optBoolean("inline_panel_visible", false))
-        assertTrue("reply_trigger_gone", report.optBoolean("reply_trigger_gone", false))
+        assertTrue("inline_scroll_fade_visible", report.optBoolean("inline_scroll_fade_visible", false))
+        assertEquals("inline_empty_action_desc", "语音输入", report.optString("inline_empty_action_desc"))
+        assertTrue(
+            "inline_action_padding_left_px >= 13dp",
+            report.optInt("inline_action_padding_left_px", 0) >= (13f * targetCtx.resources.displayMetrics.density).toInt(),
+        )
+        assertTrue(
+            "inline_action_width_px >= 46dp",
+            report.optInt("inline_action_width_px", 0) >= (46f * targetCtx.resources.displayMetrics.density).toInt(),
+        )
+        assertEquals("inline_filled_action_desc", "发送", report.optString("inline_filled_action_desc"))
+        assertEquals("a11y_fallback_calls", 1, report.optInt("a11y_fallback_calls", 0))
+        assertTrue("direct_approval_visible", report.optBoolean("direct_approval_visible", false))
+        assertTrue("approval_buttons_filter_obscured", report.optBoolean("approval_buttons_filter_obscured", false))
+        assertTrue("obscured_approve_diverted", report.optBoolean("obscured_approve_diverted", false))
+        assertTrue("obscured_deny_diverted", report.optBoolean("obscured_deny_diverted", false))
+        assertEquals("approval_once_calls", 1, report.optInt("approval_once_calls", 0))
+        assertEquals("approval_deny_calls", 1, report.optInt("approval_deny_calls", 0))
+        assertEquals("edit_open_session_calls", 1, report.optInt("edit_open_session_calls", 0))
+        assertTrue("tight_ime_prompt_suppressed", report.optBoolean("tight_ime_prompt_suppressed", false))
+        assertEquals("tight_ime_fallback_text", "查看详情", report.optString("tight_ime_fallback_text"))
+        assertTrue("clarify_unsuppressed_ok", report.optBoolean("clarify_unsuppressed_ok", false))
+        assertTrue("overflow_approval_suppressed", report.optBoolean("overflow_approval_suppressed", false))
+        assertTrue("short_approval_unsuppressed_ok", report.optBoolean("short_approval_unsuppressed_ok", false))
+        assertTrue("clarify_to_approval_collapsed_inline", report.optBoolean("clarify_to_approval_collapsed_inline", false))
+        assertTrue("reading_long_to_short_sync_fade_hidden", report.optBoolean("reading_long_to_short_sync_fade_hidden", false))
+        assertTrue(
+            "thinking_inline_width_px >= 2/3 viewport",
+            report.optInt("thinking_inline_width_px", 0) >= targetCtx.resources.displayMetrics.widthPixels * 2 / 3 - 4,
+        )
+        assertEquals("thinking_inline_close_animators", 0, report.optInt("thinking_inline_close_animators", -1))
+        assertEquals("clarify_picked_raw", "black_raw", report.optString("clarify_picked_raw"))
     }
 
     private fun findFirstScrollView(view: View): ScrollView? {

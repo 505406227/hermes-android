@@ -811,6 +811,7 @@ class PhoneAssistService : AccessibilityService() {
         finishSessionInternal(markAutonomousStopped = false)
         if (active === this) {
             active = null
+            SessionBubbleHost.closeIfAccessibilityOverlay()
             accessibilityButtonController.unregisterAccessibilityButtonCallback(shortcut)
         }
         screenOff?.close()
