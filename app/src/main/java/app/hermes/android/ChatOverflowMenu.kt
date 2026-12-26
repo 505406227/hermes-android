@@ -147,6 +147,8 @@ internal fun ChatOverflowMenu(
     tools: @Composable (List<ConversationAction>, () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val mode = rememberInterfaceMode()
+    var showAll by remember(mode) { mutableStateOf(false) }
     var showTools by remember { mutableStateOf(false) }
     var showBrowser by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<ChatEdit?>(null) }
@@ -171,45 +173,77 @@ internal fun ChatOverflowMenu(
             icon = AppIconName.More,
             selected = expanded,
             contentDescription = "更多会话操作",
-            onClick = { expanded = !expanded },
+            onClick = {
+                showAll = false
+                expanded = !expanded
+            },
         )
         ContextActionMenu(expanded, { expanded = false }) {
             ContextActionItem("新对话", simpleIcon(AppIconName.NewChat)) {
                 expanded = false
                 onNewChat()
             }
-            ContextActionItem("对话工具", simpleIcon(AppIconName.Tool)) {
-                expanded = false
-                showTools = true
-            }
-            ContextActionItem("功能目录", simpleIcon(AppIconName.Menu)) {
-                expanded = false
-                onDirectory()
-            }
-            ContextActionItem("最近对话和栏目", simpleIcon(AppIconName.Comment)) {
-                expanded = false
-                onRecents()
-            }
-            HorizontalDivider()
-            if (onToggleSplit != null) {
-                ContextActionItem(if (splitOpen) "关闭分屏" else "分屏查看", simpleIcon(AppIconName.SplitV)) {
-                    expanded = false
-                    onToggleSplit()
-                }
-            }
             for (action in focused) {
                 val label =
                     when (action.id) {
                         ConversationActionId.Search -> "查找聊天记录"
                         ConversationActionId.Share -> "分享"
-                        ConversationActionId.Reference -> "引用会话"
-                        ConversationActionId.Branches -> "相关分支"
-                        else -> action.label
+                        else -> continue
                     }
                 ContextActionItem(label, action.iconRes) {
                     expanded = false
                     action.onClick()
                 }
+            }
+            ContextActionItem("对话工具", simpleIcon(AppIconName.Tool)) {
+                expanded = false
+                showTools = true
+            }
+            // Keep active controls reachable even when the user prefers a short menu.
+            if (splitOpen && onToggleSplit != null) {
+                ContextActionItem("关闭分屏", simpleIcon(AppIconName.SplitV)) {
+                    expanded = false
+                    onToggleSplit()
+                }
+            }
+            if (bubbleOpen && onBubble != null) {
+                ContextActionItem("关闭气泡", R.drawable.ic_session_bubble) {
+                    expanded = false
+                    onBubble()
+                }
+            }
+            HorizontalDivider()
+            if (mode == InterfaceMode.Simple && !showAll) {
+                ContextActionItem("展开全部操作", simpleIcon(AppIconName.ChevronDown)) { showAll = true }
+                return@ContextActionMenu
+            }
+            for (action in focused) {
+                val label =
+                    when (action.id) {
+                        ConversationActionId.Reference -> "引用会话"
+                        ConversationActionId.Branches -> "相关分支"
+                        else -> continue
+                    }
+                ContextActionItem(label, action.iconRes) {
+                    expanded = false
+                    action.onClick()
+                }
+            }
+            if (!splitOpen && onToggleSplit != null) {
+                ContextActionItem("分屏查看", simpleIcon(AppIconName.SplitV)) {
+                    expanded = false
+                    onToggleSplit()
+                }
+            }
+            if (!bubbleOpen && onBubble != null) {
+                ContextActionItem("悬浮气泡", R.drawable.ic_session_bubble) {
+                    expanded = false
+                    onBubble()
+                }
+            }
+            if (mode == InterfaceMode.Advanced && !showAll) {
+                ContextActionItem("整理与更多操作", simpleIcon(AppIconName.ChevronDown)) { showAll = true }
+                return@ContextActionMenu
             }
             if (policy.canRename) {
                 ContextActionItem("重命名", R.drawable.ic_edit) {
@@ -217,7 +251,6 @@ internal fun ChatOverflowMenu(
                     request(ChatEdit.Rename)
                 }
             }
-            if (focused.isNotEmpty() || policy.canRename) HorizontalDivider()
             val restriction = policy.shelfIssue?.let { " · ${it.label}" }.orEmpty()
             if (item != null && !archived && (policy.canPin || policy.shelfIssue != null)) {
                 ContextActionItem((if (pinned) "取消置顶" else "置顶会话") + restriction, R.drawable.ic_pin, enabled = policy.canPin) {
@@ -235,15 +268,17 @@ internal fun ChatOverflowMenu(
                     mutations.onCloudArchive?.invoke(item, !archived)
                 }
             }
-            if (onBubble != null) {
-                ContextActionItem(if (bubbleOpen) "关闭气泡" else "悬浮气泡", R.drawable.ic_session_bubble) {
-                    expanded = false
-                    onBubble()
-                }
-            }
             ContextActionItem("浏览器", R.drawable.ic_browser) {
                 expanded = false
                 showBrowser = true
+            }
+            ContextActionItem("最近对话和栏目", simpleIcon(AppIconName.Comment)) {
+                expanded = false
+                onRecents()
+            }
+            ContextActionItem("功能目录", simpleIcon(AppIconName.Menu)) {
+                expanded = false
+                onDirectory()
             }
             if (policy.canDelete) {
                 HorizontalDivider()

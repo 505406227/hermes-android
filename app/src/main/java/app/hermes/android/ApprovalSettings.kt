@@ -36,6 +36,7 @@ private fun <T : Any> ApprovalSetting(
     loadOrSave: suspend (T?) -> T?,
     cache: (() -> T?)? = null,
     accessible: Boolean = true,
+    profileFeedback: String = "",
     content: @Composable (value: T, enabled: Boolean, choose: (T) -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -68,7 +69,7 @@ private fun <T : Any> ApprovalSetting(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
-                        error = approvalFeedback(failure)
+                        error = approvalFeedback(failure, writing = true)
                     } finally {
                         busy = false
                     }
@@ -79,22 +80,29 @@ private fun <T : Any> ApprovalSetting(
         HermesShimmerList(count = 3, lines = 1)
     }
     if (error.isNotEmpty()) {
-        SettingsNoticeCard(text = error, tone = HermesBadgeTone.Warning)
+        if (error != profileFeedback) {
+            SettingsNoticeCard(text = error, tone = HermesBadgeTone.Warning)
+        } else {
+            Text("审批设置也遇到了同一问题", style = MaterialTheme.typography.bodyMedium)
+        }
         TextButton(onClick = { revision++ }, enabled = !busy) { Text("重试") }
     }
 }
 
-private fun approvalFeedback(failure: Exception) =
-    if (failure is NativeGatewayRpcException && (failure.code == -32601 || failure.reason == "method_not_found")) {
-        "此服务器不支持这项审批设置"
-    } else {
-        botProfileFeedback(failure)
-    }
+private fun approvalFeedback(
+    failure: Exception,
+    writing: Boolean = false,
+) = if (failure is NativeGatewayRpcException && (failure.code == -32601 || failure.reason == "method_not_found")) {
+    "此服务器不支持这项审批设置"
+} else {
+    botProfileFeedback(failure, writing)
+}
 
 @Composable
 internal fun BotDefaultApproval(
     store: BotProfileStore,
     profile: String,
+    profileFeedback: String = "",
 ) {
     SelfAppControlGuard.ProtectScreen()
     val grant = store.avatarGrant(profile) ?: return
@@ -110,6 +118,7 @@ internal fun BotDefaultApproval(
             },
             cache = { store.cachedApproval(profile) },
             accessible = store.directoryVerified,
+            profileFeedback = profileFeedback,
         ) { current, enabled, choose ->
             BotApprovalChoices(profile, current, enabled, choose)
         }

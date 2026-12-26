@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
-import java.time.ZoneId
 
 internal val ScheduledTask.scheduleEnabled: Boolean get() = enabled && !paused && !terminal
 
@@ -252,7 +251,7 @@ internal fun ScheduledTaskList(
                     )
                     if (job.scheduleEnabled && job.next.isNotBlank()) {
                         Text(
-                            text = "下次 ${taskTimestamp(job.next)}",
+                            text = "下次 ${taskDeviceTime(job.next, job.timezone)}",
                             color = scheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall.tabular(),
                         )
@@ -384,14 +383,8 @@ internal fun ScheduledTaskDetail(
                 style = MaterialTheme.typography.bodyMedium,
             )
             if (job.scheduleEnabled && job.next.isNotBlank()) {
-                val jobZone =
-                    job.timezone
-                        ?.trim()
-                        ?.takeIf(::isValidIanaTimezone)
-                        ?.let(ZoneId::of)
-                val showTz = jobZone != null && jobZone != ZoneId.systemDefault()
                 Text(
-                    text = "下次执行  ${taskTimestamp(job.next, includeOffset = showTz)}",
+                    text = "下次执行  ${taskDeviceTime(job.next, job.timezone)}",
                     color = scheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium.tabular(),
                 )
@@ -555,7 +548,7 @@ internal fun ScheduledTaskDetail(
             }
         }
 
-        val last = listOf(taskTimestamp(job.last), taskResultStatus(job.lastStatus)).filter(String::isNotBlank)
+        val last = listOf(taskDeviceTime(job.last, job.timezone), taskResultStatus(job.lastStatus)).filter(String::isNotBlank)
         if (last.isNotEmpty() || job.lastError.isNotBlank() || job.deliveryError.isNotBlank()) {
             SettingsSectionHeader("最近一次执行")
             Column(
@@ -631,7 +624,7 @@ internal fun ScheduledTaskDetail(
                                     HermesTonalBadge(text = statusLabel, tone = statusTone, tabular = false)
                                     if (run.started.isNotBlank()) {
                                         Text(
-                                            text = taskTimestamp(run.started),
+                                            text = taskDeviceTime(run.started, job.timezone),
                                             color = scheme.onSurfaceVariant,
                                             style = MaterialTheme.typography.labelSmall.tabular(),
                                         )
@@ -777,7 +770,7 @@ internal fun ScheduledTaskDetail(
                             }
                             if (incident.startedAt.isNotBlank()) {
                                 Text(
-                                    text = taskTimestamp(incident.startedAt),
+                                    text = taskDeviceTime(incident.startedAt, job.timezone),
                                     color = scheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelSmall.tabular(),
                                 )
@@ -792,7 +785,7 @@ internal fun ScheduledTaskDetail(
                         }
                         if (incident.resolvedAt.isNotBlank()) {
                             Text(
-                                text = "恢复于 ${taskTimestamp(incident.resolvedAt)}",
+                                text = "恢复于 ${taskDeviceTime(incident.resolvedAt, job.timezone)}",
                                 color = scheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall.tabular(),
                             )

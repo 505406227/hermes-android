@@ -345,18 +345,30 @@ internal fun starMapTimestampBounds(nodes: List<StarMapNode>): Pair<Long, Long> 
     return if (minTs == Long.MAX_VALUE) 0L to 0L else minTs to maxTs
 }
 
+internal fun starMapTimelineCutoff(
+    minTs: Long,
+    maxTs: Long,
+    progress: Float,
+): Long {
+    if (maxTs <= minTs || progress >= 1f || !progress.isFinite()) return maxTs
+    if (progress <= 0f) return minTs
+    return minTs + ((maxTs - minTs).toDouble() * progress.toDouble()).toLong()
+}
+
+internal fun StarMapFilter.forRefreshedGraph(graph: StarMapGraph): StarMapFilter {
+    val (start, end) = starMapTimestampBounds(graph.nodes)
+    return copy(
+        category = category?.takeIf { selected -> graph.clusters.size > 1 && graph.clusters.any { it.category == selected } },
+        timelineProgress = if (start == end) 1f else timelineProgress,
+    )
+}
+
 internal fun filterStarMapGraph(
     graph: StarMapGraph,
     filter: StarMapFilter,
 ): StarMapGraph {
-    val progress = filter.timelineProgress.coerceIn(0f, 1f)
     val (minTs, maxTs) = starMapTimestampBounds(graph.nodes)
-    val cutoffTs =
-        if (progress >= 0.999f || maxTs <= minTs) {
-            Long.MAX_VALUE
-        } else {
-            minTs + ((maxTs - minTs).toDouble() * progress.toDouble()).toLong()
-        }
+    val cutoffTs = starMapTimelineCutoff(minTs, maxTs, filter.timelineProgress)
     val needle = filter.query.trim()
     val visibleNodes =
         graph.nodes.filter { node ->
@@ -368,13 +380,7 @@ internal fun filterStarMapGraph(
                     node.label.contains(needle, ignoreCase = true) ||
                     node.category.contains(needle, ignoreCase = true) ||
                     node.id.contains(needle, ignoreCase = true)
-            val timeOk =
-                if (cutoffTs == Long.MAX_VALUE) {
-                    true
-                } else {
-                    val ts = node.timestamp
-                    ts == null || ts <= cutoffTs
-                }
+            val timeOk = node.timestamp == null || node.timestamp <= cutoffTs
             kindOk && categoryOk && stateOk && queryOk && timeOk
         }
     val visibleIds = visibleNodes.mapTo(HashSet()) { it.id }

@@ -23,9 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -34,9 +38,11 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -257,7 +263,7 @@ class ParityModulesDeviceTest {
         ui.runOnIdle { assertEquals(HermesThemePack.Forest, activePack.themePack) }
 
         ui.onNodeWithText("强调色与润色").performScrollTo().performClick()
-        ui.onNodeWithText("OKLCH 背景与表面润色").performScrollTo()
+        ui.onNodeWithText("背景随强调色微调").performScrollTo()
         ui.onNodeWithText(AccentSwatch.CYAN.label).performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(AccentSelection.Preset(AccentSwatch.CYAN), activePack.accent)
@@ -301,12 +307,12 @@ class ParityModulesDeviceTest {
             }
         }
         ui.onNodeWithTag("usage-help").assertIsDisplayed()
-        ui.onNodeWithText("配置模型供应商").assertDoesNotExist()
+        ui.onNodeWithText("配置 AI 服务商与密钥").assertDoesNotExist()
         ui.onNodeWithText("查看桌面端引导状态").assertDoesNotExist()
         assertEquals(0, reads)
         assertFalse(switched)
-        ui.onNodeWithText("刷新 Bot 列表").performScrollTo().performClick()
-        ui.onNodeWithText("无法读取 Bot 列表。请检查服务器连接。").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("刷新助手列表").performScrollTo().performClick()
+        ui.onNodeWithText("无法读取助手列表。请检查服务器连接。").performScrollTo().assertIsDisplayed()
         assertEquals(1, reads)
         ui.onNodeWithText("切换运行方式或服务器").performScrollTo().performClick()
         ui.onNodeWithTag("guide-enabled").performScrollTo().performClick()
@@ -680,10 +686,43 @@ class ParityModulesDeviceTest {
                 ui.onAllNodes(hasText("devops", substring = true)).fetchSemanticsNodes().isNotEmpty()
             }
 
+            val search = ui.onNodeWithTag("star-map-search")
+            val timeline = ui.onNodeWithTag("star-map-timeline")
+            ui.onNodeWithContentDescription("搜索技能或记忆节点").assertIsDisplayed()
+            ui.onNodeWithContentDescription("星图回放时间").assertIsDisplayed()
+            search.performClick()
+            search.performTextReplacement("LINT")
+            search.performImeAction()
+            search.assertIsNotFocused()
+
+            ui.onNodeWithText("1/3 · ", substring = true).assertIsDisplayed()
+            timeline.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+            ui.onNodeWithText("0/3 · ", substring = true).assertIsDisplayed()
+            ui.onNodeWithContentDescription("清空搜索").performClick()
+            ui.onNodeWithText("1/3 · ", substring = true).assertIsDisplayed()
+            ui.mainClock.autoAdvance = false
+            try {
+                ui.onNodeWithContentDescription("播放生长回放").performClick()
+                ui.mainClock.advanceTimeBy(150L)
+                ui.onNodeWithContentDescription("暂停生长回放").assertIsDisplayed()
+                timeline.performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
+                ui.mainClock.advanceTimeBy(500L)
+                ui.onNodeWithContentDescription("播放生长回放").assertIsDisplayed()
+                val slider = timeline.fetchSemanticsNode().config
+                assertEquals(0.5f, slider[SemanticsProperties.ProgressBarRangeInfo].current, 0.001f)
+                assertEquals(
+                    "${formatStarMapEpochDate(1_700_050_000L)}，显示 2 个节点，共 3 个",
+                    slider[SemanticsProperties.StateDescription],
+                )
+            } finally {
+                ui.mainClock.autoAdvance = true
+            }
+            search.performTextReplacement("no-such-node")
+            ui.onNodeWithText("0/3 · ", substring = true).assertIsDisplayed()
             // Open HML v3 Layout-Only Share dialog and verify zero personal memory prose leakage
-            ui.onNodeWithContentDescription("分享星图布局 (HML v3)").performClick()
+            ui.onNodeWithContentDescription("分享星图布局").performClick()
             ui.onNodeWithText("分享布局码").assertIsDisplayed()
-            ui.onNodeWithText("绝不包含个人记忆正文", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("不包含个人记忆正文", substring = true).assertIsDisplayed()
 
             val hmlNode =
                 ui
@@ -703,9 +742,96 @@ class ParityModulesDeviceTest {
 
             // Round-trip import preview inside the dialog
             ui.onNodeWithText("导入预览").performClick()
-            ui.onNodeWithText("粘贴 HML v3 分享码").performTextReplacement(hmlCode)
+            ui.onNodeWithTag("star-map-import").performTextReplacement(hmlCode)
             ui.onNodeWithText("解析预览").performClick()
-            ui.onNodeWithText("当前正在预览导入的 HML v3 布局", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("正在预览导入的布局（仅结构，不含记忆正文）").assertIsDisplayed()
+            ui.onNodeWithText("3/3 · ", substring = true).assertIsDisplayed()
+            ui.onNodeWithContentDescription("导出原始记忆数据").assertIsNotEnabled()
+            ui.onNodeWithText("返回实时星图").performClick()
+            ui.onNodeWithText("0/3 · ", substring = true).assertIsDisplayed()
+            ui.onNodeWithContentDescription("清空搜索").performClick()
+            ui.onNodeWithText("2/3 · ", substring = true).assertIsDisplayed()
+            assertEquals(1, server.requestCount)
+            assertTrue(SelfAppControlGuard.isProtected)
+            val export = ui.onNodeWithContentDescription("导出原始记忆数据")
+            export.assertIsEnabled()
+            server.enqueue(MockResponse().setResponseCode(403).setBody("{}"))
+            ui.onNodeWithContentDescription("刷新星图").performClick()
+            ui.waitUntil(timeoutMillis = 10_000L) {
+                ui.onAllNodes(hasText("重新加载星图")).fetchSemanticsNodes().isNotEmpty()
+            }
+            export.assertIsNotEnabled()
+            ui.onNodeWithText("devops", substring = true).assertDoesNotExist()
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun starMapNodeRequiresSuccessfulReadAndRetainsDraftOnRejectedMutation() {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val keys = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val http =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .proxy(Proxy.NO_PROXY)
+                .build()
+
+        MockWebServer().use { server ->
+            server.useHttps(keys.sslSocketFactory(), false)
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            server.enqueue(MockResponse().setBody("""{"ok":false,"content":"不可编辑"}"""))
+            server.enqueue(MockResponse().setBody("""{"ok":true,"id":"m1","kind":"memory","content":"原文"}"""))
+            server.enqueue(MockResponse().setBody("""{"ok":false,"message":"保存被拒绝"}"""))
+            server.enqueue(MockResponse().setBody("""{"ok":false,"message":"删除被拒绝"}"""))
+            val origin = "https://127.0.0.1:${server.port}/".toHttpUrl()
+            val client = MemoryEditorClient(origin, http) { NativeAccountIdentity("device-user", "nous") }
+
+            val node = StarMapNode("m1", "测试记忆", StarMapNodeKind.MEMORY)
+            var mutations = 0
+            ui.setContent {
+                HermesTheme {
+                    StarMapNodeInspectorSheet(
+                        profile = "alpha",
+                        node = node,
+                        graph = StarMapGraph(nodes = listOf(node)),
+                        readOnlyPreview = false,
+                        client = client,
+                        onFocusNode = {},
+                        onAccessDenied = { error(it) },
+                        onOpenSession = null,
+                        onMutated = { mutations++ },
+                        onDismiss = {},
+                    )
+                }
+            }
+
+            fun awaitText(label: String) {
+                ui.waitUntil(timeoutMillis = 10_000L) {
+                    ui.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+
+            awaitText("重新读取节点")
+            ui.onNodeWithText("编辑内容").assertDoesNotExist()
+            ui.onNodeWithText("删除记忆").assertDoesNotExist()
+            ui.onNodeWithText("重新读取节点").performScrollTo().performClick()
+            awaitText("原文")
+            ui.onNodeWithText("编辑内容").performScrollTo().performClick()
+            ui.onNodeWithTag("star-map-node-draft").performTextReplacement("保留草稿")
+            ui.onNodeWithText("保存更改").performScrollTo().performClick()
+            awaitText("保存被拒绝")
+            ui.onNodeWithText("保留草稿").assertExists()
+            ui.onNodeWithText("取消").performScrollTo().performClick()
+            ui.onNodeWithText("删除记忆").performScrollTo().performClick()
+            ui.onNodeWithText("确认永久删除").performClick()
+            awaitText("删除被拒绝")
+            ui.onNodeWithText("原文").assertExists()
+            ui.runOnIdle { assertEquals(0, mutations) }
+            assertEquals(4, server.requestCount)
+            assertEquals(listOf("GET", "GET", "PUT", "DELETE"), List(4) { server.takeRequest().method })
         }
     }
 

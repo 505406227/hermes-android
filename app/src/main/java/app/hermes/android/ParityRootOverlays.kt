@@ -191,7 +191,9 @@ internal fun mapCommandPaletteSettingRoute(route: CommandPaletteSettingRoute): P
         CommandPaletteSettingRoute.CAPABILITIES_PLUGINS,
         -> ParityRoute.Plugins
         CommandPaletteSettingRoute.MESSAGING_CHANNELS -> ParityRoute.MessagingChannels
-        CommandPaletteSettingRoute.APPEARANCE_AND_THEME -> ParityRoute.ThemeGallery
+        CommandPaletteSettingRoute.APPEARANCE_AND_THEME,
+        CommandPaletteSettingRoute.INTERFACE_PRESET,
+        -> ParityRoute.ThemeGallery
         CommandPaletteSettingRoute.VOICE_AND_SPEECH -> ParityRoute.LiveVoice
         CommandPaletteSettingRoute.PHONE_AND_CONNECTOR,
         CommandPaletteSettingRoute.NOTIFICATIONS_AND_RELAY,
@@ -686,6 +688,22 @@ internal fun ParityChatInlineBanners(
             coordinator = parity.mobileCoordinator,
             onOpenPolicyManager = { parity.openRoute(ParityRoute.MobileGrants) },
         )
+    }
+}
+
+internal fun MobileNavigation.openDirectorySetting(
+    localPage: String,
+    accountKey: String,
+    uiAuth: Int,
+    onNavigate: (HomeTab) -> Unit,
+) {
+    if (owner != accountKey || generation != uiAuth || overlay != NavigationOverlay.Directory) return
+    if (LOCAL_SETTINGS_SEARCH_ENTRIES.none { it.localPage == localPage }) return
+    // Only successful tab selection clears the directory and initializes the settings workspace.
+    // A rejected navigation must preserve both the search and any previous settings page.
+    onNavigate(HomeTab.Management)
+    if (owner == accountKey && generation == uiAuth && overlay == null && workspace is HermesWorkspace.Settings) {
+        managementPage.value = localPage
     }
 }
 
@@ -1578,9 +1596,7 @@ internal fun ParityRootOverlaysHost(
                 },
                 onBack = { parity.directoryOpen = false },
                 onOpenLocal = { localPage ->
-                    parity.directoryOpen = false
-                    parity.navigation.managementPage.value = localPage
-                    onNavigate(HomeTab.Management)
+                    parity.navigation.openDirectorySetting(localPage, accountKey, uiAuth, onNavigate)
                 },
             )
         }
@@ -1968,6 +1984,7 @@ internal fun dispatchParityCommandPaletteTarget(
             when (target.route) {
                 CommandPaletteSettingRoute.CURRENT_MODEL -> onSessionModel(null)
                 CommandPaletteSettingRoute.ABOUT_AND_UPDATES -> onManagementPage("about", null)
+                CommandPaletteSettingRoute.INTERFACE_PRESET -> onManagementPage("preset", null)
                 CommandPaletteSettingRoute.VOICE_AND_SPEECH ->
                     if (owner != null) onManagementPage("voice", owner) else stale()
                 CommandPaletteSettingRoute.NOTIFICATIONS_AND_RELAY ->

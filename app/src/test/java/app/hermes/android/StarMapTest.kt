@@ -192,7 +192,10 @@ class StarMapTest {
         val largeGraph = StarMapGraph(nodes = largeNodes)
         val largeCode = StarMapShareCodec.encode(largeGraph)
         val naiveJsonLen = formatRawStarMapExportJson(largeGraph).length
-        assertTrue("Expected compact HML code (${largeCode.length}) < naive JSON / 5 (${naiveJsonLen / 5})", largeCode.length < naiveJsonLen / 5)
+        assertTrue(
+            "Expected compact HML code (${largeCode.length}) < naive JSON / 5 (${naiveJsonLen / 5})",
+            largeCode.length < naiveJsonLen / 5,
+        )
 
         // Rejects garbage, empty, and bit-flipped codes
         assertTrue(runCatching { StarMapShareCodec.decode("") }.exceptionOrNull() is StarMapShareCodeException)
@@ -234,6 +237,31 @@ class StarMapTest {
         // formatStarMapEpochDate handles both epoch-seconds and epoch-milliseconds identically
         assertEquals(formatStarMapEpochDate(1_700_000_000L), formatStarMapEpochDate(1_700_000_000_000L))
         assertEquals("全部时间", formatStarMapEpochDate(0L))
+    }
+
+    @Test
+    fun lastStarDoesNotAppearBeforeTheDisplayedCutoffAndUndatedNodesRemainVisible() {
+        val undated = StarMapNode("undated", "No date", StarMapNodeKind.SKILL)
+        val graph = sampleGraph().let { it.copy(nodes = it.nodes + undated) }
+        val slice = filterStarMapGraph(graph, StarMapFilter(timelineProgress = 0.999f))
+        assertEquals(listOf("skill-a", "skill-b", "undated"), slice.nodes.map { it.id })
+        assertEquals(listOf(StarMapEdge("skill-a", "skill-b")), slice.edges)
+        assertEquals(graph.nodes, filterStarMapGraph(graph, StarMapFilter(timelineProgress = 1f)).nodes)
+        assertEquals(100L, starMapTimelineCutoff(100L, 200L, -0.5f))
+        assertEquals(150L, starMapTimelineCutoff(100L, 200L, 0.5f))
+        assertEquals(200L, starMapTimelineCutoff(100L, 200L, 1.5f))
+    }
+
+    @Test
+    fun refreshCannotLeaveSearchConstrainedByInvisibleCategoryOrDisabledTimeline() {
+        val graph = sampleGraph().let { it.copy(clusters = rebuildStarMapClusters(it.nodes)) }
+        val filter = StarMapFilter(kind = StarMapNodeKind.MEMORY, category = "devops", query = "FACT", timelineProgress = 0.4f)
+        assertEquals(filter, filter.forRefreshedGraph(graph))
+        val single = graph.copy(nodes = graph.nodes.takeLast(1), clusters = graph.clusters.filter { it.category == "memory" })
+        val refreshed = filter.forRefreshedGraph(single)
+        assertEquals(filter.copy(category = null, timelineProgress = 1f), refreshed)
+        assertEquals(single.nodes, filterStarMapGraph(single, refreshed).nodes)
+        assertEquals(filter.copy(category = null), filter.copy(category = "retired").forRefreshedGraph(graph))
     }
 
     @Test

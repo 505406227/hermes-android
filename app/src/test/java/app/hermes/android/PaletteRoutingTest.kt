@@ -23,6 +23,21 @@ class PaletteRoutingTest {
     ) = DirectorySession(profileSessionKey(profile, id), emptySet(), "相同的标题", 10, false)
 
     @Test
+    fun menuPresetNeedsNoBotOwnerAndStaleSearchStillCannotDispatch() {
+        val local = scope.copy(profileId = null, audience = audience.copy(owners = emptyMap()))
+        palette.updateSnapshot(CommandPaletteDataSourceSnapshot(local, connected = false))
+        palette.open("菜单布局", CommandPaletteCategory.SETTING)
+        val item = palette.currentHits().single { it.item.id == "setting:interface_preset" }.item
+        assertTrue(palette.submit(item) is CommandPaletteDispatchResult.Executed)
+        val target = sent.single().target as CommandPaletteTarget.OpenSetting
+        assertEquals(CommandPaletteSettingRoute.INTERFACE_PRESET, target.route)
+        assertNull(target.profileId)
+        palette.updateSnapshot(CommandPaletteDataSourceSnapshot(local.copy(accountId = "other"), connected = false))
+        assertTrue(palette.submit(item) is CommandPaletteDispatchResult.BlockedUnavailable)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
     fun crossDirectorySessionsStayReachableOfflineAndAreQualifiedOnlyOnce() {
         val first = row("rose", "42")
         val second = row("dawn", "42")

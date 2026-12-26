@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -55,9 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -248,6 +247,9 @@ internal fun ChatScreen(
     onDismissGoal: (() -> Unit)? = null,
     compactingContext: Boolean = false,
     contextCompacted: Boolean = false,
+    scrollState: ScrollState = rememberScrollState(),
+    readingLayout: ChatReadingLayout = remember(session) { ChatReadingLayout() },
+    debugScrollObserver: ((ChatScrollEvent) -> Unit)? = null,
 ) {
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
     val savedRewrite =
@@ -365,9 +367,7 @@ internal fun ChatScreen(
         } else {
             session.historyError
         }
-    val primaryScroll = rememberScrollState()
-    val scrollState = if (editing?.message == null) primaryScroll else rememberScrollState(initial = Int.MAX_VALUE)
-    val reading = remember(session) { ChatReadingLayout() }
+    val reading = readingLayout
     val switchFade = rememberHermesSwitchFade(session.key)
     val requestedSource by rememberUpdatedState(sourceToReveal)
     val currentCachedMatch by rememberUpdatedState(visibleCachedMatch)
@@ -426,116 +426,65 @@ internal fun ChatScreen(
     val leavePx = with(density) { 48.dp.roundToPx() }
     val footerPaddingPx = with(density) { 16.dp.roundToPx() }
 
-    val following = remember(session) { mutableStateOf(session.readingPosition == null && sourceToReveal == null) }
-    var openingReply by remember(session) {
-        mutableStateOf(following.value && live == null && (session.historySessionId != null || subagentTurns.any { it.parentFinished }))
-    }
-    val end = remember(timeline, openingReply) { if (openingReply) timeline.reopenedEnd() else ReopenedTranscriptEnd.Latest }
-    val currentEnd by rememberUpdatedState(end)
-    // Only a reply that just finished on this screen may autoplay and anchor a tall page.
-    var previewTurn by remember(session) { mutableStateOf<Long?>(null) }
-    var pendingJump by remember { mutableStateOf(false) }
-    var userMovedScroll by remember(session) { mutableStateOf(false) }
+    val scrollController =
+        remember(session, scrollState, reading) {
+            val initial =
+                when {
+                    sourceToReveal != null -> ChatScrollMode.RevealingSource(sourceToReveal)
+                    session.readingPosition != null -> ChatScrollMode.AnchoredReading(session.readingPosition)
+                    live == null && (session.historySessionId != null || subagentTurns.any { it.parentFinished }) ->
+                        ChatScrollMode.OpeningReply
+                    else -> ChatScrollMode.FollowLatest
+                }
+            ChatScrollController(session, scrollState, reading, initial)
+        }
+    val end =
+        remember(timeline, scrollController.isOpeningReply) {
+            if (scrollController.isOpeningReply) timeline.reopenedEnd() else ReopenedTranscriptEnd.Latest
+        }
     val currentTimeline by rememberUpdatedState(timeline)
-
-    fun holdReadingPosition() {
-        userMovedScroll = true
-        reading.capture(scrollState.value, scrollState.viewportSize)?.let {
-            openingReply = false
-            following.value = false
-            session.readingPosition = it
-        }
+    SideEffect {
+        scrollController.syncInputs(
+            nearBottomPx = nearBottomPx,
+            leavePx = leavePx,
+            footerPaddingPx = footerPaddingPx,
+            editingActive = editing?.message != null,
+            currentEnd = end,
+            requestedSource = sourceToReveal,
+            onClearSource = onSourceRevealed,
+            debugObserver = debugScrollObserver,
+        )
+    }
+    LaunchedEffect(scrollController, editing?.message != null) {
+        scrollController.onEditingChanged(editing?.message != null)
     }
 
-    fun userScrolled(direction: Float) {
-        if (editing != null || direction == 0f || scrollState.viewportSize <= 0 || scrollState.maxValue == Int.MAX_VALUE) return
-        userMovedScroll = true
-        openingReply = false
-        previewTurn = null
-        requestedSource?.let(clearSourceRequest)
-        val d = scrollState.maxValue - scrollState.value
-        when {
-            d > leavePx || (direction > 0f && d > nearBottomPx) -> following.value = false
-            direction < 0f && d <= nearBottomPx -> following.value = true
-        }
-        if (following.value) {
-            session.readingPosition = null
-        } else {
-            reading.capture(scrollState.value, scrollState.viewportSize)?.let { session.readingPosition = it }
-        }
-    }
-
-    fun stick() {
-        if (!following.value || requestedSource != null) return
-        if (scrollState.isScrollInProgress) return
-        if (scrollState.viewportSize <= 0) return
-        val max = scrollState.maxValue
-        if (max <= 0 || max == Int.MAX_VALUE) return
-        val tail = currentEnd
-        val pageTop = previewTurn?.let(reading::previewTop)
-        val target =
-            if (pageTop != null) {
-                // When a page is taller than the space above the keyboard, start at its controls.
-                (pageTop - nearBottomPx).coerceIn(0, max)
-            } else if (openingReply && session.live == null && tail is ReopenedTranscriptEnd.Reply) {
-                val bottom = reading.rowBottom(tail.rowId) ?: return
-                (bottom + footerPaddingPx - scrollState.viewportSize).coerceIn(0, max)
-            } else {
-                max
-            }
-        scrollState.dispatchRawDelta((target - scrollState.value).toFloat())
-    }
-
-    val connection =
-        remember(scrollState, leavePx, nearBottomPx) {
-            object : NestedScrollConnection {
-                override fun onPostScroll(
-                    consumed: Offset,
-                    available: Offset,
-                    source: NestedScrollSource,
-                ): Offset {
-                    userScrolled(consumed.y)
-                    return Offset.Zero
+    // Effect 1: layout, stream-advance, and scroll-idle observer (single owner).
+    LaunchedEffect(scrollController, live) {
+        launch {
+            snapshotFlow { Triple(scrollState.maxValue, scrollState.viewportSize, reading.revision) }
+                .collect { (max, _, _) ->
+                    if (max == Int.MAX_VALUE) return@collect
+                    when (scrollController.mode) {
+                        is ChatScrollMode.FollowLatest,
+                        is ChatScrollMode.OpeningReply,
+                        is ChatScrollMode.RewriteTail,
+                        -> scrollController.stick(ChatScrollReason.FollowStick)
+                        is ChatScrollMode.AnchoredReading ->
+                            session.readingPosition?.let(reading::restore)?.let(scrollController::restoreAnchoredReading)
+                        is ChatScrollMode.RevealingSource -> Unit
+                    }
                 }
+        }
+        if (live != null) {
+            launch {
+                snapshotFlow { live.displayedPartIndex to live.displayedChars }
+                    .collect { scrollController.stick(ChatScrollReason.StreamAdvance) }
             }
         }
-
-    fun jumpToBottom() {
-        previewTurn = null
-        userMovedScroll = true
-        openingReply = false
-        requestedSource?.let(clearSourceRequest)
-        session.readingPosition = null
-        following.value = true
-        if (scrollState.isScrollInProgress) {
-            pendingJump = true
-            return
-        }
-        stick()
-    }
-
-    LaunchedEffect(Unit) {
-        snapshotFlow {
-            val marks = if (previewTurn != null || (openingReply && currentEnd is ReopenedTranscriptEnd.Reply)) reading.revision else 0
-            Triple(scrollState.maxValue, scrollState.viewportSize, marks)
-        }.collect { stick() }
-    }
-
-    LaunchedEffect(live) {
-        val turn = live ?: return@LaunchedEffect
-        snapshotFlow { turn.displayedPartIndex to turn.displayedChars }.collect { stick() }
-    }
-
-    LaunchedEffect(Unit) {
-        snapshotFlow { scrollState.isScrollInProgress }.collect { inProgress ->
-            if (!inProgress) {
-                if (pendingJump) {
-                    pendingJump = false
-                    following.value = true
-                    stick()
-                } else if (following.value) {
-                    stick()
-                }
+        launch {
+            snapshotFlow { scrollState.isScrollInProgress }.collect { inProgress ->
+                if (!inProgress) scrollController.onScrollIdle()
             }
         }
     }
@@ -548,16 +497,16 @@ internal fun ChatScreen(
                 session.composerEditor.text.isNotEmpty() || session.draftAttachments.isNotEmpty() || session.groupSending
             }
         }
-    LaunchedEffect(session, live) {
+    LaunchedEffect(scrollController, live) {
         if (live != null) {
-            previewTurn = null
+            scrollController.previewTurn = null
         } else {
-            snapshotFlow { composing.value }.collect { if (it) previewTurn = null }
+            snapshotFlow { composing.value }.collect { if (it) scrollController.previewTurn = null }
         }
     }
-    LaunchedEffect(live) {
+    LaunchedEffect(scrollController, live) {
         val turn = live ?: return@LaunchedEffect
-        stick()
+        scrollController.stick(ChatScrollReason.StreamAdvance)
         try {
             val pace = ReplyPace()
             while (true) {
@@ -575,7 +524,9 @@ internal fun ChatScreen(
             }
         } finally {
             if (turn.finished) {
-                if (turn.endedStatus == "completed" && !composing.value && !isReducedMotion) previewTurn = turn.startedAt
+                if (turn.endedStatus == "completed" && !composing.value && !isReducedMotion) {
+                    scrollController.previewTurn = turn.startedAt
+                }
                 onSettled(turn)
             }
         }
@@ -597,71 +548,67 @@ internal fun ChatScreen(
             session.awaitingEarlierReply -> ReopenedTranscriptEnd.EarlierPage
             else -> end
         }
-    LaunchedEffect(session, openingReply, confirmedEnd, session.serverLoaded, live, sourceToReveal) {
-        if (!openingReply) return@LaunchedEffect
-        if (live != null || sourceToReveal != null) {
-            openingReply = false
-        } else {
-            when (confirmedEnd) {
-                ReopenedTranscriptEnd.Latest -> openingReply = false
-                ReopenedTranscriptEnd.EarlierPage -> {
-                    if (session.noMore) {
-                        openingReply = false
-                    } else {
-                        val before = session.messages.firstNotNullOfOrNull { it.serverId }
-                        val inserted = loadScope.async { loadMore() }.await()
-                        val oldest = session.messages.firstNotNullOfOrNull { it.serverId }
-                        if (!inserted || (!session.noMore && (oldest == null || oldest == before))) {
-                            earlierReplyUnavailable = !session.noMore
-                            openingReply = false
-                        }
+    val currentConfirmedEnd by rememberUpdatedState(confirmedEnd)
+    val currentLivePresent by rememberUpdatedState(live != null)
+    // Effect 2: OpeningReply coordinator (does not self-cancel on session.serverLoaded).
+    LaunchedEffect(scrollController, session, scrollController.isOpeningReply, allowHistory) {
+        if (!scrollController.isOpeningReply) return@LaunchedEffect
+        snapshotFlow { Triple(currentConfirmedEnd, currentLivePresent, requestedSource != null) }.collect { (tail, hasLive, revealing) ->
+            if (!scrollController.isOpeningReply) return@collect
+            if (revealing) return@collect
+            if (hasLive || tail == ReopenedTranscriptEnd.Latest) {
+                scrollController.finishOpeningReplyToFollow(scrollNow = true)
+            } else if (tail == ReopenedTranscriptEnd.EarlierPage) {
+                if (session.loadingMore) {
+                    snapshotFlow { !session.loadingMore }.first { it }
+                    if (!scrollController.isOpeningReply ||
+                        requestedSource != null ||
+                        currentLivePresent ||
+                        !session.awaitingEarlierReply ||
+                        currentConfirmedEnd != ReopenedTranscriptEnd.EarlierPage
+                    ) {
+                        return@collect
                     }
                 }
-                null, is ReopenedTranscriptEnd.Reply -> Unit
+                if (session.noMore) {
+                    scrollController.finishOpeningReplyToFollow(scrollNow = true)
+                } else {
+                    val before = session.messages.firstNotNullOfOrNull { it.serverId }
+                    val inserted = loadScope.async { loadMore() }.await()
+                    val oldest = session.messages.firstNotNullOfOrNull { it.serverId }
+                    if (scrollController.isOpeningReply &&
+                        requestedSource == null &&
+                        !currentLivePresent &&
+                        (!inserted || (!session.noMore && (oldest == null || oldest == before)))
+                    ) {
+                        earlierReplyUnavailable = !session.noMore
+                        session.awaitingEarlierReply = false
+                        session.cachedPreview = emptyList()
+                        scrollController.finishOpeningReplyToFollow(scrollNow = true)
+                    }
+                }
             }
         }
-        stick()
     }
-
-    LaunchedEffect(session, reading) {
-        snapshotFlow {
-            if (following.value || requestedSource != null) {
-                null
-            } else {
-                Triple(reading.revision, scrollState.maxValue, scrollState.isScrollInProgress)
-            }
-        }.collect { state ->
-            val (_, max, moving) = state ?: return@collect
-            if (moving || max == Int.MAX_VALUE) return@collect
-            val wanted = session.readingPosition?.let(reading::restore) ?: return@collect
-            scrollState.dispatchRawDelta((wanted.coerceIn(0, max) - scrollState.value).toFloat())
-        }
-    }
+    // Effect 3: Multi-page AnchoredReading cold-start restore.
     LaunchedEffect(
+        scrollController,
         session,
-        reading,
         allowHistory,
         session.historyError == null,
-        userMovedScroll,
-        following.value,
-        requestedSource != null,
+        scrollController.mode is ChatScrollMode.AnchoredReading,
     ) {
         val initialPosition = session.readingPosition ?: return@LaunchedEffect
-        if (!allowHistory || following.value || userMovedScroll) return@LaunchedEffect
+        if (!allowHistory || scrollController.mode !is ChatScrollMode.AnchoredReading || scrollController.userMovedScroll) {
+            return@LaunchedEffect
+        }
         if (requestedSource != null || session.historyError != null) return@LaunchedEffect
 
         fun stillRestoring(): Boolean =
-            !userMovedScroll &&
-                !following.value &&
+            !scrollController.userMovedScroll &&
+                scrollController.mode is ChatScrollMode.AnchoredReading &&
                 requestedSource == null &&
                 session.readingPosition === initialPosition
-
-        fun jumpToRestored(wanted: Int) {
-            val max = scrollState.maxValue
-            if (max != Int.MAX_VALUE && !scrollState.isScrollInProgress) {
-                scrollState.dispatchRawDelta((wanted.coerceIn(0, max) - scrollState.value).toFloat())
-            }
-        }
 
         suspend fun awaitTimelineLayout(): Boolean {
             if (currentTimeline.isEmpty() && session.messages.isEmpty()) return true
@@ -700,7 +647,7 @@ internal fun ChatScreen(
 
         if (!awaitTimelineLayout()) return@LaunchedEffect
         reading.restore(initialPosition)?.let {
-            jumpToRestored(it)
+            scrollController.restoreAnchoredReading(it)
             return@LaunchedEffect
         }
 
@@ -736,23 +683,22 @@ internal fun ChatScreen(
             withFrameNanos { }
             if (!stillRestoring()) return@LaunchedEffect
             reading.restore(initialPosition)?.let {
-                jumpToRestored(it)
+                scrollController.restoreAnchoredReading(it)
                 return@LaunchedEffect
             }
         }
 
         if (!awaitTimelineLayout()) return@LaunchedEffect
         reading.restore(initialPosition)?.let {
-            jumpToRestored(it)
+            scrollController.restoreAnchoredReading(it)
             return@LaunchedEffect
         }
         if (!loadStopped && session.historyError == null && session.noMore) {
-            session.readingPosition = null
-            following.value = true
-            stick()
+            scrollController.abandonMissingReadingAnchor()
         }
     }
-    LaunchedEffect(session, sourceToReveal, allowHistory) {
+    // Effect 4: RevealingSource coordinator.
+    LaunchedEffect(scrollController, session, sourceToReveal, allowHistory) {
         val request = sourceToReveal ?: return@LaunchedEffect
 
         fun current() = requestedSource === request && allowHistory && request.belongsTo(session)
@@ -772,16 +718,10 @@ internal fun ChatScreen(
         }
 
         if (request.followLatest) {
-            jumpToBottom()
-            if (scrollState.maxValue != Int.MAX_VALUE) {
-                scrollState.dispatchRawDelta((scrollState.maxValue - scrollState.value).toFloat())
-            }
+            scrollController.jumpToBottom()
             return@LaunchedEffect
         }
-        val previous = reading.capture(scrollState.value, scrollState.viewportSize) ?: session.readingPosition
-        val followed = following.value
-        following.value = false
-        pendingJump = false
+        val (priorMode, priorPos) = scrollController.beginSourceReveal(request)
         while (current() &&
             !loaded() &&
             !session.noMore &&
@@ -827,22 +767,14 @@ internal fun ChatScreen(
             }
         if (current()) {
             if (top != null && loaded() && request.resolvedRow(session) == id) {
-                openingReply = false
-                previewTurn = null
-                userMovedScroll = true
-                scrollState.dispatchRawDelta((top.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
-                session.readingPosition = reading.capture(scrollState.value, scrollState.viewportSize)
+                scrollController.completeSourceRevealSuccess(top)
                 if (request.prefetchEarlier && session.historyError == null && !session.noMore) {
                     loadScope.launch {
                         if (request.belongsTo(session) && !session.loadingMore && request.hasCandidate(session)) loadMore()
                     }
                 }
             } else {
-                following.value = followed
-                session.readingPosition = if (followed) null else previous
-                previous?.let(reading::restore)?.let { before ->
-                    scrollState.dispatchRawDelta((before.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
-                }
+                scrollController.completeSourceRevealFallback(priorMode, priorPos)
                 session.queueNotice =
                     when {
                         request.reply != null -> "无法核实原消息，仍可查看引用内容"
@@ -879,10 +811,10 @@ internal fun ChatScreen(
     }
 
     val jumpThresholdPx = with(density) { 140.dp.roundToPx() }
-    val showJump by remember(session, scrollState, jumpThresholdPx) {
+    val showJump by remember(session, scrollController, scrollState, jumpThresholdPx) {
         derivedStateOf {
             val max = scrollState.maxValue
-            !following.value &&
+            !(scrollController.isFollowing || (scrollController.mode as? ChatScrollMode.RewriteTail)?.pinnedToTail == true) &&
                 scrollState.viewportSize > 0 &&
                 max != Int.MAX_VALUE &&
                 (max - scrollState.value) > jumpThresholdPx
@@ -1043,11 +975,7 @@ internal fun ChatScreen(
                         if (questionsOnlyReadingMode && row.role != "user") onExitQuestionsOnly?.invoke()
                         onReplyJump(location)
                     } else if (top != null) {
-                        openingReply = false
-                        following.value = false
-                        pendingJump = false
-                        scrollState.dispatchRawDelta((top.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
-                        session.readingPosition = reading.capture(scrollState.value, scrollState.viewportSize)
+                        scrollController.revealDirectTop(top)
                     } else {
                         session.queueNotice = "未能定位到原消息"
                     }
@@ -1110,7 +1038,7 @@ internal fun ChatScreen(
                 pendingRetry == null &&
                 !statusDialog &&
                 pendingRewind == null &&
-                previewTurn == null &&
+                scrollController.previewTurn == null &&
                 sessionChoices?.menu == null &&
                 sessionChoices?.confirmation == null
         var placed by remember(session, session.accessRevision, session.historySessionId) { mutableStateOf(false) }
@@ -1295,7 +1223,7 @@ internal fun ChatScreen(
                 onSelect = { selectedPrompt = it },
                 onApproval = onApproval,
                 onClarify = onClarify,
-                onJumpToBottom = if (showJump) ::jumpToBottom else null,
+                onJumpToBottom = if (showJump) scrollController::jumpToBottom else null,
                 promptHorizontalPadding = sidePad,
                 renderPromptsInline = editing != null,
             ) {
@@ -1336,11 +1264,11 @@ internal fun ChatScreen(
                             )
                         ReadingTranscript(
                             scrollState,
-                            connection,
+                            scrollController.nestedScrollConnection,
                             reading,
                             16.dp,
                             displayChoice,
-                            ::holdReadingPosition,
+                            scrollController::holdReadingPosition,
                             switchFade,
                             cardActions,
                             rememberToolLocations(
@@ -1383,7 +1311,7 @@ internal fun ChatScreen(
                                         },
                                     reopenedReplyRowId = (end as? ReopenedTranscriptEnd.Reply)?.rowId,
                                     scrollState = scrollState,
-                                    following = following.value,
+                                    following = scrollController.isFollowing,
                                     ensureAnchorBeforePrepend = {
                                         session.readingPosition != null ||
                                             reading.capture(scrollState.value, scrollState.viewportSize)?.also {
@@ -1461,7 +1389,7 @@ internal fun ChatScreen(
                                             val conversation = session.historySessionId ?: session.key
                                             PreviewMessage(
                                                 "chat:${session.botProfile}:${conversation.length}:$conversation:$rowKey",
-                                                fresh = latest && m.sentAt == previewTurn && m.completedReply,
+                                                fresh = latest && m.sentAt == scrollController.previewTurn && m.completedReply,
                                                 latest = latest,
                                                 typing = composing,
                                             )
@@ -3193,14 +3121,19 @@ internal suspend fun loadEarlierMessages(
     loadPage: suspend (String, Int) -> HistoryPage?,
 ): Boolean {
     if (session.forkPreview.isNotEmpty() || (session.showingPreview && !session.awaitingEarlierReply)) return false
+    if (session.loadingMore || session.noMore) return false
     val sid = session.historySessionId?.takeIf { it.isNotBlank() } ?: return false
     val epoch = session.historyEpoch
+    val token = ++session.loadMoreToken
+
+    fun current(): Boolean = session.loadMoreToken == token && session.historyEpoch == epoch && session.historySessionId == sid
+
     val inserted =
         runLoadMore(
             host = session,
-            fetch = { offset -> loadPage(sid, offset).takeIf { session.historyEpoch == epoch && session.historySessionId == sid } },
-            stillValid = { session.historyEpoch == epoch && session.historySessionId == sid },
-            stillOwnsLock = { session.historyEpoch == epoch },
+            fetch = { offset -> loadPage(sid, offset).takeIf { current() } },
+            stillValid = ::current,
+            stillOwnsLock = { session.loadMoreToken == token },
             onEvictHidden = { evicted ->
                 session.reconcileLiveInput(evicted)
                 if (session.cachedPreview.isNotEmpty()) {
@@ -3209,7 +3142,7 @@ internal suspend fun loadEarlierMessages(
                 }
             },
         )
-    if (session.historyEpoch != epoch) return false
+    if (!current()) return false
     if (inserted) session.reconcileLiveInput()
     if (inserted || session.noMore) {
         if (session.awaitingEarlierReply && (session.noMore || session.messages.any { it.replyBodyForActions() != null })) {

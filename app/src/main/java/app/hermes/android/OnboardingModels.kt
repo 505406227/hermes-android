@@ -55,7 +55,7 @@ internal class ExampleDestination(
                 profile != activeProfile ||
                 current.botProfile != originalProfile ||
                 grant != currentGrant ->
-                "对话或权限已变更。请重新打开使用帮助。"
+                "对话或权限已变更。请重新打开使用指南。"
             grant == null ||
                 !editable ||
                 current.directoryViewOnly ||

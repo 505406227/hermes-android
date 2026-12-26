@@ -88,7 +88,7 @@ internal class SessionTranscriptCache(
         val (request, replaced) =
             synchronized(lock) {
                 val current = requests[id]
-                if (current?.fingerprint == fingerprint) {
+                if (!force && current?.fingerprint == fingerprint) {
                     current.foreground = true
                     return@synchronized current to null
                 }

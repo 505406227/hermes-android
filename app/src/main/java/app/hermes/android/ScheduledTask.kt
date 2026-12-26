@@ -322,9 +322,22 @@ internal fun taskTimestamp(
     includeOffset: Boolean = true,
 ): String =
     taskInstant(value)?.let { instant ->
-        val pattern = if (includeOffset) "yyyy-MM-dd HH:mm XXX" else "yyyy-MM-dd HH:mm"
-        DateTimeFormatter.ofPattern(pattern).withZone(zone).format(instant)
+        val local = instant.atZone(zone)
+        // During a clock rollback, two different instants can have the same wall time.
+        val showOffset = includeOffset || zone.rules.getValidOffsets(local.toLocalDateTime()).size > 1
+        val pattern = if (showOffset) "yyyy-MM-dd HH:mm XXX" else "yyyy-MM-dd HH:mm"
+        DateTimeFormatter.ofPattern(pattern).format(local)
     } ?: value
+
+/** Compact device-time readouts only. Keep the offset when a different schedule zone is shown nearby. */
+internal fun taskDeviceTime(
+    value: String,
+    taskTimezone: String? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val source = taskTimezone?.trim().orEmpty()
+    return taskTimestamp(value, deviceZone, includeOffset = source.isNotEmpty() && source != deviceZone.id)
+}
 
 internal fun taskResultStatus(raw: String): String =
     when (raw.lowercase()) {

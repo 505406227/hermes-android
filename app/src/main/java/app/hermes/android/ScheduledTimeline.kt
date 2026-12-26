@@ -444,9 +444,9 @@ internal fun ScheduledTimeline(
                             val scheduleText = plan.task.schedule.label(timezone = plan.task.timezone)
                             val nextText =
                                 if (plan.task.scheduleEnabled && plan.task.next.isNotBlank()) {
-                                    "下次 ${taskTimestamp(plan.task.next, zone)}"
+                                    "下次 ${taskDeviceTime(plan.task.next, plan.task.timezone, zone)}"
                                 } else {
-                                    listOf(taskTimestamp(plan.task.last, zone), taskResultStatus(plan.task.lastStatus))
+                                    listOf(taskDeviceTime(plan.task.last, plan.task.timezone, zone), taskResultStatus(plan.task.lastStatus))
                                         .filter(String::isNotBlank)
                                         .joinToString(" · ")
                                 }

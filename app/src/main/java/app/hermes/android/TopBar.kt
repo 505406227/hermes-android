@@ -100,22 +100,26 @@ internal fun TopBar(
     var renameSaving by remember(stableRenameKey, canRename) { mutableStateOf(false) }
     val latestOnRenameTitle by rememberUpdatedState(onRenameTitle)
 
-    LaunchedEffect(searchExpanded) {
-        if (searchExpanded && !renameSaving) renamingTitle = false
-    }
-
-    if (searchExpanded && searchController != null) {
-        BackHandler { searchController.close() }
-    } else if (renamingTitle && canRename) {
-        BackHandler(enabled = !renameSaving) { renamingTitle = false }
-    }
-
     val mode =
         when {
-            searchExpanded && searchController != null -> TopBarMode.Search
-            renamingTitle && onRenameTitle != null -> TopBarMode.Rename
+            renamingTitle && canRename -> TopBarMode.Rename
+            searchExpanded -> TopBarMode.Search
             else -> TopBarMode.Normal
         }
+
+    // An external search must not dispose the editor, including on the same frame as a failed save.
+    LaunchedEffect(searchController, searchExpanded, mode) {
+        if (mode == TopBarMode.Rename && searchExpanded) searchController?.close()
+    }
+
+    // Consume Back while saving so it cannot fall through to the conversation host.
+    BackHandler(enabled = mode != TopBarMode.Normal) {
+        when (mode) {
+            TopBarMode.Search -> searchController?.close()
+            TopBarMode.Rename -> if (!renameSaving) renamingTitle = false
+            TopBarMode.Normal -> Unit
+        }
+    }
 
     BoxWithConstraints(
         Modifier
@@ -331,9 +335,10 @@ private fun TopBarInlineRenameBar(
                     throw cancelled
                 } catch (error: Exception) {
                     Result.failure(error)
+                } finally {
+                    saving = false
+                    latestOnSavingChange(false)
                 }
-            saving = false
-            latestOnSavingChange(false)
             result
                 .onSuccess {
                     keyboard?.hide()

@@ -2,6 +2,7 @@ package app.hermes.android
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -35,6 +37,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -602,6 +605,15 @@ internal fun SubagentThreadReader(
             hasRefreshHandler = onRefresh != null,
         )
     val visibleMessages = if (displayState.showMessages) messages else emptyList()
+    val tabs =
+        buildList {
+            add("过程")
+            if (!denied && activity != null && (activity.task != null || activity.roster != null)) add("详情")
+            if (!denied && running && intervention != null) add("干预")
+        }
+    var selectedTabLabel by remember(denied) { mutableStateOf("过程") }
+    val tab = tabs.indexOf(selectedTabLabel).takeIf { it >= 0 } ?: 0
+    val isTranscriptTab by rememberUpdatedState(tab == 0)
     val listState = rememberLazyListState()
     val keyedMessages =
         remember(visibleMessages) {
@@ -613,6 +625,7 @@ internal fun SubagentThreadReader(
     val currentOnAnchorChanged by rememberUpdatedState(onAnchorChanged)
     var restoredInitialAnchor by remember { mutableStateOf(false) }
     var userInitiatedScroll by remember { mutableStateOf(false) }
+    var programmaticScrollDepth by remember { mutableIntStateOf(0) }
     var syncedKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var lastObservedAnchor by remember {
         mutableStateOf(
@@ -621,18 +634,39 @@ internal fun SubagentThreadReader(
             },
         )
     }
-
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress && currentKeys.isNotEmpty() && syncedKeys == currentKeys }
-            .collect { scrolling ->
-                if (scrolling && !userInitiatedScroll) {
+    val userScrollObserver =
+        remember(listState) {
+            userInputScrollObserver {
+                if (!userInitiatedScroll) {
                     userInitiatedScroll = true
                     restoredInitialAnchor = true
                 }
             }
+        }
+
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start && !userInitiatedScroll) {
+                userInitiatedScroll = true
+                restoredInitialAnchor = true
+            }
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.isScrollInProgress &&
+                programmaticScrollDepth == 0 &&
+                currentKeys.isNotEmpty() &&
+                syncedKeys == currentKeys
+        }.collect { scrolling ->
+            if (scrolling && !userInitiatedScroll) {
+                userInitiatedScroll = true
+                restoredInitialAnchor = true
+            }
+        }
     }
 
-    LaunchedEffect(messageKeys, hasMore) {
+    LaunchedEffect(initialAnchorKey, messageKeys, hasMore) {
         if (!restoredInitialAnchor) {
             val decision =
                 resolveSubagentInitialAnchorDecision(
@@ -647,7 +681,12 @@ internal fun SubagentThreadReader(
                     val targetIndex = decision.scrollToIndex
                     if (targetIndex != null && !initialAnchorKey.isNullOrBlank()) {
                         val safeOffset = initialAnchorOffset.coerceAtLeast(0)
-                        listState.scrollToItem(targetIndex, safeOffset)
+                        programmaticScrollDepth++
+                        try {
+                            listState.scrollToItem(targetIndex, safeOffset)
+                        } finally {
+                            programmaticScrollDepth--
+                        }
                         lastObservedAnchor = SubagentScrollAnchor(initialAnchorKey, safeOffset)
                     }
                     restoredInitialAnchor = true
@@ -665,16 +704,33 @@ internal fun SubagentThreadReader(
             return@LaunchedEffect
         }
         val previous = syncedKeys
+        val liveAnchor =
+            if (isTranscriptTab) {
+                val visible = listState.layoutInfo.visibleItemsInfo.map { info -> info.key to info.offset }
+                resolveVisibleSubagentAnchor(
+                    messageKeys = previous,
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                    visibleItemKeysAndOffsets = visible,
+                ) ?: lastObservedAnchor
+            } else {
+                lastObservedAnchor
+            }
         val prependedIndex =
             computePrependedAnchorIndex(
                 previousKeys = previous,
                 newKeys = messageKeys,
-                anchorKey = lastObservedAnchor?.key,
+                anchorKey = liveAnchor?.key,
             )
         if (prependedIndex != null) {
-            val safeOffset = (lastObservedAnchor?.offset ?: 0).coerceAtLeast(0)
-            listState.scrollToItem(prependedIndex, safeOffset)
-            val resolvedKey = lastObservedAnchor?.key?.takeIf { it in messageKeys } ?: previous.firstOrNull()
+            val safeOffset = (liveAnchor?.offset ?: 0).coerceAtLeast(0)
+            programmaticScrollDepth++
+            try {
+                listState.scrollToItem(prependedIndex, safeOffset)
+            } finally {
+                programmaticScrollDepth--
+            }
+            val resolvedKey = liveAnchor?.key?.takeIf { it in messageKeys } ?: previous.firstOrNull()
             if (resolvedKey != null) {
                 lastObservedAnchor = SubagentScrollAnchor(resolvedKey, safeOffset)
                 currentOnAnchorChanged(resolvedKey, safeOffset)
@@ -685,7 +741,8 @@ internal fun SubagentThreadReader(
 
     LaunchedEffect(listState) {
         snapshotFlow {
-            if (!shouldPersistSubagentVisibleAnchor(
+            if (!isTranscriptTab ||
+                !shouldPersistSubagentVisibleAnchor(
                     restoredInitialAnchor = restoredInitialAnchor,
                     userInitiatedScroll = userInitiatedScroll,
                     keysSynced = syncedKeys == currentKeys,
@@ -712,7 +769,8 @@ internal fun SubagentThreadReader(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (shouldPersistSubagentVisibleAnchor(
+            if (isTranscriptTab &&
+                shouldPersistSubagentVisibleAnchor(
                     restoredInitialAnchor = restoredInitialAnchor,
                     userInitiatedScroll = userInitiatedScroll,
                     keysSynced = syncedKeys == currentKeys,
@@ -764,17 +822,13 @@ internal fun SubagentThreadReader(
                 }
             }
         }
-        // Keep the choices outside the scroller. Opening details never changes message indexes
-        // and the list state remains attached to this child when switching back to the transcript.
-        val tabs =
-            buildList {
-                add("过程")
-                if (!denied && activity != null && (activity.task != null || activity.roster != null)) add("详情")
-                if (!denied && running && intervention != null) add("干预")
-            }
-        var tab by remember(denied, running, tabs) { mutableStateOf(0) }
         if (tabs.size > 1) {
-            HermesSegmentedControl(options = tabs, selectedIndex = tab, onSelect = { tab = it }, modifier = Modifier.fillMaxWidth())
+            HermesSegmentedControl(
+                options = tabs,
+                selectedIndex = tab,
+                onSelect = { selectedTabLabel = tabs[it] },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         if (tab > 0) {
             Column(
@@ -832,7 +886,7 @@ internal fun SubagentThreadReader(
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().nestedScroll(userScrollObserver),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(keyedMessages, key = { it.first }) { (_, message) ->

@@ -1125,20 +1125,39 @@ internal class HostedGroups(
         ) {
             return null
         }
-        if (encoded != null) {
+        val previousCursor = previous?.takeUnless { changedSource }?.cursor ?: 0L
+        val shouldSaveDisk =
+            encoded != null &&
+                !history.needsBackfill &&
+                (changedSource || history.cursor >= previousCursor) &&
+                (!warm || !history.hasMore || previous == null || changedSource || previous.hasMore)
+        if (shouldSaveDisk) {
             snapshots.saveHistory(room, encoded)
             pendingClearedBoundedPersist.remove(room.key)
         }
         resultInbox.observeGroup(fresh, history, previous?.cursor?.takeUnless { changedSource })
+        val preserveFullMemory =
+            previous != null &&
+                !changedSource &&
+                !previous.warmOnly &&
+                !previous.needsBackfill &&
+                !history.needsBackfill &&
+                (!history.hasMore || previous.hasMore)
         publishHistory(
             room.key,
-            if (warm) {
+            if (warm && !preserveFullMemory) {
                 history.copy(
                     events = history.events.takeLast(GROUP_PREVIEW_EVENTS),
                     actions = emptyList(),
                     working = false,
                     needsBackfill = history.needsBackfill || history.events.size > GROUP_PREVIEW_EVENTS,
                     warmOnly = true,
+                )
+            } else if (warm) {
+                history.copy(
+                    actions = emptyList(),
+                    working = false,
+                    warmOnly = false,
                 )
             } else {
                 history.copy(warmOnly = false)

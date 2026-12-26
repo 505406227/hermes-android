@@ -382,6 +382,7 @@ internal fun ProjectWelcome(
                 )
                 OfficialMobileLink(links)
             }
+            WelcomeQuickStart()
             TextButton(
                 onClick = { about = true },
                 modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = HermesDesign.dimens.sizes.minTouchTarget),

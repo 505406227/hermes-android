@@ -467,6 +467,10 @@ internal class Wave2WorkspaceController(
         splitState = splitState.withComposerFocus(focused)
     }
 
+    fun updateSplitManualExpandedOverride(expanded: Boolean) {
+        splitState = splitState.withManualExpandedOverride(expanded)
+    }
+
     // ------------------------------------------------------------------------
     // Server TTS Bridge (3rd-tier opt-in, defaults to LOCAL_OFFLINE)
     // ------------------------------------------------------------------------

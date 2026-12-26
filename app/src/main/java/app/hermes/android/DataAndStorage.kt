@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.HermesShimmerList
@@ -266,15 +267,14 @@ internal fun DataAndStorage(
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
             val authorized = fileOwner == ownerProof
             val proof = inspectedProof
-            val selected = inspecting
             fileOwner = null
             if (authorized && uri != null && proof != null) {
                 execute("未确认保存，请重新检查所选文件。") {
                     val saved =
                         withContext(Dispatchers.IO) {
-                            val text = (selected ?: access.personal.snapshot()).export()
+                            val text = access.personal.confirmedExport(access.owner, proof)
                             currentCoroutineContext().ensureActive()
-                            if (access.current() && exportProof(access.owner, text) == proof) {
+                            if (text != null && access.current()) {
                                 resolver.writeSettingsDocument(uri, text)
                                 true
                             } else {
@@ -296,9 +296,10 @@ internal fun DataAndStorage(
         PersonalSettingsReview(
             contents = preview?.after ?: requireNotNull(sent),
             review = preview,
-            busy = busy,
+            busy = busy || fileOwner != null,
             report = report,
             onBack = {
+                if (busy) return@PersonalSettingsReview
                 review = null
                 importSource = null
                 inspecting = null
@@ -306,13 +307,21 @@ internal fun DataAndStorage(
                 report = null
             },
             onConfirm = {
+                if (busy || fileOwner != null || !access.current()) return@PersonalSettingsReview
                 if (preview != null) {
                     execute("无法应用配置，请重新检查。") {
                         val done =
                             withContext(Dispatchers.IO) {
-                                val saved = access.current() && access.personal.apply(preview)
+                                val job = currentCoroutineContext()
+                                val publish =
+                                    access.personal.applyDeferred(preview) {
+                                        job.ensureActive()
+                                        access.current()
+                                    }
+                                val saved = publish != null
                                 if (saved) {
                                     withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                        publish.invoke()
                                         if (access.current()) {
                                             if (preview.before.speech != preview.after.speech) {
                                                 ListeningVoiceSettings.reloadPortable(context, access.owner)
@@ -329,7 +338,6 @@ internal fun DataAndStorage(
                         }
                     }
                 } else {
-                    if (!access.current()) return@PersonalSettingsReview
                     fileOwner = ownerProof
                     runCatching { write.launch("hermes-mobile-preferences.json") }
                         .onFailure {
@@ -461,6 +469,7 @@ internal fun PersonalSettingsReview(
     onBack: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val before = review?.before
     val incoming = review != null
     val templates = review?.added ?: contents.templates
@@ -470,68 +479,81 @@ internal fun PersonalSettingsReview(
         title = if (incoming) "检查导入内容" else "检查导出内容",
         onBack = onBack,
         backEnabled = !busy,
-        action = {
-            TextButton(enabled = !busy && !same, onClick = onConfirm) {
-                Text(if (incoming) "确认导入" else "选择保存位置")
-            }
-        },
     ) {
-        if (report != null) SettingsNoticeCard(report)
-        if (same) SettingsNoticeCard("与当前配置相同")
+        if (same) {
+            val message = if (review?.skipped == 0) "与当前配置相同" else "没有可应用的更改"
+            SettingsNoticeCard(message, tone = HermesBadgeTone.Neutral)
+        }
         if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
-        if (review != null && review.skipped > 0) SettingsNoticeCard("${review.skipped} 个不支持的项目将跳过")
-        if (review?.imageMissing == true) SettingsNoticeCard("个人配置没有附带图片，应用后将使用纯色背景。")
+        if (review != null && review.skipped > 0) {
+            val reason = review.appearanceRejectedReason?.let { "外观保持不变。$it" }.orEmpty()
+            SettingsNoticeCard("跳过 ${review.skipped} 项。$reason", tone = HermesBadgeTone.Warning)
+        }
+        if (review?.imageMissing == true) {
+            SettingsNoticeCard("文件未附带壁纸原图，导入的外观使用纯色背景。", tone = HermesBadgeTone.Warning)
+        }
         if (before == null || before.appearance != contents.appearance) {
-            SettingsSectionHeader("本机外观 · 所有账号")
             val now = contents.appearance
-            val values =
-                if (before == null) {
-                    now.summary()
-                } else {
-                    "${before.appearance.summary()} → ${now.summary()}"
-                }
-            Text(values)
-            Text(now.readingSummary())
-            if (before == null && now.wallpaperKind == HermesWallpaperKind.Photo) Text("个人配置不含壁纸原图。")
+            SettingsControlSection("本机外观 · 所有账号") {
+                before?.appearance?.let { Text("当前　${it.summary()} · ${it.readingSummary()}") }
+                Text("${now.summary()} · ${now.readingSummary()}")
+                if (before == null && now.wallpaperKind == HermesWallpaperKind.Photo) Text("个人配置不含壁纸原图。")
+            }
         }
         if (before == null || before.runningInput != contents.runningInput || before.transcript != contents.transcript) {
-            SettingsSectionHeader("当前账号的会话")
-            if (before?.runningInput != contents.runningInput) {
-                val old = before?.runningInput?.let { "${it.label} → " }.orEmpty()
-                Text("任务执行时发送消息　$old${contents.runningInput.label}")
-            }
-            if (before?.transcript != contents.transcript) {
-                val old = before?.transcript?.let { "${it.label} → " }.orEmpty()
-                Text("执行详情　$old${contents.transcript.label}")
+            SettingsControlSection("当前账号的会话") {
+                if (before?.runningInput != contents.runningInput) {
+                    val old = before?.runningInput?.let { "${it.label} → " }.orEmpty()
+                    Text("任务执行时发送消息　$old${contents.runningInput.label}")
+                }
+                if (before?.transcript != contents.transcript) {
+                    val old = before?.transcript?.let { "${it.label} → " }.orEmpty()
+                    Text("执行详情　$old${contents.transcript.label}")
+                }
             }
         }
         if (contents.speech != null && before?.speech != contents.speech) {
-            SettingsSectionHeader("朗读 · 全局默认")
-            val old = before?.speech?.let { "${it.summary} → " }.orEmpty()
-            Text(old + contents.speech.summary)
+            SettingsControlSection("朗读 · 当前账号默认设置") {
+                val old = before?.speech?.let { "${it.summary} → " }.orEmpty()
+                Text(old + contents.speech.summary)
+            }
             if (incoming && !contents.speech.skipCode && before?.speech?.skipCode == true) {
                 SettingsNoticeCard("以后朗读时将包含代码块。使用联网语音时，代码也会发给语音服务。", tone = HermesBadgeTone.Warning)
             }
         }
         if (templates.isNotEmpty()) {
             SettingsSectionHeader("模板与片段 · ${templates.size} 项")
-            Text(
-                if (incoming) "导入后可在提示词库中应用到 Bot。" else "文件为明文，请检查模板里是否有私人内容。",
-                color = scheme.onSurfaceVariant,
-            )
-            var selected by remember(templates) { mutableIntStateOf(-1) }
-            templates.forEachIndexed { index, item ->
-                ProfileSettingsRow(
-                    title = item.name,
-                    value = if (selected == index) "收起正文" else "查看正文",
-                    showChevron = false,
-                ) { selected = if (selected == index) -1 else index }
-                if (selected == index) {
-                    Column {
-                        for (block in item.blocks) {
-                            if (block.title.isNotBlank()) Text(block.title, color = scheme.primary)
-                            Text(block.body)
-                            Spacer(Modifier.height(12.dp))
+            if (incoming) {
+                Text("只添加到当前账号的提示词库。需要时可自行应用到助手。", color = scheme.onSurfaceVariant)
+            } else {
+                SettingsNoticeCard("文件为明文，请检查模板里是否有私人内容。", tone = HermesBadgeTone.Warning)
+            }
+            var selected by remember(contents, review) { mutableIntStateOf(-1) }
+            SettingsSegmentedGroup {
+                templates.forEachIndexed { index, item ->
+                    ProfileSettingsRow(
+                        title = item.name,
+                        value = if (selected == index) "收起正文" else "查看正文",
+                        index = index,
+                        count = templates.size,
+                        modifier = Modifier.testTag("settings-template-$index"),
+                        showChevron = false,
+                    ) { selected = if (selected == index) -1 else index }
+                    if (selected == index) {
+                        Column {
+                            for (block in item.blocks) {
+                                if (block.title.isNotBlank()) Text(block.title, color = scheme.primary)
+                                if (!item.snippet) {
+                                    Text(if (block.enabled) block.phase.label else "已停用 · ${block.phase.label}")
+                                    if (block.group.isNotBlank()) Text("分组　${block.group}")
+                                    if (block.conditions.isNotEmpty()) {
+                                        val join = if (block.any) " 或 " else " 且 "
+                                        Text(block.conditions.joinToString(join) { it.label })
+                                    }
+                                }
+                                Text(block.body)
+                                Spacer(Modifier.height(12.dp))
+                            }
                         }
                     }
                 }
@@ -541,6 +563,14 @@ internal fun PersonalSettingsReview(
             "不含登录信息、聊天记录、权限、Bot 绑定和语音服务。",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
+        )
+        if (report != null) SettingsNoticeCard(report, tone = HermesBadgeTone.Warning)
+        HermesButton(
+            text = if (incoming) "确认导入" else "选择保存位置",
+            onClick = onConfirm,
+            enabled = !busy && !same,
+            modifier = Modifier.fillMaxWidth().testTag("settings-transfer-confirm"),
+            maxLines = 2,
         )
     }
 }

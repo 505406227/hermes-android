@@ -52,6 +52,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -550,22 +551,24 @@ internal fun GroupMessageList(
     val events = remember(history.events, before) { if (before == null) history.events else history.events.filter { it.seq < before } }
     val messages = remember(events) { events.filterNot { it.silent } }
     val handoffs = remember(events, room.members) { groupHandoffs(events, room.members) }
-    val original = rememberLazyListState()
-    val list = if (before == null) original else rememberLazyListState()
+    val list = key(room.key) { rememberLazyListState() }
     val dragging by list.interactionSource.collectIsDraggedAsState()
     if (canMarkRead && before == null && groups.canReadRoom(room)) {
         GroupResultReading(groups.resultInbox, room, messages, list, groups.captureRoomRead(room))
     }
     val latestRequestedEvent by rememberUpdatedState(requestedEvent)
     val cancelLocation by rememberUpdatedState(onCancelLocation)
+    val anchor = remember(room.key) { groups.reading(room) }
+    var restored by remember(room.key) { mutableStateOf(false) }
+    var following by remember(room.key) { mutableStateOf(anchor == null) }
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start && latestRequestedEvent != null) cancelLocation()
+            if (interaction is DragInteraction.Start) {
+                restored = true
+                if (latestRequestedEvent != null) cancelLocation()
+            }
         }
     }
-    val anchor = remember(room.key) { groups.reading(room) }
-    var restored by remember { mutableStateOf(false) }
-    var following by remember { mutableStateOf(anchor == null) }
     // The first authoritative snapshot and older pages are history. Only a new reply at the
     // reading edge can type in, including a batch received after a missed change hint.
     var historyThrough by remember(room.key) { mutableStateOf<Long?>(null) }
@@ -577,7 +580,7 @@ internal fun GroupMessageList(
     if (next == null && (historyThrough != null || synced && !history.warmOnly)) {
         SideEffect { historyThrough = maxOf(historyThrough ?: 0L, history.cursor, events.lastOrNull()?.seq ?: 0L) }
     }
-    var highlighted by remember { mutableStateOf<String?>(null) }
+    var highlighted by remember(room.key) { mutableStateOf<String?>(null) }
     LaunchedEffect(highlighted) {
         if (highlighted != null) {
             delay(2500)
@@ -600,7 +603,16 @@ internal fun GroupMessageList(
         }
     }
     var lastSend by remember(room.key) { mutableIntStateOf(sentRevision) }
-    LaunchedEffect(before, rows.lastOrNull()?.seq, history.needsBackfill, history.hasMore, requestedEvent, sentRevision) {
+    LaunchedEffect(
+        before,
+        rows.lastOrNull()?.seq,
+        history.needsBackfill,
+        history.hasMore,
+        history.warmOnly,
+        synced,
+        requestedEvent,
+        sentRevision,
+    ) {
         if (before != null) return@LaunchedEffect
         val sent = sentRevision != lastSend
         lastSend = sentRevision
@@ -616,7 +628,7 @@ internal fun GroupMessageList(
                 val fromStart = anchor?.let { saved -> rows.indexOfFirst { it.seq == saved.first } } ?: -1
                 if (fromStart >= 0 && anchor != null) {
                     list.scrollToItem(rows.lastIndex - fromStart, anchor.second.coerceAtLeast(0))
-                } else if (anchor != null && (history.needsBackfill || history.hasMore)) {
+                } else if (anchor != null && (history.needsBackfill || history.hasMore || !synced || history.warmOnly)) {
                     return@LaunchedEffect
                 } else {
                     following = true
@@ -627,25 +639,33 @@ internal fun GroupMessageList(
             if (following && !dragging && (sent || !list.isScrollInProgress)) list.requestScrollToItem(0)
         }
     }
-    LaunchedEffect(list) {
+    LaunchedEffect(list, room.key, before) {
         if (before != null) return@LaunchedEffect
         var scrolling = false
         snapshotFlow { list.isScrollInProgress }.collect { moving ->
             if (scrolling && !moving && list.layoutInfo.totalItemsCount > 0) {
-                restored = true
-                following = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 8
-                val visible =
-                    list.layoutInfo.visibleItemsInfo
-                        .find { it.index == list.firstVisibleItemIndex }
-                        ?.key
-                val id = visible as? Long
-                groups.saveReading(room, id.takeUnless { following }, list.firstVisibleItemScrollOffset)
+                if (latestRequestedEvent == null && restored) {
+                    following = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 8
+                    val visible =
+                        list.layoutInfo.visibleItemsInfo
+                            .find { it.index == list.firstVisibleItemIndex }
+                            ?.key
+                    val id = visible as? Long
+                    groups.saveReading(room, id.takeUnless { following }, list.firstVisibleItemScrollOffset)
+                }
             }
             scrolling = moving
         }
     }
+    val userScrollObserver =
+        remember(list) {
+            userInputScrollObserver {
+                restored = true
+                if (latestRequestedEvent != null) cancelLocation()
+            }
+        }
     LazyColumn(
-        modifier.fillMaxSize(),
+        modifier.fillMaxSize().nestedScroll(userScrollObserver),
         state = list,
         reverseLayout = true,
         contentPadding = PaddingValues(vertical = 8.dp),

@@ -22,6 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesShimmerList
@@ -519,12 +521,13 @@ internal fun HostedConnectorsScreen(
         }
 
         SettingsControlSection("搜索与筛选") {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text("搜索连接器名称、标识或用途") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            val searchFocus = LocalFocusManager.current
+            CatalogSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "搜索连接器名称、标识或用途",
+                inputModifier = Modifier.testTag("hosted-connectors-search"),
+                onSearch = { searchFocus.clearFocus() },
             )
             val categories =
                 remember(catalog) {

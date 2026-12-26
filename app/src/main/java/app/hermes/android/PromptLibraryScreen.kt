@@ -35,12 +35,16 @@ import kotlinx.coroutines.withContext
 
 private fun ContentResolver.readPrompts(uri: Uri): List<SavedPrompt> = decodePromptLibrary(readSettingsDocument(uri))
 
-internal fun promptExportText(library: List<SavedPrompt>, selection: String): String? {
-    val items = when (selection) {
-        "all" -> library.takeIf { it.isNotEmpty() } ?: return null
-        "daily" -> listOf(dailyPrompt)
-        else -> listOf(library.getOrNull(selection.toIntOrNull() ?: return null) ?: return null)
-    }
+internal fun promptExportText(
+    library: List<SavedPrompt>,
+    selection: String,
+): String? {
+    val items =
+        when (selection) {
+            "all" -> library.takeIf { it.isNotEmpty() } ?: return null
+            "daily" -> listOf(dailyPrompt)
+            else -> listOf(library.getOrNull(selection.toIntOrNull() ?: return null) ?: return null)
+        }
     return encodePromptLibrary(items)
 }
 
@@ -51,7 +55,7 @@ internal fun PromptLibraryScreen(
     profile: String?,
     library: List<SavedPrompt>,
     error: String?,
-    onUpdate: (List<SavedPrompt>) -> Unit,
+    onUpdate: (List<SavedPrompt>) -> Boolean,
     onBack: () -> Unit,
     onApply: (PhonePrompts) -> Unit,
 ) {
@@ -92,13 +96,14 @@ internal fun PromptLibraryScreen(
             busy = true
             scope.launch {
                 try {
-                    val written = withContext(Dispatchers.IO) {
-                        val text = promptExportText(library, ticket.substringBefore(':'))
-                        if (text == null || exportProof(reader, text) != ticket.substringAfter(':')) return@withContext false
-                        currentCoroutineContext().ensureActive()
-                        resolver.writeSettingsDocument(uri, text)
-                        true
-                    }
+                    val written =
+                        withContext(Dispatchers.IO) {
+                            val text = promptExportText(library, ticket.substringBefore(':'))
+                            if (text == null || exportProof(reader, text) != ticket.substringAfter(':')) return@withContext false
+                            currentCoroutineContext().ensureActive()
+                            resolver.writeSettingsDocument(uri, text)
+                            true
+                        }
                     result = if (written) null else "模板已变化，请重新选择"
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
@@ -114,9 +119,10 @@ internal fun PromptLibraryScreen(
         busy = true
         scope.launch {
             try {
-                val proof = withContext(Dispatchers.IO) {
-                    exportProof(reader, requireNotNull(promptExportText(library, selection)))
-                }
+                val proof =
+                    withContext(Dispatchers.IO) {
+                        exportProof(reader, requireNotNull(promptExportText(library, selection)))
+                    }
                 exporting = "$selection:$proof"
                 createFile.launch("prompt-library.json")
             } catch (cancelled: CancellationException) {
@@ -149,7 +155,7 @@ internal fun PromptLibraryScreen(
                 trailingContent = {
                     PromptPicker("更多", choices, { it }) {
                         when (it) {
-                            "复制" -> onUpdate(mergePromptLibrary(library, listOf(item)))
+                            "复制" -> if (!onUpdate(mergePromptLibrary(library, listOf(item)))) result = "未能保存提示词，请重试"
                             "导出" -> saveFile(if (builtIn) "daily" else library.indexOf(item).toString())
                             "删除" -> remove = item
                         }
@@ -196,8 +202,7 @@ internal fun PromptLibraryScreen(
             dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
-                    remove = null
-                    onUpdate(library - deleted)
+                    if (onUpdate(library - deleted)) remove = null
                 }) { Text("确认删除") }
             },
         )
@@ -209,6 +214,7 @@ internal fun PromptLibraryScreen(
             title = { Text("导入到本机库") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
                     Text("同名项会另存，Bot 的设置不变。")
                     for (item in combined.drop(library.size)) {
                         Text(item.name, style = MaterialTheme.typography.titleSmall)
@@ -222,8 +228,7 @@ internal fun PromptLibraryScreen(
             dismissButton = { TextButton(onClick = { incoming = null }) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
-                    onUpdate(combined)
-                    incoming = null
+                    if (onUpdate(combined)) incoming = null
                 }) { Text("导入 ${items.size} 项") }
             },
         )
@@ -274,9 +279,10 @@ private fun ApplyBlocksDialog(
                     )
                 }
                 if (removed.isNotEmpty()) Text("将移除  " + removed.joinToString("、") { it.label })
-                val disabled = chosen.map { it.phase }.distinct().filter {
-                    if (it == PromptPhase.First) !current.firstEnabled else !current.everyEnabled
-                }
+                val disabled =
+                    chosen.map { it.phase }.distinct().filter {
+                        if (it == PromptPhase.First) !current.firstEnabled else !current.everyEnabled
+                    }
                 if (disabled.isNotEmpty()) Text(disabled.joinToString("、") { it.label } + "仍将关闭")
             }
         },

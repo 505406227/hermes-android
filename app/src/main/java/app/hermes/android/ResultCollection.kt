@@ -75,4 +75,4 @@ private fun ResultInboxStore.captureGroupResult(
     )
 }
 
-internal fun resultTime(at: Long): String = taskTimestamp(Instant.ofEpochMilli(at).toString())
+internal fun resultTime(at: Long): String = taskDeviceTime(Instant.ofEpochMilli(at).toString())

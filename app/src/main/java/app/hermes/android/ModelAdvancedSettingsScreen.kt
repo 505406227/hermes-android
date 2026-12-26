@@ -529,7 +529,7 @@ private fun ModelDefaults(
                 }
             },
             enabled = remote && !busy,
-            leadingIcon = AppIconName.Search,
+            leadingIcon = if (state.info == null) AppIconName.Search else AppIconName.Refresh,
             maxLines = 2,
         )
     }

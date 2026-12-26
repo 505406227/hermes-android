@@ -574,6 +574,10 @@ internal fun ProfileSettingsScreen(
                         },
                 )
             }
+        "preset" ->
+            ProfileSettingsLayout("快捷设置", { page = "" }) {
+                InterfacePresetOptions { page = "" }
+            }
         "mode" ->
             ProfileSettingsLayout("使用模式", { page = "" }) {
                 SettingsSegmentedGroup {

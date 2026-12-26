@@ -43,7 +43,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -362,9 +364,9 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
         ParityRouteCatalogEntry(
             route = ParityRoute.OnboardingReplay,
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
-            title = "使用帮助",
+            title = "使用指南",
             subtitle = "试用对话示例，重看或关闭操作提示",
-            keywords = listOf("onboarding", "guide", "tips", "help", "引导", "手势", "版本说明", "重看", "教程", "使用指南", "新手"),
+            keywords = listOf("onboarding", "guide", "tips", "help", "引导", "手势", "版本说明", "重看", "教程", "使用指南", "使用帮助", "新手"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.WorkspaceFiles(),
@@ -4182,47 +4184,34 @@ private fun ParityLogsViewerRoute(
         ParityOriginNoticeScreen("运行日志查看器", onBack)
         return
     }
-    var uiState by remember(client) { mutableStateOf(LogsViewerUiState(loading = true)) }
-    var pendingExportLogContent by remember { mutableStateOf<String?>(null) }
+    var uiState by remember(client, profile) { mutableStateOf(LogsViewerUiState(loading = true)) }
+    var pendingExportLogContent by remember(client, profile) { mutableStateOf<String?>(null) }
 
     suspend fun fetchFilteredLogs(
-        file: ServerLogFile = uiState.selectedFile,
-        level: LogLevelFilter = uiState.levelFilter,
-        component: String? = uiState.componentFilter,
-        search: String = uiState.searchQuery,
-        silent: Boolean = false,
+        query: LogsViewerUiState,
+        silent: Boolean,
     ) {
-        if (!silent) uiState = uiState.copy(loading = true, error = null)
-        runCatching {
-            client.fetchLogs(
-                file = file,
-                lines = 300,
-                level = level,
-                component = component,
-                search = search.takeIf(String::isNotBlank),
-                profile = profile,
-            )
-        }.onSuccess { batch ->
-            val filtered = filterLogEntriesLocally(batch.entries, level, component, search)
-            val mergedComponents =
-                if (component == null) {
-                    batch.availableComponents
-                } else {
-                    (uiState.availableComponents + batch.availableComponents + component).distinct().sorted()
-                }
-            uiState =
-                uiState.copy(
-                    selectedFile = file,
-                    entries = filtered,
-                    availableComponents = mergedComponents,
-                    loading = false,
-                    error = null,
+        if (uiState.queryRevision != query.queryRevision || (silent && (!uiState.liveFollow || uiState.loading))) return
+        val result =
+            try {
+                Result.success(
+                    client.fetchLogs(
+                        file = query.selectedFile,
+                        lines = 300,
+                        level = query.levelFilter,
+                        component = query.componentFilter,
+                        search = query.searchQuery.takeIf(String::isNotBlank),
+                        profile = profile,
+                    ),
                 )
-        }.onFailure { err ->
-            if (!silent) {
-                uiState = uiState.copy(loading = false, error = err.message ?: "无法读取日志")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
             }
-        }
+        currentCoroutineContext().ensureActive()
+        if (result.deniedLogAccess()) pendingExportLogContent = null
+        uiState = uiState.acceptLogResult(query, result, silent)
     }
 
     val exportLogLauncher =
@@ -4247,39 +4236,31 @@ private fun ParityLogsViewerRoute(
             }
         }
 
-    LaunchedEffect(client, uiState.selectedFile, uiState.levelFilter, uiState.componentFilter, uiState.searchQuery) {
-        if (uiState.searchQuery.isNotBlank()) {
-            delay(LOG_SEARCH_DEBOUNCE_MS)
-        }
-        fetchFilteredLogs(silent = false)
+    val query = uiState
+    LaunchedEffect(client, profile, query.queryRevision) {
+        if (query.searchQuery.isNotBlank()) delay(LOG_SEARCH_DEBOUNCE_MS)
+        fetchFilteredLogs(query, silent = false)
     }
 
-    LaunchedEffect(client, uiState.liveFollow, uiState.selectedFile, uiState.levelFilter, uiState.componentFilter, uiState.searchQuery) {
-        if (!uiState.liveFollow) return@LaunchedEffect
+    LaunchedEffect(client, profile, query.liveFollow, query.queryRevision) {
+        if (!query.liveFollow) return@LaunchedEffect
         while (isActive) {
             delay(LIVE_LOG_POLL_INTERVAL_MS)
-            fetchFilteredLogs(silent = true)
+            fetchFilteredLogs(query, silent = true)
         }
     }
 
     LogsViewerScreen(
         state = uiState,
-        onSelectFile = { nextFile ->
-            uiState = uiState.copy(selectedFile = nextFile, componentFilter = null)
+        onSelectFile = {
+            if (uiState.selectedFile != it) pendingExportLogContent = null
+            uiState = uiState.changeLogFilter(file = it)
         },
-        onSelectLevel = { nextLevel ->
-            uiState = uiState.copy(levelFilter = nextLevel)
-        },
-        onSelectComponent = { nextComp ->
-            uiState = uiState.copy(componentFilter = nextComp)
-        },
-        onSearchChange = { nextQuery ->
-            uiState = uiState.copy(searchQuery = nextQuery)
-        },
-        onToggleLiveFollow = { follow ->
-            uiState = uiState.copy(liveFollow = follow)
-        },
-        onRefresh = { scope.launch { fetchFilteredLogs(silent = false) } },
+        onSelectLevel = { uiState = uiState.changeLogFilter(level = it) },
+        onSelectComponent = { uiState = uiState.changeLogFilter(component = it) },
+        onSearchChange = { uiState = uiState.changeLogFilter(search = it) },
+        onToggleLiveFollow = { follow -> uiState = uiState.copy(liveFollow = follow) },
+        onRefresh = { uiState = uiState.changeLogFilter(refresh = true) },
         onCopyRedacted = onCopyText,
         onShareRedacted = { redacted ->
             shareRedactedLogText(context, redacted, fallbackCopy = onCopyText)

@@ -56,23 +56,28 @@ internal fun OnboardingFlowScreen(
             Modifier.fillMaxWidth().testTag("usage-help"),
             verticalArrangement = Arrangement.spacedBy(dims.spacing.sm),
         ) {
+            GuideTopic(
+                "开始第一次对话",
+                "选好助手，写下想做的事。也可以先试用示例，检查草稿后再发送。",
+            )
+            InterfacePresetRow()
             if (activeBot == null || problem != null) {
                 GuideReadAction(
                     services = services,
                     targets = services?.let { listOf(it.rest("/api/profiles"), it.rest("/api/profiles/active")) }.orEmpty(),
-                    label = "刷新 Bot 列表",
+                    label = "刷新助手列表",
                     waiting = "正在刷新",
-                    failure = "无法读取 Bot 列表。请检查服务器连接。",
-                    initial = if (activeBot == null) "尚未确认可用的 Bot。可以先查看操作提示。" else null,
+                    failure = "无法读取助手列表。请检查服务器连接。",
+                    initial = if (activeBot == null) "尚未确认可用的助手。可以先查看操作提示。" else null,
                 ) {
                     onRefreshBots()
                     problem = null
-                    "已刷新。若没有可用的 Bot，请检查账号权限。"
+                    "已刷新。若没有可用的助手，请检查账号权限。"
                 }
             }
             if (availableBots.isNotEmpty()) {
                 ProfileSettingsRow(
-                    title = if (showBots) "收起 Bot 列表" else "选择 Bot 开始对话",
+                    title = if (showBots) "收起助手列表" else "选择助手开始对话",
                     value = activeBot?.let { "当前为 $it" }.orEmpty(),
                     showChevron = false,
                     onClick = { showBots = !showBots },
@@ -86,7 +91,7 @@ internal fun OnboardingFlowScreen(
                                 index = index,
                                 count = availableBots.size,
                                 onClick = {
-                                    if (!onSelectBot(profile)) problem = "该 Bot 不可用。请刷新列表。"
+                                    if (!onSelectBot(profile)) problem = "该助手不可用。请刷新列表。"
                                 },
                             )
                         }
@@ -96,7 +101,7 @@ internal fun OnboardingFlowScreen(
             problem?.let { ContextualHelp(it, onDismiss = { problem = null }) }
             if (activeBot != null) {
                 if (availableBots.isEmpty()) {
-                    ContextualHelp("当前没有可对话的 Bot。请检查模型配置或账号权限。")
+                    ContextualHelp("当前没有可对话的助手。请检查模型配置或账号权限。")
                 } else {
                     GuideExamples(activeBot, exampleIssue, onUseExample)
                 }
@@ -129,12 +134,13 @@ internal fun OnboardingFlowScreen(
             }
             TextButton(onClick = { showTips = !showTips }) { Text(if (showTips) "收起操作提示" else "重看操作提示") }
             if (showTips) {
+                QuickStartGuide()
                 GuideTopic("标为已读", "拖动未读标记，出现对勾后松手。拖动总数会将全部标为已读。")
                 GuideTopic("会话活动", "在支持侧栏的对话中向左滑过一半。可查看当前会话的任务或资料。")
                 GuideTopic("发送前检查", "点附件按钮添加文件。发送前可移除附件，或修改草稿。")
                 GuideTopic("执行审批", "先核对操作、设备和权限范围。若与预期不符，请拒绝。")
                 GuideTopic("排队和编辑", "回复期间可以排队。发送前可以编辑或移除待发消息。")
-                GuideTopic("群聊", "输入 @，再选择群聊中的 Bot。")
+                GuideTopic("群聊", "输入 @，再选择群聊中的助手。")
                 GuideTopic("命令", "在输入框输入 /，查看当前会话支持的命令。")
             }
         }

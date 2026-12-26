@@ -25,12 +25,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -261,18 +261,13 @@ private fun DirectoryTools(
     entries: List<WorkspaceFileEntry>,
 ) {
     val folder = page.folder
-    OutlinedTextField(
-        value = folder.query,
-        onValueChange = { folder.query = it },
-        label = { Text("查找当前目录") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-        trailingIcon =
-            if (folder.query.isEmpty()) {
-                null
-            } else {
-                { HermesIconButton(AppIconName.Close, "清空搜索", { folder.query = "" }) }
-            },
+    val searchFocus = LocalFocusManager.current
+    CatalogSearchBar(
+        query = folder.query,
+        onQueryChange = { folder.query = it },
+        placeholder = "查找当前目录",
+        inputModifier = Modifier.testTag("workspace-directory-search"),
+        onSearch = { searchFocus.clearFocus() },
     )
     val lackSize = entries.count { it.direct && !it.isDirectory && !it.sizeKnown }
     FileActions {

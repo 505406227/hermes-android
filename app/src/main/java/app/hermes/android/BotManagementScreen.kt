@@ -312,12 +312,13 @@ internal fun BotManagementScreen(
                 HermesButton("取消", onClick = { sorting = null }, style = HermesButtonStyle.Text, enabled = !savingOrder)
             }
         } else {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("搜索名称、ID 或简介") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            val searchFocus = LocalFocusManager.current
+            CatalogSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = "搜索名称、ID 或简介",
+                inputModifier = Modifier.testTag("bot-management-search"),
+                onSearch = { searchFocus.clearFocus() },
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

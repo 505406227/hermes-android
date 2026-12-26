@@ -51,15 +51,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -69,6 +73,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -76,6 +81,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
@@ -264,6 +270,8 @@ internal data class SplitWorkspaceState(
 
     fun expandFromSummary(): SplitWorkspaceState = copy(manualExpandedOverride = true)
 
+    fun withManualExpandedOverride(expanded: Boolean): SplitWorkspaceState = copy(manualExpandedOverride = expanded)
+
     fun resetForAccountChange(newAccountKey: String): SplitWorkspaceState =
         SplitWorkspaceState(
             accountKey = newAccountKey,
@@ -324,6 +332,9 @@ internal fun SplitWorkspaceLayout(
     backEnabled: Boolean = true,
     secondarySummaryText: (SplitSecondaryPane) -> String = { it.label },
     modifier: Modifier = Modifier,
+    accountKey: String = "",
+    manualExpandedOverride: Boolean? = null,
+    onManualExpandedOverrideChange: ((Boolean) -> Unit)? = null,
     secondaryContent: @Composable (SplitSecondaryPane) -> Unit,
     primaryContent: @Composable (SplitLayoutMetrics) -> Unit,
 ) {
@@ -341,21 +352,34 @@ internal fun SplitWorkspaceLayout(
             }
         }
 
-    var manualExpandedOverride by remember { mutableStateOf(false) }
-    var prevImeVisible by remember { mutableStateOf(imeVisible) }
-    LaunchedEffect(composerFocused, imeVisible) {
-        manualExpandedOverride =
+    var fallbackOverride by remember(accountKey) { mutableStateOf(false) }
+    val effectiveManualExpandedOverride = manualExpandedOverride ?: fallbackOverride
+    val latestOverrideChange by rememberUpdatedState(onManualExpandedOverrideChange)
+
+    fun setManualExpandedOverride(next: Boolean) {
+        if (latestOverrideChange != null) {
+            latestOverrideChange?.invoke(next)
+        } else {
+            fallbackOverride = next
+        }
+    }
+    var prevImeVisible by remember(accountKey) { mutableStateOf(imeVisible) }
+    LaunchedEffect(accountKey, composerFocused, imeVisible) {
+        val next =
             nextManualExpandedOverrideForImeEdge(
                 previousImeVisible = prevImeVisible,
                 currentImeVisible = imeVisible,
                 composerFocused = composerFocused,
-                currentManualExpandedOverride = manualExpandedOverride,
+                currentManualExpandedOverride = effectiveManualExpandedOverride,
             )
+        if (next != effectiveManualExpandedOverride) {
+            setManualExpandedOverride(next)
+        }
         prevImeVisible = imeVisible
     }
-    LaunchedEffect(activePane == null) {
-        if (activePane == null) {
-            manualExpandedOverride = false
+    LaunchedEffect(accountKey, activePane == null) {
+        if (activePane == null && effectiveManualExpandedOverride) {
+            setManualExpandedOverride(false)
         }
     }
 
@@ -365,6 +389,28 @@ internal fun SplitWorkspaceLayout(
     }
 
     var swipeDirection by remember { mutableIntStateOf(1) }
+
+    val latestPrimary by rememberUpdatedState(primaryContent)
+    val latestSecondary by rememberUpdatedState(secondaryContent)
+    val primarySlot =
+        remember {
+            movableContentOf<SplitLayoutMetrics> { slotMetrics ->
+                latestPrimary(slotMetrics)
+            }
+        }
+    val paneStateHolder = key(accountKey) { rememberSaveableStateHolder() }
+    val secondarySlots =
+        remember(accountKey) {
+            SplitSecondaryPane.entries.associateWith { pane ->
+                movableContentOf<Boolean> { paneBackEnabled ->
+                    paneStateHolder.SaveableStateProvider(pane.name) {
+                        CompositionLocalProvider(LocalPaneBackEnabled provides paneBackEnabled) {
+                            latestSecondary(pane)
+                        }
+                    }
+                }
+            }
+        }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
@@ -385,7 +431,7 @@ internal fun SplitWorkspaceLayout(
                     splitOpen = effectiveSplitOpen,
                     composerFocused = composerFocused || compactHeight,
                     imeVisible = imeVisible,
-                    manualExpandedOverride = manualExpandedOverride,
+                    manualExpandedOverride = effectiveManualExpandedOverride,
                 )
 
         BackHandler(enabled = effectiveSplitOpen && backEnabled) {
@@ -405,7 +451,7 @@ internal fun SplitWorkspaceLayout(
 
         if (!effectiveSplitOpen || effectivePane == null) {
             Box(Modifier.fillMaxSize()) {
-                primaryContent(metrics)
+                primarySlot(metrics)
             }
             return@BoxWithConstraints
         }
@@ -417,42 +463,62 @@ internal fun SplitWorkspaceLayout(
                 onSelectPane(next)
             }
         }
+        val paneBackAllowed = backEnabled && !collapsedToSummary
         val guardedContent: @Composable (SplitSecondaryPane) -> Unit = { pane ->
-            CompositionLocalProvider(LocalPaneBackEnabled provides (backEnabled && pane == currentPane)) {
-                secondaryContent(pane)
-            }
+            secondarySlots.getValue(pane)(paneBackAllowed && pane == currentPane)
         }
 
         if (tier == WindowWidthTier.COMPACT) {
             val totalAxisDp = (heightDp - SPLIT_DIVIDER_DP).coerceAtLeast(1f)
             val clampedRatio = clampSplitSecondaryRatio(localRatio, WindowWidthTier.COMPACT, totalAxisDp)
+            val secondaryHeight = (totalAxisDp * clampedRatio).dp
+            val secondaryHeightPx = with(density) { secondaryHeight.roundToPx().coerceAtLeast(1) }
 
             Column(modifier = Modifier.fillMaxSize()) {
                 if (collapsedToSummary) {
                     SplitCollapsedSummaryBar(
                         pane = effectivePane,
                         summary = secondarySummaryText(effectivePane),
-                        onExpand = { manualExpandedOverride = true },
+                        onExpand = { setManualExpandedOverride(true) },
                     )
-                } else {
-                    val secondaryHeight = (totalAxisDp * clampedRatio).dp
-                    SplitSecondaryCarouselContainer(
-                        pane = effectivePane,
-                        orderedPanes = orderedPanes,
-                        swipeDirection = swipeDirection,
-                        onStepPane = { delta ->
-                            swipeDirection = if (delta >= 0) 1 else -1
-                            currentOnSelect(stepSplitSecondaryPane(currentPane, currentOrdered, delta))
-                        },
-                        onSelectPane = { target ->
-                            val oldIdx = currentOrdered.indexOf(currentPane)
-                            val newIdx = currentOrdered.indexOf(target)
-                            swipeDirection = if (newIdx >= oldIdx) 1 else -1
-                            currentOnSelect(target)
-                        },
-                        modifier = Modifier.fillMaxWidth().height(secondaryHeight),
-                        content = guardedContent,
-                    )
+                }
+                val secondaryModifier =
+                    if (collapsedToSummary) {
+                        Modifier
+                            .fillMaxWidth()
+                            .layout { measurable, constraints ->
+                                // Measure at full secondary height so LazyListState/ScrollState never collapse to 0,
+                                // emit 0px height and do NOT place so it renders nothing and intercepts zero touches.
+                                measurable.measure(
+                                    constraints.copy(
+                                        minHeight = secondaryHeightPx,
+                                        maxHeight = secondaryHeightPx,
+                                    ),
+                                )
+                                layout(constraints.maxWidth, 0) {}
+                            }.clearAndSetSemantics {}
+                            .focusProperties { canFocus = false }
+                    } else {
+                        Modifier.fillMaxWidth().height(secondaryHeight)
+                    }
+                SplitSecondaryCarouselContainer(
+                    pane = effectivePane,
+                    orderedPanes = orderedPanes,
+                    swipeDirection = swipeDirection,
+                    onStepPane = { delta ->
+                        swipeDirection = if (delta >= 0) 1 else -1
+                        currentOnSelect(stepSplitSecondaryPane(currentPane, currentOrdered, delta))
+                    },
+                    onSelectPane = { target ->
+                        val oldIdx = currentOrdered.indexOf(currentPane)
+                        val newIdx = currentOrdered.indexOf(target)
+                        swipeDirection = if (newIdx >= oldIdx) 1 else -1
+                        currentOnSelect(target)
+                    },
+                    modifier = secondaryModifier,
+                    content = guardedContent,
+                )
+                if (!collapsedToSummary) {
                     SplitDividerHandle(
                         horizontal = true,
                         ratio = clampedRatio,
@@ -469,7 +535,7 @@ internal fun SplitWorkspaceLayout(
                     )
                 }
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    primaryContent(metrics)
+                    primarySlot(metrics)
                 }
             }
         } else {
@@ -481,7 +547,7 @@ internal fun SplitWorkspaceLayout(
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        primaryContent(metrics)
+                        primarySlot(metrics)
                     }
                     SplitDividerHandle(
                         horizontal = false,
@@ -534,6 +600,7 @@ private fun SplitCollapsedSummaryBar(
                 .fillMaxWidth()
                 .heightIn(min = SPLIT_SUMMARY_BAR_HEIGHT_DP.dp)
                 .background(scheme.surfaceContainerLow)
+                .testTag("split-summary-bar")
                 .clickable(role = Role.Button, onClickLabel = "展开分屏副窗", onClick = onExpand)
                 .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,

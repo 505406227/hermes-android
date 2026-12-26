@@ -575,6 +575,7 @@ internal class NativeTurnStream(
         checkPlacement: suspend (ProjectPlacement, Boolean) -> Unit = { _, _ -> throw ProjectOpeningError("项目归属未确认") },
         onLive: () -> Unit = {},
         onReceipt: (JSONObject) -> Unit = {},
+        onReplayTruncated: () -> Unit = {},
         firstPhoneInput: FirstPhoneInput? = null,
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
@@ -768,7 +769,7 @@ internal class NativeTurnStream(
         restorePrompts(turn, attached)
         if (held == null) restoreBatches(connection, attached.sessionId, turn, attached.snapshot)
         if (held == null && (recovery || receiptStatus == "terminal")) {
-            replay(connection, attached, turn, onSubagentEvent)?.let { return it }
+            replay(connection, attached, turn, onSubagentEvent, onReplayTruncated)?.let { return it }
         }
         if (receiptStatus == "terminal") {
             markGap(turn)
@@ -823,7 +824,12 @@ internal class NativeTurnStream(
                     confirmed.clean("admission_id") == admissionId &&
                     confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId
                 ) {
-                    val completion = if (pendingHold == null) replay(connection, attached, turn, onSubagentEvent) else null
+                    val completion =
+                        if (pendingHold == null) {
+                            replay(connection, attached, turn, onSubagentEvent, onReplayTruncated)
+                        } else {
+                            null
+                        }
                     budget?.receiptChecked()
                     if (completion != null) return completion
                     markGap(turn)
@@ -932,6 +938,7 @@ internal class NativeTurnStream(
         onSubagentEvent: (NativeEvent) -> Unit = {},
         onLive: () -> Unit = {},
         onReceipt: (JSONObject) -> Unit = {},
+        onReplayTruncated: () -> Unit = {},
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
         check(admissionId.isNotBlank() && epoch.isNotBlank())
@@ -947,6 +954,7 @@ internal class NativeTurnStream(
             onSubagentEvent = onSubagentEvent,
             onLive = onLive,
             onReceipt = onReceipt,
+            onReplayTruncated = onReplayTruncated,
             save = save,
         )
     }
@@ -956,6 +964,7 @@ internal class NativeTurnStream(
         attached: NativeAttachment,
         turn: LiveTurn,
         onSubagentEvent: (NativeEvent) -> Unit,
+        onReplayTruncated: () -> Unit,
     ): NativeCompletion? {
         val reply =
             connection.call(
@@ -971,6 +980,7 @@ internal class NativeTurnStream(
             // Keep buffered events after that watermark, including a completion that lands during replay.
             val snapshot = attached.snapshot
             beginAt(snapshot.clean("replay_epoch"), snapshot.optLong("last_sequence"))
+            onReplayTruncated()
             return null
         }
         val events = reply.optJSONArray("events") ?: return null

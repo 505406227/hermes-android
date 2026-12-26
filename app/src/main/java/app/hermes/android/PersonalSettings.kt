@@ -81,7 +81,7 @@ internal class PersonalSettingsStore(
         PersonalSettings(
             templates = preferences.portablePrompts(),
             appearance = theme.config,
-            runningInput = preferences.runningInput(),
+            runningInput = preferences.storedRunningInput(),
             transcript = display.choice.mode,
             speech = voices?.let(PortableSpeech::read),
         )
@@ -135,8 +135,13 @@ internal class PersonalSettingsStore(
                     imageMissing = rawAppearance.opt("photoOmitted") == true
                 } else {
                     skipped++
-                    val reason = parsed.exceptionOrNull()?.message?.takeIf { it.isNotBlank() && it != "Failed requirement." }
-                    appearanceRejectedReason = reason ?: "外观配置包含无效参数"
+                    // JSON parser errors can contain the source document. Display only known messages.
+                    appearanceRejectedReason =
+                        if (parsed.exceptionOrNull()?.message == HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE) {
+                            HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE
+                        } else {
+                            "外观配置包含无效参数"
+                        }
                 }
             }
         }
@@ -152,17 +157,39 @@ internal class PersonalSettingsStore(
         return ImportReview(before, after, skipped, imageMissing, this, appearanceRejectedReason)
     }
 
+    fun confirmedExport(
+        owner: String,
+        proof: String,
+    ): String? = snapshot().export().takeIf { exportProof(owner, it) == proof }
+
     /** A plan is valid only in the page that inspected it, against the same settings. */
-    fun apply(review: ImportReview): Boolean {
-        if (!review.belongsTo(this)) return false
+    fun apply(
+        review: ImportReview,
+        current: () -> Boolean = { true },
+    ): Boolean {
+        val publish = applyDeferred(review, current) ?: return false
+        publish()
+        return true
+    }
+
+    /** Commits atomically under all involved file monitors and returns UI publication work to run on Main. */
+    fun applyDeferred(
+        review: ImportReview,
+        current: () -> Boolean = { true },
+    ): (() -> Unit)? {
+        if (!review.belongsTo(this) || !current()) return null
         val before = review.before
         val after = review.after
-        if (before == after || runCatching { snapshot() }.getOrNull() != before) return false
+        if (before == after || runCatching { snapshot() }.getOrNull() != before) return null
         val changes = PreferenceChanges()
         preferences.stageTransfer(changes, before, after)
         if (before.transcript != after.transcript) display.stageTransfer(changes, after.transcript)
         if (before.appearance != after.appearance) theme.stageTransfer(changes, after.appearance)
         if (before.speech != after.speech) checkNotNull(after.speech).stage(changes, checkNotNull(voices))
-        return changes.save()
+        // Encoding a large library can outlive another window's edit. Validate again
+        // under the same per-file monitors as direct saves, before writing any file.
+        return preferences.commitTransferDeferred(changes) {
+            runCatching { snapshot() }.getOrNull() == before && current()
+        }
     }
 }

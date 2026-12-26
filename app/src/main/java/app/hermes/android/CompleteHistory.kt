@@ -13,9 +13,16 @@ internal suspend fun completeParentHistory(
 ) {
     val sid = session.historySessionId ?: return
     val epoch = session.historyEpoch
-    fun current() = session.historySessionId == sid && session.historyEpoch == epoch &&
-        !session.noMore && !session.previewUnavailable && !session.historyRetrying &&
-        !session.directoryOpening && session.historyError == null && session.forkPreview.isEmpty()
+
+    fun current() =
+        session.historySessionId == sid &&
+            session.historyEpoch == epoch &&
+            !session.noMore &&
+            !session.previewUnavailable &&
+            !session.historyRetrying &&
+            !session.directoryOpening &&
+            session.historyError == null &&
+            session.forkPreview.isEmpty()
     var previous: List<SessionMessage>? = null
     while (current()) {
         if (session.loadingMore) {
@@ -48,6 +55,8 @@ internal suspend fun readSubagentHistory(
     var previous: List<SessionMessage>? = null
     var loaded = emptyList<SessionMessage>()
     var oldest: Long? = null
+    val evictedIds = hashSetOf<Long>()
+    var driftRetries = 0
     while (current()) {
         currentCoroutineContext().ensureActive()
         val outcome = fetch(offset)
@@ -65,17 +74,27 @@ internal suspend fun readSubagentHistory(
                 previous = page
                 val first = page.mapNotNull { it.serverId }.minOrNull()
                 val drifted = pageDriftedPastAnchor(first, oldest)
+                if (drifted) {
+                    driftRetries++
+                    if (driftRetries > MAX_PAGE_DRIFT_RETRIES) {
+                        return failure(SessionMessagesOutcome.Failure("", retryable = true))
+                    }
+                } else {
+                    driftRetries = 0
+                }
+                page.filter { it.role == "hidden" }.mapNotNullTo(evictedIds) { it.serverId }
                 val incoming = if (drifted) page.filter { it.role == "hidden" } else page
                 loaded = mergeSubagentThreadMessages(loaded, incoming, prepend = true)
                 if (!drifted && first != null) oldest = first
                 val more = outcome.hasMore && page.isNotEmpty()
                 // Preserve already readable, older cached rows until the server confirms the end.
-                val earlier = if (more && first != null && cached != null) {
-                    val boundary = oldest ?: first
-                    cached.filter { it.serverId != null && it.serverId < boundary }
-                } else {
-                    emptyList()
-                }
+                val boundary = oldest ?: first
+                val earlier =
+                    if (more && boundary != null && cached != null) {
+                        cached.filter { it.serverId != null && it.serverId < boundary && it.serverId !in evictedIds }
+                    } else {
+                        emptyList()
+                    }
                 publish(earlier + loaded, more)
                 if (!more) return
                 offset += page.size

@@ -227,6 +227,26 @@ class CommandPaletteTest {
     }
 
     @Test
+    fun menuLayoutIsSearchableOfflineByPresetNameOrExperienceLevel() {
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(connected = false))
+        val engine = CommandPaletteSearchEngine()
+        val preset =
+            items.single {
+                (it.target as? CommandPaletteTarget.OpenSetting)?.route == CommandPaletteSettingRoute.INTERFACE_PRESET
+            }
+        assertEquals("快捷设置", preset.title)
+        assertTrue(preset.isAvailable)
+        assertEquals(CommandPaletteExecutionSafety.NAVIGATE_ONLY, preset.safety)
+        assertEquals(CommandPaletteCategory.SETTING, preset.category)
+        val queries =
+            listOf("快捷设置", "菜单布局", "会话菜单", "新手", "简洁", "进阶", "完整功能", "常规设置", "高级设置", "quick settings", "menu layout", "preset")
+        for (query in queries) {
+            val hits = engine.search(items, query = query, includeUnavailable = false)
+            assertEquals(query, 1, hits.count { it.item.id == preset.id })
+        }
+    }
+
+    @Test
     fun modelSearchParityCoversAllSevenRequiredDestinationsInChineseAndEnglish() {
         val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
         val engine = CommandPaletteSearchEngine()

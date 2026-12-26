@@ -2,6 +2,8 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 
+private val preferenceTransferLock = Any()
+
 internal fun SharedPreferences.commitOrRestore(fields: Map<String, Any?>): Boolean =
     synchronized(this) {
         val changes = PreferenceChanges()
@@ -41,7 +43,46 @@ internal class PreferenceChanges {
         return editor.commit()
     }
 
+    /** Lock all involved preference files in deterministic order before checking [current] and committing. */
+    fun saveIfCurrent(
+        storage: SharedPreferences,
+        current: () -> Boolean,
+    ): Boolean {
+        val action = saveIfCurrentDeferred(storage, current) ?: return false
+        action()
+        return true
+    }
+
+    fun saveIfCurrentDeferred(
+        storage: SharedPreferences,
+        current: () -> Boolean,
+    ): (() -> Unit)? {
+        val files = (changes.keys + storage).distinct().sortedBy(System::identityHashCode)
+
+        fun lockAndRun(index: Int): (() -> Unit)? =
+            if (index >= files.size) {
+                if (current() && writeAll()) {
+                    { published.forEach { it() } }
+                } else {
+                    null
+                }
+            } else {
+                synchronized(files[index]) { lockAndRun(index + 1) }
+            }
+        return if (files.size > 1) {
+            synchronized(preferenceTransferLock) { lockAndRun(0) }
+        } else {
+            lockAndRun(0)
+        }
+    }
+
     fun save(): Boolean {
+        if (!writeAll()) return false
+        published.forEach { it() }
+        return true
+    }
+
+    private fun writeAll(): Boolean {
         val rollback = mutableListOf<() -> Unit>()
         try {
             for ((file, fields) in changes) {
@@ -55,7 +96,6 @@ internal class PreferenceChanges {
             rollback.asReversed().forEach { runCatching { it() } }
             return false
         }
-        published.forEach { it() }
         return true
     }
 }
