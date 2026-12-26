@@ -203,7 +203,7 @@ internal data class ServerCapabilitiesSnapshot(
                         "tool_progress_events" to true,
                         "approval_events" to true,
                     ),
-                reportedVersion = "1.0.8",
+                reportedVersion = "1.1.1",
                 runtimeMode = "embedded",
             )
 
@@ -362,8 +362,8 @@ internal data class HermesFeatures(
     private fun allows(required: Int): Boolean = patch != null && patch >= required
 
     companion object {
-        // The on-device runtime is pinned to Hermes v1.0.8 with full native capabilities.
-        val embedded = HermesFeatures(patch = 8, capabilities = ServerCapabilitiesSnapshot.embedded)
+        // The on-device runtime is pinned to Hermes v1.1.1 with full native capabilities.
+        val embedded = HermesFeatures(patch = Int.MAX_VALUE, capabilities = ServerCapabilitiesSnapshot.embedded)
 
         fun fromHealth(
             health: ServerHealthSnapshot?,

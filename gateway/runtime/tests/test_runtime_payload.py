@@ -20,6 +20,7 @@ class RuntimePayloadTest(unittest.TestCase):
         self.files = [
             (STAMP, json.dumps(self.stamp).encode()),
             ("app/hermes_cli/main.py", b"# cli"),
+            ("app/hermes_sdk/__init__.py", b"# sdk"),
             ("app/hermes_secret_port/__init__.py", b"# package"),
             *((name, source.read_bytes()) for name, source, _ in mobile_files()),
         ]
@@ -41,15 +42,15 @@ class RuntimePayloadTest(unittest.TestCase):
             verify(self.archive)
 
     def test_rejects_wrong_commit_version_or_updater_with_fresh_mobile_files(self):
-        for key, value in (("commit", "0" * 40), ("baseVersion", "1.0.4"),
-                           ("displayVersion", "1.0.4"), ("updateMechanism", "git"), ("dirty", True), ("dirty", 0)):
+        for key, value in (("commit", "0" * 40), ("baseVersion", "1.0.8"),
+                           ("displayVersion", "1.0.8"), ("updateMechanism", "git"), ("dirty", True), ("dirty", 0)):
             with self.subTest(key=key):
                 self.pack([(STAMP, json.dumps({**self.stamp, key: value}).encode()), *self.files[1:]])
                 with self.assertRaisesRegex(ValueError, "Expected Hermes"):
                     verify(self.archive)
 
     def test_requires_upstream_modules_and_one_install_stamp(self):
-        for i in range(3):
+        for i in range(4):
             self.pack(self.files[:i] + self.files[i + 1:])
             with self.assertRaisesRegex(ValueError, "Missing"):
                 verify(self.archive)

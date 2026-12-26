@@ -12,7 +12,7 @@
 
 下列功能以 `main` 的实现为准。已发布的功能请看对应版本的[发布说明](https://github.com/505406227/hermes-android/releases)。
 
-- **本机**　内置 [Hermes Agent 1.0.8](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8)。登录模型账号或填写 API 密钥。会话留在手机上，推理由所选服务完成。
+- **本机**　内置 [Hermes Agent 1.1.1](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.1)。登录模型账号或填写 API 密钥。会话留在手机上，推理由所选服务完成。
 - **远端**　用自己的 Hermes Webapp 地址登录。
 - **聊天**　切换模型，预览网页和图表，把日程加入日历，保存 Word、Excel 和 PowerPoint 文件。
 - **文件**　私聊中有来源记录的文件可保存到「下载/Hermes」。取回远端文件需要原会话的访问权限。
