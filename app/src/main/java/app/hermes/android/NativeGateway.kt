@@ -59,6 +59,7 @@ private class GatewayFamily(
     val accountIdentity: () -> String?,
     val phone: PhoneAccess?,
     val services: (() -> ServiceAvailability)?,
+    val accountActiveSnapshot: () -> Boolean = { true },
 ) {
     // Preserve the host's TLS/DNS configuration, without inheriting HTTP credentials or header loggers.
     val upgradeClient =
@@ -82,7 +83,8 @@ private class GatewayFamily(
     var storage: AccountStorageScope? = null
 
     @Volatile var phoneAccessActive = false
-    var generation = 0L
+
+    @Volatile var generation = 0L
     var connectionGeneration = 0L
     val activeChatConnections = MutableStateFlow<Map<String, Long>>(emptyMap())
     var directory: NativeProfileDirectory? = null
@@ -122,8 +124,16 @@ internal class NativeGateway private constructor(
         socketTransport: OkHttpClient = client,
         phone: PhoneAccess? = null,
         services: (() -> ServiceAvailability)? = null,
+        accountActiveSnapshot: () -> Boolean = { true },
         accountIdentity: () -> String?,
-    ) : this(base, client, openTimeoutMillis, rpcTimeoutMillis, GatewayFamily(socketTransport, accountIdentity, phone, services), null)
+    ) : this(
+        base,
+        client,
+        openTimeoutMillis,
+        rpcTimeoutMillis,
+        GatewayFamily(socketTransport, accountIdentity, phone, services, accountActiveSnapshot),
+        null,
+    )
 
     init {
         require(base.isHttps && base.encodedPath == "/" && base.query == null && base.fragment == null)
@@ -287,7 +297,7 @@ internal class NativeGateway private constructor(
             val sockets = synchronized(poolLock) { family.routes.values.mapNotNull { it.pooled?.connection } }
             sockets.forEach {
                 it.withdrawReading()
-                it.revokePhoneAccess()
+                it.revokeAndWithdrawPhoneAccess()
             }
         }
     }
@@ -325,7 +335,7 @@ internal class NativeGateway private constructor(
 
     internal fun forgetPhoneAccess(profile: String) {
         val current = synchronized(poolLock) { family.routes[profile]?.pooled?.connection }
-        current?.revokePhoneAccess()
+        current?.revokeAndWithdrawPhoneAccess()
     }
 
     /** Offline stops are valid even without a socket. The account checkpoint
@@ -803,21 +813,12 @@ internal class NativeGateway private constructor(
         val allowed = names.toSet()
         val audio = mutableListOf<NativeVoiceSocket>()
         val lookups = mutableListOf<NativeGatewaySocket>()
-        val refresh = mutableListOf<NativeGatewaySocket>()
         val previous: Set<String>
         val source: AccountStorageScope?
         val revoked =
             synchronized(poolLock) {
                 requireAuthentication(generation)
                 family.publishedRoster = serial ?: ++family.rosterSerial
-                if (family.observedProfiles?.size == 1 && allowed.size != 1) {
-                    refresh.addAll(
-                        family.routes
-                            .filterKeys { it in allowed }
-                            .values
-                            .mapNotNull { it.pooled?.connection },
-                    )
-                }
                 previous = family.observedProfiles ?: family.directory
                     ?.profiles
                     .orEmpty()
@@ -845,7 +846,6 @@ internal class NativeGateway private constructor(
             slot.connection.revoke()
             slot.dial.cancel()
         }
-        refresh.forEach { it.invalidateLegacyPhoneAccess() }
         if (synchronized(poolLock) { family.restrictions.isNotEmpty() }) {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 val observers =
@@ -901,7 +901,6 @@ internal class NativeGateway private constructor(
                 }
             }
         }
-        refresh.forEach { if (!it.isClosed) it.refreshLegacyPhoneAccess() }
     }
 
     /** Apply the phone owner's explicit MCP changes to its own running profile only. */
@@ -1286,16 +1285,15 @@ internal class NativeGateway private constructor(
                 deviceEndpoint =
                     family.deviceContext?.let { app ->
                         val bot = checkNotNull(routeProfile)
+                        val authGen = family.generation
                         PhoneEndpoint(
                             app,
                             account,
                             bot,
                             selected = { family.phoneAccessActive && family.accountIdentity() == account },
                             profileAccess = { phoneProfileAccess(bot) },
-                            onlyProfile = {
-                                synchronized(poolLock) {
-                                    family.observedProfiles?.singleOrNull() == bot && family.directory?.profiles?.singleOrNull() == bot
-                                }
+                            selectedFast = {
+                                family.phoneAccessActive && family.generation == authGen && family.accountActiveSnapshot()
                             },
                         )
                     },

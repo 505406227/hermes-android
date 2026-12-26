@@ -20,11 +20,8 @@ private val skillOrigins =
             "all",
             "official",
             "hermes-index",
-            "skills-sh",
-            "skills.sh",
             "well-known",
             "github",
-            "clawhub",
             "lobehub",
             "browse-sh",
         )
@@ -34,15 +31,13 @@ internal fun HermesDeepLink.SkillInstall.hubSource(): String =
         null, "hub" -> "all"
         "catalog" -> "official"
         "git" -> "github"
-        "skills.sh" -> "skills-sh"
         else -> source
     }
 
 internal fun HermesDeepLink.SkillInstall.matchesSkill(entry: SkillHubEntry): Boolean {
     if (entry.identifier.isBlank() || name != entry.name && name != entry.identifier) return false
     val expected = hubSource()
-    val actual = if (entry.source == "skills.sh") "skills-sh" else entry.source
-    return expected == "all" || expected == actual
+    return expected == "all" || expected == entry.source
 }
 
 internal enum class HermesLaunchTargetMode(

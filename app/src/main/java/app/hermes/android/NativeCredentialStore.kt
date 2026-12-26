@@ -33,6 +33,7 @@ internal class NativeCredentials(
     val userId: String,
     val provider: String = "nous",
     val beforeProviderIsolation: Boolean = false,
+    val loginId: String? = null,
 ) {
     val account = NativeAccountIdentity(userId, provider)
 }
@@ -60,6 +61,10 @@ internal class KeystoreNativeCredentialStore(
             cipher.updateAAD(origin.encodeToByteArray())
             val json = JSONObject(cipher.doFinal(Base64.getDecoder().decode(parts[1])).decodeToString())
             val provider = json.opt("provider") as? String ?: return null
+            val loginId =
+                (json.opt("login_id") as? String)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
             NativeCredentials(
                 accessToken = json.getString("access"),
                 refreshToken = json.getString("refresh"),
@@ -67,6 +72,7 @@ internal class KeystoreNativeCredentialStore(
                 userId = json.getString("user"),
                 provider = provider,
                 beforeProviderIsolation = !json.has("account_storage"),
+                loginId = loginId,
             )
         } catch (_: GeneralSecurityException) {
             null
@@ -92,6 +98,13 @@ internal class KeystoreNativeCredentialStore(
                     .put("user", credentials.userId)
                     .put("provider", credentials.provider)
                     .put("account_storage", 2)
+                    .apply {
+                        val safeLoginId =
+                            credentials.loginId
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+                        if (safeLoginId != null) put("login_id", safeLoginId)
+                    }
             try {
                 val cipher = Cipher.getInstance(TRANSFORM)
                 cipher.init(Cipher.ENCRYPT_MODE, key(create = true))

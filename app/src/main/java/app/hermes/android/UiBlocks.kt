@@ -632,6 +632,10 @@ fun ApprovalCard(
         value = true
     }
 
+    val locations = LocalToolLocations.current
+    val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
+    val reviewContext = LocalApprovalReviewContext.current
+    val reviewModel = remember(part, target, reviewContext) { buildApprovalReviewModel(part, target, reviewContext) }
     val editPreviewState =
         if (part.edit != null) {
             rememberAsyncUnifiedDiffPreview(part.edit)
@@ -642,7 +646,8 @@ fun ApprovalCard(
         part.edit != null &&
             (editPreviewState !is EditDiffPreviewState.Ready || !editPreviewState.preview.safeToApprove)
     val editBlocked = part.editUnavailable || editDiffUnsafe
-    val hasOnce = !editBlocked && "once" in part.choices
+    val jobsSelectionPending = part.jobs.isNotEmpty() || part.jobsUnavailable
+    val hasOnce = !editBlocked && !jobsSelectionPending && !reviewModel.missingAction && "once" in part.choices
     val hasDeny = "deny" in part.choices
     val canExpand = part.canExpandScope() && !editBlocked && part.edit == null
     val hasSession = allowSession && canExpand && "session" in part.choices
@@ -655,10 +660,6 @@ fun ApprovalCard(
     // 断连、撤权、忙碌或超时后立即撤销未完成的扩大授权二次确认，绝不自动续做。
     var confirming by remember(part, enabled, hasSession, hasAlways) { mutableStateOf<ApprovalExpansionScope?>(null) }
     val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
-    val locations = LocalToolLocations.current
-    val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
-    val reviewContext = LocalApprovalReviewContext.current
-    val reviewModel = remember(part, target, reviewContext) { buildApprovalReviewModel(part, target, reviewContext) }
 
     fun submitDecision(
         choice: String,
@@ -763,6 +764,8 @@ fun ApprovalCard(
             when {
                 busy -> "提交中…"
                 expired -> "审批已超时，无法再提交。"
+                part.jobsUnavailable -> "任务清单不完整（仅允许拒绝），请在桌面端核对。"
+                jobsSelectionPending -> "此批量任务审批暂不支持逐项勾选，为防误放行未展示任务，请拒绝或在桌面端逐项确认。"
                 !feedback.isNullOrBlank() -> feedback
                 !available -> "暂时无法提交。请核对原会话和连接。"
                 blocked -> "请先核对上一项操作。"

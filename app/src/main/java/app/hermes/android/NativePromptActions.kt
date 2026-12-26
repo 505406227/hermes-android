@@ -90,6 +90,91 @@ internal suspend fun LiveTurn.sendDesktopApprovalReceipt(
     }
 }
 
+internal enum class ApprovalSaveRuleStatus(
+    val wireValue: String,
+) {
+    Saved("saved"),
+    AlreadyCovered("already_covered"),
+    AlreadySaved("already_saved"),
+    Pending("pending"),
+    Unknown("unknown"),
+    NotAllowed("not_allowed"),
+    ProfileGone("profile_gone"),
+    NotSaved("not_saved"),
+    ;
+
+    companion object {
+        private val byWire = entries.associateBy { it.wireValue }
+
+        fun fromWire(raw: String?): ApprovalSaveRuleStatus = byWire[raw?.trim()] ?: Unknown
+    }
+}
+
+internal data class ApprovalSaveRuleResult(
+    val status: ApprovalSaveRuleStatus,
+    val patternKeys: List<String> = emptyList(),
+)
+
+/** Saves an expired approval card's narrow proposed rule (`approval.save_rule`, Hermes v1.1.1 PlainDesktop only). */
+internal suspend fun NativeGatewayConnection.saveApprovalRule(
+    sessionId: String,
+    requestId: String,
+    beforeSend: () -> Unit = {},
+): ApprovalSaveRuleResult {
+    require(contract == NativeChatContract.PlainDesktop)
+    require(sessionId.isNotBlank() && requestId.isNotBlank())
+    val reply =
+        call(
+            "approval.save_rule",
+            JSONObject().put("session_id", sessionId).put("request_id", requestId),
+            beforeSend,
+        )
+    val ref = reply.optJSONObject("ref")
+    if (!reply.matchesActionOwner(profile, sessionId) ||
+        !reply.actionSignalsAgree() ||
+        (reply.has("ref") && (ref?.opt("session_id") != sessionId || ref.has("ref")))
+    ) {
+        throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+    }
+    val rawStatus = reply.opt("status") as? String ?: throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+    for (row in listOfNotNull(reply, ref)) {
+        if ((row.has("request_id") && row.opt("request_id") != requestId) ||
+            (row.has("prompt_id") && row.opt("prompt_id") != requestId) ||
+            (row.has("status") && row.opt("status") != rawStatus)
+        ) {
+            throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+        }
+    }
+    val status = ApprovalSaveRuleStatus.fromWire(rawStatus)
+    val keys =
+        if (!reply.has("pattern_keys") || reply.isNull("pattern_keys")) {
+            emptyList()
+        } else {
+            val rawKeys =
+                reply.optJSONArray("pattern_keys")
+                    ?: throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+            if (rawKeys.length() > 32) {
+                throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+            }
+            buildList {
+                for (index in 0 until rawKeys.length()) {
+                    val entry = rawKeys.opt(index) as? String ?: throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+                    val trimmed = entry.trimApprovalSpaces()
+                    if (trimmed.isEmpty() || trimmed.length > 256) {
+                        throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+                    }
+                    val sanitized =
+                        sanitizeApprovalFreeText(trimmed)
+                            .trimApprovalSpaces()
+                            .takeIf(String::isNotEmpty)
+                            ?: throw ApiException("暂时无法确认规则保存结果", maybeAccepted = true)
+                    add(sanitized)
+                }
+            }.distinct()
+        }
+    return ApprovalSaveRuleResult(status, keys)
+}
+
 internal fun answerNativeApproval(
     scope: CoroutineScope,
     session: SessionState,
@@ -97,6 +182,7 @@ internal fun answerNativeApproval(
     prompt: Part.Approval,
     choice: String,
     reason: String? = null,
+    include: List<Int>? = null,
     allowed: () -> Boolean,
 ) {
     if (prompt.promptExpired()) {
@@ -104,11 +190,11 @@ internal fun answerNativeApproval(
         return
     }
     val contract = turn.native?.connection?.contract
-    if (!prompt.canRespond(choice, contract)) return
+    if (!prompt.canRespond(choice, contract, include)) return
     if (!reason.isNullOrBlank() && (choice != "deny" || !prompt.offersDenialReason(contract))) return
     if (choice == "deny" && !reason.isNullOrBlank() && reason.trim().denialReasonIssue() != null) return
     submitNativePrompt(scope, session, turn, prompt, prompt.requestId, allowed, { connection, sid, generation, beforeSend ->
-        connection.respondNativeApproval(sid, generation, prompt, choice, reason, beforeSend)
+        connection.respondNativeApproval(sid, generation, prompt, choice, reason, include, beforeSend)
     }) { status ->
         val result =
             when (status) {

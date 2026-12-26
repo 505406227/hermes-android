@@ -4,16 +4,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -207,6 +210,8 @@ internal class NativeGatewaySocket(
 
     @Volatile private var lastDeclaration: String? = null
 
+    @Volatile private var lastDeclarationConnections: Boolean = false
+
     @Volatile private var protocol: PhoneProtocol? = null
 
     internal fun executionScope(sid: String): PhoneCallScope? =
@@ -360,96 +365,216 @@ internal class NativeGatewaySocket(
                     if (access != null &&
                         activePhoneAccess == access &&
                         bridge != null &&
-                        (protocol?.profiles == true || endpoint.onlyProfile())
+                        protocol?.let { it.supported && it.profiles && it.connections && it.allowlist } == true
                     ) {
                         return@withLock GuideRouteStatus.Ready
                     }
                     if (access == null && lastDeclaration == null && !probe) return@withLock GuideRouteStatus.Checking
                     revokePhoneAccess()
-                    withTimeoutOrNull(4500L) {
-                        val contract =
-                            protocol ?: PhoneProtocol
-                                .read(
-                                    request(null, "client.capabilities", JSONObject().put("server_requests", true)),
-                                ).also {
-                                    protocol = it
-                                    deviceRequests = true
+
+                    suspend fun clearDeclaration(
+                        connectionsOverride: Boolean? = null,
+                        throwOnError: Boolean = false,
+                    ): Boolean {
+                        val id = lastDeclaration ?: return true
+                        val useConn = connectionsOverride ?: lastDeclarationConnections
+                        val off =
+                            JSONObject()
+                                .put("device_id", id)
+                                .put("mode", "off")
+                                .apply { if (useConn) put("connection_id", id) }
+                        var succeeded = false
+                        try {
+                            val sent =
+                                withTimeoutOrNull(2000L) {
+                                    request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", off))
+                                    true
                                 }
-                        val status = contract.route(endpoint.onlyProfile())
-                        if (status == GuideRouteStatus.Unsupported) return@withTimeoutOrNull status
-                        if (access == null || status != GuideRouteStatus.Ready) {
-                            lastDeclaration?.let { id ->
-                                val off = JSONObject().put("device_id", id).put("mode", "off")
-                                request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", off))
+                            succeeded = sent == true || isClosed
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            succeeded = isClosed
+                            if (throwOnError) throw error
+                        } finally {
+                            if (succeeded) {
                                 lastDeclaration = null
-                            }
-                            return@withTimeoutOrNull if (endpoint.selected() && endpoint.profileAccess().current) {
-                                status
-                            } else {
-                                GuideRouteStatus.Reselect
+                                lastDeclarationConnections = false
                             }
                         }
-                        if (!access.profileAccess.current || endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
-                        val descriptor = contract.describe(access)
-                        lastDeclaration = access.deviceId
-                        val result =
-                            request(
-                                null,
-                                "client.capabilities",
-                                JSONObject().put("server_requests", true).put("device", descriptor),
-                                beforeSend = {
-                                    if (!access.profileAccess.current) throw permissionDenied()
-                                },
-                            )
-                        if (isClosed || PhoneProtocol.read(result) != contract) return@withTimeoutOrNull GuideRouteStatus.Offline
-                        if (endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
-                        if (!contract.profiles && !endpoint.onlyProfile()) return@withTimeoutOrNull GuideRouteStatus.Ambiguous
-                        val instance =
-                            endpoint.connect(
-                                access,
-                                contract,
-                                lifetime,
-                                ::executionScope,
-                                send = { response ->
+                        return succeeded
+                    }
+                    if (lastDeclaration != null && access != null && lastDeclaration != access.deviceId) {
+                        if (!clearDeclaration(null)) return@withLock GuideRouteStatus.Offline
+                    }
+                    var declaredInFlight = false
+                    var pendingClear = false
+                    var pendingClearConnections: Boolean? = null
+                    var pendingClearFailToOffline = false
+                    var pendingClearThrowOnError = false
+                    var clearAttempted = false
+                    try {
+                        val outcome =
+                            withTimeoutOrNull(4500L) {
+                                val contract =
+                                    protocol ?: PhoneProtocol
+                                        .read(
+                                            request(null, "client.capabilities", JSONObject().put("server_requests", true)),
+                                        ).also {
+                                            protocol = it
+                                            deviceRequests = true
+                                        }
+                                val status = contract.route()
+                                if (status == GuideRouteStatus.Unsupported || status == GuideRouteStatus.UpgradeRequired) {
+                                    pendingClear = true
+                                    return@withTimeoutOrNull status
+                                }
+                                if (access == null || status != GuideRouteStatus.Ready) {
+                                    pendingClear = true
+                                    pendingClearFailToOffline = true
+                                    pendingClearThrowOnError = true
+                                    return@withTimeoutOrNull if (endpoint.selected() && endpoint.profileAccess().current) {
+                                        status
+                                    } else {
+                                        GuideRouteStatus.Reselect
+                                    }
+                                }
+                                if (!access.profileAccess.current || endpoint.access() != access) {
+                                    pendingClear = true
+                                    return@withTimeoutOrNull GuideRouteStatus.Reselect
+                                }
+                                val descriptor = contract.describe(access, endpoint.profile)
+                                val result =
+                                    request(
+                                        null,
+                                        "client.capabilities",
+                                        JSONObject().put("server_requests", true).put("device", descriptor),
+                                        beforeSend = {
+                                            if (!access.profileAccess.current || !endpoint.selectedFast()) {
+                                                pendingClear = true
+                                                throw permissionDenied()
+                                            }
+                                            lastDeclaration = access.deviceId
+                                            lastDeclarationConnections = contract.connections
+                                            declaredInFlight = true
+                                        },
+                                    )
+                                if (isClosed) return@withTimeoutOrNull GuideRouteStatus.Offline
+                                val actual = PhoneProtocol.read(result)
+                                if (actual != contract) {
+                                    protocol = actual
+                                    lastDeclarationConnections = actual.connections
+                                    pendingClear = true
+                                    pendingClearConnections = actual.connections
+                                    return@withTimeoutOrNull actual.route().takeIf { it != GuideRouteStatus.Ready }
+                                        ?: GuideRouteStatus.Offline
+                                }
+                                if (endpoint.access() != access) {
+                                    pendingClear = true
+                                    return@withTimeoutOrNull GuideRouteStatus.Reselect
+                                }
+                                val instance =
+                                    endpoint.connect(
+                                        access,
+                                        contract,
+                                        lifetime,
+                                        ::executionScope,
+                                        send = { response ->
+                                            synchronized(lock) {
+                                                if (!isClosed &&
+                                                    access.profileAccess.current &&
+                                                    activePhoneAccess == access
+                                                ) {
+                                                    socket?.send(response.toString())
+                                                }
+                                            }
+                                        },
+                                        replyLock = lock,
+                                    )
+                                val stillValidBeforeLock = access.profileAccess.current && endpoint.access() == access
+                                val installed =
                                     synchronized(lock) {
-                                        if (!isClosed &&
-                                            access.profileAccess.current &&
-                                            activePhoneAccess == access
+                                        if (isClosed ||
+                                            !stillValidBeforeLock ||
+                                            !access.profileAccess.current ||
+                                            !endpoint.selectedFast()
                                         ) {
-                                            socket?.send(response.toString())
+                                            false
+                                        } else {
+                                            activePhoneAccess = access
+                                            bridge = instance
+                                            true
                                         }
                                     }
-                                },
-                                replyLock = lock,
-                            )
-                        synchronized(lock) {
-                            if (isClosed || !access.profileAccess.current) {
-                                instance.close()
-                            } else {
-                                activePhoneAccess = access
-                                bridge = instance
+                                if (!installed) {
+                                    instance.close()
+                                }
+                                val stillValidAfterLock =
+                                    installed && !isClosed && access.profileAccess.current && endpoint.access() == access
+                                if (installed && !stillValidAfterLock) {
+                                    revokePhoneAccess()
+                                }
+                                when {
+                                    isClosed -> GuideRouteStatus.Offline
+                                    !stillValidAfterLock -> {
+                                        pendingClear = true
+                                        GuideRouteStatus.Reselect
+                                    }
+                                    else -> GuideRouteStatus.Ready
+                                }
+                            } ?: GuideRouteStatus.Offline
+                        if (outcome == GuideRouteStatus.Offline && declaredInFlight && !isClosed) {
+                            pendingClear = true
+                        }
+                        if (pendingClear) {
+                            clearAttempted = true
+                            var clearError: Exception? = null
+                            val cleared =
+                                if (lastDeclaration != null && !isClosed) {
+                                    withContext(NonCancellable) {
+                                        try {
+                                            clearDeclaration(pendingClearConnections, throwOnError = pendingClearThrowOnError)
+                                        } catch (error: Exception) {
+                                            if (pendingClearThrowOnError) clearError = error
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    clearDeclaration(pendingClearConnections, throwOnError = pendingClearThrowOnError)
+                                }
+                            currentCoroutineContext().ensureActive()
+                            clearError?.let { throw it }
+                            if (!cleared && (pendingClearFailToOffline || declaredInFlight)) {
+                                return@withLock GuideRouteStatus.Offline
                             }
                         }
-                        when {
-                            isClosed -> GuideRouteStatus.Offline
-                            !access.profileAccess.current -> GuideRouteStatus.Reselect
-                            else -> GuideRouteStatus.Ready
+                        outcome
+                    } catch (cancelled: CancellationException) {
+                        if (!clearAttempted && (declaredInFlight || pendingClear) && !isClosed && lastDeclaration != null) {
+                            clearAttempted = true
+                            withContext(NonCancellable) {
+                                runCatching { clearDeclaration(pendingClearConnections) }
+                            }
                         }
-                    } ?: GuideRouteStatus.Offline
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (!clearAttempted && (declaredInFlight || pendingClear) && !isClosed) {
+                            clearAttempted = true
+                            if (lastDeclaration != null) {
+                                withContext(NonCancellable) {
+                                    runCatching { clearDeclaration(pendingClearConnections) }
+                                }
+                                currentCoroutineContext().ensureActive()
+                            }
+                        }
+                        throw error
+                    }
                 } catch (error: Exception) {
                     // A missing/older device bridge is independent of the chat connection.
                     phoneRouteFailure(error)
                 }
             }
         }
-    }
-
-    internal suspend fun refreshLegacyPhoneAccess() {
-        if (lastDeclaration != null && protocol?.profiles == false) syncPhoneAccess()
-    }
-
-    internal fun invalidateLegacyPhoneAccess() {
-        if (protocol?.profiles == false) revokePhoneAccess()
     }
 
     internal fun revokePhoneAccess() {
@@ -459,6 +584,21 @@ internal class NativeGatewaySocket(
                 bridge.also { bridge = null }
             }
         old?.close()
+    }
+
+    internal fun revokeAndWithdrawPhoneAccess() {
+        revokePhoneAccess()
+        if (!isClosed && lastDeclaration != null) {
+            lifetime.launch {
+                val first = syncPhoneAccess()
+                if (first != GuideRouteStatus.Ready && !isClosed && lastDeclaration != null && deviceEndpoint?.access() == null) {
+                    delay(350L)
+                    if (!isClosed && lastDeclaration != null && deviceEndpoint?.access() == null) {
+                        syncPhoneAccess()
+                    }
+                }
+            }
+        }
     }
 
     fun connecting() {

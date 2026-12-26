@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -27,6 +28,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 
 private const val PASSWORD_PKCE_REDIRECT_URI = "http://127.0.0.1:49152/cb"
 private val authCodePattern = Regex("[A-Za-z0-9_-]{1,512}")
@@ -288,7 +290,8 @@ internal class HermesLoginProtocol(
 
             // Step 3: cookie-free PKCE token exchange via standard /auth/native/token.
             val tokenBody = JSONObject().put("code", code).put("code_verifier", verifier)
-            val issued = credentials(post("/auth/native/token", tokenBody).awaitJson(), expectedProvider = cleanProvider)
+            val (tokenJson, headerLoginId) = post("/auth/native/token", tokenBody).awaitJsonWithLoginId()
+            val issued = credentials(tokenJson, expectedProvider = cleanProvider, headerLoginId = headerLoginId)
             verifyIdentity(issued)
             return issued
         } catch (error: AuthHttpFailure) {
@@ -344,7 +347,8 @@ internal class HermesLoginProtocol(
             // The status connection can expire while the user authorizes in a browser.
             // Open a new connection for this one-shot code. Never resend a failed exchange.
             return withLoginConnection { exchange ->
-                val issued = credentials(post("/auth/native/token", body, exchange).awaitJson(), expectedProvider = "nous")
+                val (tokenJson, headerLoginId) = post("/auth/native/token", body, exchange).awaitJsonWithLoginId()
+                val issued = credentials(tokenJson, expectedProvider = "nous", headerLoginId = headerLoginId)
                 verifyIdentity(issued, exchange)
                 issued
             }
@@ -421,13 +425,57 @@ internal class HermesLoginProtocol(
     fun refresh(
         call: Call,
         expectedProvider: String = "nous",
+        fallbackLoginId: String? = null,
     ): NativeCredentials? =
         try {
-            call.execute().use { credentials(it.readJson(), expectedProvider = expectedProvider) }
+            call.execute().use {
+                val (json, headerLoginId) = it.readJsonWithLoginId()
+                credentials(json, expectedProvider = expectedProvider, headerLoginId = headerLoginId, fallbackLoginId = fallbackLoginId)
+            }
         } catch (error: AuthHttpFailure) {
             if (error.status != 401) throw IOException("Hermes 暂时无法续期登录")
             null
         }
+
+    /**
+     * Best-effort remote session revocation (`POST /auth/native/logout`, Hermes v1.1.1 #175946).
+     * Never throws and never delays local offline credential wipe; bounded to a 3-second timeout.
+     */
+    suspend fun logout(credentials: NativeCredentials): Boolean {
+        if (credentials.loginId.isNullOrBlank() || (credentials.refreshToken.isEmpty() && credentials.accessToken.isEmpty())) return false
+        return withContext(Dispatchers.IO) {
+            try {
+                withTimeoutOrNull(3_000L) {
+                    val logoutClient =
+                        http
+                            .newBuilder()
+                            .callTimeout(3, TimeUnit.SECONDS)
+                            .connectTimeout(3, TimeUnit.SECONDS)
+                            .readTimeout(3, TimeUnit.SECONDS)
+                            .writeTimeout(3, TimeUnit.SECONDS)
+                            .build()
+                    val body =
+                        JSONObject()
+                            .put("login_id", credentials.loginId)
+                            .put("token", credentials.refreshToken)
+                            .put("access_token", credentials.accessToken)
+                    val request =
+                        Request
+                            .Builder()
+                            .url(requireNotNull(origin.resolve("/auth/native/logout")))
+                            .header("Accept", "application/json")
+                            .header("Cache-Control", "no-store")
+                            .post(OneShotRequestBody(body.toString().encodeToByteArray(), "application/json".toMediaType()))
+                            .build()
+                    logoutClient.newCall(request).awaitJson().opt("revoked") == true
+                } ?: false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
 
     private fun randomString(): String = encoder.encodeToString(ByteArray(32).also(random::nextBytes))
 
@@ -447,6 +495,8 @@ internal class HermesLoginProtocol(
     private fun credentials(
         json: JSONObject,
         expectedProvider: String = "nous",
+        headerLoginId: String? = null,
+        fallbackLoginId: String? = null,
     ): NativeCredentials {
         val access = json.opt("access_token") as? String
         val refresh = if (json.isNull("refresh_token")) "" else json.opt("refresh_token") as? String
@@ -462,7 +512,17 @@ internal class HermesLoginProtocol(
         ) {
             throw NativeSignInException("登录未完成，请核对服务器地址")
         }
-        return NativeCredentials(access, refresh.ifBlank { "" }, expires, user, provider = expectedProvider)
+        val loginId =
+            cleanLoginId(headerLoginId) ?: cleanLoginId(json.opt("login_id") as? String) ?: cleanLoginId(fallbackLoginId)
+        return NativeCredentials(access, refresh.ifBlank { "" }, expires, user, provider = expectedProvider, loginId = loginId)
+    }
+
+    private fun cleanLoginId(raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+
+    private fun Response.readJsonWithLoginId(): Pair<JSONObject, String?> {
+        val json = readJson()
+        return json to cleanLoginId(headers("X-Hermes-Login-Id").singleOrNull())
     }
 
     private fun JSONArray?.containsValue(value: String): Boolean = this != null && (0 until length()).any { opt(it) == value }
@@ -556,6 +616,26 @@ internal class HermesLoginProtocol(
                         response: Response,
                     ) {
                         continuation.resumeWith(runCatching { response.use { it.readJson() } })
+                    }
+                },
+            )
+        }
+
+    private suspend fun Call.awaitJsonWithLoginId(): Pair<JSONObject, String?> =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
+
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        continuation.resumeWith(runCatching { response.use { it.readJsonWithLoginId() } })
                     }
                 },
             )

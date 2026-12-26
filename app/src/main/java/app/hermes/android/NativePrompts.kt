@@ -11,6 +11,74 @@ internal val nativePromptEventTypes = setOf("approval.request", "approval.settle
 
 private val canonicalApprovalChoices = setOf("once", "deny", "session", "always")
 
+internal fun isAnyApprovalSpaceChar(ch: Char): Boolean = ch.isWhitespace() || Character.isSpaceChar(ch)
+
+internal fun String.trimApprovalSpaces(): String = trim(::isAnyApprovalSpaceChar)
+
+internal fun String?.isApprovalVisuallyBlank(): Boolean = this == null || trimApprovalSpaces().isEmpty()
+
+private fun isRedactedKeyChar(ch: Char): Boolean = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-'
+
+/** Strictly linear O(n) stripper for `[REDACTED]` and `key = "[REDACTED]"` spans without backtracking. */
+internal fun stripRedactedTokensLinear(input: String): String {
+    val token = "[REDACTED]"
+    var searchFrom = 0
+    var first = input.indexOf(token, searchFrom)
+    if (first < 0) return input
+    val out = StringBuilder(input.length)
+    var copiedUntil = 0
+    while (first >= 0) {
+        var tokenStart = first
+        var tokenEnd = first + token.length
+        var p = first - 1
+        val quote =
+            if (p >= copiedUntil && (input[p] == '\'' || input[p] == '"')) {
+                input[p].also { p-- }
+            } else {
+                null
+            }
+        while (p >= copiedUntil && (input[p] == ' ' || input[p] == '\t')) p--
+        if (p >= copiedUntil && input[p] == '=') {
+            p--
+            while (p >= copiedUntil && (input[p] == ' ' || input[p] == '\t')) p--
+            val keyEnd = p + 1
+            while (p >= copiedUntil && isRedactedKeyChar(input[p])) p--
+            val keyStart = p + 1
+            if (keyStart < keyEnd) {
+                tokenStart = keyStart
+                if (quote != null && tokenEnd < input.length && input[tokenEnd] == quote) {
+                    tokenEnd++
+                }
+            }
+        }
+        out.append(input, copiedUntil, tokenStart)
+        copiedUntil = tokenEnd
+        searchFrom = tokenEnd
+        first = input.indexOf(token, searchFrom)
+    }
+    out.append(input, copiedUntil, input.length)
+    return out.toString()
+}
+
+private val concretePunctuationChars = setOf('@', '/', ':', '?', '#', '=', '&', '\'', '"', '-', '_', '.', ',')
+
+private fun String?.isConcreteApprovalValue(): Boolean {
+    val normalized = this?.let(::normalizeApprovalControlsForRedaction)?.trimApprovalSpaces().orEmpty()
+    if (normalized.isEmpty()) return false
+    val stripped =
+        stripRedactedTokensLinear(normalized)
+            .replace("[路径已隐藏]", "")
+            .replace("[凭据已隐藏]", "")
+            .replace(APPROVAL_OVERSIZED_PLACEHOLDER, "")
+            .trimApprovalSpaces()
+    if (stripped.isEmpty()) return false
+    return if (stripped.length != normalized.length) {
+        stripped.any { !isAnyApprovalSpaceChar(it) && it !in concretePunctuationChars }
+    } else {
+        true
+    }
+}
+
 internal fun approvalHasConcreteAction(
     command: String,
     edit: ApprovalEditPreview?,
@@ -20,9 +88,9 @@ internal fun approvalHasConcreteAction(
 ): Boolean =
     when {
         edit != null -> true
-        kind.equals("access", ignoreCase = true) -> !path.isNullOrBlank()
-        kind.equals("network", ignoreCase = true) -> !host.isNullOrBlank()
-        else -> command.isNotBlank() || !path.isNullOrBlank() || !host.isNullOrBlank()
+        kind.equals("access", ignoreCase = true) -> path.isConcreteApprovalValue()
+        kind.equals("network", ignoreCase = true) -> host.isConcreteApprovalValue()
+        else -> command.isConcreteApprovalValue() || path.isConcreteApprovalValue() || host.isConcreteApprovalValue()
     }
 
 private fun JSONObject.verifiedApprovalDevice(
@@ -109,7 +177,7 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
             fieldConflict = true
             return null
         }
-        return raw.trim().takeIf(String::isNotEmpty)
+        return raw.trimApprovalSpaces().takeIf(String::isNotEmpty)
     }
 
     fun scopedText(
@@ -170,13 +238,18 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
             sanitizeApprovalFreeText(payload.nativeText("description"))
         }
 
-    // PendingControls stamps envelope kind="approval" on SessionAuthority requests; treat it as the envelope type.
-    val kind = scopedText("kind", ignoreCaseCompare = true, ignoreTopLevelEnvelope = "approval")?.take(64)
-    val path = scopedText("path")?.take(2048)?.let(::sanitizeApprovalFreeText)
-    val access = scopedText("access", ignoreCaseCompare = true)?.take(64)?.let(::redactApprovalCredentials)
-    val host = scopedText("host", ignoreCaseCompare = true)?.take(512)?.let(::sanitizeApprovalHost)
-    val risk = scopedText("risk")?.take(256)?.let(::sanitizeApprovalFreeText)
-    var toolName = scopedText("tool_name")?.take(128)?.let(::redactApprovalCredentials)
+    // PendingControls stamps envelope kind="approval" on SessionAuthority requests and carries approval_kind.
+    val explicitApprovalKind = scopedText("approval_kind", ignoreCaseCompare = true)?.take(64)
+    val rawKind = scopedText("kind", ignoreCaseCompare = true, ignoreTopLevelEnvelope = "approval")?.take(64)
+    if (explicitApprovalKind != null && rawKind != null && !explicitApprovalKind.equals(rawKind, ignoreCase = true)) {
+        fieldConflict = true
+    }
+    val kind = explicitApprovalKind ?: rawKind
+    val path = scopedText("path")?.let { boundedSanitize(it, 2048, ::sanitizeApprovalFreeText) }
+    val access = scopedText("access", ignoreCaseCompare = true)?.let { boundedSanitize(it, 64, ::sanitizeApprovalFreeText) }
+    val host = scopedText("host", ignoreCaseCompare = true)?.let { boundedSanitize(it, 512, ::sanitizeApprovalHost) }
+    val risk = scopedText("risk")?.let { boundedSanitize(it, 256, ::sanitizeApprovalFreeText) }
+    var toolName = scopedText("tool_name")?.let { boundedSanitize(it, 128, ::sanitizeApprovalFreeText) }
     if (carriesEdit && edit != null && toolName != null) {
         val editTool = payload.optJSONObject("edit")?.opt("tool_name") as? String
         if (editTool != null && !toolName.equals(editTool, ignoreCase = false)) {
@@ -185,9 +258,9 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
         }
     }
 
-    // Per v1.0.8 OpenRPC ApprovalRequestParams: access requires path and network requires host.
-    if (kind.equals("access", ignoreCase = true) && path.isNullOrBlank()) return null
-    if (kind.equals("network", ignoreCase = true) && host.isNullOrBlank()) return null
+    // Per v1.1.1 ApprovalRequestParams: access requires path and network requires host.
+    if (kind.equals("access", ignoreCase = true) && path.isApprovalVisuallyBlank()) return null
+    if (kind.equals("network", ignoreCase = true) && host.isApprovalVisuallyBlank()) return null
 
     // Never infer a destination from command text, paths, hostnames or a prompt id.
     val device = payload.verifiedApprovalDevice(toolName) { fieldConflict = true }
@@ -199,21 +272,77 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
     if (allowSessionFlag == false && "session" in offered) fieldConflict = true
     if (smartDeniedFlag == true && ("session" in offered || "always" in offered)) fieldConflict = true
 
+    val runsOn = scopedText("runs_on", ignoreCaseCompare = true)?.let { boundedSanitize(it, 64, ::sanitizeApprovalFreeText) }
+    val why = scopedText("why")?.let { boundedSanitize(it, 512, ::sanitizeApprovalFreeText) }
+    if (payload.has("boundary") && !payload.isNull("boundary") && payload.optJSONObject("boundary") == null) fieldConflict = true
+    if (payload.has("rule_proposal") && !payload.isNull("rule_proposal") && payload.optJSONObject("rule_proposal") == null) {
+        fieldConflict = true
+    }
+    if (payload.has("effect") && !payload.isNull("effect") && payload.optJSONObject("effect") == null) fieldConflict = true
+    val carriesJobs = payload.has("jobs") && !payload.isNull("jobs")
+    val rawJobs = payload.optJSONArray("jobs")
+    var jobsIssue = carriesJobs && rawJobs == null
+    if (jobsIssue) fieldConflict = true
+    val boundary =
+        payload.optJSONObject("boundary")?.toApprovalBoundary(
+            onBooleanIssue = { booleanTypeIssue = true },
+            onFieldIssue = { fieldConflict = true },
+        )
+    val ruleProposal = payload.optJSONObject("rule_proposal")?.toApprovalRuleProposal { fieldConflict = true }
+    val effect =
+        payload.optJSONObject("effect")?.toApprovalEffect(
+            onBooleanIssue = { booleanTypeIssue = true },
+            onFieldIssue = { fieldConflict = true },
+        )
+    val jobs =
+        rawJobs
+            ?.toApprovalJobs {
+                fieldConflict = true
+                jobsIssue = true
+            }.orEmpty()
+    val jobsUnavailable = carriesJobs && (jobsIssue || (rawJobs != null && rawJobs.length() > 0 && jobs.isEmpty()))
+
     val hasAction = approvalHasConcreteAction(safeCommand, edit, kind, path, host)
+    val anyOversizedField =
+        listOf(path, access, host, risk, toolName, runsOn, why).any { it == APPROVAL_OVERSIZED_PLACEHOLDER } ||
+            boundary?.mounts?.paths?.any { it == APPROVAL_OVERSIZED_PLACEHOLDER } == true ||
+            effect?.account == APPROVAL_OVERSIZED_PLACEHOLDER ||
+            effect?.recipients?.any { it == APPROVAL_OVERSIZED_PLACEHOLDER } == true ||
+            effect?.unreadable?.any { it == APPROVAL_OVERSIZED_PLACEHOLDER } == true ||
+            jobs.any { it.name == APPROVAL_OVERSIZED_PLACEHOLDER || it.summary == APPROVAL_OVERSIZED_PLACEHOLDER }
+    val oversizedTarget =
+        path == APPROVAL_OVERSIZED_PLACEHOLDER ||
+            host == APPROVAL_OVERSIZED_PLACEHOLDER
+    val oversizedPrimaryTarget =
+        (kind.equals("access", ignoreCase = true) && path == APPROVAL_OVERSIZED_PLACEHOLDER) ||
+            (kind.equals("network", ignoreCase = true) && host == APPROVAL_OVERSIZED_PLACEHOLDER) ||
+            (oversizedTarget && !hasAction)
+    val effectNonReusable =
+        effect != null &&
+            (
+                effect.account.isApprovalVisuallyBlank() ||
+                    effect.account == APPROVAL_OVERSIZED_PLACEHOLDER ||
+                    effect.recipients.isEmpty() ||
+                    effect.recipients.any { it.isApprovalVisuallyBlank() || it == APPROVAL_OVERSIZED_PLACEHOLDER } ||
+                    effect.unreadable.isNotEmpty()
+            )
     val expansionBlocked =
         carriesEdit ||
             fieldConflict ||
             booleanTypeIssue ||
             choiceTypeIssue ||
             !hasAction ||
-            smartDeniedFlag == true
+            smartDeniedFlag == true ||
+            effectNonReusable ||
+            anyOversizedField ||
+            jobs.isNotEmpty()
     val allowPermanent = !expansionBlocked && allowPermanentFlag == true
     val allowSession = !expansionBlocked && allowSessionFlag != false
     val choices =
         offered.filter { choice ->
             when (choice) {
                 "deny" -> true
-                "once" -> !editUnavailable
+                "once" -> !editUnavailable && !jobsUnavailable && !oversizedPrimaryTarget
                 "session" -> allowSession
                 "always" -> allowPermanent
                 else -> false
@@ -237,8 +366,322 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
         risk = risk,
         toolName = toolName,
         device = device,
+        runsOn = runsOn,
+        boundary = boundary,
+        why = why,
+        ruleProposal = ruleProposal,
+        effect = effect,
+        jobs = jobs,
+        jobsUnavailable = jobsUnavailable,
     )
 }
+
+private const val APPROVAL_SANITIZE_INPUT_LIMIT = 4096
+internal const val APPROVAL_OVERSIZED_PLACEHOLDER = "[内容过长已隐藏]"
+
+internal fun boundedSanitize(
+    raw: String,
+    maxDisplay: Int,
+    sanitize: (String) -> String,
+): String? {
+    val trimmed = raw.trimApprovalSpaces()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.length > APPROVAL_SANITIZE_INPUT_LIMIT) return APPROVAL_OVERSIZED_PLACEHOLDER
+    return sanitize(trimmed)
+        .take(maxDisplay)
+        .trimApprovalSpaces()
+        .takeIf(String::isNotEmpty)
+}
+
+private fun JSONObject.toApprovalBoundary(
+    onBooleanIssue: () -> Unit = {},
+    onFieldIssue: () -> Unit = {},
+): ApprovalBoundary? {
+    if (has("mounts") && !isNull("mounts") && optJSONObject("mounts") == null) onFieldIssue()
+    if (has("network") && !isNull("network") && optJSONObject("network") == null) onFieldIssue()
+    val mountsObj = optJSONObject("mounts")
+    val pathsArray = mountsObj?.optJSONArray("paths")
+    if (mountsObj != null && mountsObj.has("paths") && !mountsObj.isNull("paths") && pathsArray == null) {
+        onFieldIssue()
+    }
+    if (pathsArray != null && (pathsArray.length() > 64 || (0 until pathsArray.length()).any { pathsArray.opt(it) !is String })) {
+        onFieldIssue()
+    }
+    val hostAccess =
+        if (mountsObj == null || !mountsObj.has("host_access") || mountsObj.isNull("host_access")) {
+            null
+        } else {
+            (mountsObj.opt("host_access") as? Boolean) ?: run {
+                onBooleanIssue()
+                null
+            }
+        }
+    val host =
+        (opt("host") as? String)?.trim()?.takeIf { it in setOf("tool_host", "device") } ?: run {
+            onFieldIssue()
+            return null
+        }
+    val availability =
+        (opt("availability") as? String)
+            ?.trim()
+            ?.takeIf { it in setOf("verified", "configured", "unavailable", "unknown") }
+            ?: run {
+                onFieldIssue()
+                return null
+            }
+    if (mountsObj == null) {
+        onFieldIssue()
+        return null
+    }
+    val mountScope =
+        (mountsObj.opt("scope") as? String)
+            ?.trim()
+            ?.takeIf { it in setOf("host", "device", "listed", "unknown") }
+            ?: run {
+                onFieldIssue()
+                return null
+            }
+    val mountSource =
+        (mountsObj.opt("source") as? String)
+            ?.trim()
+            ?.takeIf { it in setOf("verified", "configured", "unknown") }
+            ?: run {
+                onFieldIssue()
+                return null
+            }
+    if (mountScope == "listed" && pathsArray == null) {
+        onFieldIssue()
+    }
+    val mountPaths =
+        buildList {
+            if (pathsArray != null) {
+                if (pathsArray.length() > 64) onFieldIssue()
+                for (index in 0 until minOf(pathsArray.length(), 64)) {
+                    val raw = pathsArray.opt(index)
+                    if (raw !is String || raw.trimApprovalSpaces().isEmpty()) {
+                        onFieldIssue()
+                        continue
+                    }
+                    val clean = boundedSanitize(raw, 512, ::sanitizeApprovalFreeText)
+                    if (clean == null) {
+                        onFieldIssue()
+                        continue
+                    }
+                    add(clean)
+                }
+            }
+        }
+    val netObj =
+        optJSONObject("network") ?: run {
+            onFieldIssue()
+            return null
+        }
+    val netPolicy =
+        (netObj.opt("policy") as? String)
+            ?.trim()
+            ?.takeIf { it in setOf("unrestricted", "on", "off", "unknown") }
+            ?: run {
+                onFieldIssue()
+                return null
+            }
+    val netSource =
+        (netObj.opt("source") as? String)
+            ?.trim()
+            ?.takeIf { it in setOf("verified", "configured", "unknown") }
+            ?: run {
+                onFieldIssue()
+                return null
+            }
+    return ApprovalBoundary(
+        host = host,
+        availability = availability,
+        mounts =
+            ApprovalBoundaryMounts(
+                mountScope,
+                mountSource,
+                mountPaths,
+                hostAccess,
+                pathsTruncated = pathsArray != null && pathsArray.length() > 64,
+            ),
+        network = ApprovalBoundaryNetwork(netPolicy, netSource),
+    )
+}
+
+private fun JSONObject.toApprovalRuleProposal(onFieldIssue: () -> Unit = {}): ApprovalRuleProposal? {
+    val kind =
+        (opt("kind") as? String)?.trim()?.takeIf { it == "command_patterns" } ?: run {
+            onFieldIssue()
+            return null
+        }
+    val scope =
+        (opt("scope") as? String)?.trim()?.takeIf { it == "profile" } ?: run {
+            onFieldIssue()
+            return null
+        }
+    val patternKeysArray =
+        optJSONArray("pattern_keys") ?: run {
+            onFieldIssue()
+            return null
+        }
+    if (patternKeysArray.length() == 0 || patternKeysArray.length() > 32) {
+        onFieldIssue()
+    }
+    val keys =
+        buildList {
+            for (index in 0 until minOf(patternKeysArray.length(), 32)) {
+                val raw = patternKeysArray.opt(index)
+                if (raw !is String) {
+                    onFieldIssue()
+                    continue
+                }
+                val trimmed = raw.trimApprovalSpaces()
+                if (trimmed.isEmpty() || trimmed.length > 256) {
+                    onFieldIssue()
+                    continue
+                }
+                val clean = sanitizeApprovalFreeText(trimmed).trimApprovalSpaces()
+                if (clean.isEmpty()) {
+                    onFieldIssue()
+                    continue
+                }
+                add(clean)
+            }
+        }.distinct()
+    if (keys.isEmpty()) {
+        onFieldIssue()
+        return null
+    }
+    return ApprovalRuleProposal(kind, scope, keys)
+}
+
+private fun JSONObject.toApprovalEffect(
+    onBooleanIssue: () -> Unit = {},
+    onFieldIssue: () -> Unit = {},
+): ApprovalEffect? {
+    val recipientsArray = optJSONArray("recipients")
+    if (has("recipients") && !isNull("recipients") && recipientsArray == null) onFieldIssue()
+    if (recipientsArray != null &&
+        (recipientsArray.length() > 32 || (0 until recipientsArray.length()).any { recipientsArray.opt(it) !is String })
+    ) {
+        onFieldIssue()
+    }
+    val unreadableArray = optJSONArray("unreadable")
+    if (has("unreadable") && !isNull("unreadable") && unreadableArray == null) onFieldIssue()
+    if (unreadableArray != null &&
+        (unreadableArray.length() > 32 || (0 until unreadableArray.length()).any { unreadableArray.opt(it) !is String })
+    ) {
+        onFieldIssue()
+    }
+    if (has("account") && !isNull("account") && opt("account") !is String) onFieldIssue()
+    val reversible =
+        if (!has("reversible") || isNull("reversible")) {
+            null
+        } else {
+            (opt("reversible") as? Boolean) ?: run {
+                onBooleanIssue()
+                null
+            }
+        }
+    val action =
+        (opt("action") as? String)
+            ?.trim()
+            ?.takeIf { it in setOf("send", "draft", "delete") }
+            ?: run {
+                onFieldIssue()
+                return null
+            }
+    val recipients =
+        buildList {
+            if (recipientsArray != null) {
+                if (recipientsArray.length() > 32) onFieldIssue()
+                for (index in 0 until minOf(recipientsArray.length(), 32)) {
+                    val raw = recipientsArray.opt(index)
+                    if (raw !is String || raw.trimApprovalSpaces().isEmpty()) {
+                        onFieldIssue()
+                        continue
+                    }
+                    val clean = boundedSanitize(raw, 256, ::sanitizeApprovalHost)
+                    if (clean == null) {
+                        onFieldIssue()
+                        continue
+                    }
+                    add(clean)
+                }
+            }
+        }
+    val account =
+        (opt("account") as? String)
+            ?.let { raw -> boundedSanitize(raw, 256, ::sanitizeApprovalHost) }
+    val unreadable =
+        buildList {
+            if (unreadableArray != null) {
+                if (unreadableArray.length() > 32) onFieldIssue()
+                for (index in 0 until minOf(unreadableArray.length(), 32)) {
+                    val raw = unreadableArray.opt(index)
+                    if (raw !is String || raw.trimApprovalSpaces().isEmpty()) {
+                        onFieldIssue()
+                        continue
+                    }
+                    val clean = boundedSanitize(raw, 512, ::sanitizeApprovalFreeText)
+                    if (clean == null) {
+                        onFieldIssue()
+                        continue
+                    }
+                    add(clean)
+                }
+            }
+        }
+    return ApprovalEffect(
+        action,
+        recipients,
+        account,
+        reversible,
+        unreadable,
+        recipientsTruncated = recipientsArray != null && recipientsArray.length() > 32,
+        unreadableTruncated = unreadableArray != null && unreadableArray.length() > 32,
+    )
+}
+
+private fun JSONArray.toApprovalJobs(onIssue: () -> Unit = {}): List<ApprovalJobInfo> =
+    buildList {
+        if (length() > 64) onIssue()
+        val seen = HashSet<Int>()
+        for (i in 0 until minOf(length(), 64)) {
+            val row = optJSONObject(i)
+            if (row == null) {
+                onIssue()
+                continue
+            }
+            val rawIdx = row.opt("index")
+            val rawLong =
+                when (rawIdx) {
+                    is Int -> rawIdx.toLong()
+                    is Long -> rawIdx
+                    else -> {
+                        onIssue()
+                        continue
+                    }
+                }
+            if (rawLong !in 1L..10_000L) {
+                onIssue()
+                continue
+            }
+            val index = rawLong.toInt()
+            if (!seen.add(index)) {
+                onIssue()
+                continue
+            }
+            if ((row.has("name") && !row.isNull("name") && row.opt("name") !is String) ||
+                (row.has("summary") && !row.isNull("summary") && row.opt("summary") !is String)
+            ) {
+                onIssue()
+                continue
+            }
+            val name = boundedSanitize(row.nativeText("name"), 128, ::sanitizeApprovalFreeText).orEmpty()
+            val summary = boundedSanitize(row.nativeText("summary"), 512, ::sanitizeApprovalFreeText).orEmpty()
+            add(ApprovalJobInfo(index, name, summary))
+        }
+    }
 
 internal fun buildEditApprovalSafeSummary(
     edit: ApprovalEditPreview?,
@@ -396,58 +839,511 @@ internal suspend fun NativeGatewayConnection.interruptTurn(
 }
 
 private val windowsDrivePrefix = Regex("^[A-Za-z]:[\\\\/].*")
-private val approvalSpoofOrControlChars =
-    Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\u061C]")
 private val pemPrivateKeyRegex =
     Regex("-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----|$)")
-private val urlUserInfoRegex =
-    Regex(
-        """(?i)\b((?:https?|ftps?|sftp|ssh|postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqps?|wss?)://)[^/\s:@]{1,128}:[^/\s?#"'`<>]{1,256}@([^/\s@?#"'`<>]*)(/[^\s?#"'`<>]*)?(\?[^\s#"'`<>]*)?(?:#[^\s"'`<>]*)?""",
+private const val ADDRESS_WS = "\\s\\u0085\\u00A0\\u1680\\u180E\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000"
+
+private val sensitiveKeyStems =
+    listOf(
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_token",
+        "access-token",
+        "accesstoken",
+        "refresh_token",
+        "refresh-token",
+        "refreshtoken",
+        "auth_token",
+        "auth-token",
+        "authtoken",
+        "bearer_token",
+        "bearer-token",
+        "bearertoken",
+        "private_key",
+        "private-key",
+        "privatekey",
+        "client_secret",
+        "client-secret",
+        "clientsecret",
+        "secret_key",
+        "secret-key",
+        "secretkey",
+        "session_key",
+        "session-key",
+        "sessionkey",
+        "password",
+        "passwd",
+        "token",
+        "secret",
+        "credential",
     )
-private val bareUserInfoRegex =
+
+private fun sentWord(word: String): String = word.toCharArray().joinToString("\\u0000?")
+
+private val sensitiveKeySentinelPattern = sensitiveKeyStems.joinToString("|") { sentWord(it) }
+private val headerLeadSentinelRegex =
     Regex(
-        "^([^/\\s:@]{1,128}):([^/\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000?#\"'`<>]{1,256})@([^/\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000@?#\"'`<>]*(?:[/?#\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`<>][\\s\\S]*)?)$",
+        "(?i)\\u0000((?:${sentWord("Authorization")}|${sentWord("X-API-Key")}|" +
+            "${sentWord("X-Auth-Token")}|${sentWord("X-Access-Token")}|${sentWord("Api-Key")})" +
+            "[$ADDRESS_WS\\u0000]*:)",
+    )
+private val knownSecretLeadSentinelRegex =
+    Regex(
+        "\\u0000((?i:${sentWord("sk-")}|${sentWord("ghp_")}|${sentWord("gho_")}|" +
+            "${sentWord("ghu_")}|${sentWord("ghs_")}|${sentWord("ghr_")}|" +
+            "${sentWord("github_pat_")}|${sentWord("xox")}|${sentWord("AKIA")}|" +
+            "${sentWord("AIza")}|${sentWord("eyJ")}))",
+    )
+private val authHeaderSentinelRegex =
+    Regex(
+        "(?i)(^|[$ADDRESS_WS\\u0000;,({:\"'`])" +
+            "(${sentWord("Authorization")}[$ADDRESS_WS\\u0000]*:[$ADDRESS_WS\\u0000]*)" +
+            "(${sentWord("Bearer")}|${sentWord("Basic")}|${sentWord("Token")}|${sentWord("Digest")})" +
+            "([$ADDRESS_WS\\u0000]+)(?=[^$ADDRESS_WS\\u0000\"'`,;])",
+    )
+private val standaloneSchemeSentinelRegex =
+    Regex(
+        "(?i)(^|[$ADDRESS_WS\\u0000;,({:\"'`])" +
+            "(${sentWord("Bearer")}|${sentWord("Basic")})" +
+            "([$ADDRESS_WS\\u0000]+)(?=[A-Za-z0-9._~+/=-])",
+    )
+private const val SENTINEL_HWS = " \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\\u0000"
+private const val SENTINEL_KEY_PREFIX =
+    "(?:[-_]\\u0000?){0,8}(?:(?:[A-Za-z0-9]\\u0000?){1,32}(?:[-_]\\u0000?){1,4}){0,16}"
+
+private val dashedFlagSentinelRegex =
+    Regex(
+        "(?i)(^|[$ADDRESS_WS\\u0000;,({:\"'`])" +
+            "((?:-\\u0000?-\\u0000?|-\\u0000?)(?:$SENTINEL_KEY_PREFIX)(?:$sensitiveKeySentinelPattern))" +
+            "([$SENTINEL_HWS]*=[$SENTINEL_HWS]*|[$ADDRESS_WS\\u0000]+)" +
+            "(?=[^$ADDRESS_WS\\u0000`;|&)])",
+    )
+private val assignKeySentinelRegex =
+    Regex(
+        "(?i)(^|[$ADDRESS_WS\\u0000;,({:\"'`])" +
+            "((?:$SENTINEL_KEY_PREFIX)(?:$sensitiveKeySentinelPattern))" +
+            "([$SENTINEL_HWS]*=[$SENTINEL_HWS]*)" +
+            "(?=[^$ADDRESS_WS\\u0000`;|&)])",
     )
 private val authHeaderRegex =
-    Regex("(?i)\\b(Authorization\\s*:\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)([^\\s\"'`,;]{4,})")
+    Regex("(?i)\\b(Authorization[$ADDRESS_WS]*:[$ADDRESS_WS]*(?:(?:Bearer|Basic|Token|Digest)[$ADDRESS_WS]+)?)([^$ADDRESS_WS\"'`,;]{4,})")
 private val apiKeyHeaderRegex =
-    Regex("(?i)\\b((?:X-API-Key|X-Auth-Token|X-Access-Token|Api-Key)\\s*:\\s*)([^\\s\"'`,;]{4,})")
+    Regex("(?i)\\b((?:X-API-Key|X-Auth-Token|X-Access-Token|Api-Key)[$ADDRESS_WS]*:[$ADDRESS_WS]*)([^$ADDRESS_WS\"'`,;]{4,})")
 private val bearerTokenRegex =
-    Regex("(?i)\\b(Bearer|Basic)\\s+([A-Za-z0-9._~+/=-]{8,})")
+    Regex("(?i)\\b(Bearer|Basic)[$ADDRESS_WS]+([A-Za-z0-9._~+/=-]{8,})")
 private val sensitiveQueryParamRegex =
     Regex(
-        "(?i)([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|token|secret|client[_-]?secret|private[_-]?key|password|passwd|pwd|session[_-]?key|sig|signature)=)([^&\\s\"'`]+)",
+        "(?i)([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|token|secret|client[_-]?secret|private[_-]?key|password|passwd|pwd|session[_-]?key|sig|signature)=)([^&$ADDRESS_WS\"'`]+)",
     )
 private val sensitiveEqualsAssignRegex =
     Regex(
-        "(?i)(^|[\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000;,({])((?:--?)?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))([ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]*=[ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]*)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`;|&)]+))",
+        "(?i)(^|[\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000;,({\"'`:])((?:--?)?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))([ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]*=[ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]*)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`;|&)]+))",
     )
 private val sensitiveFlagSpaceRegex =
     Regex(
-        "(?i)(^|[\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000;,({])(--?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))([ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]+)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`;|&)]+))",
+        "(?i)(^|[\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000;,({\"'`:])(--?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))([ \\t\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000]+)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\"'`;|&)]+))",
     )
 private val sensitiveJsonSecretRegex =
     Regex(
-        "(?i)(\"(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|password|passwd|token|secret)\"\\s*:\\s*)\"([^\"\\r\\n]+)\"",
+        "(?i)(\"(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|password|passwd|token|secret)\"[$ADDRESS_WS]*:[$ADDRESS_WS]*)\"([^\"\\r\\n]+)\"",
     )
 private val knownSecretTokenRegex =
     Regex(
         "\\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b",
     )
 
+private val urlTrailingPunct = setOf('"', '\'', '`', ',', ';', ')', ']', '}')
+private val addressTrailingPunct = setOf(')', ']', '}', ',', ';', '"', '\'', '`')
+private val addressHardDelims = setOf('/', '\\', '?', '#', '|', '&', '<', '>', '=')
+private val addressUsernameStop = setOf('@', '(', ')', '[', ']', '{', '}', ',', ';', '"', '\'', '`', ':')
+
+private fun isApprovalSpaceSeparator(cp: Int): Boolean =
+    cp == 0x000B ||
+        cp == 0x000C ||
+        cp == 0x0085 ||
+        cp == 0x180E ||
+        cp == 0x2028 ||
+        cp == 0x2029 ||
+        cp in 0x2061..0x2064 ||
+        cp == 0x2800 ||
+        cp == 0x3164 ||
+        cp == 0xFFA0 ||
+        cp == 0x115F ||
+        cp == 0x1160 ||
+        cp == 0x17B4 ||
+        cp == 0x17B5
+
+private fun isApprovalDroppedControl(cp: Int): Boolean =
+    cp in 0x0000..0x0008 ||
+        cp in 0x000E..0x001F ||
+        cp in 0x007F..0x009F ||
+        cp == 0x00AD ||
+        cp == 0x034F ||
+        cp == 0x061C ||
+        cp in 0x200B..0x200F ||
+        cp in 0x202A..0x202E ||
+        cp == 0x2060 ||
+        cp in 0x2065..0x206F ||
+        cp in 0xFE00..0xFE0F ||
+        cp == 0xFEFF ||
+        Character.getType(cp) == Character.FORMAT.toInt() ||
+        cp in 0xE0000..0xE007F ||
+        cp in 0xE0100..0xE01EF
+
+// Check invisible/line separators before Character.FORMAT so U+2061..U+2064 become spaces instead of gluing tokens.
+internal fun normalizeApprovalControlsForRedaction(raw: String): String {
+    var i = 0
+    var needsChange = false
+    while (i < raw.length) {
+        val cp = raw.codePointAt(i)
+        if (isApprovalSpaceSeparator(cp) || isApprovalDroppedControl(cp)) {
+            needsChange = true
+            break
+        }
+        i += Character.charCount(cp)
+    }
+    if (!needsChange) return raw
+    return buildString(raw.length) {
+        var idx = 0
+        while (idx < raw.length) {
+            val cp = raw.codePointAt(idx)
+            when {
+                isApprovalSpaceSeparator(cp) -> append(' ')
+                isApprovalDroppedControl(cp) -> Unit
+                else -> appendCodePoint(cp)
+            }
+            idx += Character.charCount(cp)
+        }
+    }
+}
+
+private fun collapseApprovalControlsToSentinel(raw: String): String {
+    var i = 0
+    var needsChange = false
+    while (i < raw.length) {
+        val cp = raw.codePointAt(i)
+        if (isApprovalSpaceSeparator(cp) || isApprovalDroppedControl(cp)) {
+            needsChange = true
+            break
+        }
+        i += Character.charCount(cp)
+    }
+    if (!needsChange) return raw
+    return buildString(raw.length) {
+        var idx = 0
+        var lastWasSentinel = false
+        while (idx < raw.length) {
+            val cp = raw.codePointAt(idx)
+            when {
+                isApprovalSpaceSeparator(cp) -> {
+                    append(' ')
+                    lastWasSentinel = false
+                }
+                isApprovalDroppedControl(cp) -> {
+                    if (!lastWasSentinel) {
+                        append('\u0000')
+                        lastWasSentinel = true
+                    }
+                }
+                else -> {
+                    appendCodePoint(cp)
+                    lastWasSentinel = false
+                }
+            }
+            idx += Character.charCount(cp)
+        }
+    }
+}
+
+private fun isUrlSchemeChar(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '+' || ch == '.' || ch == '-'
+
+private fun isUrlSchemeStart(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z'
+
+private fun redactUrlUserInfoLinear(text: String): String {
+    if (!text.contains("://")) return text
+    val len = text.length
+    val out = StringBuilder(len)
+    var copiedUntil = 0
+    var searchFrom = 0
+    var pendingFragStart = -1
+    var pendingFragEnd = -1
+    var noFragCheckedUntil = -1
+    while (searchFrom < len) {
+        val sep = text.indexOf("://", searchFrom)
+        if (pendingFragStart >= 0 && (sep < 0 || sep >= pendingFragStart)) {
+            if (copiedUntil < pendingFragStart) {
+                out.append(text, copiedUntil, pendingFragStart)
+            }
+            copiedUntil = pendingFragEnd
+            searchFrom = maxOf(searchFrom, pendingFragEnd)
+            pendingFragStart = -1
+            pendingFragEnd = -1
+            if (sep >= 0 && sep < copiedUntil) {
+                searchFrom = copiedUntil
+                continue
+            }
+        }
+        if (sep < 0) break
+        var schemeStart = sep
+        while (schemeStart > copiedUntil && isUrlSchemeChar(text[schemeStart - 1])) {
+            schemeStart--
+        }
+        val schemeLen = sep - schemeStart
+        val validScheme =
+            schemeLen >= 1 &&
+                isUrlSchemeStart(text[schemeStart]) &&
+                (schemeStart == 0 || !isUrlSchemeChar(text[schemeStart - 1]))
+        if (!validScheme) {
+            searchFrom = sep + 3
+            continue
+        }
+        val openQuote =
+            if (schemeStart > 0 && text[schemeStart - 1] in setOf('"', '\'', '`')) {
+                text[schemeStart - 1]
+            } else {
+                null
+            }
+        val authStart = sep + 3
+        var authEnd = authStart
+        while (authEnd < len) {
+            val ch = text[authEnd]
+            if (isAnyApprovalSpaceChar(ch) || ch == '/' || ch == '?' || ch == '#' || ch == '<' || ch == '>' || ch == openQuote) {
+                break
+            }
+            authEnd++
+        }
+        var lastAt = -1
+        for (idx in authEnd - 1 downTo authStart) {
+            if (text[idx] == '@') {
+                lastAt = idx
+                break
+            }
+        }
+        var firstColon = -1
+        if (lastAt >= authStart) {
+            for (idx in authStart until lastAt) {
+                if (text[idx] == ':') {
+                    firstColon = idx
+                    break
+                }
+            }
+        }
+        if (firstColon < authStart || firstColon + 1 >= lastAt) {
+            searchFrom = maxOf(authEnd, sep + 3)
+            continue
+        }
+        var hostEnd = authEnd
+        if (openQuote == null) {
+            while (hostEnd > lastAt + 1 && text[hostEnd - 1] in urlTrailingPunct) {
+                hostEnd--
+            }
+        }
+        out.append(text, copiedUntil, authStart)
+        out.append("[REDACTED]@")
+        out.append(text, lastAt + 1, hostEnd)
+        var cursor = hostEnd
+        if (hostEnd < authEnd && authEnd < len && text[authEnd] in setOf('/', '?', '#')) {
+            out.append(text, hostEnd, authEnd)
+            cursor = authEnd
+        }
+        if (cursor == authEnd && cursor < len && text[cursor] == '/') {
+            var pathEnd = cursor
+            while (pathEnd < len) {
+                val ch = text[pathEnd]
+                if (isAnyApprovalSpaceChar(ch) || ch == '?' || ch == '#' || ch == '<' || ch == '>' || ch == openQuote) {
+                    break
+                }
+                pathEnd++
+            }
+            var trimmedPathEnd = pathEnd
+            if (openQuote == null) {
+                while (trimmedPathEnd > cursor + 1 && text[trimmedPathEnd - 1] in urlTrailingPunct) {
+                    trimmedPathEnd--
+                }
+            }
+            out.append("/[路径已隐藏]")
+            if (trimmedPathEnd < pathEnd) {
+                out.append(text, trimmedPathEnd, pathEnd)
+            }
+            cursor = pathEnd
+        }
+        if (cursor < len && text[cursor] == '?') {
+            if (pendingFragStart < 0 && cursor >= noFragCheckedUntil) {
+                var qEnd = cursor
+                while (qEnd < len) {
+                    val ch = text[qEnd]
+                    if (isAnyApprovalSpaceChar(ch) || ch == '#' || ch == '<' || ch == '>' || ch == openQuote) {
+                        break
+                    }
+                    qEnd++
+                }
+                if (qEnd < len && text[qEnd] == '#') {
+                    var fragEnd = qEnd
+                    while (fragEnd < len) {
+                        val ch = text[fragEnd]
+                        if (isAnyApprovalSpaceChar(ch) || ch == '<' || ch == '>' || ch == openQuote) {
+                            break
+                        }
+                        fragEnd++
+                    }
+                    pendingFragStart = qEnd
+                    pendingFragEnd = fragEnd
+                } else {
+                    noFragCheckedUntil = qEnd
+                }
+            }
+        } else if (cursor < len && text[cursor] == '#') {
+            while (cursor < len) {
+                val ch = text[cursor]
+                if (isAnyApprovalSpaceChar(ch) || ch == '<' || ch == '>' || ch == openQuote) {
+                    break
+                }
+                cursor++
+            }
+        }
+        copiedUntil = cursor
+        searchFrom = maxOf(cursor, sep + 3)
+    }
+    if (copiedUntil == 0) return text
+    out.append(text, copiedUntil, len)
+    return out.toString()
+}
+
+private fun redactSingleAddressSegment(
+    seg: String,
+    out: StringBuilder,
+) {
+    val lastAt = seg.lastIndexOf('@')
+    if (lastAt <= 0) {
+        out.append(seg)
+        return
+    }
+    var hostEnd = seg.length
+    while (hostEnd > lastAt + 1 && seg[hostEnd - 1] in addressTrailingPunct) {
+        hostEnd--
+    }
+    var searchStart = 0
+    for (idx in 0 until minOf(lastAt, seg.length - 6)) {
+        if (seg[idx] == ':' || seg[idx] == '@') break
+        val boundaryOk = idx == 0 || !seg[idx - 1].isLetterOrDigit()
+        if (boundaryOk && seg.regionMatches(idx, "mailto:", 0, 7, ignoreCase = true)) {
+            searchStart = idx + 7
+            break
+        }
+    }
+    var firstColon = -1
+    for (idx in searchStart until lastAt) {
+        if (seg[idx] == ':') {
+            firstColon = idx
+            break
+        }
+    }
+    if (firstColon < searchStart || firstColon + 1 >= lastAt) {
+        out.append(seg)
+        return
+    }
+    var usernameStart = searchStart
+    for (idx in firstColon - 1 downTo searchStart) {
+        if (seg[idx] in addressUsernameStop) {
+            usernameStart = idx + 1
+            break
+        }
+    }
+    out.append(seg, 0, usernameStart)
+    out.append("[REDACTED]")
+    out.append(seg, lastAt, hostEnd)
+    out.append(seg, hostEnd, seg.length)
+}
+
+private fun redactAddressChunkLinear(
+    chunk: String,
+    out: StringBuilder,
+) {
+    val lastAtInChunk = chunk.lastIndexOf('@')
+    if (lastAtInChunk < 0 || !chunk.contains(':')) {
+        out.append(chunk)
+        return
+    }
+    var segStart = 0
+    var leftAt = -1
+    var hasDotAfterAt = false
+    var lastHostEnd = -1
+    for (idx in chunk.indices) {
+        val ch = chunk[idx]
+        if (ch == '@') {
+            leftAt = idx
+            hasDotAfterAt = false
+            lastHostEnd = idx + 1
+            continue
+        }
+        if (leftAt >= segStart) {
+            if (ch == '.') hasDotAfterAt = true
+            if (ch !in addressTrailingPunct) lastHostEnd = idx + 1
+        }
+        if ((ch == ',' || ch == ';') && leftAt >= segStart && idx < lastAtInChunk) {
+            val isLocalhost =
+                lastHostEnd - (leftAt + 1) == 9 &&
+                    chunk.regionMatches(leftAt + 1, "localhost", 0, 9, ignoreCase = true)
+            if (hasDotAfterAt || isLocalhost) {
+                redactSingleAddressSegment(chunk.substring(segStart, idx), out)
+                out.append(ch)
+                segStart = idx + 1
+                leftAt = -1
+                hasDotAfterAt = false
+                lastHostEnd = -1
+            }
+        }
+    }
+    redactSingleAddressSegment(chunk.substring(segStart), out)
+}
+
+private fun redactAddressUserInfoLinear(text: String): String {
+    if (!text.contains(':') || !text.contains('@')) return text
+    val out = StringBuilder(text.length)
+    val len = text.length
+    var i = 0
+    while (i < len) {
+        if (isAnyApprovalSpaceChar(text[i])) {
+            out.append(text[i])
+            i++
+            continue
+        }
+        val tokStart = i
+        var hasColon = false
+        var hasAt = false
+        while (i < len && !isAnyApprovalSpaceChar(text[i])) {
+            val ch = text[i]
+            if (ch == ':') hasColon = true
+            if (ch == '@') hasAt = true
+            i++
+        }
+        if (!hasColon || !hasAt) {
+            out.append(text, tokStart, i)
+            continue
+        }
+        var partStart = tokStart
+        for (j in tokStart until i) {
+            if (text[j] in addressHardDelims) {
+                if (partStart < j) {
+                    redactAddressChunkLinear(text.substring(partStart, j), out)
+                }
+                out.append(text[j])
+                partStart = j + 1
+            }
+        }
+        if (partStart < i) {
+            redactAddressChunkLinear(text.substring(partStart, i), out)
+        }
+    }
+    return out.toString()
+}
+
 private fun isSafeSecretPlaceholder(value: String): Boolean = value.isEmpty() || value == "[REDACTED]" || value.startsWith("$")
 
-internal fun redactApprovalCredentials(raw: String): String {
-    if (raw.isEmpty()) return raw
-    var text = approvalSpoofOrControlChars.replace(raw, "")
-    text = pemPrivateKeyRegex.replace(text) { "[REDACTED]" }
-    text =
-        urlUserInfoRegex.replace(text) { m ->
-            // Remove the complete userinfo and private path before the generic URL
-            // scrubber. Leave query fields for the credential filters below.
-            val path = if (m.groups[3] == null) "" else "/[路径已隐藏]"
-            "${m.groupValues[1]}[REDACTED]@${m.groupValues[2]}$path${m.groupValues[4]}"
-        }
+private fun redactApprovalCredentialsCore(normalized: String): String {
+    var text = pemPrivateKeyRegex.replace(normalized) { "[REDACTED]" }
+    text = redactUrlUserInfoLinear(text)
     text =
         authHeaderRegex.replace(text) { m ->
             val secret = m.groupValues[2]
@@ -513,14 +1409,72 @@ internal fun redactApprovalCredentials(raw: String): String {
     return text
 }
 
-internal fun sanitizeApprovalHost(raw: String): String {
-    val redacted = redactApprovalCredentials(raw).trim()
-    return bareUserInfoRegex.replace(redacted) { m ->
-        "[REDACTED]@${m.groupValues[3]}"
+internal fun redactApprovalCredentials(raw: String): String {
+    if (raw.isEmpty()) return raw
+    val sentinelText = collapseApprovalControlsToSentinel(raw)
+    if (sentinelText.indexOf('\u0000') < 0) return redactApprovalCredentialsCore(sentinelText)
+    var expanded = headerLeadSentinelRegex.replace(sentinelText) { m -> " ${m.groupValues[1]}" }
+    expanded = knownSecretLeadSentinelRegex.replace(expanded) { m -> " ${m.groupValues[1]}" }
+    expanded =
+        authHeaderSentinelRegex.replace(expanded) { m ->
+            val lead = if (m.groupValues[1] == "\u0000") " " else m.groupValues[1]
+            val rawSep = m.groupValues[4]
+            val sep = if (rawSep.any { it != '\u0000' }) rawSep.replace("\u0000", "") else " "
+            "$lead${m.groupValues[2]}${m.groupValues[3]}$sep"
+        }
+    expanded =
+        standaloneSchemeSentinelRegex.replace(expanded) { m ->
+            val lead = if (m.groupValues[1] == "\u0000") " " else m.groupValues[1]
+            val rawSep = m.groupValues[3]
+            val sep = if (rawSep.any { it != '\u0000' }) rawSep.replace("\u0000", "") else " "
+            "$lead${m.groupValues[2]}$sep"
+        }
+    expanded =
+        dashedFlagSentinelRegex.replace(expanded) { m ->
+            val lead = if (m.groupValues[1] == "\u0000") " " else m.groupValues[1]
+            val rawSep = m.groupValues[3]
+            val sep = if (rawSep.any { it != '\u0000' }) rawSep.replace("\u0000", "") else " "
+            "$lead${m.groupValues[2]}$sep"
+        }
+    expanded =
+        assignKeySentinelRegex.replace(expanded) { m ->
+            val lead = if (m.groupValues[1] == "\u0000") " " else m.groupValues[1]
+            val rawSep = m.groupValues[3]
+            val sep = if (rawSep.any { it != '\u0000' }) rawSep.replace("\u0000", "") else " "
+            "$lead${m.groupValues[2]}$sep"
+        }
+    val boundaryFixed = expanded.replace("\u0000", "")
+    val redactedBoundary = redactApprovalCredentialsCore(boundaryFixed)
+    val spaced = sentinelText.replace('\u0000', ' ')
+    val redactedSpaced = redactApprovalCredentialsCore(spaced)
+    return if (countRedactedMarkers(redactedSpaced) > countRedactedMarkers(redactedBoundary)) {
+        redactedSpaced
+    } else {
+        redactedBoundary
     }
 }
 
-internal fun sanitizeApprovalFreeText(raw: String): String = sanitizeFreeTextHostPaths(redactApprovalCredentials(raw))
+private fun countRedactedMarkers(text: String): Int {
+    var count = 0
+    var idx = 0
+    while (idx >= 0) {
+        val next = text.indexOf("[REDACTED]", idx)
+        if (next < 0) break
+        count++
+        idx = next + 10
+    }
+    return count
+}
+
+internal fun redactApprovalCredentialsAndAddresses(raw: String): String = redactAddressUserInfoLinear(redactApprovalCredentials(raw))
+
+internal fun sanitizeApprovalHost(raw: String): String =
+    sanitizeFreeTextHostPaths(
+        redactApprovalCredentialsAndAddresses(raw)
+            .trimApprovalSpaces(),
+    )
+
+internal fun sanitizeApprovalFreeText(raw: String): String = sanitizeFreeTextHostPaths(redactApprovalCredentialsAndAddresses(raw))
 
 internal fun sanitizeEditPreviewSinglePath(raw: String): String? {
     val trimmed = raw.trim()
@@ -957,11 +1911,18 @@ private fun JSONObject.editPreview(): ApprovalEditPreview? {
     return ApprovalEditPreview(path, paths, old as? String, new, false)
 }
 
-private fun JSONArray?.promptStrings(): List<String> =
-    this
-        ?.let { array ->
-            (0 until array.length()).mapNotNull { (array.opt(it) as? String)?.takeIf(String::isNotBlank) }
-        }.orEmpty()
+internal fun JSONArray?.promptStrings(limit: Int = Int.MAX_VALUE): List<String> =
+    if (this == null || limit <= 0) {
+        emptyList()
+    } else {
+        buildList {
+            for (index in 0 until length()) {
+                if (size >= limit) break
+                val text = (opt(index) as? String)?.takeIf(String::isNotBlank) ?: continue
+                add(text)
+            }
+        }
+    }
 
 internal fun nativeSingleClarification(payload: JSONObject): Part.Clarify? {
     val id = payload.clean("prompt_id")
@@ -1097,25 +2058,38 @@ internal fun LiveTurn.showClarification(prompt: Part.Clarify) {
 
 internal fun Part.Approval.hasConcreteAction(): Boolean = approvalHasConcreteAction(command, edit, kind, path, host)
 
-internal fun Part.Approval.canExpandScope(): Boolean = edit == null && !editUnavailable && hasConcreteAction()
+internal fun Part.Approval.canExpandScope(): Boolean =
+    edit == null && !editUnavailable && !jobsUnavailable && jobs.isEmpty() && hasConcreteAction()
 
 // The gateway supplies choices, but no reliable tool or device ID. Never infer scope from text.
 internal fun Part.Approval.canRespond(
     choice: String,
     contract: NativeChatContract?,
+    include: List<Int>? = null,
 ): Boolean =
     resolved == null &&
         !promptExpired() &&
         choice in choices &&
+        (include == null || (choice != "deny" && jobs.isNotEmpty())) &&
         when (choice) {
             "deny" -> true
-            "once" -> !editUnavailable
+            "once" ->
+                !editUnavailable &&
+                    !jobsUnavailable &&
+                    (
+                        jobs.isEmpty() ||
+                            when (contract) {
+                                NativeChatContract.SessionAuthority -> !include.isNullOrEmpty()
+                                NativeChatContract.PlainDesktop -> include != null
+                                null -> false
+                            }
+                    )
             "session" -> contract == NativeChatContract.SessionAuthority && canExpandScope()
             "always" -> contract != null && allowPermanent && canExpandScope()
             else -> false
         }
 
-// Session Authority v1.0.8 gateway/session_controls.py accepts exactly four response fields.
+// Session Authority v1.1.1 gateway/session_controls.py accepts four fields plus optional include.
 // A denial explanation is a separate Desktop capability for access and network cards.
 internal fun Part.Approval.offersDenialReason(contract: NativeChatContract?): Boolean =
     contract == NativeChatContract.PlainDesktop && kind?.lowercase() in setOf("access", "network")
@@ -1195,9 +2169,10 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
     prompt: Part.Approval,
     choice: String,
     reason: String? = null,
+    include: List<Int>? = null,
     beforeSend: () -> Unit = {},
 ): NativePromptStatus {
-    require(prompt.canRespond(choice, contract))
+    require(prompt.canRespond(choice, contract, include))
     require(reason.isNullOrBlank() || choice == "deny" && prompt.offersDenialReason(contract))
     val cleanReason =
         if (choice == "deny") {
@@ -1205,13 +2180,32 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
         } else {
             null
         }
+    val validInclude =
+        if (include == null) {
+            if (contract == NativeChatContract.SessionAuthority && prompt.jobs.isNotEmpty() && choice != "deny") {
+                throw IllegalArgumentException("SessionAuthority requires non-empty include for batched job approvals")
+            }
+            null
+        } else {
+            require(choice != "deny")
+            require(prompt.jobs.isNotEmpty())
+            require(include.size <= 256)
+            if (contract == NativeChatContract.SessionAuthority) require(include.isNotEmpty())
+            val allowed = prompt.jobs.mapTo(HashSet()) { it.index }
+            val distinct = include.distinct()
+            require(distinct.size == include.size && distinct.all { it in 1..10_000 && it in allowed })
+            distinct
+        }
     if (contract == NativeChatContract.PlainDesktop) {
         val params =
             JSONObject()
                 .put("session_id", sessionId)
                 .put("request_id", prompt.requestId)
                 .put("choice", choice)
-                .apply { if (cleanReason != null) put("reason", cleanReason) }
+                .apply {
+                    if (cleanReason != null) put("reason", cleanReason)
+                    if (validInclude != null) put("include", JSONArray(validInclude))
+                }
         val result = call("approval.respond", params, beforeSend)
         val resolved = result.resolvedFlag()
         result.checkPromptReceipt(
@@ -1232,6 +2226,7 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
         prompt.requestId,
         "choice",
         choice,
+        include = validInclude,
         beforeSend = beforeSend,
     )
 }
@@ -1314,6 +2309,7 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
     id: String,
     field: String,
     value: String,
+    include: List<Int>? = null,
     beforeSend: () -> Unit = {},
 ): NativePromptStatus {
     require(sessionId.isNotBlank() && generation >= 0 && id.isNotBlank())
@@ -1323,6 +2319,9 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
             .put("execution_generation", generation)
             .put("prompt_id", id)
             .put(field, value)
+            .apply {
+                if (include != null) put("include", JSONArray(include))
+            }
     val reply =
         try {
             call(method, params, beforeSend)

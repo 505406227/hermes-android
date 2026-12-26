@@ -1357,6 +1357,7 @@ internal fun PhoneFolderPanel(
                     route == GuideRouteStatus.Reselect -> "请重新选择 Bot"
                     route == GuideRouteStatus.Ambiguous -> "当前服务无法核实由哪个 Bot 访问文件"
                     route == GuideRouteStatus.Unsupported -> "当前服务器不支持文件夹共享"
+                    route == GuideRouteStatus.UpgradeRequired -> SERVER_UPGRADE_REQUIRED_MESSAGE
                     route == GuideRouteStatus.Offline -> "暂时连不上 Bot，已有共享可随时关闭"
                     route == GuideRouteStatus.Checking -> "正在确认共享能力"
                     missingPermission -> "请重新选择文件夹"

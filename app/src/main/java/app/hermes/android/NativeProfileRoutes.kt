@@ -668,15 +668,34 @@ internal fun chatCallAllowed(
             } else {
                 session()
             }
-        "approval.respond" ->
+        "approval.respond" -> {
+            val minIncludeLen = if (authority) 1 else 0
+            val includeAllowed =
+                !params.has("include") ||
+                    (
+                        params.opt("choice") != "deny" &&
+                            params.optJSONArray("include")?.let { arr ->
+                                if (arr.length() !in minIncludeLen..256) {
+                                    false
+                                } else {
+                                    val ids = HashSet<Long>(arr.length())
+                                    (0 until arr.length()).all { idx ->
+                                        val item = arr.opt(idx)
+                                        (item is Int || item is Long) &&
+                                            (item as Number).toLong().let { it in 1..10_000 && ids.add(it) }
+                                    }
+                                }
+                            } == true
+                    )
             params.opt("choice") in setOf("once", "session", "always", "deny") &&
+                includeAllowed &&
                 if (authority) {
-                    // The router strips profile, then session_controls.respond requires exactly four fields.
-                    session("prompt_id", "execution_generation", "choice") &&
+                    // The router strips profile, then session_controls.respond requires 4 fields (+ optional include).
+                    session("prompt_id", "execution_generation", "choice", "include") &&
                         text("prompt_id") &&
                         number("execution_generation")
                 } else {
-                    session("request_id", "choice", "reason") &&
+                    session("request_id", "choice", "reason", "include") &&
                         text("request_id") &&
                         (
                             !params.has("reason") ||
@@ -684,6 +703,8 @@ internal fun chatCallAllowed(
                                 (params.opt("reason") as? String)?.let { it.denialReasonIssue() == null } == true
                         )
                 }
+        }
+        "approval.save_rule" -> !authority && session("request_id") && text("request_id")
         "session.active_list" -> authority && params.length() == 0
         "session.list" ->
             authority &&

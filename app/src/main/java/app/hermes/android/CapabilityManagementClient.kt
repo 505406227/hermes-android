@@ -770,7 +770,7 @@ internal fun extractServerErrorDetail(rawText: String): String? {
             ?: (parsed.opt("error") as? String)?.trim()?.takeIf { it.isNotEmpty() }
             ?: (parsed.opt("message") as? String)?.trim()?.takeIf { it.isNotEmpty() }
             ?: return null
-    return sanitizeFreeTextHostPaths(detail).take(240)
+    return boundedSanitize(detail, 240, ::sanitizeApprovalFreeText)
 }
 
 internal fun capabilityManagementHttpError(

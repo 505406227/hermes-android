@@ -118,73 +118,72 @@ private val targetSchemePrefixRegex = Regex("""^[A-Za-z][A-Za-z0-9+.-]*://""")
 
 private val redactedPunctuationChars = setOf('@', '/', ':', '?', '#', '=', '&', '\'', '"', '-', '_', '.', ',')
 
-private fun isRedactedKeyChar(ch: Char): Boolean = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-'
-
-/** Strictly linear O(n) stripper for `[REDACTED]` and `key = "[REDACTED]"` spans without backtracking. */
-private fun stripRedactedTokensLinear(input: String): String {
-    val token = "[REDACTED]"
-    var searchFrom = 0
-    var first = input.indexOf(token, searchFrom)
-    if (first < 0) return input
-    val out = StringBuilder(input.length)
-    var copiedUntil = 0
-    while (first >= 0) {
-        var tokenStart = first
-        var tokenEnd = first + token.length
-        var p = first - 1
-        val quote =
-            if (p >= copiedUntil && (input[p] == '\'' || input[p] == '"')) {
-                input[p].also { p-- }
-            } else {
-                null
-            }
-        while (p >= copiedUntil && (input[p] == ' ' || input[p] == '\t')) p--
-        if (p >= copiedUntil && input[p] == '=') {
-            p--
-            while (p >= copiedUntil && (input[p] == ' ' || input[p] == '\t')) p--
-            val keyEnd = p + 1
-            while (p >= copiedUntil && isRedactedKeyChar(input[p])) p--
-            val keyStart = p + 1
-            if (keyStart < keyEnd) {
-                tokenStart = keyStart
-                if (quote != null && tokenEnd < input.length && input[tokenEnd] == quote) {
-                    tokenEnd++
-                }
-            }
-        }
-        out.append(input, copiedUntil, tokenStart)
-        copiedUntil = tokenEnd
-        searchFrom = tokenEnd
-        first = input.indexOf(token, searchFrom)
-    }
-    out.append(input, copiedUntil, input.length)
-    return out.toString()
-}
-
 internal fun isConcreteApprovalTarget(value: String): Boolean {
     val normalized = trimBubbleSpaces(normalizeBubbleCheckText(value))
     if (normalized.isEmpty()) return false
     val withoutScheme = normalized.replaceFirst(targetSchemePrefixRegex, "")
-    val stripped = stripRedactedTokensLinear(withoutScheme).replace("[路径已隐藏]", "")
-    return stripped.any { !it.isWhitespace() && it !in redactedPunctuationChars }
+    val stripped =
+        stripRedactedTokensLinear(withoutScheme)
+            .replace("[路径已隐藏]", "")
+            .replace("[凭据已隐藏]", "")
+            .replace(APPROVAL_OVERSIZED_PLACEHOLDER, "")
+    return stripped.any { !isAnyApprovalSpaceChar(it) && it !in redactedPunctuationChars }
 }
 
 private fun sanitizeSingleLineMeta(raw: String): String = trimBubbleSpaces(normalizeBubbleCheckText(raw.replace(singleLineBreakRegex, " ")))
 
-private fun sanitizeAndRedactMeta(raw: String): String = sanitizeSingleLineMeta(redactApprovalCredentials(sanitizeSingleLineMeta(raw)))
+private fun sanitizeAndRedactMeta(raw: String): String = sanitizeSingleLineMeta(redactApprovalCredentialsAndAddresses(raw))
 
 private fun sanitizeAndRedactMultiline(raw: String): String =
-    trimBubbleSpaces(sanitizeBubbleApprovalText(redactApprovalCredentials(normalizeBubbleCheckText(raw))))
+    trimBubbleSpaces(sanitizeBubbleApprovalText(redactApprovalCredentialsAndAddresses(raw)))
 
 private fun sanitizeAndRedactHost(raw: String): String =
-    sanitizeSingleLineMeta(raw)
+    sanitizeSingleLineMeta(sanitizeApprovalHost(raw))
         .takeIf { !isBubbleVisuallyBlank(it) }
-        ?.let(::sanitizeApprovalHost)
-        ?.let(::sanitizeSingleLineMeta)
         .orEmpty()
 
+private fun approvalHasOversizedField(prompt: Part.Approval): Boolean =
+    listOf(prompt.path, prompt.host, prompt.access, prompt.risk, prompt.toolName, prompt.runsOn, prompt.why)
+        .any { it == APPROVAL_OVERSIZED_PLACEHOLDER } ||
+        prompt.boundary
+            ?.mounts
+            ?.paths
+            ?.any { it == APPROVAL_OVERSIZED_PLACEHOLDER } == true ||
+        prompt.effect?.account == APPROVAL_OVERSIZED_PLACEHOLDER ||
+        prompt.effect?.recipients?.any { it == APPROVAL_OVERSIZED_PLACEHOLDER } == true ||
+        prompt.effect?.unreadable?.any { it == APPROVAL_OVERSIZED_PLACEHOLDER } == true ||
+        prompt.jobs.any { it.name == APPROVAL_OVERSIZED_PLACEHOLDER || it.summary == APPROVAL_OVERSIZED_PLACEHOLDER }
+
+private fun sanitizeBubbleMountPaths(paths: List<String>): List<String> =
+    paths.mapNotNull {
+        sanitizeSingleLineMeta(sanitizeApprovalFreeText(it)).takeIf { s -> !isBubbleVisuallyBlank(s) }
+    }
+
+internal fun approvalRequiresFullReview(prompt: Part.Approval): Boolean =
+    prompt.edit != null ||
+        prompt.editUnavailable ||
+        prompt.jobs.isNotEmpty() ||
+        prompt.jobsUnavailable ||
+        prompt.boundary?.mounts?.hostAccess == true ||
+        prompt.boundary?.mounts?.scope == "host" ||
+        prompt.boundary?.mounts?.scope == "device" ||
+        prompt.boundary?.mounts?.scope == "unknown" ||
+        prompt.boundary?.mounts?.let { mounts ->
+            mounts.scope == "listed" &&
+                (
+                    mounts.pathsTruncated ||
+                        sanitizeBubbleMountPaths(mounts.paths).let { safe -> safe.size > 2 || safe.any { it.length > 60 } }
+                )
+        } == true ||
+        prompt.boundary?.availability == "unavailable" ||
+        prompt.boundary?.availability == "unknown" ||
+        prompt.boundary?.network?.policy == "unrestricted" ||
+        prompt.boundary?.network?.policy == "unknown" ||
+        prompt.effect != null ||
+        approvalHasOversizedField(prompt)
+
 internal fun approvalHasIdentifyingTarget(prompt: Part.Approval): Boolean {
-    if (prompt.edit != null || prompt.editUnavailable) return false
+    if (approvalRequiresFullReview(prompt)) return false
     val cleanCommand = sanitizeAndRedactMultiline(prompt.command)
     val cleanPath = prompt.path?.let(::sanitizeAndRedactMeta).orEmpty()
     val cleanHost = prompt.host?.let(::sanitizeAndRedactHost).orEmpty()
@@ -199,6 +198,7 @@ internal fun buildBubbleDirectApproval(
     canAnswer: Boolean = true,
 ): BubbleDirectApproval {
     val isEdit = prompt.edit != null || prompt.editUnavailable
+    val requiresFullReview = approvalRequiresFullReview(prompt)
     val cleanToolName = prompt.toolName?.let(::sanitizeAndRedactMeta).orEmpty()
     val cleanCommand = sanitizeAndRedactMultiline(prompt.command)
     val cleanPath = prompt.path?.let(::sanitizeAndRedactMeta).orEmpty()
@@ -211,6 +211,169 @@ internal fun buildBubbleDirectApproval(
             ?.let(::sanitizeAndRedactMeta)
             ?.takeIf { !isBubbleVisuallyBlank(it) }
     val cleanDescription = sanitizeAndRedactMultiline(prompt.description)
+    val cleanRunsOn =
+        formatApprovalRunsOn(prompt.runsOn)
+            ?.let(::sanitizeSingleLineMeta)
+            .orEmpty()
+    val cleanWhy =
+        prompt.why
+            ?.let(::sanitizeApprovalFreeText)
+            ?.let(::sanitizeSingleLineMeta)
+            .orEmpty()
+    val boundaryLine =
+        prompt.boundary?.let { b ->
+            val hostLabel =
+                when (b.host) {
+                    "tool_host" -> "工具宿主"
+                    "device" -> "用户设备"
+                    else -> sanitizeSingleLineMeta(sanitizeApprovalFreeText(b.host))
+                }
+            val availLabel =
+                when (b.availability) {
+                    "verified" -> "已核实"
+                    "configured" -> "已配置"
+                    "unavailable" -> "不可用"
+                    else -> "未知"
+                }
+            val mountSrc =
+                when (b.mounts.source) {
+                    "verified" -> "已核实"
+                    "configured" -> "已配置"
+                    else -> "未知"
+                }
+            val mountLabel =
+                buildString {
+                    append(
+                        when (b.mounts.scope) {
+                            "host" -> "可见宿主目录"
+                            "device" -> "可见设备目录"
+                            "listed" -> {
+                                val safePaths = sanitizeBubbleMountPaths(b.mounts.paths).map { it.take(60) }
+                                if (safePaths.isNotEmpty()) {
+                                    val head = safePaths.take(2).joinToString("、")
+                                    val more = b.mounts.pathsTruncated
+                                    val tail =
+                                        if (safePaths.size > 2 || more) {
+                                            " 等 ${safePaths.size}${if (more) "+" else ""} 项"
+                                        } else {
+                                            ""
+                                        }
+                                    "仅列出路径：$head$tail"
+                                } else if (b.mounts.pathsTruncated) {
+                                    "仅列出路径（含更多未显示项）"
+                                } else {
+                                    "仅列出路径（0）"
+                                }
+                            }
+                            else -> "挂载未知"
+                        },
+                    )
+                    if (b.mounts.hostAccess == true) append("（含宿主访问权限）")
+                    append("[$mountSrc]")
+                }
+            val netSrc =
+                when (b.network.source) {
+                    "verified" -> "已核实"
+                    "configured" -> "已配置"
+                    else -> "未知"
+                }
+            val netLabel =
+                when (b.network.policy) {
+                    "unrestricted" -> "网络不受限"
+                    "on" -> "允许联网"
+                    "off" -> "离线"
+                    else -> "网络未知"
+                } + "[$netSrc]"
+            "$hostLabel · $availLabel · $mountLabel · $netLabel"
+        }
+    val effectLine =
+        prompt.effect?.let { ef ->
+            val act =
+                when (ef.action) {
+                    "send" -> "发送"
+                    "draft" -> "起草"
+                    "delete" -> "删除"
+                    else -> sanitizeSingleLineMeta(sanitizeApprovalFreeText(ef.action))
+                }
+            val detail =
+                buildList {
+                    add(act)
+                    val safeRecips =
+                        ef.recipients.mapNotNull {
+                            sanitizeAndRedactHost(it).takeIf { s -> !isBubbleVisuallyBlank(s) }
+                        }
+                    if (safeRecips.isNotEmpty()) {
+                        val head = safeRecips.take(2).joinToString("、") { it.take(60) }
+                        val more = ef.recipientsTruncated
+                        val tail =
+                            if (safeRecips.size > 2 || more) {
+                                " 等 ${safeRecips.size}${if (more) "+" else ""} 项"
+                            } else {
+                                ""
+                            }
+                        add("对象：$head$tail")
+                    } else if (ef.recipientsTruncated) {
+                        add("对象：未知（含更多未显示项）")
+                    } else {
+                        add("对象：未知")
+                    }
+                    val accountText =
+                        ef.account
+                            ?.let(::sanitizeAndRedactHost)
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.take(60)
+                            ?: "未知"
+                    add("账号：$accountText")
+                    add(
+                        when (ef.reversible) {
+                            true -> "可撤销"
+                            false -> "不可撤销"
+                            null -> "是否可撤销：未知"
+                        },
+                    )
+                    val safeUnreadable =
+                        ef.unreadable.mapNotNull {
+                            sanitizeSingleLineMeta(sanitizeApprovalFreeText(it)).takeIf { s -> !isBubbleVisuallyBlank(s) }
+                        }
+                    if (safeUnreadable.isNotEmpty()) {
+                        val head = safeUnreadable.take(2).joinToString("、") { it.take(60) }
+                        val more = ef.unreadableTruncated
+                        val tail =
+                            if (safeUnreadable.size > 2 || more) {
+                                " 等 ${safeUnreadable.size}${if (more) "+" else ""} 项"
+                            } else {
+                                ""
+                            }
+                        add("未读取：$head$tail")
+                    } else if (ef.unreadableTruncated) {
+                        add("未读取：含更多未显示项")
+                    }
+                }.joinToString(" · ")
+            detail
+        }
+    val jobsLine =
+        when {
+            prompt.jobsUnavailable -> "不可用（请打开原会话核对）"
+            prompt.jobs.isNotEmpty() -> {
+                val head =
+                    prompt.jobs
+                        .take(2)
+                        .joinToString("、") { job ->
+                            val label =
+                                listOf(
+                                    sanitizeSingleLineMeta(sanitizeApprovalFreeText(job.name)).take(32),
+                                    sanitizeSingleLineMeta(sanitizeApprovalFreeText(job.summary)).take(48),
+                                ).filter(String::isNotBlank)
+                                    .joinToString("：")
+                                    .ifBlank { "任务" }
+                            "#${job.index} $label"
+                        }
+                val tail = if (prompt.jobs.size > 2) " 等共 ${prompt.jobs.size} 项" else ""
+                "$head$tail"
+            }
+            else -> null
+        }
+    val ruleProposalLine = prompt.ruleProposal?.let { "可在桌面端保存 ${it.patternKeys.size} 条当前 Bot 匹配规则" }
     val lines =
         buildList {
             if (isEdit) {
@@ -233,6 +396,12 @@ internal fun buildBubbleDirectApproval(
                     add("说明：${cleanDescription.replace("\n", "\n  ")}")
                 }
             }
+            if (cleanRunsOn.isNotEmpty()) add("运行位置：$cleanRunsOn")
+            boundaryLine?.let { add("执行边界：$it") }
+            if (cleanWhy.isNotEmpty()) add("触发原因：$cleanWhy")
+            effectLine?.let { add("操作影响：$it") }
+            jobsLine?.let { add("关联任务：$it") }
+            ruleProposalLine?.let { add("规则建议：$it") }
         }
     val hasTargetContext =
         !isEdit &&
@@ -246,7 +415,7 @@ internal fun buildBubbleDirectApproval(
     val canRespondNow = canAnswer && contract != null
     val canInline =
         canRespondNow &&
-            !isEdit &&
+            !requiresFullReview &&
             hasTargetContext &&
             !isBubbleVisuallyBlank(sanitizedSummary) &&
             "once" in prompt.choices &&
@@ -630,7 +799,7 @@ internal class SessionBubbleHost(
             openFromBubble()
             return
         }
-        if (choice != "deny" && (prompt.edit != null || prompt.editUnavailable || !approvalHasIdentifyingTarget(prompt))) {
+        if (choice != "deny" && (approvalRequiresFullReview(prompt) || !approvalHasIdentifyingTarget(prompt))) {
             openFromBubble()
             return
         }

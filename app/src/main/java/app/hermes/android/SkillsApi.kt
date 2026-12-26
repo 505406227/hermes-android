@@ -231,8 +231,9 @@ internal suspend fun CapabilityManagementClient.updateSkillContent(
             .put("content", content)
             .put("profile", profile)
     val json =
-        executeJson("PUT", "/api/skills/content", profile = profile, body = body) as? JSONObject
-            ?: throw invalidCapabilityPayload()
+        withSkillConflictHandling {
+            executeJson("PUT", "/api/skills/content", profile = profile, body = body)
+        } as? JSONObject ?: throw invalidCapabilityPayload()
     val ok = json.opt("success") as? Boolean ?: json.opt("ok") as? Boolean ?: true
     return SkillMutationResult(
         ok = ok,
@@ -254,8 +255,9 @@ internal suspend fun CapabilityManagementClient.toggleSkill(
             .put("enabled", enabled)
             .put("profile", profile)
     val json =
-        executeJson("PUT", "/api/skills/toggle", profile = profile, body = body) as? JSONObject
-            ?: throw invalidCapabilityPayload()
+        withSkillConflictHandling {
+            executeJson("PUT", "/api/skills/toggle", profile = profile, body = body)
+        } as? JSONObject ?: throw invalidCapabilityPayload()
     return SkillMutationResult(
         ok = json.opt("ok") as? Boolean ?: true,
         name = json.optStringTrim("name").ifBlank { cleanName },
@@ -276,8 +278,9 @@ internal suspend fun CapabilityManagementClient.lockSkill(
             .put("locked", locked)
             .put("profile", profile)
     val json =
-        executeJson("PUT", "/api/skills/lock", profile = profile, body = body) as? JSONObject
-            ?: throw invalidCapabilityPayload()
+        withSkillConflictHandling {
+            executeJson("PUT", "/api/skills/lock", profile = profile, body = body)
+        } as? JSONObject ?: throw invalidCapabilityPayload()
     return SkillMutationResult(
         ok = json.opt("ok") as? Boolean ?: true,
         name = json.optStringTrim("name").ifBlank { cleanName },
@@ -400,12 +403,14 @@ internal suspend fun CapabilityManagementClient.previewSkillHub(
     validateCapabilityProfile(profile)
     val cleanId = requireNonBlankField(identifier, "技能标识")
     val json =
-        executeJson(
-            method = "GET",
-            path = "/api/skills/hub/preview",
-            profile = profile,
-            query = mapOf("identifier" to cleanId),
-        ) as? JSONObject ?: throw invalidCapabilityPayload()
+        withSkillConflictHandling {
+            executeJson(
+                method = "GET",
+                path = "/api/skills/hub/preview",
+                profile = profile,
+                query = mapOf("identifier" to cleanId),
+            )
+        } as? JSONObject ?: throw invalidCapabilityPayload()
     return SkillHubPreview(
         name = json.optStringTrim("name").ifBlank { cleanId },
         description = json.optStringTrim("description"),
@@ -426,12 +431,14 @@ internal suspend fun CapabilityManagementClient.scanSkillHub(
     validateCapabilityProfile(profile)
     val cleanId = requireNonBlankField(identifier, "技能标识")
     val json =
-        executeJson(
-            method = "GET",
-            path = "/api/skills/hub/scan",
-            profile = profile,
-            query = mapOf("identifier" to cleanId),
-        ) as? JSONObject ?: throw invalidCapabilityPayload()
+        withSkillConflictHandling {
+            executeJson(
+                method = "GET",
+                path = "/api/skills/hub/scan",
+                profile = profile,
+                query = mapOf("identifier" to cleanId),
+            )
+        } as? JSONObject ?: throw invalidCapabilityPayload()
     val findings =
         json.optJSONArray("findings").mapObjects { row ->
             SkillHubScanFinding(
@@ -473,8 +480,9 @@ internal suspend fun CapabilityManagementClient.installSkillHub(
     val cleanId = requireNonBlankField(identifier, "技能标识")
     val body = JSONObject().put("identifier", cleanId).put("profile", profile)
     val json =
-        executeJson("POST", "/api/skills/hub/install", profile = profile, body = body) as? JSONObject
-            ?: throw invalidCapabilityPayload()
+        withSkillConflictHandling {
+            executeJson("POST", "/api/skills/hub/install", profile = profile, body = body)
+        } as? JSONObject ?: throw invalidCapabilityPayload()
     return parseBackgroundActionReceipt(json)
 }
 
@@ -537,6 +545,27 @@ internal suspend fun CapabilityManagementClient.runCuratorNow(profile: String): 
 }
 
 // ── Skills Private Helpers ────────────────────────────────────────────────────
+
+internal suspend fun <T> withSkillConflictHandling(block: suspend () -> T): T =
+    try {
+        block()
+    } catch (error: ApiException) {
+        if (error.httpCode == 409) {
+            val detail = boundedSanitize(error.message.orEmpty(), 240, ::sanitizeApprovalFreeText).orEmpty()
+            val message =
+                if (detail.isNotEmpty() &&
+                    detail != "HTTP 409" &&
+                    detail != "操作冲突或该设置由管理员锁定" &&
+                    detail != APPROVAL_OVERSIZED_PLACEHOLDER
+                ) {
+                    "该技能已被撤回或存在冲突：$detail"
+                } else {
+                    "该技能已被撤回或存在同名冲突，请刷新后核对"
+                }
+            throw ApiException(message = message, httpCode = 409, retryable = false)
+        }
+        throw error
+    }
 
 private fun parseInstalledMapKeys(obj: JSONObject?): Set<String> {
     if (obj == null) return emptySet()

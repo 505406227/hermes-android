@@ -7,9 +7,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -679,7 +682,7 @@ internal class DashboardSessions(
             api = null
         }
         try {
-            clearLoginAndPhoneAccess(target, signingOut)
+            clearLoginAndPhoneAccess(target, signingOut, revokeRemote = true)
             if (removeAddress) store.remove(server)
             error = null
         } catch (_: Exception) {
@@ -702,7 +705,7 @@ internal class DashboardSessions(
         suspendAccount()
         legacyOffer = null
         try {
-            clearLoginAndPhoneAccess(from, signingOut)
+            clearLoginAndPhoneAccess(from, signingOut, revokeRemote = message == null)
             error = message
         } catch (_: Exception) {
             store.deselect()
@@ -717,6 +720,7 @@ internal class DashboardSessions(
     private fun clearLoginAndPhoneAccess(
         target: Api,
         owner: String?,
+        revokeRemote: Boolean = false,
     ) {
         // A site can have other offline accounts. Never widen one sign-out to every user there.
         try {
@@ -731,7 +735,12 @@ internal class DashboardSessions(
                 }
             }
         } finally {
-            target.clearSession()
+            val dying = if (revokeRemote) target.clearSessionAndCapture() else target.also { it.clearSession() }.let { null }
+            if (dying != null) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    target.revokeCapturedSession(dying)
+                }
+            }
         }
     }
 

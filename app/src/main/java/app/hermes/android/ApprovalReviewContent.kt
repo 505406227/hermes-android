@@ -85,20 +85,25 @@ internal data class ApprovalReviewModel(
 internal fun extractApprovalRiskDetail(rawRisk: String?): String? {
     val safe =
         rawRisk
-            ?.trim()
+            ?.let(::redactApprovalCredentialsAndAddresses)
+            ?.trimApprovalSpaces()
             ?.takeIf(String::isNotEmpty)
-            ?.let(::redactApprovalCredentials)
-            ?.trim()
             ?: return null
     val sepIdx = safe.indexOfAny(charArrayOf(':', '：'))
     if (sepIdx >= 0 && sepIdx < safe.lastIndex) {
-        return safe.substring(sepIdx + 1).trim().takeIf(String::isNotEmpty)
+        return safe.substring(sepIdx + 1).trimApprovalSpaces().takeIf(String::isNotEmpty)
     }
     val lower = safe.lowercase()
     if (lower in setOf("high", "critical", "medium", "moderate", "low", "warn", "warning", "高", "高风险", "中", "中风险", "低", "低风险")) {
         return null
     }
     return safe
+}
+
+internal fun formatApprovalRunsOn(raw: String?): String? {
+    val clean = raw?.let(::sanitizeApprovalFreeText)?.trimApprovalSpaces().orEmpty()
+    if (clean.isEmpty()) return null
+    return if (clean.equals("device", ignoreCase = true)) "你的设备" else clean
 }
 
 internal fun buildApprovalReviewModel(
@@ -113,6 +118,8 @@ internal fun buildApprovalReviewModel(
             normalizedKind == "access" -> "目录访问审批"
             normalizedKind == "network" -> "网络访问审批"
             normalizedKind == "command" -> "命令执行审批"
+            normalizedKind == "schedule" -> "定时任务审批"
+            normalizedKind == "schedule_edit" -> "定时任务修改审批"
             else -> "操作审批"
         }
 
@@ -128,28 +135,33 @@ internal fun buildApprovalReviewModel(
             val sessionId = context.sessionId?.trim()?.takeIf(String::isNotEmpty)
             val session = sessionDisplay ?: sessionId ?: APPROVAL_UNSPECIFIED
             listOf(
-                ApprovalReviewFact("Bot", redactApprovalCredentials(bot)),
+                ApprovalReviewFact("Bot", redactApprovalCredentialsAndAddresses(bot)),
                 ApprovalReviewFact(
                     label = "会话",
-                    value = redactApprovalCredentials(session),
+                    value = redactApprovalCredentialsAndAddresses(session),
                     monospace = sessionDisplay == null && sessionId != null,
                 ),
             )
         }
 
+    val pathOversized = part.path?.trimApprovalSpaces() == APPROVAL_OVERSIZED_PLACEHOLDER
+    val hostOversized = part.host?.trimApprovalSpaces() == APPROVAL_OVERSIZED_PLACEHOLDER
     val safePath =
         part.path
-            ?.trim()
-            ?.takeIf(String::isNotEmpty)
-            ?.let(::redactApprovalCredentials)
+            ?.let(::redactApprovalCredentialsAndAddresses)
+            ?.trimApprovalSpaces()
+            ?.takeIf { it.isNotEmpty() && it != APPROVAL_OVERSIZED_PLACEHOLDER }
     val safeHost =
         part.host
-            ?.trim()
-            ?.takeIf(String::isNotEmpty)
             ?.let(::sanitizeApprovalHost)
+            ?.trimApprovalSpaces()
+            ?.takeIf { it.isNotEmpty() && it != APPROVAL_OVERSIZED_PLACEHOLDER }
     val commandText =
-        if (part.edit == null && !part.editUnavailable && part.command.isNotBlank()) {
-            redactApprovalCredentials(part.command)
+        if (part.edit == null && !part.editUnavailable) {
+            redactApprovalCredentialsAndAddresses(part.command)
+                .trimApprovalSpaces()
+                .takeIf { it.isNotEmpty() && it != APPROVAL_OVERSIZED_PLACEHOLDER }
+                .orEmpty()
         } else {
             ""
         }
@@ -179,16 +191,22 @@ internal fun buildApprovalReviewModel(
                 else -> {
                     if (safePath != null) {
                         add(ApprovalReviewFact("路径", safePath, monospace = true))
+                    } else if (pathOversized) {
+                        add(ApprovalReviewFact("路径", APPROVAL_OVERSIZED_PLACEHOLDER))
                     } else if (normalizedKind == "access") {
                         add(ApprovalReviewFact("路径", APPROVAL_UNSPECIFIED))
                     }
                     if (safeHost != null) {
                         add(ApprovalReviewFact("目标主机", safeHost, monospace = true))
+                    } else if (hostOversized) {
+                        add(ApprovalReviewFact("目标主机", APPROVAL_OVERSIZED_PLACEHOLDER))
                     } else if (normalizedKind == "network") {
                         add(ApprovalReviewFact("目标主机", APPROVAL_UNSPECIFIED))
                     }
                     if (safePath == null &&
+                        !pathOversized &&
                         safeHost == null &&
+                        !hostOversized &&
                         resolvedDevice == null &&
                         commandText.isBlank() &&
                         normalizedKind != "access" &&
@@ -198,22 +216,189 @@ internal fun buildApprovalReviewModel(
                     }
                 }
             }
+            formatApprovalRunsOn(part.runsOn)?.let { label ->
+                add(ApprovalReviewFact("运行位置", label))
+            }
+            part.boundary?.let { b ->
+                val hostLabel =
+                    when (b.host) {
+                        "tool_host" -> "工具宿主"
+                        "device" -> "用户设备"
+                        else -> sanitizeApprovalFreeText(b.host)
+                    }
+                val availLabel =
+                    when (b.availability) {
+                        "verified" -> "已核实"
+                        "configured" -> "已配置"
+                        "unavailable" -> "不可用"
+                        else -> "未知"
+                    }
+                val mountSrc =
+                    when (b.mounts.source) {
+                        "verified" -> "已核实"
+                        "configured" -> "已配置"
+                        else -> "未知"
+                    }
+                val mountLabel =
+                    buildString {
+                        append(
+                            when (b.mounts.scope) {
+                                "host" -> "可见宿主目录"
+                                "device" -> "可见设备目录"
+                                "listed" -> {
+                                    val safePaths =
+                                        b.mounts.paths.mapNotNull {
+                                            sanitizeApprovalFreeText(it).trimApprovalSpaces().takeIf(String::isNotEmpty)?.take(80)
+                                        }
+                                    if (safePaths.isNotEmpty()) {
+                                        val head = safePaths.take(4).joinToString("、")
+                                        val more = b.mounts.pathsTruncated
+                                        val tail =
+                                            if (safePaths.size > 4 || more) {
+                                                " 等 ${safePaths.size}${if (more) "+" else ""} 项"
+                                            } else {
+                                                ""
+                                            }
+                                        "仅列出路径：$head$tail"
+                                    } else if (b.mounts.pathsTruncated) {
+                                        "仅列出路径（含更多未显示项）"
+                                    } else {
+                                        "仅列出路径（0）"
+                                    }
+                                }
+                                else -> "挂载未知"
+                            },
+                        )
+                        if (b.mounts.hostAccess == true) append("（含宿主访问权限）")
+                        append("[$mountSrc]")
+                    }
+                val netSrc =
+                    when (b.network.source) {
+                        "verified" -> "已核实"
+                        "configured" -> "已配置"
+                        else -> "未知"
+                    }
+                val netLabel =
+                    when (b.network.policy) {
+                        "unrestricted" -> "网络不受限"
+                        "on" -> "允许联网"
+                        "off" -> "离线"
+                        else -> "网络未知"
+                    } + "[$netSrc]"
+                add(ApprovalReviewFact("执行边界", "$hostLabel · $availLabel · $mountLabel · $netLabel"))
+            }
+            part.why
+                ?.let(::sanitizeApprovalFreeText)
+                ?.trimApprovalSpaces()
+                ?.takeIf(String::isNotEmpty)
+                ?.let { add(ApprovalReviewFact("触发原因", it)) }
+            part.effect?.let { ef ->
+                val act =
+                    when (ef.action) {
+                        "send" -> "发送"
+                        "draft" -> "起草"
+                        "delete" -> "删除"
+                        else -> sanitizeApprovalFreeText(ef.action)
+                    }
+                val detail =
+                    buildList {
+                        add(act)
+                        val safeRecips =
+                            ef.recipients.mapNotNull {
+                                sanitizeApprovalHost(it).trimApprovalSpaces().takeIf(String::isNotEmpty)
+                            }
+                        if (safeRecips.isNotEmpty()) {
+                            val head = safeRecips.take(4).joinToString("、") { it.take(80) }
+                            val more = ef.recipientsTruncated
+                            val tail =
+                                if (safeRecips.size > 4 || more) {
+                                    " 等 ${safeRecips.size}${if (more) "+" else ""} 项"
+                                } else {
+                                    ""
+                                }
+                            add("对象：$head$tail")
+                        } else if (ef.recipientsTruncated) {
+                            add("对象：未知（含更多未显示项）")
+                        } else {
+                            add("对象：未知")
+                        }
+                        val safeAccount =
+                            ef.account
+                                ?.let(::sanitizeApprovalHost)
+                                ?.trimApprovalSpaces()
+                                ?.takeIf(String::isNotEmpty)
+                                ?.take(80)
+                                ?: "未知"
+                        add("账号：$safeAccount")
+                        add(
+                            when (ef.reversible) {
+                                true -> "可撤销"
+                                false -> "不可撤销"
+                                null -> "是否可撤销：未知"
+                            },
+                        )
+                        val safeUnreadable =
+                            ef.unreadable.mapNotNull {
+                                sanitizeApprovalFreeText(it).trimApprovalSpaces().takeIf(String::isNotEmpty)
+                            }
+                        if (safeUnreadable.isNotEmpty()) {
+                            val head = safeUnreadable.take(4).joinToString("、") { it.take(80) }
+                            val more = ef.unreadableTruncated
+                            val tail =
+                                if (safeUnreadable.size > 4 || more) {
+                                    " 等 ${safeUnreadable.size}${if (more) "+" else ""} 项"
+                                } else {
+                                    ""
+                                }
+                            add("未读取：$head$tail")
+                        } else if (ef.unreadableTruncated) {
+                            add("未读取：含更多未显示项")
+                        }
+                    }.joinToString(" · ")
+                add(ApprovalReviewFact("操作影响", detail))
+            }
+            when {
+                part.jobsUnavailable -> {
+                    add(ApprovalReviewFact("关联任务", "不可用（请打开原会话核对）"))
+                }
+                part.jobs.isNotEmpty() -> {
+                    val preview =
+                        part.jobs
+                            .take(3)
+                            .joinToString("、") { job ->
+                                val label =
+                                    listOf(
+                                        sanitizeApprovalFreeText(job.name).trimApprovalSpaces().take(40),
+                                        sanitizeApprovalFreeText(job.summary).trimApprovalSpaces().take(60),
+                                    ).filter { !it.isApprovalVisuallyBlank() }
+                                        .joinToString("：")
+                                        .ifBlank { "任务" }
+                                "#${job.index} $label"
+                            }
+                    val more = if (part.jobs.size > 3) " 等共 ${part.jobs.size} 项（需核对全部任务）" else ""
+                    add(ApprovalReviewFact("关联任务", "$preview$more"))
+                }
+            }
+            part.ruleProposal?.let { prop ->
+                add(ApprovalReviewFact("规则建议", "可在桌面端保存 ${prop.patternKeys.size} 条当前 Bot 匹配规则"))
+            }
         }
 
     val rawSummary =
         when {
             part.edit != null -> part.safeSummary()
             part.editUnavailable -> ""
-            else -> redactApprovalCredentials(part.description)
+            else -> redactApprovalCredentialsAndAddresses(part.description)
         }
     val riskDetail = extractApprovalRiskDetail(part.risk)
     val summaryText =
         buildList {
-            if (rawSummary.isNotBlank() && rawSummary.trim() != commandText.trim()) {
-                add(rawSummary.trim())
+            val trimmedSummary = rawSummary.trimApprovalSpaces()
+            if (trimmedSummary.isNotEmpty() && trimmedSummary != commandText) {
+                add(trimmedSummary)
             }
             if (riskDetail != null &&
-                riskDetail != commandText.trim() &&
+                riskDetail != commandText &&
                 none { it.contains(riskDetail, ignoreCase = true) }
             ) {
                 add(riskDetail)
@@ -223,9 +408,7 @@ internal fun buildApprovalReviewModel(
     val missingAction =
         part.edit == null &&
             !part.editUnavailable &&
-            commandText.isBlank() &&
-            safePath == null &&
-            safeHost == null
+            !approvalHasConcreteAction(commandText, null, normalizedKind, safePath, safeHost)
 
     return ApprovalReviewModel(
         title = title,
@@ -804,12 +987,17 @@ internal fun ApprovalMorphContent(
         value = true
     }
 
+    val locations = LocalToolLocations.current
+    val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
+    val reviewContext = LocalApprovalReviewContext.current
+    val reviewModel = remember(part, target, reviewContext) { buildApprovalReviewModel(part, target, reviewContext) }
     val editPreviewState = if (part.edit != null) rememberAsyncUnifiedDiffPreview(part.edit) else null
     val editDiffUnsafe =
         part.edit != null &&
             (editPreviewState !is EditDiffPreviewState.Ready || !editPreviewState.preview.safeToApprove)
     val editBlocked = part.editUnavailable || editDiffUnsafe
-    val hasOnce = !editBlocked && "once" in part.choices
+    val jobsSelectionPending = part.jobs.isNotEmpty() || part.jobsUnavailable
+    val hasOnce = !editBlocked && !jobsSelectionPending && !reviewModel.missingAction && "once" in part.choices
     val hasDeny = "deny" in part.choices
     val canExpand = part.canExpandScope() && !editBlocked && part.edit == null
     val hasSession = allowSession && canExpand && "session" in part.choices
@@ -820,10 +1008,6 @@ internal fun ApprovalMorphContent(
     val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
     var confirming by remember(part, enabled, hasSession, hasAlways) { mutableStateOf<ApprovalExpansionScope?>(null) }
     val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
-    val locations = LocalToolLocations.current
-    val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
-    val reviewContext = LocalApprovalReviewContext.current
-    val reviewModel = remember(part, target, reviewContext) { buildApprovalReviewModel(part, target, reviewContext) }
 
     fun submitDecision(
         choice: String,
@@ -922,6 +1106,8 @@ internal fun ApprovalMorphContent(
             when {
                 busy -> "提交中…"
                 expired -> "审批已超时，无法再提交。"
+                part.jobsUnavailable -> "任务清单不完整（仅允许拒绝），请在桌面端核对。"
+                jobsSelectionPending -> "此批量任务审批暂不支持逐项勾选，为防误放行未展示任务，请拒绝或在桌面端逐项确认。"
                 !feedback.isNullOrBlank() -> feedback
                 !available -> "暂时无法提交。请核对原会话和连接。"
                 blocked -> "请先核对上一项操作。"
