@@ -131,7 +131,7 @@ class MobilePresenceTest {
                 { sessionId = "other" },
                 { storedSessionId = "other" },
                 { directoryLegacy = true },
-                { directoryViewOnly = true },
+                { writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel) },
                 { sourceChannel = "telegram" },
                 { previewUnavailable = true },
                 { stale = true },

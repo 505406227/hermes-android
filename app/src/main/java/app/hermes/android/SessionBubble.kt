@@ -172,8 +172,8 @@ internal fun SessionState.bubbleAction(preference: RunningInput): ComposerAction
         queue.paused ||
         holdingQueue ||
         preparingPhonePrompt ||
-        directoryOpening ||
-        directoryNeedsAttach ||
+        attachmentState == AttachmentState.Attaching ||
+        attachmentState == AttachmentState.Unattachable ||
         projectStart != null ||
         pendingInquiry != null ||
         desktopUnconfirmed

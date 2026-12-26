@@ -90,9 +90,9 @@ class ReviewedRewriteTest {
     fun sameIdAcrossBotsAndRestoringAccessDoNotReviveReviewedWrite() {
         val chat = session()
         val check = ReviewedRewrite(chat, "alpha", version, prompt) { true }
-        chat.directoryViewOnly = true
+        chat.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
         assertFalse(check.current())
-        chat.directoryViewOnly = false
+        chat.writePolicy = SessionWritePolicy.Writable
         chat.botProfile = "beta"
         assertFalse(check.current())
         chat.botProfile = "alpha"

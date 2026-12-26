@@ -13,7 +13,8 @@ internal fun localSessionSlot(
     localArchive: Boolean,
 ): String = (if (localArchive) "archive:" else "session:") + profileSessionKey(profile, id)
 
-internal val SavedSession.localSlot: String get() = localSessionSlot(botProfile, sid, localArchive)
+internal val SavedSession.localSlot: String
+    get() = unmovedDraftSlot?.takeIf(String::isNotBlank) ?: localSessionSlot(botProfile, sid, localArchive)
 
 internal enum class SavedSessionSource {
     NONE,

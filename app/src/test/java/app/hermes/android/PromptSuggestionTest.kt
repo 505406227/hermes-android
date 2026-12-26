@@ -198,7 +198,7 @@ class PromptSuggestionTest {
                 session.saveComposer(ComposerQueue(entries = listOf(QueuedPrompt("1", "pending"))))
                 assertFalse(session.acceptsSuggestion())
                 session.saveComposer(ComposerQueue())
-                session.directoryViewOnly = true
+                session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
                 assertFalse(session.acceptsSuggestion())
             } finally {
                 lease.close()

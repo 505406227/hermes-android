@@ -243,9 +243,9 @@ class OnboardingTest {
         assertNotNull(destination.rejection(session, 3, "rose", 9L, true))
         assertNotNull(destination.rejection(session, 3, "rose", null, true))
         assertNotNull(destination.rejection(session, 3, "rose", 8L, false))
-        session.directoryViewOnly = true
+        session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
         assertNotNull(destination.rejection(session, 3, "rose", 8L, true))
-        session.directoryViewOnly = false
+        session.writePolicy = SessionWritePolicy.Writable
         session.input = "保留内容"
         assertNotNull(destination.rejection(session, 3, "rose", 8L, true))
         assertEquals("保留内容", session.input)

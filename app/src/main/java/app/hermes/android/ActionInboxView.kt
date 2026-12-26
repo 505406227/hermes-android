@@ -44,7 +44,7 @@ internal fun rememberInboxItems(
             if (!state.logged) return@derivedStateOf emptyList()
             val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
             buildList {
-                for (item in privateInboxItems(sessions, state.directory, sessionDenied, canRead)) {
+                for (item in privateInboxItems(sessions, state.directory, sessionDenied, canRead, state.knownForkLinks)) {
                     if (taskAccess == null) {
                         add(item)
                         continue

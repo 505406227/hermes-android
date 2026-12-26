@@ -111,6 +111,7 @@ internal class SprintWorkspaceController(
 
     private val sessionProfiles = mutableMapOf<String, String>()
     private val sessionCanonicalIds = mutableMapOf<String, String>()
+    private val verifiedAttachmentSnapshots = mutableMapOf<String, Pair<String, NativeAttachment>>()
     private val subagentScrollAnchors = mutableMapOf<String, Pair<String?, Int>>()
     private val subagentThreadEpochs = mutableMapOf<String, Long>()
     private val sessionEpochs = mutableMapOf<String, Long>()
@@ -460,6 +461,7 @@ internal class SprintWorkspaceController(
             }
         }
         if (localKeysToBump.isNotEmpty()) {
+            verifiedAttachmentSnapshots.keys.removeAll(localKeysToBump)
             sessionParameters.keys.removeAll(localKeysToBump)
             deferredHints.keys.removeAll(localKeysToBump)
             contextSummaries.keys.removeAll(localKeysToBump)
@@ -519,6 +521,7 @@ internal class SprintWorkspaceController(
         if (ownedSessions.isNotEmpty()) {
             for (sessionKey in ownedSessions) {
                 controlReads.invalidate(sessionKey)
+                verifiedAttachmentSnapshots.remove(sessionKey)
                 parameterErrors.remove(sessionKey)
                 if (contextSessionKey == sessionKey) contextSessionKey = null
                 sessionParameters[sessionKey] = SessionParameterState(visible = false)
@@ -774,6 +777,7 @@ internal class SprintWorkspaceController(
         archivedEntries.clear()
         sessionProfiles.clear()
         sessionCanonicalIds.clear()
+        verifiedAttachmentSnapshots.clear()
         parameterErrors.clear()
         clearPendingModelConfirm()
         contextSessionKey = null
@@ -1089,6 +1093,7 @@ internal class SprintWorkspaceController(
         profile: String? = null,
     ) {
         trackSessionOwner(sessionKey, profile, attached.sessionId)
+        if (!profile.isNullOrBlank()) verifiedAttachmentSnapshots[sessionKey] = profile to attached
         serverQueueSupportsHold[sessionKey] = attached.supportsHoldQueue
         if (serverQueueResuming[sessionKey] == true) return
         val pending = attached.snapshot.optJSONArray("pending")
@@ -1401,6 +1406,7 @@ internal class SprintWorkspaceController(
         authorizedProfiles: Set<String>,
         visibleSessionIds: Set<String>,
         authGen: Int,
+        allowAttach: Boolean = false,
         onUnauthorized: (Int) -> Unit,
         stillVisible: () -> Boolean,
     ) {
@@ -1420,10 +1426,221 @@ internal class SprintWorkspaceController(
         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return
         trackSessionOwner(sessionKey, profile)
         restoreChoice(sessionKey, profile, sessionCanonicalIds[sessionKey] ?: requestedSid)
+        val shouldAttach = allowAttach && session.queue.entries.isEmpty()
+        val attachConsumed =
+            java.util.concurrent.atomic
+                .AtomicBoolean(false)
         scope.launch {
             var isAuthority = false
 
-            suspend fun read() {
+            class ControlAttachSkipped : RuntimeException()
+
+            suspend fun readPassive() {
+                val route = api.nativeGateway.withProfile(profile)
+                val gatewayAuth = route.authenticationGeneration
+                var connection: NativeGatewayConnection? = null
+                try {
+                    connection =
+                        route.open(
+                            expectedAuthentication = gatewayAuth,
+                            receivePrompts = false,
+                            allowSessionControl = false,
+                        )
+                    if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
+                        session.previewUnavailable ||
+                        isPhysicalSessionDenied(profile, requestedSid) ||
+                        isPhysicalSessionDenied(profile, session.storedSessionId)
+                    ) {
+                        return
+                    }
+                    onContractObserved(profile, connection.contract)
+                    if (connection.contract != NativeChatContract.SessionAuthority) {
+                        trackSessionOwner(sessionKey, profile, session.sessionId)
+                        clearPrivateAuthorityCachesForProfile(profile)
+                        if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                            controlReads.currentControls(sessionKey, readToken)
+                        ) {
+                            sessionParameters[sessionKey] = SessionParameterState().withRestrictions(ControlIssue.Unsupported, null)
+                            contextSummaries.remove(sessionKey)
+                        }
+                        return
+                    }
+                    isAuthority = true
+                    if (!controlReads.currentControls(sessionKey, readToken)) return
+                    val pending = restoreChoice(sessionKey, profile, sessionCanonicalIds[sessionKey] ?: requestedSid)
+                    loadModelCatalog(profile, authGen, onUnauthorized = onUnauthorized)
+                    var freshInfoSnapshot: JSONObject? = null
+                    try {
+                        freshInfoSnapshot = connection.call("session.info", JSONObject().put("session_id", requestedSid))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: NativeGatewayRpcException) {
+                        val nonFatal =
+                            error.code == -32601 ||
+                                error.reason in setOf("not_found", "session_not_found", "method_not_found", "unknown_method")
+                        if (!nonFatal) throw error
+                    }
+                    if (freshInfoSnapshot != null) {
+                        val infoNested = freshInfoSnapshot.optJSONObject("info")
+                        val reportedProfile =
+                            freshInfoSnapshot.nativeText("profile").ifBlank { freshInfoSnapshot.nativeText("profile_name") }
+                        val nestedProfile =
+                            infoNested?.nativeText("profile").orEmpty().ifBlank { infoNested?.nativeText("profile_name").orEmpty() }
+                        val reportedSid = freshInfoSnapshot.nativeText("session_id")
+                        val reportedStored = freshInfoSnapshot.nativeText("stored_session_id")
+                        val nestedSid = infoNested?.nativeText("session_id").orEmpty()
+                        val nestedStored = infoNested?.nativeText("stored_session_id").orEmpty()
+                        val allowedSids =
+                            buildSet {
+                                add(requestedSid)
+                                session.storedSessionId?.takeIf(String::isNotBlank)?.let(::add)
+                                sessionCanonicalIds[sessionKey]?.takeIf(String::isNotBlank)?.let(::add)
+                                addAll(aliases)
+                            }
+                        if ((reportedProfile.isNotBlank() && reportedProfile != profile) ||
+                            (nestedProfile.isNotBlank() && nestedProfile != profile) ||
+                            (reportedSid.isNotBlank() && reportedSid !in allowedSids) ||
+                            (reportedStored.isNotBlank() && reportedStored !in allowedSids) ||
+                            (nestedSid.isNotBlank() && nestedSid !in allowedSids) ||
+                            (nestedStored.isNotBlank() && nestedStored !in allowedSids)
+                        ) {
+                            freshInfoSnapshot = null
+                        }
+                    }
+                    val cachedSnapshot =
+                        if (freshInfoSnapshot == null) {
+                            verifiedAttachmentSnapshots[sessionKey]
+                                ?.takeIf { (owner, snap) ->
+                                    owner == profile &&
+                                        (
+                                            snap.sessionId == requestedSid ||
+                                                snap.storedSessionId == requestedSid ||
+                                                snap.resumeSessionId == requestedSid
+                                        )
+                                }?.second
+                                ?.snapshot
+                        } else {
+                            null
+                        }
+                    val displaySnapshot = freshInfoSnapshot ?: cachedSnapshot
+                    if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
+                        !controlReads.currentControls(sessionKey, readToken) ||
+                        isPhysicalSessionDenied(profile, requestedSid) ||
+                        isPhysicalSessionDenied(profile, session.storedSessionId)
+                    ) {
+                        return
+                    }
+                    val resolvedSid =
+                        freshInfoSnapshot?.nativeText("session_id")?.takeIf(String::isNotBlank)
+                            ?: sessionCanonicalIds[sessionKey]
+                            ?: requestedSid
+                    if (pending != choiceReviews.current(profile, resolvedSid)) return
+                    val previous = sessionParameters[sessionKey]
+                    val (provider, model) =
+                        if (displaySnapshot != null) {
+                            if (pending != null) {
+                                extractSessionModelAndProvider(displaySnapshot)
+                            } else {
+                                extractSessionModelAndProvider(
+                                    displaySnapshot,
+                                    previous?.provider?.ifBlank { fallbackProvider } ?: fallbackProvider,
+                                    previous?.model?.ifBlank { fallbackModel } ?: fallbackModel,
+                                )
+                            }
+                        } else if (pending != null) {
+                            "" to ""
+                        } else {
+                            (previous?.provider?.ifBlank { fallbackProvider } ?: fallbackProvider) to
+                                (previous?.model?.ifBlank { fallbackModel } ?: fallbackModel)
+                        }
+                    val infoObj = displaySnapshot?.optJSONObject("info")
+                    val rawEffort =
+                        (displaySnapshot?.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
+                            ?: (infoObj?.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
+                            ?: previous?.reasoningEffort
+                    val rawTier =
+                        (displaySnapshot?.opt("service_tier") as? String)?.trim()?.ifEmpty { null }
+                            ?: (infoObj?.opt("service_tier") as? String)?.trim()?.ifEmpty { null }
+                    val hasTierSignal =
+                        displaySnapshot?.has("fast") == true ||
+                            displaySnapshot?.has("service_tier") == true ||
+                            infoObj?.has("fast") == true ||
+                            infoObj?.has("service_tier") == true
+                    val tierValue = normalizeServiceTierForUi(rawTier) ?: if (hasTierSignal) null else previous?.serviceTier
+                    val canToggleFast =
+                        if (hasTierSignal) {
+                            displaySnapshot?.opt("fast") is Boolean || infoObj?.opt("fast") is Boolean || rawTier != null
+                        } else {
+                            previous?.canToggleFast == true
+                        }
+                    val catalog = modelCatalogFor(profile, authGen)
+                    val catalogEfforts = catalog?.effortsFor(provider, model, defaultWhenSilent = true).orEmpty()
+                    if (previous != null && (previous.provider != provider || previous.model != model)) {
+                        contextSummaries.remove(sessionKey)
+                    }
+                    val contextSummary = contextSummaries[sessionKey]
+                    val updated =
+                        SessionParameterState(
+                            visible = true,
+                            provider = provider,
+                            model = model,
+                            canSwitchModel = true,
+                            reasoningEffort = rawEffort,
+                            canSwitchReasoning = rawEffort != null || catalogEfforts.isNotEmpty() || previous?.canSwitchReasoning == true,
+                            reasoningIssue = if (rawEffort != null || catalogEfforts.isNotEmpty()) null else previous?.reasoningIssue,
+                            serviceTier = tierValue,
+                            supportedServiceTiers = previous?.supportedServiceTiers.orEmpty(),
+                            canToggleFast = canToggleFast,
+                            fastIssue = previous?.fastIssue,
+                            contextIssue = previous?.contextIssue,
+                            promptCacheHitPercent = computePromptCacheHitPercent(contextSummary),
+                            promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
+                            applying = false,
+                        ).forCatalog(catalog)
+                    sessionParameters[sessionKey] = updated
+                    if (updated.model.isNotBlank()) {
+                        saveLastKnownModel(
+                            profile = profile,
+                            provider = updated.provider,
+                            model = updated.model,
+                            reasoningEffort = updated.reasoningEffort,
+                            supportedEfforts = updated.supportedReasoningEfforts,
+                        )
+                    }
+                    // Only a fresh session.info receipt may confirm or clear a deferred selection.
+                    if (pending != null && freshInfoSnapshot != null) {
+                        val (actualProvider, actualModel) = extractSessionModelAndProvider(freshInfoSnapshot)
+                        val freshInfoObj = freshInfoSnapshot.optJSONObject("info")
+                        val freshEffort =
+                            (freshInfoSnapshot.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
+                                ?: (freshInfoObj?.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
+                        val readback =
+                            updated.copy(
+                                provider = actualProvider,
+                                model = actualModel,
+                                reasoningEffort = freshEffort,
+                            )
+                        val remaining =
+                            choiceReviews.compare(
+                                profile,
+                                resolvedSid,
+                                pending,
+                                readback,
+                                running = session.live?.finished == false || freshInfoSnapshot.opt("running") == true,
+                            )
+                        if (remaining == null) {
+                            modelSettings(session, profile).selected(actualProvider, actualModel, pending.effort)
+                            deferredHints.remove(sessionKey)
+                        } else {
+                            deferredHints[sessionKey] = remaining
+                        }
+                    }
+                } finally {
+                    connection?.close()
+                }
+            }
+
+            suspend fun readAttached() {
                 withAttachedAuthoritySession(
                     session = session,
                     profile = profile,
@@ -1432,6 +1649,20 @@ internal class SprintWorkspaceController(
                     epoch = epoch,
                     sessionEpoch = sessionEpoch,
                     aliases = aliases,
+                    beforeAttach = {
+                        val allowed =
+                            attachConsumed.compareAndSet(false, true) &&
+                                stillVisible() &&
+                                controlReads.currentControls(sessionKey, readToken) &&
+                                session.sessionId == requestedSid &&
+                                !session.directoryViewOnly &&
+                                !session.previewUnavailable &&
+                                session.queue.entries.isEmpty() &&
+                                serverQueueHeld[sessionKey] != true &&
+                                serverQueueUnconfirmed[sessionKey] != true &&
+                                isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)
+                        if (!allowed) throw ControlAttachSkipped()
+                    },
                     onPlainDesktop = {
                         if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
                             controlReads.currentControls(sessionKey, readToken)
@@ -1555,7 +1786,11 @@ internal class SprintWorkspaceController(
                     !session.previewUnavailable &&
                     isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)
             try {
-                controlReads.loadControls(sessionKey, readToken, ::canOpen, ::read)
+                controlReads.loadControls(sessionKey, readToken, ::canOpen) {
+                    if (shouldAttach && !attachConsumed.get()) readAttached() else readPassive()
+                }
+            } catch (_: ControlAttachSkipped) {
+                return@launch
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

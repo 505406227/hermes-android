@@ -137,12 +137,14 @@ class InputReentryDeviceTest {
             stop.assertIsNotEnabled()
             ui.runOnIdle {
                 stream.stopping = false
-                session.directoryViewOnly = true
+                session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
             }
             ui.mainClock.advanceTimeBy(300)
-            stop.assertIsNotEnabled()
+            stop.assertDoesNotExist()
+            ui.onNodeWithText("外部频道 · 只读会话").assertIsDisplayed()
+            assertFalse(session.canRequestStop(original))
             ui.runOnIdle {
-                session.directoryViewOnly = false
+                session.writePolicy = SessionWritePolicy.Writable
                 allowed.value = false
             }
             ui.mainClock.advanceTimeBy(300)

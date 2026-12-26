@@ -1199,6 +1199,7 @@ internal class NativeGatewaySocket(
         if (frame.opt("jsonrpc") != "2.0") return
         var outcome = EventOutcome()
         var flushedOutcomes: List<EventOutcome> = emptyList()
+        var replyCompletion: (() -> Unit)? = null
         synchronized(lock) {
             if (socket !== webSocket || isClosed) return
             if (frame.has("method")) {
@@ -1274,7 +1275,9 @@ internal class NativeGatewaySocket(
                     }
                 }
             } else {
-                flushedOutcomes = acceptReply(frame, text)
+                val accepted = acceptReply(frame, text)
+                flushedOutcomes = accepted.first
+                replyCompletion = accepted.second
             }
         }
         outcome.directoryHint?.let { onDirectoryChanged(this, it) }
@@ -1289,21 +1292,22 @@ internal class NativeGatewaySocket(
             flushed.moaSignal?.let { onMoaEvent(this, it) }
             flushed.reactionSignal?.let { onReactionEvent(this, it) }
         }
+        // Resume RPC waiters outside `lock` so unconfined continuations cannot invert lock order with auth teardown.
+        replyCompletion?.invoke()
     }
 
     private fun acceptReply(
         envelope: JSONObject,
         wire: String,
-    ): List<EventOutcome> {
-        val id = envelope.nativeInteger("id") ?: return emptyList()
-        val rpc = pending.remove(id) ?: return emptyList()
+    ): Pair<List<EventOutcome>, (() -> Unit)?> {
+        val id = envelope.nativeInteger("id") ?: return emptyList<EventOutcome>() to null
+        val rpc = pending.remove(id) ?: return emptyList<EventOutcome>() to null
         val frame =
             if (rpc.method in strictReplyMethods) {
                 try {
                     readCapabilityRpcFrame(wire)
                 } catch (error: ApiException) {
-                    rpc.response.completeExceptionally(error)
-                    return emptyList()
+                    return emptyList<EventOutcome>() to { rpc.response.completeExceptionally(error) }
                 }
             } else {
                 envelope
@@ -1312,65 +1316,67 @@ internal class NativeGatewaySocket(
         val error = frame.optJSONObject("error")
         val code = error?.opt("code") as? Int
         val flushedSignals = mutableListOf<EventOutcome>()
-        when {
-            result != null && !frame.has("error") -> {
-                val binding = rpc.binding
-                if (rpc.method != "runtime.describe" && !matchesReplyProfile(rpc.method, result)) {
-                    val failure =
-                        if (rpc.method in nonMutatingCalls) {
-                            NativeGatewayRpcException(4003, "profile_mismatch")
-                        } else {
-                            NativeReceiptScopeMismatch()
+        val completion: () -> Unit =
+            when {
+                result != null && !frame.has("error") -> {
+                    val binding = rpc.binding
+                    if (rpc.method != "runtime.describe" && !matchesReplyProfile(rpc.method, result)) {
+                        val failure =
+                            if (rpc.method in nonMutatingCalls) {
+                                NativeGatewayRpcException(4003, "profile_mismatch")
+                            } else {
+                                NativeReceiptScopeMismatch()
+                            }
+                        ({ rpc.response.completeExceptionally(failure) })
+                    } else if (rpc.method == "approval.pending" && !matchesPendingApprovals(result, rpc.sessionId)) {
+                        ({ rpc.response.completeExceptionally(invalidReply()) })
+                    } else if (binding != null && !acceptBinding(binding, result, flushedSignals)) {
+                        return emptyList<EventOutcome>() to { rpc.response.completeExceptionally(invalidReply()) }
+                    } else {
+                        if (rpc.method == "session.events.since") restrictReplay(result, rpc.sessionId)
+                        if (rpc.method == "client.capabilities" && result.optJSONArray("server_requests") != null) {
+                            supportsActivity = result.opt("client_activity") == true
                         }
-                    rpc.response.completeExceptionally(failure)
-                } else if (rpc.method == "approval.pending" && !matchesPendingApprovals(result, rpc.sessionId)) {
-                    rpc.response.completeExceptionally(invalidReply())
-                } else if (binding != null && !acceptBinding(binding, result, flushedSignals)) {
-                    rpc.response.completeExceptionally(invalidReply())
-                    return emptyList()
-                } else {
-                    if (rpc.method == "session.events.since") restrictReplay(result, rpc.sessionId)
-                    if (rpc.method == "client.capabilities" && result.optJSONArray("server_requests") != null) {
-                        supportsActivity = result.opt("client_activity") == true
+                        if (rpc.method == "runtime.describe" && matchesProfile(result)) {
+                            val flags = result.optJSONArray("capabilities")
+                            supportsSessionIdentity =
+                                flags != null &&
+                                (0 until flags.length()).any { flags.opt(it) == "session-client-v1" }
+                        }
+                        if (rpc.method == "display.status") desktopKey = result.string("profile_key")
+                        if (rpc.method == "display.install" && install?.rpcId == id) confirmInstall(result)
+                        ({ rpc.response.complete(result) })
                     }
-                    if (rpc.method == "runtime.describe" && matchesProfile(result)) {
-                        val flags = result.optJSONArray("capabilities")
-                        supportsSessionIdentity = flags != null && (0 until flags.length()).any { flags.opt(it) == "session-client-v1" }
-                    }
-                    if (rpc.method == "display.status") desktopKey = result.string("profile_key")
-                    if (rpc.method == "display.install" && install?.rpcId == id) confirmInstall(result)
-                    rpc.response.complete(result)
                 }
+                code != null && !frame.has("result") -> {
+                    val data = error.optJSONObject("data")
+                    val rawReason = data?.optString("reason").orEmpty()
+                    val detailText = data?.optString("detail").orEmpty()
+                    val messageText = error.optString("message").orEmpty()
+                    val compacted =
+                        rawReason == "compacted" ||
+                            detailText.trimStart().startsWith("compacted:", ignoreCase = true) ||
+                            messageText.trimStart().startsWith("compacted:", ignoreCase = true)
+                    val reason =
+                        when {
+                            compacted -> "compacted"
+                            rawReason in knownRpcReasons -> rawReason
+                            code == -32601 -> "method_not_found"
+                            else -> ""
+                        }
+                    val refused =
+                        rpc.method == "groups.send" &&
+                            data?.opt("admitted") == false &&
+                            matchesProfile(data) &&
+                            matchesProfile(error) &&
+                            matchesProfile(frame)
+                    val exception = NativeGatewayRpcException(code, reason, groupNotAdmitted = refused)
+                    rpc.retryAfterMs = rpcRetryAfterMillis(data, rpcTransportIssue(exception))
+                    ({ rpc.response.completeExceptionally(exception) })
+                }
+                else -> ({ rpc.response.completeExceptionally(invalidReply()) })
             }
-            code != null && !frame.has("result") -> {
-                val data = error.optJSONObject("data")
-                val rawReason = data?.optString("reason").orEmpty()
-                val detailText = data?.optString("detail").orEmpty()
-                val messageText = error.optString("message").orEmpty()
-                val compacted =
-                    rawReason == "compacted" ||
-                        detailText.trimStart().startsWith("compacted:", ignoreCase = true) ||
-                        messageText.trimStart().startsWith("compacted:", ignoreCase = true)
-                val reason =
-                    when {
-                        compacted -> "compacted"
-                        rawReason in knownRpcReasons -> rawReason
-                        code == -32601 -> "method_not_found"
-                        else -> ""
-                    }
-                val refused =
-                    rpc.method == "groups.send" &&
-                        data?.opt("admitted") == false &&
-                        matchesProfile(data) &&
-                        matchesProfile(error) &&
-                        matchesProfile(frame)
-                val exception = NativeGatewayRpcException(code, reason, groupNotAdmitted = refused)
-                rpc.retryAfterMs = rpcRetryAfterMillis(data, rpcTransportIssue(exception))
-                rpc.response.completeExceptionally(exception)
-            }
-            else -> rpc.response.completeExceptionally(invalidReply())
-        }
-        return flushedSignals
+        return flushedSignals to completion
     }
 
     private fun restrictReplay(

@@ -99,9 +99,9 @@ class SessionBubbleTest {
         s.botProfile = "other"
         assertFalse(target.matches(s))
         s.botProfile = "iris"
-        s.directoryViewOnly = true
+        s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
         assertFalse(target.matches(s))
-        s.directoryViewOnly = false
+        s.writePolicy = SessionWritePolicy.Writable
         s.hostedRoomKey = "group"
         assertFalse(target.matches(s))
     }
@@ -238,7 +238,7 @@ class SessionBubbleTest {
             assertTrue(deliverBubbleText(s, "这次发送", RunningInput.Queue, { _, _ -> fail() }) { sent.add(it) })
             assertEquals(listOf("这次发送"), sent)
             assertEquals("还没写完", s.input)
-            s.directoryViewOnly = true
+            s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
             assertFalse(deliverBubbleText(s, "不可发送", RunningInput.Queue, { _, _ -> fail() }) { sent.add(it) })
             assertEquals(1, sent.size)
         }

@@ -1600,6 +1600,7 @@ internal class Wave2WorkspaceController(
         sessionTitle: String,
         messages: List<ChatMsg>,
         onVerifiedTools: (List<Part.Tool>) -> Unit = {},
+        onAmbiguousCallId: () -> Unit = {},
     ) {
         if (!isProfileAllowed(profile) || sessionId.isBlank() || messages.isEmpty()) return
         if (sessionId.sessionProfile()?.let { it != profile } == true) return
@@ -1667,36 +1668,31 @@ internal class Wave2WorkspaceController(
                     throw ApiException("文件来源已不可访问", 403)
                 }
             }
-            confirmedDeliveries.resolve(
-                committed,
-                profile,
-                rawId,
-                sessionTitle,
-                ::verify,
-                latest = {
+            val reconciler = SessionArtifactReconciler(libraryIndex, confirmedDeliveries)
+            reconciler.reconcileMessages(
+                profile = profile,
+                canonicalHistoryId = rawId,
+                sessionTitle = sessionTitle,
+                messages = committed,
+                verify = ::verify,
+                fetchPage = { offset, limit ->
                     api.services.requireRead(api.services.rest("/api/sessions/$rawId/messages", profile = profile))
-                    val page =
-                        api.getSessionMessagesOutcome(
-                            rawId,
-                            profile,
-                            limit = 100,
-                            toolPreviewChars = 10_000,
-                            inlineImages = false,
-                            beforeSend = ::verify,
-                        )
-                    verify()
-                    if (page is SessionMessagesOutcome.Success) {
-                        mapHistory(page.messages.verifiedTranscript(owner, history))
-                    } else {
-                        emptyList()
-                    }
+                    api.getSessionMessagesOutcome(
+                        rawId,
+                        profile,
+                        offset = offset,
+                        limit = limit,
+                        toolPreviewChars = 10_000,
+                        inlineImages = false,
+                        beforeSend = ::verify,
+                    )
                 },
                 expand = { row ->
                     api.services.requireRead(api.services.rest("/api/sessions/$rawId/messages/$row", profile = profile))
                     sprint.sessionControl.expandMessage(profile, rawId, row, inlineImages = false, beforeSend = ::verify)
                 },
-                add = { files -> libraryIndex.recordDeliveries(files) },
                 onVerifiedTools = onVerifiedTools,
+                onAmbiguousCallId = onAmbiguousCallId,
             )
         }
     }

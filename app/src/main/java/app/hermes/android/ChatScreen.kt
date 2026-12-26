@@ -133,9 +133,10 @@ internal fun ChatScreen(
     onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
     onRetry: () -> Unit,
     onRetryHistory: () -> Unit,
-    onReopenHistory: (() -> Unit)? = null,
     onReviewRunning: ((LiveTurn) -> Unit)? = null,
     onTakeOver: ((LiveTurn) -> Unit)? = null,
+    verifiedLiveReply: ((LiveTurn, List<Part>) -> VerifiedLiveReply?)? = null,
+    onVerifyLiveReply: ((LiveTurn, ChatMsg) -> Unit)? = null,
     onDeviceEngine: Boolean = false,
     recoveryActions: (@Composable (() -> Unit) -> Unit)? = null,
     onTogglePart: (SubagentTimelineMessage, Int) -> Unit,
@@ -1254,13 +1255,23 @@ internal fun ChatScreen(
                             CardActions(canSend && !session.running) { onSend(it) }
                         }
                     TranscriptSelection("追问这段", quote) {
+                        val completedLive = live?.takeIf { it.finished }
+                        val liveReply =
+                            completedLive?.let { verifiedLiveReply?.invoke(it, projection.value.parts) }
+                        val liveRow = liveReply?.row
+                        LaunchedEffect(completedLive, liveRow?.serverId, liveRow?.sourceOwner) {
+                            if (completedLive != null && liveRow != null) {
+                                onVerifyLiveReply?.invoke(completedLive, liveRow)
+                            }
+                        }
                         val replyFiles =
                             rememberPrivateReplyFiles(
                                 toolAccount.takeIf { allowHistory && locationSharingRoom == null && forkPreview.isEmpty() },
                                 libraryActions,
                                 session,
                                 timeline,
-                                if (live?.finished == true) projection.value.parts else null,
+                                if (completedLive != null) liveReply?.parts ?: projection.value.parts else null,
+                                liveRow = liveRow,
                             )
                         ReadingTranscript(
                             scrollState,
@@ -1763,13 +1774,6 @@ internal fun ChatScreen(
                 )
         val visibleHint = rawVisibleHint?.takeUnless { queueOwnsPausedOrUnconfirmedNotice }
         val status: @Composable () -> Unit = {
-            if (allowHistory && allowChat && onReopenHistory != null && session.canReviewInterruptedSession()) {
-                HermesButton(
-                    text = "重新连接此对话",
-                    style = HermesButtonStyle.Text,
-                    onClick = { if (session.canReviewInterruptedSession()) onReopenHistory() },
-                )
-            }
             if (visibleHint != null && visibleHint != historyError && visibleHint != live?.native?.notice) {
                 if (pendingNotice != null && pendingNotice.issue == null) {
                     WhileReaderFocused(session, pendingNotice) {

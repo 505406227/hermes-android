@@ -293,11 +293,12 @@ class Api internal constructor(
         owners: Set<String>,
         includeExternal: Boolean,
         preview: (String, List<DirectorySession>) -> Unit,
+        forkChildKeys: Set<String> = emptySet(),
     ): Map<String, DirectoryResponse>? {
         // The desktop HTTP grant is scoped to one Bot. Returning null selects the per-Bot loader.
         if (phone != null) return null
         val generation = nativeGateway.authenticationGeneration
-        return recentDirectory.profileHistory(owners, includeExternal, preview) {
+        return recentDirectory.profileHistory(owners, includeExternal, preview, forkChildKeys) {
             if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
         }
     }
@@ -308,9 +309,10 @@ class Api internal constructor(
         previous: List<DirectorySession>,
         includeExternal: Boolean,
         preview: (List<DirectorySession>) -> Unit = {},
+        forkChildKeys: Set<String> = emptySet(),
     ): DirectoryResponse {
         val generation = nativeGateway.authenticationGeneration
-        return recentDirectory.refresh(profile, read, previous, includeExternal, preview) {
+        return recentDirectory.refresh(profile, read, previous, includeExternal, preview, forkChildKeys) {
             if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
         }
     }
@@ -319,10 +321,11 @@ class Api internal constructor(
         profile: String,
         archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
         includeExternalSources: Boolean = false,
+        forkChildKeys: Set<String> = emptySet(),
         beforeSend: () -> Unit = {},
     ): DirectoryResponse {
         val generation = nativeGateway.authenticationGeneration
-        return recentDirectory.load(profile, archivedMode, includeExternalSources) {
+        return recentDirectory.load(profile, archivedMode, includeExternalSources, forkChildKeys = forkChildKeys) {
             beforeSend()
             if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
         }
@@ -537,9 +540,10 @@ internal class RecentDirectoryClient(
         owners: Set<String>,
         includeExternal: Boolean,
         preview: (String, List<DirectorySession>) -> Unit,
+        forkChildKeys: Set<String> = emptySet(),
         checkAccount: () -> Unit = {},
     ): Map<String, DirectoryResponse>? =
-        readProfileHistory(owners, includeExternal, preview) { offset ->
+        readProfileHistory(owners, includeExternal, preview, forkChildKeys) { offset ->
             checkAccount()
             val builder =
                 requireNotNull(endpoint.resolve("/api/profiles/sessions"))
@@ -560,9 +564,10 @@ internal class RecentDirectoryClient(
         previous: List<DirectorySession>,
         includeExternal: Boolean,
         preview: (List<DirectorySession>) -> Unit = {},
+        forkChildKeys: Set<String> = emptySet(),
         checkAccount: () -> Unit = {},
     ): DirectoryResponse {
-        suspend fun reconcile() = load(profile, DirectoryArchivedMode.INCLUDE, includeExternal, preview, checkAccount)
+        suspend fun reconcile() = load(profile, DirectoryArchivedMode.INCLUDE, includeExternal, preview, forkChildKeys, checkAccount)
         if (read.full || read.changed.isEmpty() || read.deleted.isNotEmpty()) return reconcile()
         val rows = previous.filter { it.storedSessionId.sessionProfile() == profile }.associateBy { it.storedSessionId }.toMutableMap()
         for (id in read.changed) {
@@ -588,9 +593,10 @@ internal class RecentDirectoryClient(
         archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
         includeExternalSources: Boolean = false,
         preview: (List<DirectorySession>) -> Unit = {},
+        forkChildKeys: Set<String> = emptySet(),
         checkAccount: () -> Unit = {},
     ): DirectoryResponse =
-        loadRecentDirectory(profile, archivedMode, includeExternalSources, preview) { offset ->
+        loadRecentDirectory(profile, archivedMode, includeExternalSources, preview, forkChildKeys) { offset ->
             checkAccount()
             invalidSessionRoute(profile, currentProfile())?.let { throw ApiException(it) }
             val builder =

@@ -489,6 +489,8 @@ internal class ComposerDraftStore(
             queue to runCatching { editor.commit() }.getOrDefault(false)
         }
 
+    internal fun slotOwner(slot: String): String? = slotProfile(slot)
+
     private fun slotProfile(slot: String): String? =
         when {
             slot == "new" -> initialProfile

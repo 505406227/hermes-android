@@ -354,18 +354,24 @@ class SessionAccessRecheckTest {
             }
         }
 
-    @Test fun coldObservedSessionMustBeExplicitlyReopened() {
+    @Test fun coldObservedSessionReconcilesReadOnlyWithoutBlockingOnResume() {
         val session = state.trackSession("live", "alpha")
+        session.sourceChannel = "gateway"
         session.observedNative = NativeCheckpoint(maybeAccepted = true)
-        assertTrue(session.canReviewInterruptedSession())
-        session.directoryOpening = true
-        assertFalse(session.canReviewInterruptedSession())
-        session.directoryOpening = false
-        session.directoryViewOnly = true
-        assertFalse(session.canReviewInterruptedSession())
-        session.directoryViewOnly = false
+        assertEquals(SessionDisplayStatus.Syncing, session.displayStatus())
+        session.attachmentState = AttachmentState.Attaching
+        assertFalse(session.canSubmitInDirectory())
+        session.attachmentState = AttachmentState.Detached
+        session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        assertEquals(SessionDisplayStatus.Syncing, session.displayStatus())
+        assertFalse(session.canSubmitInDirectory())
+        session.observedNative = null
+        assertEquals(SessionDisplayStatus.ReadOnly, session.displayStatus())
+        assertFalse(session.canSubmitInDirectory())
+        session.writePolicy = SessionWritePolicy.Writable
+        assertTrue(session.canSubmitInDirectory())
         session.nativePending = NativeCheckpoint(maybeAccepted = true)
-        assertFalse(session.canReviewInterruptedSession())
+        assertEquals(SessionDisplayStatus.Syncing, session.displayStatus())
     }
 
     @Test fun redirectedReadConfirmsOnlyTheVerifiedPhysicalRecordAndCannotRevokeANewerProof() =

@@ -20,8 +20,15 @@ internal data class MessageFeedRow(
     val room: HostedGroupRoom? = null,
     val running: Boolean = false,
 ) {
-    val activeTurn: Boolean get() = !archived && (running || item.hasPendingApproval ||
-        summary.status == MessageStatus.Working || summary.status == MessageStatus.Waiting)
+    val activeTurn: Boolean
+        get() =
+            !archived &&
+                (
+                    running ||
+                        item.hasPendingApproval ||
+                        summary.status == MessageStatus.Working ||
+                        summary.status == MessageStatus.Waiting
+                )
     val pinned: Boolean get() = item.cloudPinned || shelf == SessionShelf.Pinned
     val archived: Boolean get() = item.cloudArchived || shelf == SessionShelf.Archived
     val title: String get() = item.title.ifBlank { "新会话" }
@@ -111,6 +118,7 @@ internal fun rememberMessageFeed(
     onGroup: (HostedGroupRoom) -> Unit,
     pendingApprovalSessionKeys: Set<String>,
     runningSessionIds: Set<String>,
+    forkLinks: List<SessionForkLink> = state.knownForkLinks,
 ): List<MessageFeedRow> {
     val revision by transcripts.revision.collectAsState()
     val previews =
@@ -119,8 +127,22 @@ internal fun rememberMessageFeed(
         }
     val sessionByKey = state.sessions.values.associateBy { it.key }
     val shelves = organization.entries
-    val active = sessionSidebarItems(state, onLocal, onRemote, canDisplayProfile = canListSessions, includeCached = true)
+    val active =
+        sessionSidebarItems(
+            state,
+            onLocal,
+            onRemote,
+            forkLinks = forkLinks,
+            canDisplayProfile = canListSessions,
+            includeCached = true,
+        )
     val items = mergeSidebarAllItems(active, emptyList(), archivedItems)
+    val identityIndex =
+        SessionIdentityIndex.from(
+            state.directory,
+            archivedItems.mapNotNull { it.directoryEntry },
+            forkLinks,
+        )
     val resultsByProfile = results.groupBy { it.source.profile }
     val privateRows =
         items.mapNotNull { row ->
@@ -135,13 +157,16 @@ internal fun rememberMessageFeed(
             }
             val entry = row.directoryEntry
             val local =
-                entry?.findLocal(state.sessions.values)
-                    ?: sessionByKey[row.key.removePrefix("local:")]
-                    ?: state.composer.takeIf { row.key == "local:${it.key}" }
-                    ?: state.sessions.values.firstOrNull {
-                        it.botProfile == profile &&
-                            it.sessionId?.let { sid -> profileSessionKey(profile, sid) in row.sessionIds } == true
-                    }
+                if (entry != null) {
+                    identityIndex.findLocalSession(entry, state.sessions.values)
+                } else {
+                    sessionByKey[row.key.removePrefix("local:")]
+                        ?: state.composer.takeIf { row.key == "local:${it.key}" }
+                        ?: state.sessions.values.firstOrNull {
+                            it.botProfile == profile &&
+                                it.sessionId?.let { sid -> profileSessionKey(profile, sid) in row.sessionIds } == true
+                        }
+                }
             if (local != null &&
                 (
                     local.previewUnavailable ||

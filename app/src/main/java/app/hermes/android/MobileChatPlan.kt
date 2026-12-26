@@ -85,7 +85,7 @@ internal fun planMobileChat(
                 it !== state.composer &&
                     it.sessionId != null &&
                     !it.placeholderSid &&
-                    !it.directoryNeedsAttach &&
+                    it.attachmentState != AttachmentState.Unattachable &&
                     eligible(it)
             } ?: return null
         }

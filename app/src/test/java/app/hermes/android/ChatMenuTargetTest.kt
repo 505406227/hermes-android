@@ -62,9 +62,9 @@ class ChatMenuTargetTest {
         val initial = session.accessRevision
         assertTrue(session.matchesChatMenu(session, initial))
         assertFalse(session.matchesChatMenu(SessionState("open"), initial))
-        session.directoryViewOnly = true
+        session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
         assertFalse(session.matchesChatMenu(session, initial))
-        session.directoryViewOnly = false
+        session.writePolicy = SessionWritePolicy.Writable
         session.directoryLegacy = true
         assertFalse(session.matchesChatMenu(session, initial))
         session.directoryLegacy = false

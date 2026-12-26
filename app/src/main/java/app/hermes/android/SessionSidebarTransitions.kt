@@ -21,7 +21,7 @@ internal fun rememberSidebarRows(
     drawerOpen: Boolean,
     headerCount: Int = 0,
 ): List<SidebarRow> {
-    val target = items.map { SidebarRow(it.key, it.title, it.status, it.forkDepth, it.isFork) }
+    val target = items.map { SidebarRow(it.key, it.title, it.status, it.forkDepth, it.isFork, it.displayStatus) }
     var displayed by remember { mutableStateOf(target) }
     LaunchedEffect(target, drawerOpen, headerCount) {
         if (displayed == target) return@LaunchedEffect

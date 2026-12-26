@@ -188,7 +188,7 @@ class FullVisualReviewGalleryDeviceTest {
             sessionId = "sid-gallery"
             storedSessionId = "sid-gallery"
             title = "前端视觉精修预览"
-            directoryViewOnly = viewOnly
+            writePolicy = if (viewOnly) SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel) else SessionWritePolicy.Writable
             sourceChannel = channel
             messages = list
             if (draftText.isNotEmpty()) input = draftText
@@ -329,7 +329,7 @@ class FullVisualReviewGalleryDeviceTest {
                             onToggleSplit = null,
                             compactHeight = false,
                             botLabel = "研发助手",
-                            execution = if (viewOnly) null else "运行中",
+                            execution = if (viewOnly) null else SessionDisplayStatus.Thinking,
                             botIdentity = null,
                             otherSessionsAttention = false,
                             overflow = {},
@@ -687,7 +687,7 @@ class FullVisualReviewGalleryDeviceTest {
                             onToggleSplit = null,
                             compactHeight = false,
                             botLabel = "研发助手",
-                            execution = "运行中",
+                            execution = SessionDisplayStatus.Thinking,
                             botIdentity = null,
                             searchController = controller,
                             overflow = {},

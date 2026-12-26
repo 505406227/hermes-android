@@ -757,7 +757,15 @@ internal fun SidebarSearchResults(
                 }
             SidebarSessionRow(
                 palette = palette,
-                row = SidebarRow(row.item.key, row.item.title, row.item.status, row.item.forkDepth, row.item.isFork),
+                row =
+                    SidebarRow(
+                        row.item.key,
+                        row.item.title,
+                        row.item.status,
+                        row.item.forkDepth,
+                        row.item.isFork,
+                        row.item.displayStatus,
+                    ),
                 item = row.item,
                 snippet = row.snippet,
                 annotatedSnippet = annotatedSnippet,

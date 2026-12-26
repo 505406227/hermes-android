@@ -82,7 +82,7 @@ class WorkspaceNavigationDeviceTest {
     @Test
     fun compactDetailHasVisibleSenderSearchAndOverflowEvenWithDoubleType() {
         val actions = mutableListOf<String>()
-        var execution by mutableStateOf<String?>("等待审批")
+        var execution by mutableStateOf<SessionDisplayStatus?>(SessionDisplayStatus.NeedsConfirmation)
         ui.setContent {
             Compact {
                 Column {
@@ -119,7 +119,7 @@ class WorkspaceNavigationDeviceTest {
         }
         ui.onNodeWithTag("chat-bot-label", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithTag("chat-instance", useUnmergedTree = true).assertIsDisplayed()
-        ui.onNodeWithText("等你处理", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("待确认", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithContentDescription("最近对话和栏目").performClick()
         ui.onNodeWithText("对话标题很长但收件人一直可见", useUnmergedTree = true).performTouchInput { click() }
         // Dead-end details dialog was removed (#137): inert title stays non-interactive when onRenameTitle == null.
@@ -132,7 +132,7 @@ class WorkspaceNavigationDeviceTest {
         }
         ui.runOnIdle {
             assertEquals(listOf("drawer", "search", "more", "Activity", "Resources", "Schedule", "Kanban"), actions)
-            execution = "仅查看"
+            execution = SessionDisplayStatus.ReadOnly
         }
         ui.onNodeWithTag("chat-execution-state", useUnmergedTree = true).assertDoesNotExist()
     }

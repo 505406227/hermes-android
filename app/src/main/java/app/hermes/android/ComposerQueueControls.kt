@@ -143,7 +143,8 @@ internal fun SessionState.queueDispatch(
         queue.steering != null ||
         sessionId.isNullOrBlank() ||
         directoryViewOnly ||
-        directoryOpening ||
+        attachmentState == AttachmentState.Attaching ||
+        unmovedDraftSlot != null ||
         runJob?.isActive == true ||
         live?.finished == false ||
         nativePending != null ||
@@ -154,7 +155,11 @@ internal fun SessionState.queueDispatch(
     }
     val busy = activity != null && activity != NativeSessionActivity.Idle
     if (busy && !queueIdleConfirmed) return null
-    return QueueDispatch(this, first, directoryNeedsAttach || (!queueIdleConfirmed && !activityKnown))
+    return QueueDispatch(
+        this,
+        first,
+        !queueIdleConfirmed && (attachmentState == AttachmentState.Detached || !activityKnown),
+    )
 }
 
 internal fun SessionState.queueTurnId(): String? = lastCreateKey.ifBlank { live?.native?.admissionId.orEmpty() }.ifBlank { null }
@@ -237,7 +242,6 @@ internal suspend fun LocalQueueAction.dispatch(
                     // An explicit continuation can use the exact reviewed idle queue. The
                     // dispatcher must never attach to a session merely to find out if it is idle.
                     if (confirmedIdle) {
-                        session.directoryNeedsAttach = false
                         session.queueIdleConfirmed = true
                     }
                     TaskReceipt.Completed("手机队列已恢复。")

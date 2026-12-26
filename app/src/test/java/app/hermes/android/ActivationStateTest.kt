@@ -65,7 +65,7 @@ class ActivationStateTest {
         for (raw in listOf("session", "origin", "continued")) assertNull(visible(denied = profileSessionKey("bot", raw)))
         assertFalse(requireNotNull(visible(item.copy(sourceChannel = "external"))).editable)
         assertFalse(requireNotNull(visible(item.copy(pendingText = "pending"))).editable)
-        assertFalse(requireNotNull(visible(item.copy(directoryViewOnly = true))).editable)
+        assertFalse(requireNotNull(visible(item.copy(legacyUnattachable = true))).editable)
         assertNull(visible(item.copy(localArchive = true)))
         assertNull(visible(editor = newComposerSlot("different")))
         assertNull(visible(editor = "foreign"))

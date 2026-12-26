@@ -1,5 +1,9 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,7 +108,36 @@ class ShelfSourceTest {
         missing.onSelect()
         assertEquals(entry.title, opened?.title)
         assertTrue(requireNotNull(opened).isUnknownSource)
-        assertTrue(shouldLockDirectorySessionViewOnly(requireNotNull(opened), false))
+        @OptIn(ExperimentalCoroutinesApi::class)
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val state =
+            try {
+                ChatState().apply { logged = true }
+            } catch (error: Throwable) {
+                @OptIn(ExperimentalCoroutinesApi::class)
+                Dispatchers.resetMain()
+                throw error
+            }
+        try {
+            val router =
+                DirectorySessionRouter(
+                    state,
+                    archivedEntries = { emptyList() },
+                    forkLinks = { emptyList() },
+                    routinesSnapshots = { emptyMap() },
+                    isProfileActive = { true },
+                    canListSessions = { true },
+                    isSessionDenied = { false },
+                    isPhysicalDenied = { _, _ -> false },
+                )
+            val plan = router.planDirectoryOpen(requireNotNull(opened), passive = true)
+            assertEquals(SessionWritePolicy.PendingSourceVerification, plan.policy)
+            assertFalse(plan.policy.canWrite)
+        } finally {
+            state.dispose()
+            @OptIn(ExperimentalCoroutinesApi::class)
+            Dispatchers.resetMain()
+        }
         assertFalse(resolveSidebarRowActionPolicy(missing, true, SidebarMutationCallbacks(), null).canOrganize)
         assertNull(ArchiveTarget.from(missing))
         assertTrue(saved.missingRows(listOf(direct), { true }, {}).isEmpty())

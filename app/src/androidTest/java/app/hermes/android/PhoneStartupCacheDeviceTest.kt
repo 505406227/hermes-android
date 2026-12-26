@@ -781,7 +781,7 @@ class PhoneStartupCacheDeviceTest {
                     historySid = "sess-ro",
                     botProfile = "default",
                     sourceChannel = "telegram",
-                    directoryViewOnly = true,
+                    legacyUnattachable = false,
                 )
             ui.runOnIdle {
                 storage
@@ -1251,7 +1251,7 @@ class PhoneStartupCacheDeviceTest {
             }
 
             // View-only existing session prebinds strictly read-only.
-            val viewOnly = saved.copy(directoryViewOnly = true)
+            val viewOnly = saved.copy(legacyUnattachable = true)
             prefs
                 .edit()
                 .putString(KEY_SESSIONS, JSONArray().put(encodeSavedSession(viewOnly)).toString())

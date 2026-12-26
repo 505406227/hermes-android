@@ -792,6 +792,19 @@ internal class LibraryArtifactIndex internal constructor(
         if (delivery.payloadText.startsWith("delivery:") && delivery.kind == LibraryArtifactKind.ATTACHMENT) {
             val ref = delivery.deliveryReference() ?: return false
             val row = requireNotNull(delivery.messageId)
+            val receipt = delivery.inIndexScope(ref.pathKey)
+            if (row < latestKnown(receipt)) return false
+            val advanced = rememberReceipt(receipt, row)
+            if (delivery.inIndexScope(delivery.id) in dismissed || receipt in dismissed) return advanced
+            val duplicates = sameRowDuplicates(delivery, ref.pathKey, row)
+            if (duplicates.size > 1) {
+                val merged = mergeCompatibleSameRow(duplicates + delivery) ?: return false
+                val removed = duplicates.filter { it.id != merged.id }
+                if (removed.isEmpty() && items[merged.id] == merged) return false
+                removed.forEach { items.remove(it.id) }
+                items[merged.id] = merged
+                return true
+            }
             // A partial refresh without the originating tool call must
             // never erase the stronger evidence stored for the same row.
             if (previous?.writeDigest != null &&
@@ -800,10 +813,6 @@ internal class LibraryArtifactIndex internal constructor(
             ) {
                 return false
             }
-            val receipt = delivery.inIndexScope(ref.pathKey)
-            if (row < latestKnown(receipt)) return false
-            val advanced = rememberReceipt(receipt, row)
-            if (delivery.inIndexScope(delivery.id) in dismissed || receipt in dismissed) return advanced
             val latest = latestReceipt(delivery, ref.pathKey)
             if (latest != null && latest.id != delivery.id) {
                 if (latest.messageId == row) {
@@ -829,14 +838,52 @@ internal class LibraryArtifactIndex internal constructor(
         return true
     }
 
+    private fun sameRowDuplicates(
+        item: SafeLibraryArtifact,
+        pathKey: String,
+        row: Long,
+    ): List<SafeLibraryArtifact> =
+        items.values.filter {
+            it.indexOwner == item.indexOwner &&
+                it.profile == item.profile &&
+                it.sessionId == item.sessionId &&
+                it.title == item.title &&
+                it.messageId == row &&
+                it.deliveryReference()?.pathKey == pathKey
+        }
+
+    /** Only converge compatible copies for the exact same physical delivery row; divergent proofs fail closed. */
+    private fun mergeCompatibleSameRow(copies: List<SafeLibraryArtifact>): SafeLibraryArtifact? {
+        val payloads = copies.map { it.payloadText }.distinct()
+        if (payloads.size != 1) return null
+        val nonNullDigests = copies.mapNotNull { it.writeDigest }.distinct()
+        val strongDigest =
+            when {
+                nonNullDigests.isEmpty() -> null
+                nonNullDigests.size == 1 -> nonNullDigests.single()
+                else ->
+                    nonNullDigests.firstOrNull { candidate ->
+                        nonNullDigests.all { other -> other == candidate || candidate.upgradesWriteDigest(other) }
+                    } ?: return null
+            }
+        val kept = copies.any { it.kept }
+        val earliestTs = copies.minOf { it.timestampMs }
+        val preferred = copies.firstOrNull { it.id != it.deliveryReference()?.pathKey } ?: copies.first()
+        return preferred.copy(timestampMs = earliestTs, kept = kept, writeDigest = strongDigest)
+    }
+
     private fun latestReceipt(
         item: SafeLibraryArtifact,
         pathKey: String,
     ): SafeLibraryArtifact? =
         items.values
             .asSequence()
-            .filter { it.profile == item.profile && it.sessionId == item.sessionId && it.title == item.title }
-            .filter { it.deliveryReference()?.pathKey == pathKey }
+            .filter {
+                it.indexOwner == item.indexOwner &&
+                    it.profile == item.profile &&
+                    it.sessionId == item.sessionId &&
+                    it.title == item.title
+            }.filter { it.deliveryReference()?.pathKey == pathKey }
             .maxByOrNull { it.messageId ?: 0L }
 
     fun currentReceipt(item: SafeLibraryArtifact): Boolean =

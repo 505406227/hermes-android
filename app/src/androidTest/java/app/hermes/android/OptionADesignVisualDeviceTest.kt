@@ -134,7 +134,7 @@ class OptionADesignVisualDeviceTest {
                                     onToggleSplit = null,
                                     compactHeight = false,
                                     botLabel = "研发助手",
-                                    execution = "运行中",
+                                    execution = SessionDisplayStatus.Thinking,
                                     botIdentity = null,
                                 ) {
                                     HermesIconButton(AppIconName.More, "更多会话操作", {})

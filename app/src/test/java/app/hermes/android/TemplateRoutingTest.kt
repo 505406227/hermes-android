@@ -72,9 +72,9 @@ class TemplateRoutingTest {
     @Test
     fun aReadOnlyEditorAndAnExhaustedImageLimitRefuseTheEntirePlacement() {
         val state = SessionState("target")
-        state.directoryViewOnly = true
+        state.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel)
         assertFalse(state.addPreparedDraft("text", listOf(pdf), 1))
-        state.directoryViewOnly = false
+        state.writePolicy = SessionWritePolicy.Writable
         assertFalse(state.addPreparedDraft("text", listOf(image, pdf), 0))
         assertTrue(state.input.isEmpty() && state.draftAttachments.isEmpty())
     }

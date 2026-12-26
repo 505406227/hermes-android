@@ -13,6 +13,7 @@ internal suspend fun readProfileHistory(
     owners: Set<String>,
     includeExternal: Boolean,
     preview: (String, List<DirectorySession>) -> Unit,
+    forkChildKeys: Set<String> = emptySet(),
     requestPage: suspend (Int) -> JSONObject,
 ): Map<String, DirectoryResponse>? {
     val entries = owners.associateWith { linkedMapOf<String, DirectorySession>() }
@@ -56,7 +57,9 @@ internal suspend fun readProfileHistory(
                 val bucket = entries[owner] ?: continue
                 if (owner in failed || index >= count && !row.directoryFlag("pinned")) continue
                 if (totals.pageInt(owner) == null) throw invalidDirectory()
-                row.directorySession(owner, DirectoryArchivedMode.INCLUDE, includeExternal)?.let(bucket::putRecent)
+                row.directorySession(owner, DirectoryArchivedMode.INCLUDE, includeExternal)?.let { entry ->
+                    bucket.putRecent(entry, forkChildKeys)
+                }
             }
             if (offset.toLong() + count >= end) break
             if (!progressed) throw invalidDirectory()
@@ -85,7 +88,13 @@ internal suspend fun readProfileHistory(
 internal fun mergeHistoryPreview(
     previous: List<DirectorySession>,
     window: List<DirectorySession>,
+    forkChildKeys: Set<String> = emptySet(),
 ): List<DirectorySession> {
-    val updated = window.mapTo(mutableSetOf()) { it.lineageRootId }
-    return (window + previous.filterNot { it.lineageRootId in updated }).sortedWith(mostRecentDirectorySession)
+    val normalizedWindow = window.map { it.normalizedForForks(forkChildKeys) }
+    val normalizedPrevious = previous.map { it.normalizedForForks(forkChildKeys) }
+
+    fun key(entry: DirectorySession) =
+        if (entry.isRealFork(forkChildKeys)) "fork:${entry.storedSessionId}" else "lineage:${entry.lineageRootId}"
+    val updated = normalizedWindow.mapTo(mutableSetOf(), ::key)
+    return (normalizedWindow + normalizedPrevious.filterNot { key(it) in updated }).sortedWith(mostRecentDirectorySession)
 }

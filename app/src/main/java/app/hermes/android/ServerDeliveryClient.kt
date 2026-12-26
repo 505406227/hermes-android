@@ -166,21 +166,53 @@ internal class ServerDeliveryClient(
     ) {
         val url = endpoint("/api/files").addQueryParameter("profile", profile).build()
         val info = json(url, lease, skipKeys = setOf("entries"))
-        val root = info.nativeText("path")
-        val locked = info.nativeText("locked_root")
+        val rawRoot = info.nativeText("path")
+        val root = trimTrailingDirectorySeparator(rawRoot)
+        val locked = trimTrailingDirectorySeparator(info.nativeText("locked_root"))
+        val reportedRoot = trimTrailingDirectorySeparator(info.nativeText("root"))
         val valid =
             when (info.opt("can_change_path")) {
-                false -> locked.isNotEmpty() && locked == root && info.nativeText("root") == root
+                false -> locked.isNotEmpty() && sameDirectoryPath(locked, root) && sameDirectoryPath(reportedRoot, root)
                 true ->
-                    info.opt("locked_root") == JSONObject.NULL &&
-                        info.opt("root") == JSONObject.NULL
+                    (!info.has("locked_root") || info.isNull("locked_root")) &&
+                        (!info.has("root") || info.isNull("root") || sameDirectoryPath(reportedRoot, root))
                 else -> false
             }
-        val separator = if (root.startsWith('/')) "/" else "\\"
-        if (!valid || deliverySegments(root) == null || !path.startsWith(root + separator)) {
+        val rootParts = deliverySegments(root)
+        val pathParts = deliverySegments(path)
+        val sameKind =
+            (root.startsWith('/') && path.startsWith('/')) ||
+                (isWindowsDrivePath(root) && isWindowsDrivePath(path) && root[0].equals(path[0], ignoreCase = true))
+        val contained =
+            sameKind &&
+                rootParts != null &&
+                pathParts != null &&
+                pathParts.size > rootParts.size &&
+                pathParts.take(rootParts.size) == rootParts
+        if (!valid || !contained) {
             throw ApiException("文件不在已确认的受管目录内", 403)
         }
     }
+
+    private fun isWindowsDrivePath(value: String): Boolean = value.length >= 3 && value[0].isLetter() && value[1] == ':' && value[2] == '\\'
+
+    private fun trimTrailingDirectorySeparator(value: String): String =
+        when {
+            value.length > 1 && value.startsWith('/') && value.endsWith('/') -> value.dropLast(1)
+            value.length > 3 && isWindowsDrivePath(value) && value.endsWith('\\') -> value.dropLast(1)
+            else -> value
+        }
+
+    private fun sameDirectoryPath(
+        first: String,
+        second: String,
+    ): Boolean =
+        when {
+            first == second -> true
+            isWindowsDrivePath(first) && isWindowsDrivePath(second) ->
+                first[0].equals(second[0], ignoreCase = true) && first.substring(1) == second.substring(1)
+            else -> false
+        }
 
     fun endpoint(route: String): HttpUrl.Builder = requireNotNull(origin.resolve(route)).newBuilder()
 
@@ -213,7 +245,7 @@ internal class ServerDeliveryClient(
         val result = json(scopedEndpoint("/api/fs/stat", item, path), lease)
         val size = result.nativeInteger("size") ?: throw ApiException(CHANGED)
         val stamp = result.nativeText("stamp")
-        if (result.nativeText("path") != path || stamp.isBlank()) throw ApiException(CHANGED)
+        if (!sameDirectoryPath(result.nativeText("path"), path) || stamp.isBlank()) throw ApiException(CHANGED)
         // The local backend has a wall-clock mtime. SSH only supplies a stamp.
         // A later mtime disproves a bare receipt, an earlier one proves nothing.
         if (item.writeDigest == null && completedAt != null && result.has("mtimeMs")) {

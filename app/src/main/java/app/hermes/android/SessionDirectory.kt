@@ -53,23 +53,30 @@ internal fun DirectorySession.allKnownKeys(): Set<String> =
         aliases.forEach { if (it.isNotBlank()) add(it) }
     }
 
-internal fun DirectorySession.findLocal(sessions: Collection<SessionState>): SessionState? =
-    sessions.firstOrNull { !it.placeholderSid && it.botProfile == sessionId.sessionProfile() && it.sessionId == sessionId.rawSessionId() }
-        ?: sessions.singleOrNull { session ->
-            !session.placeholderSid &&
-                session.botProfile == sessionId.sessionProfile() &&
-                (
-                    session.sessionId?.let { profileSessionKey(session.botProfile, it) in aliases } == true ||
-                        session.storedSessionId?.let { profileSessionKey(session.botProfile, it) in aliases } == true
-                )
-        }
+internal fun DirectorySession.findLocal(
+    sessions: Collection<SessionState>,
+    forkLinks: Collection<SessionForkLink> = emptyList(),
+): SessionState? =
+    SessionIdentityIndex
+        .from(SessionDirectory(stored = listOf(this)), forkLinks = forkLinks)
+        .findLocalSession(this, sessions)
 
-internal fun DirectorySession.activityIn(states: Map<String, NativeSessionActivity>): NativeSessionActivity? =
-    states[sessionId] ?: states[storedSessionId] ?: aliases.mapNotNull(states::get).singleOrNull()
+internal fun DirectorySession.activityIn(
+    states: Map<String, NativeSessionActivity>,
+    forkChildKeys: Set<String> = emptySet(),
+): NativeSessionActivity? =
+    if (isRealFork(forkChildKeys)) {
+        states[sessionId] ?: states[storedSessionId]
+    } else {
+        states[sessionId]
+            ?: states[storedSessionId]
+            ?: aliases.filterNot { it in forkChildKeys }.mapNotNull(states::get).singleOrNull()
+    }
 
 /** Directory activity may warm authorized transcripts, never resume a session or create a local turn. */
 internal fun SessionDirectory.previewCandidates(
     visible: List<DirectorySession>,
+    forkChildKeys: Set<String> = emptySet(),
     permitted: (DirectorySession) -> Boolean,
 ): List<DirectorySession> {
     val ids = visible.mapTo(mutableSetOf()) { it.storedSessionId }
@@ -77,47 +84,51 @@ internal fun SessionDirectory.previewCandidates(
     val first = if (ids.isEmpty()) rows.take(6) else rows.filter { it.storedSessionId in ids }
     val active =
         rows.filter { row ->
-            !row.isExternalChannel && !row.isUnknownSource && row.activityIn(activities)?.let { it != NativeSessionActivity.Idle } == true
+            !row.isExternalChannel &&
+                !row.isUnknownSource &&
+                row.activityIn(activities, forkChildKeys)?.let { it != NativeSessionActivity.Idle } == true
         }
     return (first + active).distinctBy { it.storedSessionId }
 }
 
-internal fun SessionState.canReviewInterruptedSession(): Boolean =
-    sessionId != null &&
-        (directoryNeedsAttach || observedNative != null) &&
-        !directoryOpening &&
-        !directoryViewOnly &&
-        !placeholderSid &&
-        !previewUnavailable &&
-        !stale &&
-        live == null &&
-        nativePending == null &&
-        historyError == null &&
-        !historyRetrying
+internal const val RUNNING_LABEL = "思考中"
 
-internal const val RUNNING_LABEL = "运行中"
-
-internal fun NativeSessionActivity?.directoryStatus(): String? =
+internal fun NativeSessionActivity?.displayStatus(): SessionDisplayStatus =
     when (this) {
-        NativeSessionActivity.Starting, NativeSessionActivity.Working -> RUNNING_LABEL
-        NativeSessionActivity.Waiting -> "待输入"
-        NativeSessionActivity.Idle, null -> null
+        NativeSessionActivity.Starting, NativeSessionActivity.Working -> SessionDisplayStatus.Thinking
+        NativeSessionActivity.Waiting -> SessionDisplayStatus.NeedsConfirmation
+        NativeSessionActivity.Idle, null -> SessionDisplayStatus.Idle
     }
 
-internal fun SessionState.directoryStatus(activity: NativeSessionActivity? = null): String? {
+internal fun NativeSessionActivity?.directoryStatus(): String? = displayStatus().label
+
+internal fun SessionState.displayStatus(
+    activity: NativeSessionActivity? = null,
+    hasPendingApproval: Boolean = false,
+): SessionDisplayStatus {
     val turn = live
     val activeTurn = turn?.takeUnless { it.finished }
+    val recovery = activeTurn?.native?.recoveryAction
     return when {
-        activity == NativeSessionActivity.Waiting || activeTurn?.isWaitingForDirectoryInput() == true -> "待输入"
-        activeTurn?.native?.recoveryAction != null -> "待恢复"
-        activeTurn != null || activity == NativeSessionActivity.Starting || activity == NativeSessionActivity.Working -> RUNNING_LABEL
-        nativePending != null || observedNative != null -> "待恢复"
-        turn?.endedStatus == "failed" || lastDirectoryMessageFailed() -> "失败"
-        historyError != null -> "加载失败"
-        directoryViewOnly -> "仅查看"
-        else -> null
+        hasPendingApproval || activity == NativeSessionActivity.Waiting || activeTurn?.isWaitingForDirectoryInput() == true ->
+            SessionDisplayStatus.NeedsConfirmation
+        recovery == NativeRecoveryAction.BeforeAdmission -> SessionDisplayStatus.Unsent
+        recovery == NativeRecoveryAction.RetryMessage -> SessionDisplayStatus.Unconfirmed
+        recovery == NativeRecoveryAction.Reconnect -> SessionDisplayStatus.Syncing
+        activeTurn != null || activity == NativeSessionActivity.Starting || activity == NativeSessionActivity.Working ->
+            SessionDisplayStatus.Thinking
+        nativePending != null && !nativePending!!.hasSubmissionRisk -> SessionDisplayStatus.Unsent
+        nativePending?.hasSubmissionRisk == true ||
+            observedNative != null ||
+            attachmentState == AttachmentState.Attaching -> SessionDisplayStatus.Syncing
+        turn?.endedStatus == "failed" || lastDirectoryMessageFailed() -> SessionDisplayStatus.Failed
+        historyError != null -> SessionDisplayStatus.Syncing
+        writePolicy.isReadOnly -> SessionDisplayStatus.ReadOnly
+        else -> SessionDisplayStatus.Idle
     }
 }
+
+internal fun SessionState.directoryStatus(activity: NativeSessionActivity? = null): String? = displayStatus(activity).label
 
 private fun LiveTurn.isWaitingForDirectoryInput(): Boolean = waitingApproval || hasOpenApproval || hasOpenClarification
 
@@ -128,7 +139,10 @@ internal fun SessionState.lastDirectoryMessageFailed(): Boolean =
     } == true
 
 internal fun SessionState.canSubmitInDirectory(): Boolean =
-    !directoryOpening && !directoryNeedsAttach && !directoryViewOnly && observedNative == null
+    attachmentState != AttachmentState.Attaching &&
+        attachmentState != AttachmentState.Unattachable &&
+        writePolicy.canWrite &&
+        !(observedNative != null && live != null && !live!!.finished)
 
 internal fun SessionState.useDirectoryTranscript(id: String) {
     val previous = historySessionId
@@ -169,12 +183,14 @@ internal fun SessionState.useNativeAttachmentIdentity(attached: NativeAttachment
         previousStored != null &&
         previous != attached.resumeSessionId
     ) {
-        replacedDesktopRow = localSessionSlot(botProfile, previous, placeholderSid) to previousStored
+        // Promote to replacedDesktopRow only after bindDraft commits the draft move.
+        pendingReplacedDesktopRow = localSessionSlot(botProfile, previous, placeholderSid) to previousStored
     }
     // Canonical session.resume may repeat the WS owner as stored_session_id after a reset.
     val repeatsOwner = attached.contract == NativeChatContract.SessionAuthority && attached.storedSessionId == attached.sessionId
     useDirectoryTranscript(if (repeatsOwner) storedSessionId ?: attached.storedSessionId else attached.storedSessionId)
     sessionId = attached.resumeSessionId
+    attachmentState = AttachmentState.Attached
 }
 
 /** Older local Desktop rows kept the previous runtime id in sid and the durable id in historySid. */
@@ -183,12 +199,11 @@ internal fun SessionState.resumeSessionId(contract: NativeChatContract): String?
 
 internal fun SessionState.useDirectoryAttachment(attached: NativeAttachment) {
     useNativeAttachmentIdentity(attached)
-    directoryNeedsAttach = false
+    attachmentState = AttachmentState.Attached
     val knownDirect = !sourceChannel.isNullOrBlank() && !isExternalChannelSource(sourceChannel)
-    if (knownDirect || routineContinuationUnlocked) {
-        directoryViewOnly = false
+    if ((knownDirect || routineContinuationUnlocked) && writePolicy != SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)) {
+        writePolicy = SessionWritePolicy.Writable
     }
-    directoryOpening = false
     placeholderSid = false
     stale = false
 }
@@ -239,6 +254,7 @@ internal suspend fun loadRecentDirectory(
     archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
     includeExternalSources: Boolean = false,
     preview: (List<DirectorySession>) -> Unit = {},
+    forkChildKeys: Set<String> = emptySet(),
     requestPage: suspend (offset: Int) -> JSONObject,
 ): DirectoryResponse =
     try {
@@ -263,7 +279,9 @@ internal suspend fun loadRecentDirectory(
                 if (index < count) window.add(id)
                 // Dashboard may append pinned sessions after the recency window.
                 if (index < count || row.directoryFlag("pinned")) {
-                    row.directorySession(profile, archivedMode, includeExternalSources)?.let(sessions::putRecent)
+                    row.directorySession(profile, archivedMode, includeExternalSources)?.let { entry ->
+                        sessions.putRecent(entry, forkChildKeys)
+                    }
                 }
             }
             if (offset.toLong() + count >= end) break
@@ -279,11 +297,36 @@ internal suspend fun loadRecentDirectory(
         DirectoryResponse(Result.failure(failure))
     }
 
-internal fun MutableMap<String, DirectorySession>.putRecent(session: DirectorySession) {
-    this[session.lineageRootId] = this[session.lineageRootId]?.mergeDuplicate(session) ?: session
+internal fun DirectorySession.normalizedForForks(forkChildKeys: Set<String>): DirectorySession =
+    if (isRealFork(forkChildKeys)) {
+        copy(
+            aliases = setOf(sessionId, storedSessionId).filterTo(linkedSetOf()) { it.isNotBlank() },
+            lineageRootId = storedSessionId,
+        )
+    } else if (forkChildKeys.isNotEmpty() && aliases.any { it in forkChildKeys }) {
+        copy(aliases = aliases.filterNotTo(linkedSetOf()) { it in forkChildKeys })
+    } else {
+        this
+    }
+
+internal fun MutableMap<String, DirectorySession>.putRecent(
+    session: DirectorySession,
+    forkChildKeys: Set<String> = emptySet(),
+) {
+    val normalized = session.normalizedForForks(forkChildKeys)
+    val bucketKey =
+        if (normalized.isRealFork(forkChildKeys)) {
+            "fork:${normalized.storedSessionId}"
+        } else {
+            "lineage:${normalized.lineageRootId}"
+        }
+    this[bucketKey] = this[bucketKey]?.mergeDuplicate(normalized, forkChildKeys) ?: normalized
 }
 
-private fun DirectorySession.mergeDuplicate(other: DirectorySession): DirectorySession {
+private fun DirectorySession.mergeDuplicate(
+    other: DirectorySession,
+    forkChildKeys: Set<String> = emptySet(),
+): DirectorySession {
     val newest =
         when {
             storedSessionId != other.storedSessionId && storedSessionId in other.aliases && other.storedSessionId !in aliases -> other
@@ -291,11 +334,17 @@ private fun DirectorySession.mergeDuplicate(other: DirectorySession): DirectoryS
             mostRecentDirectorySession.compare(this, other) <= 0 -> this
             else -> other
         }
-    return newest.copy(
-        aliases =
+    val mergedAliases =
+        if (newest.isRealFork(forkChildKeys)) {
+            setOf(newest.sessionId, newest.storedSessionId)
+        } else {
             aliases +
                 other.aliases +
-                setOf(sessionId, storedSessionId, lineageRootId, other.sessionId, other.storedSessionId, other.lineageRootId),
+                setOf(sessionId, storedSessionId, lineageRootId, other.sessionId, other.storedSessionId, other.lineageRootId)
+        }
+    return newest.copy(
+        aliases = mergedAliases,
+        deletionLineage = deletionLineage + other.deletionLineage,
         lastActiveAt = maxOf(lastActiveAt, other.lastActiveAt),
         pinned = pinned || other.pinned,
     )
@@ -348,13 +397,19 @@ internal fun JSONObject.directorySession(
     }
     val rawId = nativeText("id")
     val id = profileSessionKey(profile, rawId)
-    val compressionRoot = profileSessionKey(profile, nativeText("_lineage_root_id").ifBlank { rawId })
+    val branchedFrom = nativeText("_branched_from").takeIf { validatePhysicalSessionIdForMutation(it) == null }
+    val forkAfterRowId = nativeInteger("_fork_after_row_id")?.takeIf { it > 0L }
+    val isFork = branchedFrom != null || forkAfterRowId != null
+    val deletionLineage = directoryDeletionLineage(profile, rawId)
+    val rawRoot = nativeText("_lineage_root_id").ifBlank { rawId }
+    val compressionRoot = profileSessionKey(profile, if (isFork) rawId else rawRoot)
+    val aliases = if (isFork) setOf(id) else setOf(id, compressionRoot)
     val startedAt = directoryTime("started_at") ?: 0L
     val lastActiveAt = directoryTime("last_active") ?: startedAt.takeIf { it > 0L } ?: return null
     return DirectorySession(
         sessionId = id,
-        aliases = setOf(id, compressionRoot),
-        deletionLineage = directoryDeletionLineage(profile, rawId),
+        aliases = aliases,
+        deletionLineage = deletionLineage,
         title = title,
         startedAt = startedAt,
         running = false,
@@ -365,9 +420,9 @@ internal fun JSONObject.directorySession(
         pinned = isPinned,
         archived = isArchived,
         unread = sessionFlag("unread"),
-        branchedFrom = nativeText("_branched_from").takeIf { validatePhysicalSessionIdForMutation(it) == null },
+        branchedFrom = branchedFrom,
         resetFrom = nativeText("_reset_from").takeIf(String::isNotBlank),
-        forkAfterRowId = nativeInteger("_fork_after_row_id")?.takeIf { it > 0L },
+        forkAfterRowId = forkAfterRowId,
         firstBranchMessage = (opt("first_branch_message") as? String)?.let(::imageCaption)?.take(120),
         source = source,
         projectId = (opt("project_id") as? String)?.takeIf { it.isEmpty() || ProjectMembership.validId(it) },
