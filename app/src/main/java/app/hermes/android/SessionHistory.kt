@@ -39,7 +39,7 @@ internal fun parseSentAt(timestamp: String?): Long =
  */
 internal fun mapHistory(list: List<SessionMessage>): List<ChatMsg> {
     val routes = HistoryToolRoutes()
-    return list.mapNotNull { row ->
+    return list.honorHiddenRows().mapNotNull { row ->
         val resolved = routes.accept(row)
         mapHistoryMessage(resolved, routes.leading)
     }
@@ -206,6 +206,7 @@ private fun mapHistoryMessage(
     m: SessionMessage,
     awaitsDevice: Boolean,
 ): ChatMsg? {
+    if (m.role == "hidden") return null
     m.delegationNoticeMessage()?.let { return it.copy(sourceOwner = m.sourceOwner, sourceHistory = m.sourceHistory) }
     val text = m.content.trim()
     val sentAt = parseSentAt(m.timestamp)
@@ -308,82 +309,160 @@ data class HistoryPage(
     val hasMore: Boolean,
 )
 
+/**
+ * Pure local rewind state transition on SessionState (called by MainActivity.applyLocalRewind).
+ * Preserves earlier pages & earlier hidden raw IDs below [targetMessageId], releases loadingMore
+ * via loadMoreToken bump, and preserves reachedBeginning iff a non-empty prefix remains.
+ */
+internal fun SessionState.applyLocalRewindState(
+    targetMessageId: Long,
+    newHeadId: Long?,
+) {
+    val pruned = pruneMessagesForRewind(messages, targetMessageId, newHeadId)
+    val cutoff = newHeadId ?: (targetMessageId - 1L)
+    val baseRawIds = knownRawServerIds.ifEmpty { messages.mapNotNull { it.serverId }.toSet() }
+    val keptRawIds = baseRawIds.filterTo(LinkedHashSet()) { it < targetMessageId && it <= cutoff }
+    val retainedBeginning = reachedBeginning && (keptRawIds.isNotEmpty() || pruned.isNotEmpty())
+
+    historyEpoch++
+    historyRequestToken++
+    loadMoreToken++
+    loadingMore = false
+    replaceHistoryOnNextFetch = true
+    historyRequest = null
+    historyRetrying = false
+    messages = pruned
+    cachedPreview = pruneMessagesForRewind(cachedPreview, targetMessageId, newHeadId)
+    awaitingEarlierReply = false
+    appliedHistory = null
+    knownRawServerIds = keptRawIds
+    if (pruned.isEmpty()) earlierRawNonIdCount = 0
+    serverLoaded = maxOf(keptRawIds.size + earlierRawNonIdCount, knownServerCount(pruned))
+    reachedBeginning = retainedBeginning
+    noMore = retainedBeginning
+    historyError = null
+}
+
+/** Reset all pagination cursors when switching/clearing transcript. */
+internal fun SessionState.resetHistoryPaginationState() {
+    loadMoreToken++
+    loadingMore = false
+    replaceHistoryOnNextFetch = false
+    knownRawServerIds = emptySet()
+    earlierRawNonIdCount = 0
+    serverLoaded = 0
+    reachedBeginning = false
+    noMore = false
+}
+
+/** Pure predicate gating whether a cached preview may be shown/applied for [this] session. */
+internal fun SessionState.canShowCachedPreview(): Boolean =
+    !previewUnavailable &&
+        live == null &&
+        nativePending == null &&
+        messages.none { it.serverId == null } &&
+        (awaitingHistory || awaitingEarlierReply)
+
+/** A cached or indexed page may precede window merging. Keep wire offsets and tool boundaries intact. */
+internal fun List<SessionMessage>.honorHiddenRows(): List<SessionMessage> {
+    if (size < 2 || none { it.role == "hidden" && it.serverId != null }) return this
+    val hidden = filter { it.role == "hidden" }.mapNotNullTo(mutableSetOf()) { it.serverId }
+    if (none { it.role != "hidden" && it.serverId in hidden }) return this
+    return map { row ->
+        if (row.role != "hidden" && row.serverId in hidden) SessionMessage("hidden", "", serverId = row.serverId) else row
+    }
+}
+
+/** Collapse repeated physical rows before projection. Hidden wins regardless of wire order. */
+private fun HistoryPage.physicalRows(): List<SessionMessage> {
+    val byId = mutableMapOf<Long, SessionMessage>()
+    for (row in messages) {
+        val id = row.serverId ?: continue
+        if (byId[id]?.role != "hidden") byId[id] = row
+    }
+    // Preserve the position of legacy rows lacking an ID.
+    if (messages.any { it.serverId == null }) {
+        return messages.mapNotNull { row -> row.serverId?.let { byId.remove(it) } ?: row.takeIf { it.serverId == null } }
+    }
+    return byId.values.sortedBy { it.serverId }
+}
+
+/** An earlier page may contain filtered rows, so its raw count is not a visible split point. */
+private fun mergeLegacyReplay(
+    rows: List<ChatMsg>,
+    local: List<ChatMsg>,
+): List<ChatMsg> {
+    val end = local.indexOfLast { it.localSubmissionId == null && it.nativeFailure == null } + 1
+    val start = end - rows.size
+    if (start >= 0 && rows.indices.all { sameMessageForStitch(rows[it], local[start + it]) }) {
+        return local.take(start) + mergeHistoryPages(rows, local.drop(start)).messages
+    }
+    return mergeHistoryPages(rows, local).messages
+}
+
 internal fun SessionState.applyLatestPage(
     page: HistoryPage,
     replaceExisting: Boolean = false,
     clearConfirmedOnEmpty: Boolean = false,
 ) {
-    val fetched = mapHistory(page.messages)
-    val rows = if (replaceExisting || !page.hasMore) fetched else fetched.retainToolOrigins(messages)
-    val rawPageIds = page.messages.mapNotNull { it.serverId }.toSet()
-    val visibleRowIds = rows.mapNotNull { it.serverId }.toSet()
-    val hiddenIds =
-        page.messages
-            .filter { it.role == "hidden" }
-            .mapNotNull { it.serverId }
-            .toSet()
-    val hiddenOrDroppedIds = hiddenIds + (rawPageIds - visibleRowIds)
-    if (replaceExisting) {
-        messages = rows
-        forkPreview = emptyList()
-        awaitingEarlierReply =
-            page.hasMore &&
-            rows.isNotEmpty() &&
-            rows.all { it.delegationNoticePart()?.isBackgroundFailure() == false } &&
-            messages.none { it.replyBodyForActions() != null }
-        cachedPreview = emptyList()
-        previewUnavailable = false
-        reconcileLiveInput(hiddenOrDroppedIds)
-        serverLoaded = page.messages.size
-        noMore = !page.hasMore
-        historyError = null
-        return
-    }
-    if (clearConfirmedOnEmpty && page.messages.isEmpty() && !page.hasMore) {
-        val unconfirmedInFlight =
-            if (live != null || nativePending != null) {
-                messages.filter { it.serverId == null }
-            } else {
-                emptyList()
-            }
-        messages = unconfirmedInFlight
-        forkPreview = emptyList()
-        awaitingEarlierReply = false
-        cachedPreview = emptyList()
-        previewUnavailable = false
-        reconcileLiveInput(hiddenOrDroppedIds)
-        serverLoaded = 0
-        noMore = true
-        historyError = null
-        return
-    }
-    val merged =
-        if (rows.isEmpty() && hiddenOrDroppedIds.isNotEmpty()) {
-            val cleaned =
-                messages.filterNot { item ->
-                    val id = item.serverId
-                    id != null && id in hiddenOrDroppedIds
-                }
-            MergedHistory(cleaned, knownServerCount(cleaned))
+    val raw = page.physicalRows()
+    val rawIds = raw.mapNotNull { it.serverId }.toSet()
+    val first = rawIds.minOrNull()
+    val previous = knownRawServerIds
+    // A restored preview alone carries no proof that the client paged through a contiguous window.
+    val last = knownRawServerIds.maxOrNull()
+    val gap = page.hasMore && first != null && last != null && first > last
+    val reset = replaceExisting || gap || !page.hasMore
+    val earlier =
+        if (reset) {
+            emptySet()
         } else {
-            mergeHistoryPages(rows, messages, evictedServerIds = hiddenOrDroppedIds)
+            previous.filterTo(LinkedHashSet()) { first == null || it < first }
         }
-    messages = merged.messages
+    val fetched = mapHistory(raw)
+    val rows = if (reset) fetched else fetched.retainToolOrigins(messages)
+    val visible = rows.mapNotNull { it.serverId }.toSet()
+    val removed = previous - earlier - rawIds
+    val stale =
+        messages.mapNotNull { it.serverId }.filterTo(mutableSetOf()) { id ->
+            id !in rawIds && (reset || first != null && id >= first)
+        }
+    val evicted = (rawIds - visible) + removed + stale
+    val clear = clearConfirmedOnEmpty && raw.isEmpty() && !page.hasMore
+    if (reset || removed.isNotEmpty()) {
+        // A reply using a now-obsolete offset must neither restore the old tail nor unlock a newer load.
+        loadMoreToken++
+        loadingMore = false
+    }
+    messages =
+        when {
+            replaceExisting -> rows
+            clear && live == null && nativePending == null -> emptyList()
+            !reset && rawIds.isEmpty() && earlierRawNonIdCount > 0 -> mergeLegacyReplay(rows, messages)
+            else -> mergeHistoryWindow(rows, messages, evicted, first, page.hasMore).messages
+        }
     forkPreview = emptyList()
     awaitingEarlierReply =
         page.hasMore &&
         rows.isNotEmpty() &&
         rows.all { it.delegationNoticePart()?.isBackgroundFailure() == false } &&
         messages.none { it.replyBodyForActions() != null }
-    if (hiddenOrDroppedIds.isNotEmpty()) {
-        cachedPreview = cachedPreview.filterNot { it.serverId != null && it.serverId in hiddenOrDroppedIds }
-    }
-    if (!awaitingEarlierReply || cachedPreview.none { it.replyBodyForActions() != null }) cachedPreview = emptyList()
+    cachedPreview =
+        if (reset || !awaitingEarlierReply) {
+            emptyList()
+        } else {
+            cachedPreview
+                .filterNot { it.serverId != null && it.serverId in evicted }
+                .takeIf { preview -> preview.any { it.replyBodyForActions() != null } }
+                .orEmpty()
+        }
     previewUnavailable = false
-    reconcileLiveInput(hiddenOrDroppedIds)
-    // offset 计数包含被投影过滤的服务端记录。
-    serverLoaded = merged.serverLoaded + (page.messages.size - knownServerCount(rows)).coerceAtLeast(0)
-    noMore = !page.hasMore
+    reconcileLiveInput(evicted)
+    knownRawServerIds = earlier + rawIds
+    if (reset) earlierRawNonIdCount = 0
+    serverLoaded = knownRawServerIds.size + earlierRawNonIdCount + raw.count { it.serverId == null }
+    reachedBeginning = !page.hasMore || (!reset && reachedBeginning)
+    noMore = reachedBeginning
     historyError = null
 }
 
@@ -398,6 +477,20 @@ interface LoadMoreHost {
     var noMore: Boolean
     var serverLoaded: Int
     var messages: List<ChatMsg>
+
+    var reachedBeginning: Boolean
+        get() = noMore
+        set(value) {
+            noMore = value
+        }
+
+    var knownRawServerIds: Set<Long>
+        get() = messages.mapNotNull { it.serverId }.toSet()
+        set(_) {}
+
+    var earlierRawNonIdCount: Int
+        get() = 0
+        set(_) {}
 }
 
 /**
@@ -431,6 +524,10 @@ internal suspend fun runLoadMore(
     onEvictHidden: (Set<Long>) -> Unit = {},
 ): Boolean {
     if (host.loadingMore || host.noMore || !stillValid()) return false
+    val session = host as? SessionState
+    val token = session?.loadMoreToken
+
+    fun ownsLoad() = session?.loadMoreToken == token && stillOwnsLock()
     var offset = host.serverLoaded
     host.loadingMore = true
     try {
@@ -439,30 +536,27 @@ internal suspend fun runLoadMore(
             // 失败返回 null：不动 messages/noMore，保持可重试
             // （401 已在 fetch 里回登录页，取消异常原样抛给调用方）
             val page = fetch(offset) ?: return false
-            if (!stillValid()) return false
+            if (!stillValid() || !ownsLoad() || host.noMore) return false
             if (page.messages.isEmpty()) {
                 // 成功但没数据：确实到底了
+                host.reachedBeginning = true
                 host.noMore = true
                 return false
             }
             // 锚点 = 本地最老的一条带 serverId 的消息（列表头部）；
             // 先按原始页撤回 hidden 及映射丢弃的同号行（含正文与 cachedPreview），再判定偏移漂移。
-            val anchorId = host.messages.firstNotNullOfOrNull { it.serverId }
-            val rawPageIds = page.messages.mapNotNull { it.serverId }.toSet()
-            val mapped = mapHistory(page.messages)
-            val visibleRowIds = mapped.mapNotNull { it.serverId }.toSet()
-            val hiddenIds =
-                page.messages
-                    .filter { it.role == "hidden" }
-                    .mapNotNull { it.serverId }
-                    .toSet()
-            val hiddenOrDroppedIds = hiddenIds + (rawPageIds - visibleRowIds)
+            val anchorId = host.knownRawServerIds.minOrNull() ?: host.messages.firstNotNullOfOrNull { it.serverId }
+            val raw = page.physicalRows()
+            val rawPageIds = raw.mapNotNull { it.serverId }.toSet()
+            val known = host.knownRawServerIds.ifEmpty { host.messages.mapNotNull { it.serverId }.toSet() }
+            val mapped = mapHistory(raw)
+            val hiddenOrDroppedIds = rawPageIds - mapped.mapNotNull { it.serverId }.toSet()
             if (hiddenOrDroppedIds.isNotEmpty()) {
                 val filteredHost = host.messages.filterNot { it.serverId != null && it.serverId in hiddenOrDroppedIds }
                 if (filteredHost.size != host.messages.size) host.messages = filteredHost
                 onEvictHidden(hiddenOrDroppedIds)
             }
-            val pageOldestId = page.messages.mapNotNull { it.serverId }.minOrNull()
+            val pageOldestId = rawPageIds.minOrNull()
             if (pageDriftedPastAnchor(pageOldestId, anchorId)) {
                 if (driftRetries < MAX_PAGE_DRIFT_RETRIES) {
                     driftRetries++
@@ -470,39 +564,47 @@ internal suspend fun runLoadMore(
                     continue
                 }
                 // 推进 offset 让下次能继续往更早翻；绝不 noMore（更早历史必须还能拉）
-                host.serverLoaded = offset
+                host.serverLoaded = maxOf(host.serverLoaded, offset)
                 return false
             }
-            val original = host.messages
-            val bound = original.bindEarlierTools(page.messages, anchorId)
-            if (bound !== original) host.messages = bound
-            val add = mergeOlder(mapped, bound)
-            // 兜底按 serverId 去重：offset 一旦偏小（服务端分页与本地可见条数不一致），
-            // 重拉页会与已有消息重叠，直接拼会复制整段（P1-7）。
-            val existingIds = host.messages.mapNotNull { it.serverId }.toSet()
-            val fresh = add.filter { it.serverId == null || it.serverId !in existingIds }
-            if (fresh.isEmpty()) {
-                // 整页都是已有内容：服务端还有更早页时，这仍属于 offset 对齐漂移
-                // （d 恰为 PAGE_SIZE 整数倍时返回页正好等于本地窗口），必须继续往更早推进，
-                // 绝不能 noMore —— 否则更早历史本进程内再也拉不出。
-                if (page.hasMore && driftRetries < MAX_PAGE_DRIFT_RETRIES) {
-                    driftRetries++
-                    offset += page.messages.size.coerceAtLeast(1)
-                    continue
+            // Restored rows outside the confirmed window are not an anchor. Replace them as their page arrives.
+            val (unverified, original) =
+                host.messages.partition { row ->
+                    val id = row.serverId
+                    id != null && anchorId != null && id < anchorId && id !in known
                 }
-                // 没有更早页（hasMore=false）才是真的到底；否则只推进 offset 留给下次下拉
-                host.serverLoaded = offset + page.messages.size
-                if (!page.hasMore) host.noMore = true
-                return false
+            val prefix =
+                unverified.filter { row ->
+                    page.hasMore && (pageOldestId == null || requireNotNull(row.serverId) < pageOldestId)
+                }
+            val bound = original.bindEarlierTools(raw, original.firstNotNullOfOrNull { it.serverId })
+            val fresh = mergeOlder(mapped, bound).filter { it.serverId == null || it.serverId !in known }
+            if (fresh.isNotEmpty() || unverified.isNotEmpty() || bound !== original) {
+                host.messages = prefix + fresh + bound
             }
-            host.messages = fresh + host.messages
-            host.serverLoaded = offset + page.messages.size
-            if (!page.hasMore) host.noMore = true
-            return true
+            val updated = known + rawPageIds
+            val nonIdCount = raw.count { it.serverId == null }
+            host.knownRawServerIds = updated
+            host.earlierRawNonIdCount += nonIdCount
+            // A concurrent page-zero refresh may already have extended the opposite end.
+            host.serverLoaded =
+                maxOf(
+                    host.serverLoaded + (updated.size - known.size) + nonIdCount,
+                    offset + raw.size,
+                    updated.size + host.earlierRawNonIdCount,
+                )
+            if (!page.hasMore) {
+                host.reachedBeginning = true
+                host.noMore = true
+            }
+            if (fresh.isNotEmpty()) return true
+            if (!page.hasMore || driftRetries >= MAX_PAGE_DRIFT_RETRIES) return false
+            driftRetries++
+            offset = host.serverLoaded
         }
     } finally {
         // 切换 historySessionId 仍需解锁当前代际的 loadingMore；仅在跨撤权代际作废时不动新代际锁
-        if (stillOwnsLock()) host.loadingMore = false
+        if (ownsLoad()) host.loadingMore = false
     }
 }
 
@@ -510,13 +612,17 @@ internal suspend fun runLoadMore(
  * 拼接更早一页：在返回页里找到当前列表第一条，它之后的部分是重叠的旧内容，丢掉。
  * offset 是从最新往回数，期间来了新消息会整体后移，这样合并最稳。
  *
- * 定位优先用服务端 id（重复文本不会错切）；任一侧没有 id 时才退回文本，
+ * 定位优先用服务端 id（重复文本不会错切）；两侧都没有 id 时才退回文本，
  * tool-only 消息没有正文，用 callId 列表定位（P1-3）。
  */
 internal fun mergeOlder(
     mapped: List<ChatMsg>,
     cur: List<ChatMsg>,
 ): List<ChatMsg> {
+    val anchor = cur.firstNotNullOfOrNull { it.serverId }
+    if (anchor != null && mapped.any { it.serverId != null }) {
+        return mapped.takeWhile { it.serverId == null || it.serverId < anchor }
+    }
     val head = cur.firstOrNull() ?: return mapped
     val cut = mapped.indexOfFirst { sameMessageForStitch(it, head) }
     return if (cut >= 0) mapped.take(cut) else mapped
@@ -527,7 +633,7 @@ internal fun sameMessageForStitch(
     a: ChatMsg,
     b: ChatMsg,
 ): Boolean {
-    if (a.serverId != null && b.serverId != null) return a.serverId == b.serverId
+    if (a.serverId != null || b.serverId != null) return a.serverId == b.serverId
     if (a.role != b.role || b.localSubmissionId != null || !a.sameInputKind(b)) return false
     if (a.role == DELEGATION_NOTICE_ROLE) return a.sameDelegationNotice(b)
     if (a.plainText.isNotBlank() || b.plainText.isNotBlank()) return a.plainText == b.plainText
@@ -559,6 +665,7 @@ private fun sameEchoTail(
     if (local.serverId != null || local.localInterjectionOf != null || fetched.serverId == null || local.nativeFailure != null) return false
     if (local.localSubmissionId != null || !local.sameInputKind(fetched)) return false
     if (fetched.role != local.role) return false
+    if (fetched.messageUid != null && local.messageUid != null && fetched.messageUid != local.messageUid) return false
     val ft = fetched.plainText
     val lt = local.plainText
     if (ft.isNotBlank() || lt.isNotBlank()) return ft == lt
@@ -573,6 +680,7 @@ private fun sameEchoTime(
     fetched: ChatMsg,
     local: ChatMsg,
 ): Boolean {
+    if (fetched.messageUid != null && local.messageUid != null) return fetched.messageUid == local.messageUid
     if (fetched.sentAt <= 0L || local.sentAt <= 0L) return true
     if (abs(fetched.sentAt - local.sentAt) > ECHO_SENT_AT_WINDOW_MS) return false
     return fetched.sentAt + ECHO_TS_SKEW_MS >= local.sentAt
@@ -615,10 +723,11 @@ internal fun dropEchoedLocalTail(
     if (max >= 1 && sameEchoTail(fetched.last(), local.last())) {
         val f = fetched.last()
         val l = local.last()
-        if (f.sentAt > 0L &&
+        if (f.messageUid != null &&
+            f.messageUid == l.messageUid ||
+            f.sentAt > 0L &&
             l.sentAt > 0L &&
-            abs(f.sentAt - l.sentAt) <= ECHO_SENT_AT_WINDOW_MS &&
-            f.sentAt + ECHO_TS_SKEW_MS >= l.sentAt
+            sameEchoTime(f, l)
         ) {
             return local.dropLast(1)
         }
@@ -659,19 +768,27 @@ internal fun mergeHistoryPages(
     fetched: List<ChatMsg>,
     local: List<ChatMsg>,
     evictedServerIds: Set<Long> = emptySet(),
+): MergedHistory = mergeHistoryWindow(fetched, local, evictedServerIds, null, true)
+
+internal fun mergeHistoryWindow(
+    fetched: List<ChatMsg>,
+    local: List<ChatMsg>,
+    evictedServerIds: Set<Long>,
+    rawPageMinServerId: Long?,
+    pageHasMore: Boolean,
 ): MergedHistory {
+    val fetchedIds = fetched.mapNotNull { it.serverId }.toSet()
     val available =
-        if (evictedServerIds.isEmpty()) {
-            local
-        } else {
-            local.filterNot { it.serverId != null && it.serverId in evictedServerIds }
+        local.filterNot { row ->
+            val id = row.serverId ?: return@filterNot false
+            id in evictedServerIds ||
+                (id !in fetchedIds && (!pageHasMore || rawPageMinServerId != null && id >= rawPageMinServerId))
         }
     val update = available.matchNativeTurns(fetched)
     val activeLocal = update.local.reconcileReplyStorage(fetched)
     if (fetched.isEmpty()) return MergedHistory(activeLocal, knownServerCount(activeLocal))
     if (activeLocal.isEmpty()) return MergedHistory(fetched, knownServerCount(fetched))
     val remaining = activeLocal.withoutPersistedDelegationEchoes(fetched)
-    val fetchedIds = fetched.mapNotNull { it.serverId }.toSet()
     // 服务端一条 id 都没给（极老版本/异常响应）：没有可靠判据，退回按前缀文本对齐，
     // 只做“整段重叠”的拼接，绝不按“任意位置出现过”折叠（那会吞掉用户重发的同文本消息）。
     if (fetchedIds.isEmpty()) return MergedHistory(mergeWithoutIds(fetched, remaining), 0)

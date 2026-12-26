@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -40,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -886,6 +890,7 @@ internal fun SkillHubBrowseSheet(
                     .heightIn(max = 580.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val focus = LocalFocusManager.current
             Text(
                 text = "技能市场",
                 style = MaterialTheme.typography.titleMedium,
@@ -896,18 +901,9 @@ internal fun SkillHubBrowseSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedTextField(
-                    value = query,
-                    supportingText = {
-                        if (initial != null) {
-                            if (query.trim() == initial.name) {
-                                Text("外部链接 · " + listOfNotNull(initial.name, initial.source).joinToString(" · ") + "。请搜索并核对来源。")
-                            } else {
-                                Text("已修改名称。将在全部来源搜索。")
-                            }
-                        }
-                    },
-                    onValueChange = {
+                CatalogSearchBar(
+                    query = query,
+                    onQueryChange = {
                         if (query != it) {
                             query = it
                             entries = emptyList()
@@ -915,15 +911,17 @@ internal fun SkillHubBrowseSheet(
                             notice = null
                         }
                     },
-                    placeholder = { Text("搜索技能目录、标签或仓库") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
+                    placeholder = "搜索技能目录、标签或仓库",
+                    modifier = Modifier.weight(1f).border(1.dp, sheetScheme.outlineVariant, CircleShape),
+                    inputModifier = Modifier.testTag("skill-hub-search-input"),
+                    onSearch = { focus.clearFocus() },
                 )
                 HermesButton(
                     text = "搜索",
                     enabled = !loading && busyId == null,
                     onClick = {
                         scope.launch {
+                            focus.clearFocus()
                             if (query.isBlank()) {
                                 loadOfficialOrFeatured()
                                 return@launch
@@ -962,6 +960,15 @@ internal fun SkillHubBrowseSheet(
                 )
             }
 
+            val sourceHint =
+                when {
+                    initial == null -> "点「搜索」后，关键词会发送到技能市场。"
+                    query.trim() == initial.name ->
+                        "外部链接 · " + listOfNotNull(initial.name, initial.source).joinToString(" · ") + "。请搜索并核对来源。"
+                    query.isBlank() -> "点「搜索」查看推荐技能。"
+                    else -> "已修改名称。将在全部来源搜索。"
+                }
+            Text(sourceHint, style = MaterialTheme.typography.bodySmall, color = sheetScheme.onSurfaceVariant)
             notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 

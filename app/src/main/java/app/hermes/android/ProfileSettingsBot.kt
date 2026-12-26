@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -76,7 +77,7 @@ internal fun ProfileSettingsBot(
     onMessage: ((String) -> Unit)? = null,
 ) {
     var reading by remember { mutableStateOf(false) }
-    var notice by remember(profile) { mutableStateOf("") }
+    var notice by remember(store, profile) { mutableStateOf("") }
     var choosingProfile by rememberSaveable { mutableStateOf(false) }
     var approvalRefresh by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -101,8 +102,10 @@ internal fun ProfileSettingsBot(
     LaunchedEffect(store, profile) {
         try {
             store.refreshProfileIfStale(profile)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            botProfileFeedback(e)
+            notice = botProfileFeedback(e)
         }
     }
     val modelReadable =
@@ -266,7 +269,7 @@ internal fun ProfileSettingsBot(
             }
         }
         if (available && name != null) {
-            key(approvalRefresh) { BotDefaultApproval(store, name) }
+            key(approvalRefresh) { BotDefaultApproval(store, name, feedback) }
             if (capabilities != null) {
                 ProfileSettingsRow(
                     title = "Bot 能力",

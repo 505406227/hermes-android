@@ -97,7 +97,8 @@ internal class TimelineReading(
             busy = true
             if (manual) error = null
             try {
-                val page = client.fetchIndex(sid, profile, afterRowId = index?.cursor, guard = ::guard)
+                val resumeCursor = index?.cursor?.takeIf { client.hasCursor(profile, sid, it) }
+                val page = client.fetchIndex(sid, profile, afterRowId = resumeCursor, guard = ::guard)
                 if (current() && route == api.services.epochFor(service)) {
                     index = page
                     error = null
@@ -127,10 +128,11 @@ internal class TimelineReading(
     /** Progressively pulls every page of `/api/sessions/{id}/timeline` so the right-edge rail covers the whole conversation. */
     suspend fun loadAllProgressively(maxPages: Int = 20) {
         var pages = 0
-        while (current() && !unsupported && index?.complete != true && pages < maxPages) {
+        while (current() && !unsupported && error == null && index?.complete != true && pages < maxPages) {
             val beforeCursor = index?.cursor
             val beforeCount = index?.entries?.size ?: 0
             load(manual = false)
+            if (error != null || !current()) break
             pages++
             val after = index
             if (after == null || after.complete || (after.cursor == beforeCursor && after.entries.size == beforeCount)) break

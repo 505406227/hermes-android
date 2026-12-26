@@ -94,6 +94,7 @@ internal enum class CommandPaletteSettingRoute(
     SYSTEM_BACKUP_AND_EXPORT("备份与恢复", "Backup & Restore"),
     SYSTEM_DEBUG_SHARE("调试反馈共享", "Debug Share"),
     ABOUT_AND_UPDATES("关于与更新", "About & Updates"),
+    INTERFACE_PRESET("快捷设置", "Quick Settings", ConsolidatedSettingsSection.APPEARANCE),
 }
 
 internal enum class CommandPaletteSystemAction(

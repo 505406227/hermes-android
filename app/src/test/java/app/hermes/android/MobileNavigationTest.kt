@@ -16,6 +16,42 @@ import org.junit.Test
 
 class MobileNavigationTest {
     @Test
+    fun directorySearchOpensTheChosenLocalPageAfterTabSelectionAndRecreation() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val saver = MobileNavigation.saver("user", 9)
+        assertTrue(filterLocalSettingsEntries("快捷设置").any { it.localPage == "preset" })
+        for (entry in LOCAL_SETTINGS_SEARCH_ENTRIES) {
+            navigation.overlay = NavigationOverlay.Directory
+            navigation.openDirectorySetting(entry.localPage, "user", 9) { tab ->
+                assertEquals(HomeTab.Management, tab)
+                navigation.selectTab(tab, "alpha")
+            }
+            assertNull(navigation.overlay)
+            assertEquals(HermesWorkspace.Settings("alpha"), navigation.workspace)
+            assertEquals(entry.localPage, navigation.managementPage.value)
+            val restored = requireNotNull(saver.restore(save(saver, navigation)))
+            assertEquals(entry.localPage, restored.managementPage.value)
+        }
+    }
+
+    @Test
+    fun blockedOrStaleDirectorySelectionsCannotReplaceAnExistingManagementPage() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        navigation.selectTab(HomeTab.Management, "alpha")
+        navigation.managementPage.value = "servers"
+        navigation.overlay = NavigationOverlay.Directory
+        navigation.openDirectorySetting("preset", "user", 9) { assertEquals(HomeTab.Management, it) }
+        assertEquals(NavigationOverlay.Directory, navigation.overlay)
+        assertEquals("servers", navigation.managementPage.value)
+        navigation.openDirectorySetting("preset", "other", 9) { error("Wrong account") }
+        navigation.openDirectorySetting("preset", "user", 10) { error("Wrong generation") }
+        navigation.openDirectorySetting("unknown", "user", 9) { error("Unregistered destination") }
+        navigation.overlay = null
+        navigation.openDirectorySetting("preset", "user", 9) { error("Expired callback") }
+        assertEquals("servers", navigation.managementPage.value)
+    }
+
+    @Test
     fun linkedTaskChatReturnsToActivityRegardlessOfTheUnderlyingPageAndRecreation() {
         for (start in listOf(HomePage.Chat, HomePage.Messages)) {
             val saver = MobileNavigation.saver("user", 9)
@@ -448,6 +484,7 @@ class MobileNavigationTest {
         assertEquals(ManagementGroup.entries.toSet(), routes.mapNotNull { it.placement().group }.toSet())
         assertEquals(
             setOf(
+                ManagementGroup.ConversationArchive,
                 ManagementGroup.VoiceAndLanguage,
                 ManagementGroup.Assistants,
                 ManagementGroup.Models,

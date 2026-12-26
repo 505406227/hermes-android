@@ -25,9 +25,11 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
@@ -575,10 +577,17 @@ class ThemeArchiveDeviceTest {
         }
 
         ui.onNodeWithText("VS Code 商店").performClick()
+        val input = ui.onNodeWithTag("marketplace-search-input")
+        input.performClick()
+        input.performTextReplacement("draft")
+        input.performImeAction()
+        ui.onNodeWithContentDescription("清空搜索").performClick()
+        ui.runOnIdle { assertEquals(0, requestCount.get()) }
         // 1. Start search A ("Tokyo"), edit query to "Dracula" before A resolves -> A never overwrites UI.
         ui.onNodeWithTag("marketplace-search-input").performTextReplacement("Tokyo")
         ui.onNodeWithText("搜索").performClick()
         assertTrue(tokyoEntered.await(5, TimeUnit.SECONDS))
+        assertEquals(1, requestCount.get())
         ui.onNodeWithTag("marketplace-search-input").performTextReplacement("Dracula")
         tokyoRelease.countDown()
         ui.waitForIdle()

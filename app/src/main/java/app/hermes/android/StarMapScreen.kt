@@ -28,12 +28,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +52,11 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,13 +90,30 @@ internal fun StarMapScreen(
     onOpenSession: ((String) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
+    key(profile, client) {
+        StarMapContent(profile, label, client, onOpenSession, onBack)
+    }
+}
+
+@Composable
+private fun StarMapContent(
+    profile: String,
+    label: String,
+    client: MemoryEditorClient,
+    onOpenSession: ((String) -> Unit)?,
+    onBack: () -> Unit,
+) {
     BackHandler(onBack = onBack)
+    val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     var liveGraph by remember(profile) { mutableStateOf<StarMapGraph?>(null) }
     var importedPreview by remember(profile) { mutableStateOf<StarMapGraph?>(null) }
     var loading by remember(profile) { mutableStateOf(true) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
-    var filter by remember(profile) { mutableStateOf(StarMapFilter()) }
+    val liveFilter = remember { mutableStateOf(StarMapFilter()) }
+    val previewFilter = remember(importedPreview) { mutableStateOf(StarMapFilter()) }
+    var filter by (if (importedPreview == null) liveFilter else previewFilter)
     var playing by remember(profile) { mutableStateOf(false) }
     var selectedNodeId by remember(profile) { mutableStateOf<String?>(null) }
     var showLayoutShareDialog by remember(profile) { mutableStateOf(false) }
@@ -100,11 +124,19 @@ internal fun StarMapScreen(
     var zoom by remember(profile) { mutableFloatStateOf(1f) }
 
     fun loadGraph() {
+        loading = true
+        error = null
+        liveGraph = null
+        showRawExportDialog = false
+        if (importedPreview == null) {
+            selectedNodeId = null
+            playing = false
+        }
         scope.launch {
-            loading = true
-            error = null
             try {
-                liveGraph = client.getLearningGraph(profile)
+                val graph = client.getLearningGraph(profile)
+                liveFilter.value = liveFilter.value.forRefreshedGraph(graph)
+                liveGraph = graph
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
@@ -117,22 +149,28 @@ internal fun StarMapScreen(
 
     LaunchedEffect(profile, client) { loadGraph() }
 
-    LaunchedEffect(playing) {
+    val activeSource = importedPreview ?: liveGraph ?: StarMapGraph()
+    val layout = remember(activeSource) { computeStarMapLayout(activeSource) }
+    val hasTimeline = layout.maxTimestamp > layout.minTimestamp
+    LaunchedEffect(playing, hasTimeline) {
         if (!playing) return@LaunchedEffect
-        if (filter.timelineProgress >= 0.99f) {
+        if (!hasTimeline) {
+            playing = false
+            return@LaunchedEffect
+        }
+        if (filter.timelineProgress >= 1f) {
             filter = filter.copy(timelineProgress = 0f)
         }
         while (playing) {
             delay(50L)
+            if (!playing) break
             val next = (filter.timelineProgress + 0.015f).coerceAtMost(1f)
             filter = filter.copy(timelineProgress = next)
             if (next >= 1f) playing = false
         }
     }
 
-    val activeSource = importedPreview ?: liveGraph ?: StarMapGraph()
     val filteredGraph = remember(activeSource, filter) { filterStarMapGraph(activeSource, filter) }
-    val layout = remember(activeSource) { computeStarMapLayout(activeSource) }
     val selectedNode = remember(activeSource, selectedNodeId) { activeSource.nodes.find { it.id == selectedNodeId } }
     val isPreviewMode = importedPreview != null
 
@@ -152,6 +190,7 @@ internal fun StarMapScreen(
             HermesIconButton(
                 icon = AppIconName.Download,
                 contentDescription = "导出原始记忆数据",
+                enabled = !isPreviewMode && liveGraph != null && !loading,
                 onClick = { showRawExportDialog = true },
             )
             HermesIconButton(
@@ -181,6 +220,7 @@ internal fun StarMapScreen(
                         text = "返回实时星图",
                         style = HermesButtonStyle.Tonal,
                         onClick = {
+                            playing = false
                             importedPreview = null
                             selectedNodeId = null
                         },
@@ -190,12 +230,12 @@ internal fun StarMapScreen(
 
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
-            OutlinedTextField(
-                value = filter.query,
-                onValueChange = { filter = filter.copy(query = it) },
-                placeholder = { Text("搜索技能或记忆节点…") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            CatalogSearchBar(
+                query = filter.query,
+                onQueryChange = { filter = filter.copy(query = it) },
+                placeholder = "搜索技能或记忆节点",
+                inputModifier = Modifier.testTag("star-map-search"),
+                onSearch = { focus.clearFocus() },
             )
 
             Row(
@@ -262,9 +302,13 @@ internal fun StarMapScreen(
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
-            if (loading && liveGraph == null) {
+            if (loading && !isPreviewMode) {
                 Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                     HermesShimmerList(count = 4, lines = 2)
+                }
+            } else if (!isPreviewMode && liveGraph == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    HermesButton("重新加载星图", onClick = ::loadGraph)
                 }
             } else if (filteredGraph.nodes.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
@@ -318,6 +362,10 @@ internal fun StarMapScreen(
             }
         }
 
+        val currentTs = starMapTimelineCutoff(layout.minTimestamp, layout.maxTimestamp, filter.timelineProgress)
+        val date = remember(currentTs) { formatStarMapEpochDate(currentTs) }
+        val count = filteredGraph.nodes.size
+        val total = activeSource.nodes.size
         // Timeline Growth Replay Scrubber
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -329,7 +377,8 @@ internal fun StarMapScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HermesIconButton(
-                    icon = if (playing) AppIconName.Stop else AppIconName.Play,
+                    icon = if (playing) AppIconName.Pause else AppIconName.Play,
+                    enabled = hasTimeline,
                     contentDescription = if (playing) "暂停生长回放" else "播放生长回放",
                     compact = true,
                     onClick = { playing = !playing },
@@ -340,15 +389,8 @@ internal fun StarMapScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.weight(1f))
-                val currentTs =
-                    if (layout.maxTimestamp > layout.minTimestamp) {
-                        layout.minTimestamp +
-                            ((layout.maxTimestamp - layout.minTimestamp) * filter.timelineProgress.toDouble()).toLong()
-                    } else {
-                        layout.maxTimestamp
-                    }
                 Text(
-                    text = "${filteredGraph.nodes.size}/${activeSource.nodes.size} · ${formatStarMapEpochDate(currentTs)}",
+                    text = "$count/$total · $date",
                     style = MaterialTheme.typography.labelSmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -359,8 +401,22 @@ internal fun StarMapScreen(
                     playing = false
                     filter = filter.copy(timelineProgress = it)
                 },
+                enabled = hasTimeline,
+                colors =
+                    SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    ),
                 valueRange = 0f..1f,
-                modifier = Modifier.fillMaxWidth(),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("star-map-timeline")
+                        .semantics {
+                            contentDescription = "星图回放时间"
+                            stateDescription = "$date，显示 $count 个节点，共 $total 个"
+                        },
             )
         }
     }
@@ -373,6 +429,13 @@ internal fun StarMapScreen(
             readOnlyPreview = isPreviewMode,
             client = client,
             onFocusNode = { selectedNodeId = it },
+            onAccessDenied = { message ->
+                selectedNodeId = null
+                liveGraph = null
+                playing = false
+                showRawExportDialog = false
+                error = message
+            },
             onOpenSession = onOpenSession,
             onMutated = {
                 selectedNodeId = null
@@ -386,6 +449,7 @@ internal fun StarMapScreen(
         StarMapLayoutShareDialog(
             graph = activeSource,
             onImportPreview = { decoded ->
+                playing = false
                 importedPreview = decoded
                 selectedNodeId = null
                 showLayoutShareDialog = false
@@ -394,7 +458,7 @@ internal fun StarMapScreen(
         )
     }
 
-    if (showRawExportDialog) {
+    if (showRawExportDialog && !isPreviewMode && liveGraph != null && !loading) {
         StarMapRawExportDialog(
             graph = activeSource,
             onDismiss = { showRawExportDialog = false },
@@ -549,13 +613,14 @@ private fun StarMapCanvas(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StarMapNodeInspectorSheet(
+internal fun StarMapNodeInspectorSheet(
     profile: String,
     node: StarMapNode,
     graph: StarMapGraph,
     readOnlyPreview: Boolean,
     client: MemoryEditorClient,
     onFocusNode: (String) -> Unit,
+    onAccessDenied: (String) -> Unit,
     onOpenSession: ((String) -> Unit)?,
     onMutated: () -> Unit,
     onDismiss: () -> Unit,
@@ -569,6 +634,19 @@ private fun StarMapNodeInspectorSheet(
     var loading by remember(node.id) { mutableStateOf(!readOnlyPreview) }
     var busy by remember(node.id) { mutableStateOf(false) }
     var error by remember(node.id) { mutableStateOf<String?>(null) }
+
+    var retry by remember(node.id) { mutableStateOf(false) }
+
+    fun reportFailure(
+        err: Exception,
+        fallback: String,
+    ) {
+        if (err is ApiException && (err.httpCode == 401 || err.httpCode == 403)) {
+            onAccessDenied(err.message ?: "当前无法访问记忆星图")
+        } else {
+            error = err.message ?: fallback
+        }
+    }
 
     val neighbors =
         remember(graph, node.id) {
@@ -584,18 +662,19 @@ private fun StarMapNodeInspectorSheet(
             graph.nodes.filter { it.id in ids }
         }
 
-    LaunchedEffect(node.id, profile, readOnlyPreview) {
+    LaunchedEffect(node.id, profile, readOnlyPreview, retry) {
         if (readOnlyPreview) return@LaunchedEffect
         loading = true
         error = null
         try {
             val loaded = client.getLearningNode(profile, node.id)
+            check(loaded.ok && loaded.id == node.id) { "无法读取节点正文" }
             detail = loaded
             draftContent = loaded.content
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Exception) {
-            error = err.message ?: "无法读取节点正文"
+            reportFailure(err, "无法读取节点正文")
         } finally {
             loading = false
         }
@@ -673,6 +752,8 @@ private fun StarMapNodeInspectorSheet(
                 SettingsNoticeCard("导入的布局预览不包含正文内容，也不支持编辑或删除。")
             } else if (loading) {
                 HermesShimmerList(count = 3, lines = 2)
+            } else if (detail == null) {
+                HermesButton("重新读取节点", onClick = { retry = !retry })
             } else if (editing) {
                 OutlinedTextField(
                     value = draftContent,
@@ -682,7 +763,7 @@ private fun StarMapNodeInspectorSheet(
                     minLines = 6,
                     maxLines = 14,
                     enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("star-map-node-draft"),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -698,12 +779,13 @@ private fun StarMapNodeInspectorSheet(
                                 busy = true
                                 error = null
                                 try {
-                                    client.updateLearningNode(profile, node.id, draftContent)
+                                    val result = client.updateLearningNode(profile, node.id, draftContent)
+                                    check(result.ok) { result.message.ifBlank { "保存失败" } }
                                     onMutated()
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (err: Exception) {
-                                    error = err.message ?: "保存失败"
+                                    reportFailure(err, "保存失败")
                                 } finally {
                                     busy = false
                                 }
@@ -790,14 +872,15 @@ private fun StarMapNodeInspectorSheet(
                     busy = true
                     error = null
                     try {
-                        client.deleteLearningNode(profile, node.id)
+                        val result = client.deleteLearningNode(profile, node.id)
+                        check(result.ok) { result.message.ifBlank { "操作失败" } }
                         confirmDelete = false
                         onMutated()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (err: Exception) {
                         confirmDelete = false
-                        error = err.message ?: "操作失败"
+                        reportFailure(err, "操作失败")
                     } finally {
                         busy = false
                     }
@@ -885,10 +968,10 @@ private fun StarMapLayoutShareDialog(
                             importError = null
                         },
                         label = { Text("粘贴布局分享码") },
+                        modifier = Modifier.fillMaxWidth().testTag("star-map-import"),
                         placeholder = { Text("粘贴分享码") },
                         minLines = 3,
                         maxLines = 6,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

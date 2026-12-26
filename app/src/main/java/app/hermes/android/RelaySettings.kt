@@ -223,14 +223,14 @@ private fun RelaySettingsActions(
         Text(channel, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         if (entry.lastCheck > 0) {
             Text(
-                "上次检查 · " + taskTimestamp(Instant.ofEpochMilli(entry.lastCheck).toString()),
+                "上次检查 · " + taskDeviceTime(Instant.ofEpochMilli(entry.lastCheck).toString()),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
         }
         if (entry.lastPost > 0) {
             Text(
-                "上次提醒 · " + taskTimestamp(Instant.ofEpochMilli(entry.lastPost).toString()),
+                "上次提醒 · " + taskDeviceTime(Instant.ofEpochMilli(entry.lastPost).toString()),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )

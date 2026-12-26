@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -702,23 +704,30 @@ private fun VsCodeMarketplaceSheet(
             }
 
             if (!tabPaste) {
+                val focus = LocalFocusManager.current
+                Text(
+                    "点「搜索」后，关键词会发送到 VS Code Marketplace。留空可查看热门主题。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { next ->
+                    CatalogSearchBar(
+                        query = query,
+                        onQueryChange = { next ->
                             if (next != query && searching) {
                                 invalidateSearch()
                                 statusHint = null
                             }
                             query = next
                         },
-                        label = { Text("搜索主题（如 Tokyo Night、Dracula）") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("marketplace-search-input"),
+                        placeholder = "搜索主题（如 Tokyo Night、Dracula）",
+                        modifier = Modifier.weight(1f).border(1.dp, scheme.outlineVariant, CircleShape),
+                        inputModifier = Modifier.testTag("marketplace-search-input"),
+                        onSearch = { focus.clearFocus() },
                     )
                     if (searching) {
                         OutlinedButton(
@@ -733,6 +742,7 @@ private fun VsCodeMarketplaceSheet(
                         Button(
                             enabled = canSearch && installingId == null,
                             onClick = {
+                                focus.clearFocus()
                                 val requestedQuery = query.trim()
                                 val seq = ++searchSeq
                                 searchJob?.cancel()

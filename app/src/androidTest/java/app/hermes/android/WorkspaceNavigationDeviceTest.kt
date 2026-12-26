@@ -187,10 +187,14 @@ class WorkspaceNavigationDeviceTest {
             .performClick()
         ui.onNodeWithTag("inline-phone-control-switch").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("manage-search-bar").assertIsDisplayed()
-        // All 6 flat SettingsSubgroupPage groups open cleanly, expose every child route, and release self-control guard.
+        // Visit all groups regardless of the device's current menu layout.
+        val behindAdvanced =
+            ManagementGroup.entries.filter { group ->
+                group.isSubgroupPage && ui.onAllNodes(hasTestTag("manage-${group.name}")).fetchSemanticsNodes().isEmpty()
+            }
         for (group in ManagementGroup.entries.filter { it.isSubgroupPage }) {
             ui
-                .onNodeWithTag("manage-${group.name}")
+                .onNodeWithTag(if (group in behindAdvanced) "advanced-settings" else "manage-${group.name}")
                 .performScrollTo()
                 .assertIsDisplayed()
                 .performClick()

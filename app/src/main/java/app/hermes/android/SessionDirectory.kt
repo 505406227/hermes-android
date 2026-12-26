@@ -131,12 +131,32 @@ internal fun SessionState.canSubmitInDirectory(): Boolean =
     !directoryOpening && !directoryNeedsAttach && !directoryViewOnly && observedNative == null
 
 internal fun SessionState.useDirectoryTranscript(id: String) {
-    if (historySessionId != id) {
+    val previous = historySessionId
+    if (previous != id) {
+        if (!previous.isNullOrBlank()) {
+            // 物理记录已切换。旧行号、工具和阅读位置只属于原记录，保留尚未确认的本地输入。
+            messages =
+                messages.filter { row ->
+                    row.role == "user" &&
+                        row.serverId == null &&
+                        (row.localSubmissionId != null || row.localInterjectionOf != null) &&
+                        row.sourceHistory == null &&
+                        row.sourceOwner == null
+                }
+            forkPreview = emptyList()
+            sentReferences.clear()
+            readingPosition = null
+            historyError = null
+            historyEpoch++
+        }
         cachedPreview = emptyList()
         previewUnavailable = false
         awaitingEarlierReply = false
-        noMore = false
-        serverLoaded = 0
+        historyRequestToken++
+        historyRequest = null
+        historyRetrying = false
+        appliedHistory = null
+        resetHistoryPaginationState()
     }
     storedSessionId = id
 }

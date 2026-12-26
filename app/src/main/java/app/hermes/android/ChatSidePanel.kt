@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -42,6 +43,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,13 +110,15 @@ internal val LocalChatSideWorkspaceCards = compositionLocalOf<ChatSideWorkspaceC
  * updates the position synchronously. The transcript stays mounted during a drag. */
 internal class ChatPanelMotion(
     private val scope: CoroutineScope,
-    val widthPx: Float,
-    private val reduceMotion: Boolean,
-    private val canClose: () -> Boolean = { true },
-    private val guidance: GuidanceTarget? = null,
-    private val selectTasks: (() -> Unit)? = null,
-    private val onReveal: () -> Unit,
+    widthPx: Float,
+    private var reduceMotion: Boolean,
+    private var canClose: () -> Boolean = { true },
+    private var guidance: GuidanceTarget? = null,
+    private var selectTasks: (() -> Unit)? = null,
+    private var onReveal: () -> Unit,
 ) {
+    var widthPx: Float = widthPx
+        private set
     var revealed by mutableFloatStateOf(0f)
         private set
     private var animation: Job? = null
@@ -122,6 +126,36 @@ internal class ChatPanelMotion(
     private var startedClosed = false
     private var peak = 0f
     val covering by derivedStateOf { committed || revealed > 0f }
+
+    fun update(
+        widthPx: Float,
+        reduceMotion: Boolean,
+        canClose: () -> Boolean,
+        guidance: GuidanceTarget?,
+        selectTasks: (() -> Unit)?,
+        onReveal: () -> Unit,
+    ) {
+        val oldWidth = this.widthPx
+        this.widthPx = widthPx
+        this.reduceMotion = reduceMotion
+        this.canClose = canClose
+        this.guidance = guidance
+        this.selectTasks = selectTasks
+        this.onReveal = onReveal
+        if (oldWidth > 0f && oldWidth != widthPx && revealed > 0f) {
+            if (animation?.isActive == true) {
+                revealed = (revealed * (widthPx / oldWidth)).coerceIn(0f, widthPx)
+                settle(committed)
+            } else {
+                revealed =
+                    if (committed) {
+                        widthPx
+                    } else {
+                        (revealed * (widthPx / oldWidth)).coerceIn(0f, widthPx)
+                    }
+            }
+        }
+    }
 
     fun reset() {
         animation?.cancel()
@@ -268,14 +302,15 @@ internal fun ChatSidePanel(
         val widthPx = with(LocalDensity.current) { panelWidth.roundToPx().coerceAtLeast(1).toFloat() }
         val target = if (available) rememberGuidanceTarget(GuidanceCue.Activity, owner to widthPx) else null
         val supportsTasks = SplitSecondaryPane.SUBAGENT in pageOrder
+        val latestOnOpenPanel by rememberUpdatedState(onOpenPanel)
         val motion =
-            remember(owner, widthPx, reduced, available, scheduleNavigation, target, supportsTasks) {
+            remember(owner) {
                 ChatPanelMotion(
-                    scope,
-                    widthPx,
-                    reduced,
-                    scheduleNavigation::canLeavePane,
-                    target,
+                    scope = scope,
+                    widthPx = widthPx,
+                    reduceMotion = reduced,
+                    canClose = scheduleNavigation::canLeavePane,
+                    guidance = target,
                     selectTasks =
                         if (supportsTasks) {
                             { chosen = SplitSecondaryPane.SUBAGENT }
@@ -287,14 +322,35 @@ internal fun ChatSidePanel(
                     focus.clearFocus(force = true)
                 }
             }
-        DisposableEffect(motion) { onDispose { motion.reset() } }
+        SideEffect {
+            motion.update(
+                widthPx = widthPx,
+                reduceMotion = reduced,
+                canClose = scheduleNavigation::canLeavePane,
+                guidance = target,
+                selectTasks =
+                    if (supportsTasks) {
+                        { chosen = SplitSecondaryPane.SUBAGENT }
+                    } else {
+                        null
+                    },
+                onReveal = {
+                    keyboard?.hide()
+                    focus.clearFocus(force = true)
+                },
+            )
+        }
+        LaunchedEffect(owner, available) {
+            if (!available) motion.reset()
+        }
+        DisposableEffect(owner) { onDispose { motion.reset() } }
         val covering = available && motion.covering
         var wasCovering by remember(owner) { mutableStateOf(false) }
-        LaunchedEffect(covering) {
+        LaunchedEffect(owner, covering) {
             if (covering) {
                 openEpoch++
                 compactRejectedNotice = null
-                onOpenPanel?.invoke()
+                latestOnOpenPanel?.invoke()
             } else if (wasCovering) {
                 confirmCompact = false
                 compactRejectedNotice = null

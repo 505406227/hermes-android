@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +36,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +60,67 @@ internal data class LogsViewerUiState(
     val availableComponents: List<String> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
+    val queryRevision: Long = 0,
 )
+
+internal fun LogsViewerUiState.changeLogFilter(
+    file: ServerLogFile = selectedFile,
+    level: LogLevelFilter = levelFilter,
+    component: String? = componentFilter,
+    search: String = searchQuery,
+    refresh: Boolean = false,
+): LogsViewerUiState {
+    val switching = selectedFile != file
+    if (!refresh && !switching && level == levelFilter && component == componentFilter && search == searchQuery) return this
+    return copy(
+        selectedFile = file,
+        levelFilter = level,
+        componentFilter = if (switching) null else component,
+        searchQuery = if (switching) "" else search,
+        entries = if (refresh && !switching) entries else emptyList(),
+        availableComponents = if (switching) emptyList() else availableComponents,
+        loading = true,
+        error = null,
+        queryRevision = queryRevision + 1,
+    )
+}
+
+internal fun Result<LogBatchResult>.deniedLogAccess(): Boolean {
+    val failure = exceptionOrNull() as? ApiException
+    return failure?.httpCode == 401 || failure?.httpCode == 403
+}
+
+internal fun LogsViewerUiState.acceptLogResult(
+    query: LogsViewerUiState,
+    result: Result<LogBatchResult>,
+    silent: Boolean,
+): LogsViewerUiState {
+    if (query.queryRevision != queryRevision) return this
+    if (result.deniedLogAccess()) {
+        return copy(
+            liveFollow = false,
+            entries = emptyList(),
+            availableComponents = emptyList(),
+            loading = false,
+            error = "当前无法访问日志，请检查权限后刷新",
+        )
+    }
+    if (silent && !liveFollow) return this
+    val batch = result.getOrElse { return if (silent) this else copy(loading = false, error = it.message ?: "无法读取日志") }
+    if (batch.file != selectedFile) return copy(loading = false, error = "日志来源已改变，请刷新")
+    val components =
+        if (componentFilter == null) {
+            batch.availableComponents
+        } else {
+            (availableComponents + batch.availableComponents + componentFilter).distinct().sorted()
+        }
+    return copy(
+        entries = filterLogEntriesLocally(batch.entries, levelFilter, componentFilter, searchQuery),
+        availableComponents = components,
+        loading = false,
+        error = null,
+    )
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -202,12 +263,14 @@ internal fun LogsViewerScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("按关键词筛选（服务端最多扫描 2000 行）", fontSize = 12.sp) },
-                singleLine = true,
+            val searchFocus = LocalFocusManager.current
+            CatalogSearchBar(
+                query = state.searchQuery,
+                onQueryChange = onSearchChange,
+                placeholder = if (state.selectedFile.isLocal) "筛选本机日志" else "搜索服务端日志",
                 modifier = Modifier.weight(1f),
+                inputModifier = Modifier.testTag("logs-search"),
+                onSearch = { searchFocus.clearFocus() },
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("实时", fontSize = 10.sp, color = scheme.onSurfaceVariant)
@@ -218,6 +281,12 @@ internal fun LogsViewerScreen(
                 )
             }
         }
+        Text(
+            text = if (state.selectedFile.isLocal) "关键词仅在本机筛选。" else "停止输入后，关键词会自动发到当前服务器查询。",
+            modifier = Modifier.padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
 
         // Action bar: Copy / Share / Export / AI Analyze (all fail-closed redacted!)
         FlowRow(

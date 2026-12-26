@@ -1,0 +1,226 @@
+package app.hermes.android
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HistoryWindowInvariantTest {
+    private val session =
+        SessionState("fixture").apply {
+            botProfile = "alpha"
+            sessionId = "thread"
+        }
+
+    private val pending = ChatMsg("user", listOf(Part.Text("repeat")), localSubmissionId = "pending")
+
+    private fun page(
+        ids: List<Long>,
+        more: Boolean,
+        hidden: Set<Long> = emptySet(),
+    ) = HistoryPage(
+        ids.map {
+            if (it in hidden) SessionMessage("hidden", "", serverId = it) else SessionMessage("user", "repeat", serverId = it)
+        },
+        more,
+    )
+
+    // Expected physical coverage is specified by each transcript, independently of the merge implementation.
+    private fun checkWindow(
+        raw: List<Long>,
+        beginning: Boolean,
+        visible: List<Long> = raw,
+        waiting: Boolean = false,
+    ) {
+        assertEquals(raw.toSet(), session.knownRawServerIds)
+        assertEquals(raw.size, session.serverLoaded)
+        assertEquals(0, session.earlierRawNonIdCount)
+        assertEquals(beginning, session.reachedBeginning)
+        assertEquals(beginning, session.noMore)
+        val expected: List<Long?> = if (waiting) visible + listOf(null) else visible
+        assertEquals(expected, session.messages.map { it.serverId })
+        assertEquals(if (waiting) listOf("pending") else emptyList<String>(), session.messages.mapNotNull { it.localSubmissionId })
+    }
+
+    @Test
+    fun disconnectedTailReopensPagingAndBridgesMissingMiddleWithoutDroppingPendingInput() =
+        runBlocking {
+            session.applyLatestPage(page(listOf(10L, 20L), more = false))
+            session.messages = session.messages + pending
+            session.applyLatestPage(page(listOf(50L, 60L), more = true, hidden = setOf(50L)))
+            checkWindow(listOf(50L, 60L), beginning = false, visible = listOf(60L), waiting = true)
+            assertTrue(
+                loadEarlierMessages(session) { _, offset ->
+                    assertEquals(2, offset)
+                    page(listOf(30L, 40L), more = true)
+                },
+            )
+            assertTrue(
+                loadEarlierMessages(session) { _, offset ->
+                    assertEquals(4, offset)
+                    page(listOf(10L, 20L), more = false)
+                },
+            )
+            checkWindow(
+                listOf(10L, 20L, 30L, 40L, 50L, 60L),
+                beginning = true,
+                visible = listOf(10L, 20L, 30L, 40L, 60L),
+                waiting = true,
+            )
+        }
+
+    @Test
+    fun cachedPreviewAndSummaryRespectHiddenRowsInBothWireOrders() =
+        runBlocking {
+            val safe = SessionMessage("user", "allowed", serverId = 1L)
+            val shadow = SessionMessage("user", "withdrawn", serverId = 2L)
+            val hidden = SessionMessage("hidden", "", serverId = 2L)
+            for (rows in listOf(listOf(safe, hidden, shadow), listOf(safe, shadow, hidden))) {
+                val stamp = TranscriptFingerprint("thread", 1L, rows.size)
+                val cache = SessionTranscriptCache(this) { _, _ -> SessionMessagesOutcome.Success(rows, false) }
+                cache.load(stamp)
+                val page = requireNotNull(cache.peek(stamp))
+                assertEquals(listOf(1L), mapHistory(page.messages).map { it.serverId })
+                assertEquals(1L, cache.summaries().getValue(stamp).serverId)
+                session.applyLatestPage(page)
+                checkWindow(listOf(1L, 2L), beginning = true, visible = listOf(1L))
+            }
+        }
+
+    @Test
+    fun authoritativeHiddenTailEvictsPreviouslyVisibleRowsAndDeletedIdsFromPreview() {
+        session.applyLatestPage(page(listOf(1L, 2L, 4L, 7L, 9L), more = false))
+        session.cachedPreview = session.messages
+        repeat(2) {
+            session.applyLatestPage(page(listOf(4L, 7L), more = true, hidden = setOf(4L, 7L)))
+            checkWindow(listOf(1L, 2L, 4L, 7L), beginning = true, visible = listOf(1L, 2L))
+            assertTrue(session.cachedPreview.none { it.serverId in setOf(4L, 7L, 9L) })
+        }
+        session.applyLatestPage(page(listOf(7L, 12L), more = true))
+        checkWindow(listOf(1L, 2L, 4L, 7L, 12L), beginning = true, visible = listOf(1L, 2L, 7L, 12L))
+    }
+
+    @Test
+    fun completeReplacementAndEmptyConfirmationRemoveObsoleteRowsButKeepInFlightSubmission() {
+        session.applyLatestPage(page(listOf(1L, 2L, 4L, 5L), more = true))
+        session.nativePending = NativeCheckpoint(maybeAccepted = true)
+        session.messages = session.messages + pending
+        session.applyLatestPage(page(listOf(2L, 4L), more = false))
+        checkWindow(listOf(2L, 4L), beginning = true, waiting = true)
+        session.applyLatestPage(page(emptyList(), more = false), clearConfirmedOnEmpty = true)
+        checkWindow(emptyList(), beginning = true, waiting = true)
+    }
+
+    @Test
+    fun hiddenOnlyMiddlePageCountsEvenWhenPaginationContinuesToFindAVisibleRow() =
+        runBlocking {
+            session.applyLatestPage(page(listOf(5L, 6L), more = true))
+            val offsets = mutableListOf<Int>()
+            assertTrue(
+                loadEarlierMessages(session) { _, offset ->
+                    offsets += offset
+                    when (offset) {
+                        2 -> page(listOf(3L, 4L), more = true, hidden = setOf(3L, 4L))
+                        4 -> page(listOf(1L, 2L), more = false)
+                        else -> error("Unexpected offset $offset")
+                    }
+                },
+            )
+            assertEquals(listOf(2, 4), offsets)
+            checkWindow((1L..6L).toList(), beginning = true, visible = listOf(1L, 2L, 5L, 6L))
+            session.applyLatestPage(page(listOf(6L, 7L), more = true))
+            checkWindow((1L..7L).toList(), beginning = true, visible = listOf(1L, 2L, 5L, 6L, 7L))
+        }
+
+    @Test
+    fun lateOlderPageCannotReconnectAnUnbridgedGapOrAssertFalseBeginning() =
+        runBlocking {
+            session.applyLatestPage(page(listOf(3L, 4L), more = true))
+            val inserted =
+                loadEarlierMessages(session) { _, offset ->
+                    assertEquals(2, offset)
+                    session.applyLatestPage(page(listOf(9L, 10L), more = true))
+                    page(listOf(1L, 2L), more = false)
+                }
+            assertFalse(inserted)
+            assertFalse(session.loadingMore)
+            checkWindow(listOf(9L, 10L), beginning = false)
+        }
+
+    @Test
+    fun oldFinallyAndReentrantLoadCannotUnlockNewRequestAfterRewind() =
+        runBlocking {
+            session.applyLatestPage(page(listOf(3L, 4L, 5L, 6L), more = true, hidden = setOf(4L)))
+            val oldReply = CompletableDeferred<HistoryPage>()
+            val newReply = CompletableDeferred<HistoryPage>()
+            val old =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    loadEarlierMessages(session) { _, offset ->
+                        assertEquals(4, offset)
+                        oldReply.await()
+                    }
+                }
+            assertTrue(session.loadingMore)
+            session.applyLocalRewindState(targetMessageId = 5L, newHeadId = 4L)
+            assertFalse(session.loadingMore)
+            checkWindow(listOf(3L, 4L), beginning = false, visible = listOf(3L))
+            val current =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    loadEarlierMessages(session) { _, offset ->
+                        assertEquals(2, offset)
+                        newReply.await()
+                    }
+                }
+            assertTrue(session.loadingMore)
+            oldReply.complete(page(listOf(1L, 2L), more = false))
+            assertFalse(old.await())
+            assertTrue(session.loadingMore)
+            assertFalse(loadEarlierMessages(session) { _, _ -> error("Concurrent page read") })
+            assertTrue(session.loadingMore)
+            checkWindow(listOf(3L, 4L), beginning = false, visible = listOf(3L))
+            newReply.complete(page(listOf(1L, 2L), more = false))
+            assertTrue(current.await())
+            assertFalse(session.loadingMore)
+            checkWindow((1L..4L).toList(), beginning = true, visible = listOf(1L, 2L, 3L))
+        }
+
+    @Test
+    fun replayingAnUnnumberedTailKeepsTheEarlierPageOnce() =
+        runBlocking {
+            val tail = HistoryPage(listOf(SessionMessage("user", "C"), SessionMessage("assistant", "D")), true)
+            session.applyLatestPage(tail)
+            assertTrue(
+                loadEarlierMessages(session) { _, offset ->
+                    assertEquals(2, offset)
+                    HistoryPage(listOf(SessionMessage("user", "A"), SessionMessage("assistant", "B")), false)
+                },
+            )
+            repeat(2) {
+                session.applyLatestPage(tail)
+                assertEquals(4, session.serverLoaded)
+                assertEquals(listOf("A", "B", "C", "D"), session.messages.map { it.plainText })
+                assertTrue(session.noMore)
+            }
+        }
+
+    @Test
+    fun hiddenPrefixStillCountsAsReachedAfterRewind() {
+        session.applyLatestPage(page(listOf(2L, 4L, 5L), more = false, hidden = setOf(2L, 4L)))
+        session.applyLocalRewindState(targetMessageId = 5L, newHeadId = 4L)
+        checkWindow(listOf(2L, 4L), beginning = true, visible = emptyList())
+    }
+
+    @Test
+    fun changingStoredTranscriptCannotBorrowRowsOrOffsetsFromTheOldOne() {
+        session.applyLatestPage(page(listOf(1L, 2L, 3L), more = false))
+        session.input = "unsent"
+        session.useDirectoryTranscript("new-thread")
+        session.applyLatestPage(page(listOf(100L, 110L), more = true))
+        checkWindow(listOf(100L, 110L), beginning = false)
+        assertEquals("unsent", session.input)
+    }
+}

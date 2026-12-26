@@ -24,8 +24,12 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -37,6 +41,7 @@ import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesStateBanner
 import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.HermesWallpaperArea
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 internal class MessageHomeActions(
     val newPrivate: (String) -> Unit,
@@ -250,11 +255,25 @@ internal fun MobileHome(
                     navigation.filter = next
                     preferences.setMessageTab(navigation.groups)
                 }
-                LaunchedEffect(pager.settledPage) { selectTab(filters[pager.settledPage]) }
+                var programmaticTarget by remember { mutableStateOf<Int?>(null) }
+                LaunchedEffect(pager) {
+                    snapshotFlow { Triple(pager.settledPage, pager.isScrollInProgress, programmaticTarget) }
+                        .distinctUntilChanged()
+                        .collect { (settled, scrolling, pending) ->
+                            if (!scrolling && (pending == null || pending == settled)) {
+                                selectTab(filters[settled])
+                            }
+                        }
+                }
                 LaunchedEffect(navigation.filter) {
                     val target = navigation.filter.ordinal
-                    if (target != pager.settledPage) {
-                        if (reducedMotion) pager.scrollToPage(target) else pager.animateScrollToPage(target)
+                    if (target != pager.currentPage || target != pager.settledPage) {
+                        programmaticTarget = target
+                        try {
+                            if (reducedMotion) pager.scrollToPage(target) else pager.animateScrollToPage(target)
+                        } finally {
+                            if (programmaticTarget == target) programmaticTarget = null
+                        }
                     }
                 }
                 ConversationListFrame(

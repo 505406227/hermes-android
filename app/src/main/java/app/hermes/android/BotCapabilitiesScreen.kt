@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -403,12 +404,13 @@ private fun RemoteSkillsManagementSection(
         }
     }
 
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        placeholder = { Text("搜索技能名称、分类或说明") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
+    val searchFocus = LocalFocusManager.current
+    CatalogSearchBar(
+        query = query,
+        onQueryChange = { query = it },
+        placeholder = "搜索技能名称、分类或说明",
+        inputModifier = Modifier.testTag("managed-skills-search"),
+        onSearch = { searchFocus.clearFocus() },
     )
 
     actionNotice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }

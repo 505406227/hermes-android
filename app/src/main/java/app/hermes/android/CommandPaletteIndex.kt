@@ -619,6 +619,16 @@ internal object CommandPaletteIndexBuilder {
             )
         items +=
             settingItem(
+                id = "setting:interface_preset",
+                route = CommandPaletteSettingRoute.INTERFACE_PRESET,
+                subtitle = "菜单布局 · 简洁、进阶、完整",
+                aliases = listOf("菜单布局", "会话菜单", "界面预设", "menu layout", "interface preset", "preset", "kjsz"),
+                keywords = listOf("新手", "入门", "简洁", "进阶", "完整", "完整功能", "常规设置", "高级设置", "beginner", "advanced", "full"),
+                icon = AppIconName.Menu,
+                scope = scope,
+            )
+        items +=
+            settingItem(
                 id = "setting:appearance_and_theme",
                 route = CommandPaletteSettingRoute.APPEARANCE_AND_THEME,
                 subtitle = "主题、深浅色、动态取色、字号、壁纸与主题导入导出",
@@ -1355,6 +1365,7 @@ internal object CommandPaletteIndexBuilder {
         aliases: List<String>,
         icon: AppIconName,
         scope: CommandPaletteScope,
+        keywords: List<String> = emptyList(),
         category: CommandPaletteCategory = CommandPaletteCategory.SETTING,
         priority: Int = category.defaultPriority,
     ): CommandPaletteItem =
@@ -1365,6 +1376,7 @@ internal object CommandPaletteIndexBuilder {
             englishTitle = route.titleEn,
             subtitle = subtitle,
             aliases = aliases + listOf(route.titleZh, route.titleEn, "settings", "设置"),
+            keywords = keywords,
             icon = icon,
             target =
                 CommandPaletteTarget.OpenSetting(

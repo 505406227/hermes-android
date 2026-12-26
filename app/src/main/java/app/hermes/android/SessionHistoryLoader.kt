@@ -59,9 +59,8 @@ internal fun clearRevokedProfileHistory(
             s.messages = emptyList()
             s.forkPreview = emptyList()
             s.appliedHistory = null
-            s.serverLoaded = 0
-            s.noMore = false
-            s.loadingMore = false
+            s.awaitingEarlierReply = false
+            s.resetHistoryPaginationState()
             s.previewUnavailable = true
             s.historyError = REVOKED_BOT_HISTORY_ERROR
         } else if (s.historyError == REVOKED_BOT_HISTORY_ERROR) {
@@ -142,9 +141,7 @@ internal fun SessionState.clearUnavailableHistory() {
     referenceTarget = null
     forkPreview = emptyList()
     appliedHistory = null
-    serverLoaded = 0
-    noMore = false
-    loadingMore = false
+    resetHistoryPaginationState()
 }
 
 internal fun purgeUnavailableReadingPositions(
@@ -296,6 +293,22 @@ internal class SessionHistoryLoader(
         return page.messages.all { it.role == "hidden" || it.matchesArtifactSource(key, active) }
     }
 
+    internal fun matchesCurrentOwnerForPreview(
+        profile: String?,
+        key: String,
+        page: HistoryPage,
+    ): Boolean = matchesCurrentOwner(profile, key, page)
+
+    private fun SessionState.hasStaleVisibleOwner(
+        key: String,
+        owner: String?,
+    ): Boolean =
+        owner != null &&
+            messages.any { row ->
+                (row.serverId != null || row.sourceHistory != null || row.sourceOwner != null) &&
+                    !row.matchesArtifactSource(key, owner)
+            }
+
     fun isProfileAllowed(profile: String?): Boolean = canDisplayProfile(profile)
 
     fun evictRevokedProfiles() {
@@ -347,11 +360,16 @@ internal class SessionHistoryLoader(
     ) {
         if (s.placeholderSid || s.botProfile == null) return
         if (!matchesCurrentOwner(s.botProfile, version.transcriptId, page)) return
-        s.applyLatestPage(page, replaceExisting = replaceExisting, clearConfirmedOnEmpty = clearConfirmedOnEmpty)
+        s.applyLatestPage(
+            page,
+            replaceExisting = replaceExisting || s.hasStaleVisibleOwner(version.transcriptId, sourceAt(s.botProfile)),
+            clearConfirmedOnEmpty = clearConfirmedOnEmpty,
+        )
         onVerifiedRows(s, page)
         if (clearConfirmedOnEmpty && page.messages.isEmpty() && !page.hasMore) {
             onAuthoritativeEmptyHistory(s)
         }
+        s.replaceHistoryOnNextFetch = false
         s.appliedHistory = version
         s.stale = false
         s.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
@@ -364,6 +382,7 @@ internal class SessionHistoryLoader(
         sid: String,
         offset: Int,
         manual: Boolean = false,
+        stillCurrent: () -> Boolean = { true },
     ): SessionMessagesOutcome =
         fetchHistoryInternal(
             sid = sid,
@@ -373,7 +392,7 @@ internal class SessionHistoryLoader(
             expectedGrant = null,
             expectedOwner = null,
             checkExpectedOwner = false,
-            stillCurrent = { true },
+            stillCurrent = stillCurrent,
         )
 
     /** 手动读取单条指定物理会话的更早一页，不重定向到其他分支，并严格校验最新权限与归属证据。 */
@@ -503,7 +522,7 @@ internal class SessionHistoryLoader(
                         return SessionMessagesOutcome.Failure("此会话已不可访问", false, 404)
                     }
                     val activeSearch = localSearch
-                    val wire = out.messages.verifiedTranscript(capturedOwner, resolved)
+                    val wire = out.messages.honorHiddenRows().verifiedTranscript(capturedOwner, resolved)
                     val rows = activeSearch.restoreKnownNotices(resolved, wire)
                     if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure("此 Bot 已不可访问", false, 403)
                     if (!sameTranscript()) return changedTranscript()
@@ -546,11 +565,29 @@ internal class SessionHistoryLoader(
     suspend fun loadHistoryPage(
         sid: String,
         offset: Int,
-    ): HistoryPage? =
-        when (val out = fetchHistory(sid, offset)) {
+        pagination: SessionState? = null,
+        stillCurrent: () -> Boolean = { true },
+    ): HistoryPage? {
+        // An older-page response can revoke a transcript before the caller sees its result.
+        // Recheck the same window inside the loader, including on Main before any cache eviction.
+        val token = pagination?.loadMoreToken
+        val epoch = pagination?.historyEpoch
+
+        fun current() =
+            stillCurrent() &&
+                (
+                    pagination == null ||
+                        pagination.loadMoreToken == token &&
+                        pagination.historyEpoch == epoch &&
+                        pagination.historySessionId == sid.rawSessionId() &&
+                        pagination.botProfile == sid.sessionProfile()
+                )
+        if (!current()) return null
+        return when (val out = fetchHistory(sid, offset, stillCurrent = ::current)) {
             is SessionMessagesOutcome.Success -> HistoryPage(out.messages, out.hasMore)
             else -> null
         }
+    }
 
     suspend fun loadHistory(
         sid: String,
@@ -577,10 +614,7 @@ internal class SessionHistoryLoader(
         val cached = transcripts.peek(version)
         val capturedOwner = sourceAt(s.botProfile)
         val staleCachedOwner = cached != null && !matchesCurrentOwner(s.botProfile, version.transcriptId, cached)
-        val staleVisibleOwner =
-            s.appliedHistory == version &&
-                capturedOwner != null &&
-                s.messages.lastOrNull { it.serverId != null }?.matchesArtifactSource(version.transcriptId, capturedOwner) == false
+        val staleVisibleOwner = s.hasStaleVisibleOwner(version.transcriptId, capturedOwner)
         val effectiveForce = force || s.replaceHistoryOnNextFetch || confirming || staleCachedOwner || staleVisibleOwner
         if (!effectiveForce && s.appliedHistory == version) return
         if (!effectiveForce) {
@@ -592,19 +626,25 @@ internal class SessionHistoryLoader(
             }
         }
         if (staleCachedOwner) evictSessions(setOf(version.transcriptId))
-        if (!effectiveForce && s.messages.isEmpty() && !s.previewUnavailable) {
-            transcripts.peek(historyKey)?.let { stalePage ->
-                val previewRows = mapHistory(stalePage.messages)
-                if (previewRows.isNotEmpty()) {
-                    s.cachedPreview = previewRows
+        if (!effectiveForce && s.messages.isEmpty() && s.canShowCachedPreview()) {
+            val stalePage = transcripts.peek(version.transcriptId) ?: transcripts.peek(historyKey)
+            if (stalePage != null) {
+                if (matchesCurrentOwner(s.botProfile, version.transcriptId, stalePage)) {
+                    val previewRows = mapHistory(stalePage.messages)
+                    if (previewRows.isNotEmpty()) {
+                        s.cachedPreview = previewRows
+                    }
+                } else {
+                    evictSessions(setOf(version.transcriptId, historyKey))
                 }
             }
         }
         if (!effectiveForce && s.historyRequest == version) return
+        val profile = s.botProfile ?: return
+        val startGrant = readGrant(profile)
         val auth = state.authGeneration
         val epoch = s.historyEpoch
         val token = ++s.historyRequestToken
-        val replaceExisting = s.replaceHistoryOnNextFetch
         s.historyRequest = version
         s.historyRetrying = s.messages.isEmpty() || (effectiveForce && !confirming)
         scope.launch {
@@ -618,6 +658,7 @@ internal class SessionHistoryLoader(
                     (!selfClearedUnavailable && s.historyEpoch != epoch) ||
                     s.historySessionId != sid ||
                     s.historyRequest != version ||
+                    readGrant(profile) != startGrant ||
                     sourceAt(s.botProfile) != capturedOwner ||
                     fingerprint(historyKey) != version
                 ) {
@@ -630,13 +671,12 @@ internal class SessionHistoryLoader(
                             val checked = checkedMessages.matchNativeTurns(mapHistory(outcome.messages)).local
                             if (checked === checkedMessages || checked.any { it.localInterjectionOf == interjection }) return@launch
                         }
-                        val shouldReplace = replaceExisting || s.replaceHistoryOnNextFetch
-                        s.replaceHistoryOnNextFetch = false
                         applyHistory(
                             s,
                             version,
                             HistoryPage(outcome.messages, outcome.hasMore),
-                            replaceExisting = shouldReplace,
+                            // 回退只刷新尾部，保留已加载的更早页。正文归属变化才整体替换。
+                            replaceExisting = staleVisibleOwner,
                             clearConfirmedOnEmpty = effectiveForce && !confirming,
                         )
                     }
@@ -656,62 +696,6 @@ internal class SessionHistoryLoader(
                     s.historyRetrying = false
                     s.historyRequest = null
                 }
-            }
-        }
-    }
-
-    /**
-     * replay.truncated 兜底：拉落库消息。
-     * 已有列表是服务器列表的前缀时只补尾部，保留已有 Part 结构（工具块/审批卡）不动；
-     * 前缀对不上才整体替换，并按服务端原始记录数与 hasMore 同步恢复分页状态，避免上翻跳过整页或误判到底。
-     */
-    fun resyncFromServer(s: SessionState) {
-        if (s.botProfile == null || s.placeholderSid) return
-        val sid = s.historySessionId ?: return
-        val gen = state.authGeneration
-        val epoch = s.historyEpoch
-        val historyKey = profileSessionKey(s.botProfile, sid)
-        val startVersion = unavailableVersion(historyKey)
-        scope.launch {
-            val page = loadHistoryPage(historyKey, 0) ?: return@launch
-            if (page.messages.isEmpty()) return@launch
-            withContext(Dispatchers.Main) {
-                if (gen != state.authGeneration ||
-                    state.sessions[s.key] !== s ||
-                    s.historyEpoch != epoch ||
-                    !canDisplayProfile(s.botProfile) ||
-                    s.historySessionId != sid ||
-                    s.previewUnavailable ||
-                    unavailableVersion(historyKey) != startVersion ||
-                    !matchesCurrentOwner(s.botProfile, historyKey, page)
-                ) {
-                    return@withContext
-                }
-                val fetched = mapHistory(page.messages)
-                val cur = s.messages
-                val prefixSame =
-                    cur.size <= fetched.size &&
-                        cur.indices.all { i ->
-                            cur[i].sourceOwner == fetched[i].sourceOwner &&
-                                cur[i].sourceHistory == fetched[i].sourceHistory &&
-                                sameMessageForStitch(cur[i], fetched[i])
-                        }
-                s.messages =
-                    when {
-                        prefixSame -> cur.retainToolOrigins(fetched) + fetched.drop(cur.size)
-                        page.hasMore -> fetched.retainToolOrigins(cur)
-                        else -> fetched
-                    }
-                val kept = fetched.mapNotNull { it.serverId }.toSet()
-                s.reconcileLiveInput(page.messages.mapNotNull { it.serverId }.toSet() - kept)
-                s.forkPreview = emptyList()
-                val pageCount = maxOf(page.messages.size, knownServerCount(fetched))
-                if (prefixSame) {
-                    if (s.serverLoaded < pageCount) s.serverLoaded = pageCount
-                } else {
-                    s.serverLoaded = pageCount
-                }
-                s.noMore = !page.hasMore
             }
         }
     }

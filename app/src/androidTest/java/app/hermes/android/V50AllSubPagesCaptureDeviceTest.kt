@@ -968,6 +968,7 @@ class V50AllSubPagesCaptureDeviceTest {
     fun capture04SettingsSubgroupsAndLayoutChecks() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = ctx.getSharedPreferences("v50-cap-sg-${UUID.randomUUID()}", 0)
+        prefs.edit().putString("standard_menu_preset", InterfaceMode.Full.name).apply()
         val storage = InMemoryMobileGrantStorage()
         val grantStore = MobileGrantStore(storage)
         val coordinator = MobileExecutionCoordinator(grantStore)
@@ -991,7 +992,7 @@ class V50AllSubPagesCaptureDeviceTest {
                                 2 -> Density(density.density * maxWidth.value / 840f, 1f)
                                 else -> density
                             }
-                        CompositionLocalProvider(LocalDensity provides contentDensity) {
+                        CompositionLocalProvider(LocalDensity provides contentDensity, LocalInterfacePreferences provides prefs) {
                             when (mode) {
                                 3 ->
                                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -1107,9 +1108,10 @@ class V50AllSubPagesCaptureDeviceTest {
             ui.onNodeWithTag("management-list").performTouchInput { swipeUp() }
             saveShot("v50_settings_home_bottom")
 
-            // All 6 flat SettingsSubgroupPage screens
+            // All flat SettingsSubgroupPage screens
             val subgroups =
                 listOf(
+                    ManagementGroup.ConversationArchive to "settings_subgroup_archive",
                     ManagementGroup.VoiceAndLanguage to "v50_subgroup_voice_language",
                     ManagementGroup.Assistants to "v50_subgroup_assistants",
                     ManagementGroup.Models to "v50_subgroup_models",

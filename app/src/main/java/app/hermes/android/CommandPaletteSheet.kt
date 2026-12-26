@@ -717,8 +717,8 @@ private fun TopSearchResultsBody(
     val category = controller.selectedCategory
     val questionFilter = controller.questionFilter
 
-    var ranked by remember(controller) {
-        mutableStateOf<List<CommandPaletteSearchHit>?>(null)
+    var rankedState by remember(controller) {
+        mutableStateOf<Pair<Pair<String, Int>, List<CommandPaletteSearchHit>>?>(null)
     }
     LaunchedEffect(controller.visible) {
         if (controller.visible) {
@@ -726,8 +726,10 @@ private fun TopSearchResultsBody(
         }
     }
     LaunchedEffect(controller, query, revision) {
-        ranked = controller.allDisplayHits()
+        val computed = controller.allDisplayHits()
+        rankedState = (query to revision) to computed
     }
+    val ranked = rankedState?.takeIf { it.first == (query to revision) }?.second
     val hits =
         remember(ranked, category) {
             ranked.orEmpty().filter { category == null || it.item.category == category }
@@ -781,6 +783,7 @@ private fun TopSearchResultsBody(
         // update and recomposition. Never dispatch a row for an old query.
         if (controller.visible &&
             controller.pendingConfirmation == null &&
+            ranked != null &&
             controller.revision == revision &&
             controller.query == query &&
             controller.selectedCategory == category

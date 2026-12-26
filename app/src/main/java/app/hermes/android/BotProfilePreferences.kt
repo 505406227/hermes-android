@@ -57,8 +57,10 @@ internal class BotProfilePreferences(
     accountKey: String,
 ) {
     private val scope = botPreferencePrefix(accountKey)
-    private val messagePolicy =
-        mutableStateOf(RunningInput.entries.firstOrNull { it.name == prefs.getString(scope + "runningInput", null) } ?: RunningInput.Queue)
+    private val messagePolicy = mutableStateOf(storedRunningInput())
+
+    internal fun storedRunningInput(): RunningInput =
+        RunningInput.entries.firstOrNull { it.name == prefs.getString(scope + "runningInput", null) } ?: RunningInput.Queue
 
     fun usageMode(): UsageMode = if (prefs.getString(scope + "usageMode", null) == "Minimal") UsageMode.Minimal else UsageMode.Standard
 
@@ -79,8 +81,10 @@ internal class BotProfilePreferences(
     fun runningInput(): RunningInput = messagePolicy.value
 
     fun setRunningInput(value: RunningInput) {
-        prefs.edit { putString(scope + "runningInput", value.name) }
-        messagePolicy.value = value
+        synchronized(prefs) {
+            prefs.edit { putString(scope + "runningInput", value.name) }
+            messagePolicy.value = value
+        }
     }
 
     fun selected(): String? = prefs.getString(scope + "selected", null)?.takeIf(String::isNotBlank)
@@ -226,11 +230,27 @@ internal class BotProfilePreferences(
 
     fun promptLibrary(): List<SavedPrompt> = runCatching { portablePrompts() }.getOrElse { emptyList() }
 
-    fun saveLibrary(items: List<SavedPrompt>): Boolean {
+    internal fun commitTransfer(
+        changes: PreferenceChanges,
+        current: () -> Boolean,
+    ): Boolean = changes.saveIfCurrent(prefs, current)
+
+    internal fun commitTransferDeferred(
+        changes: PreferenceChanges,
+        current: () -> Boolean,
+    ): (() -> Unit)? = changes.saveIfCurrentDeferred(prefs, current)
+
+    fun saveLibrary(
+        items: List<SavedPrompt>,
+        expected: List<SavedPrompt>,
+    ): Boolean {
         val key = scope + "promptLibrary"
-        if (prefs.contains(key) && promptLibrary().isEmpty()) return false
         val raw = if (items.isEmpty()) null else encodePromptLibrary(items)
-        return prefs.commitOrRestore(mapOf(key to raw))
+        val changes = PreferenceChanges()
+        changes.stage(prefs, mapOf(key to raw))
+        return changes.saveIfCurrent(prefs) {
+            runCatching { portablePrompts() }.getOrNull() == expected
+        }
     }
 
     fun hasPromptAssignment(profile: String): Boolean = prefs.contains(profileScope(profile) + "prompt.everyEnabled")

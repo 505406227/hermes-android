@@ -21,12 +21,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -84,9 +86,9 @@ internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
             localPage = "conversations",
             title = "聊天与提醒",
             subtitle = "发送行为、通知与批量清理",
-            groupLabel = "日常偏好",
+            groupLabel = "常规设置",
             icon = HermesIcon.Chat,
-            keywords = listOf("聊天与提醒", "插话", "通知", "批量删除", "清空气泡", "会话", "消息", "提醒"),
+            keywords = listOf("日常偏好", "聊天与提醒", "插话", "通知", "批量删除", "清空气泡", "会话", "消息", "提醒"),
         ),
         LocalSettingsSearchEntry(
             localPage = "voice",
@@ -100,15 +102,23 @@ internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
             localPage = "phone",
             title = "系统提示词",
             subtitle = "对话预设与手机阅读说明",
-            groupLabel = "声音与语言",
+            groupLabel = "AI 助手",
             icon = HermesIcon.Prompt,
             keywords = listOf("系统提示词", "阅读说明", "提示词", "prompt"),
         ),
         LocalSettingsSearchEntry(
+            localPage = "preset",
+            title = "快捷设置",
+            subtitle = "菜单布局 · 简洁、进阶、完整",
+            groupLabel = "常规设置",
+            icon = HermesIcon.Mode,
+            keywords = listOf("新手", "入门", "完整功能", "常规设置", "高级设置", "会话菜单", "preset"),
+        ),
+        LocalSettingsSearchEntry(
             localPage = "mode",
-            title = "界面精简模式",
-            subtitle = "在标准与精简界面之间切换",
-            groupLabel = "声音与语言",
+            title = "使用模式",
+            subtitle = "在标准界面与极简私聊之间切换",
+            groupLabel = "常规设置",
             icon = HermesIcon.Mode,
             keywords = listOf("界面精简模式", "极简", "标准", "使用模式", "精简"),
         ),
@@ -148,9 +158,9 @@ internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
             localPage = "about",
             title = "关于 Hermes",
             subtitle = "版本信息、项目缘起与开源许可",
-            groupLabel = "费用、系统与关于",
+            groupLabel = "帮助与关于",
             icon = HermesIcon.Info,
-            keywords = listOf("关于", "版本", "许可", "缘起", "about", "开源"),
+            keywords = listOf("费用、系统与关于", "关于", "版本", "许可", "缘起", "about", "开源"),
         ),
     )
 
@@ -204,6 +214,7 @@ internal enum class ManagementGroup(
     PhoneCapabilities("手机数据权限", HermesIcon.Shield, isSubgroupPage = false),
     AppearanceAndReading("外观与主题", HermesIcon.Palette, isSubgroupPage = false),
     Usage("用量与费用", HermesIcon.Chart, isSubgroupPage = false),
+    ConversationArchive("会话归档", HermesIcon.Archive, isSubgroupPage = true),
     VoiceAndLanguage("声音与语言", HermesIcon.Speaker, isSubgroupPage = true),
     Assistants("AI 助手", HermesIcon.Bot, isSubgroupPage = true),
     Models("模型与密钥", HermesIcon.Cloud, isSubgroupPage = true),
@@ -227,10 +238,10 @@ internal fun ParityRoute.placement(): ModulePlacement =
         ParityRoute.ThemeGallery -> ModulePlacement("外观与主题", HermesIcon.Palette, ManagementGroup.AppearanceAndReading)
         ParityRoute.Analytics -> ModulePlacement("用量与费用", HermesIcon.Chart, ManagementGroup.Usage)
         ParityRoute.LanguageSettings -> ModulePlacement("界面语言与排版", HermesIcon.Translate, ManagementGroup.VoiceAndLanguage)
-        ParityRoute.AutoArchive -> ModulePlacement("自动归档", HermesIcon.Clock, ManagementGroup.VoiceAndLanguage)
+        ParityRoute.AutoArchive -> ModulePlacement("自动归档", HermesIcon.Clock, ManagementGroup.ConversationArchive)
         is ParityRoute.BotDistribution -> ModulePlacement("备份与分享助手", HermesIcon.Share, ManagementGroup.Assistants)
         ParityRoute.Providers -> ModulePlacement("AI 服务商与密钥", HermesIcon.Cloud, ManagementGroup.Models)
-        ParityRoute.ModelAdvanced -> ModulePlacement("思考深度与备用模型", HermesIcon.Brain, ManagementGroup.Models)
+        ParityRoute.ModelAdvanced -> ModulePlacement("思考深度与备用模型", HermesIcon.Spark, ManagementGroup.Models)
         ParityRoute.LocalModels -> ModulePlacement("本机运行模型 (llama.cpp)", HermesIcon.Phone, ManagementGroup.Models)
         ParityRoute.MemoryEditor -> ModulePlacement("AI 记住关于我的事", HermesIcon.Edit, ManagementGroup.MemoryAndSkills)
         ParityRoute.StarMap -> ModulePlacement("记忆关系图", HermesIcon.Spark, ManagementGroup.MemoryAndSkills)
@@ -290,6 +301,16 @@ internal fun ManagementOverview(
     var selected by rememberSaveable { mutableStateOf<ManagementGroup?>(null) }
     var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
     val standard = mode != UsageMode.Minimal
+    val preset = rememberInterfaceMode()
+    var advancedOpen by rememberSaveable(preset, standard) { mutableStateOf(false) }
+    val wideTopScroll = rememberScrollState()
+    val wideBottomScroll = rememberScrollState()
+    val moveTop = remember { movableContentOf<@Composable () -> Unit> { it() } }
+    val moveBottom =
+        remember {
+            movableContentOf<@Composable (Boolean) -> Unit, Boolean> { content, wide -> content(wide) }
+        }
+    val moveDetail = remember { movableContentOf<@Composable () -> Unit> { it() } }
     val currentAppearance = LocalHermesAppearance.current
     val baseAppearance =
         appearanceSummary.ifBlank { "${currentAppearance.displayName} · ${currentAppearance.themeMode.label}" }
@@ -316,14 +337,6 @@ internal fun ManagementOverview(
                             onClick = { onOpenLocal("voice") },
                         ),
                     )
-                    add(
-                        SettingsSubgroupRow(
-                            title = "系统提示词",
-                            subtitle = "对话预设与手机阅读说明",
-                            icon = HermesIcon.Prompt,
-                            onClick = { onOpenLocal("phone") },
-                        ),
-                    )
                     if (onOpenModule != null) {
                         add(
                             SettingsSubgroupRow(
@@ -333,10 +346,15 @@ internal fun ManagementOverview(
                                 onClick = { onOpenModule(ParityRoute.LanguageSettings) },
                             ),
                         )
+                    }
+                }
+            ManagementGroup.ConversationArchive ->
+                buildList {
+                    if (onOpenModule != null) {
                         add(
                             SettingsSubgroupRow(
                                 title = "自动归档",
-                                subtitle = "静默会话自动归档天数",
+                                subtitle = "按会话闲置天数自动整理",
                                 icon = HermesIcon.Clock,
                                 onClick = { onOpenModule(ParityRoute.AutoArchive) },
                             ),
@@ -348,17 +366,6 @@ internal fun ManagementOverview(
                                 title = "已归档",
                                 icon = HermesIcon.Archive,
                                 onClick = onOpenArchive,
-                            ),
-                        )
-                    }
-                    if (changeMode) {
-                        add(
-                            SettingsSubgroupRow(
-                                title = "界面精简模式",
-                                icon = HermesIcon.PanelsVertical,
-                                trailing = mode.label,
-                                tag = "manage-mode",
-                                onClick = { onOpenLocal("mode") },
                             ),
                         )
                     }
@@ -380,6 +387,14 @@ internal fun ManagementOverview(
                             subtitle = "新建、切换与查看全部助手",
                             icon = HermesIcon.Bot,
                             onClick = { onOpenLocal("bots") },
+                        ),
+                    )
+                    add(
+                        SettingsSubgroupRow(
+                            title = "系统提示词",
+                            subtitle = "对话预设与手机阅读说明",
+                            icon = HermesIcon.Prompt,
+                            onClick = { onOpenLocal("phone") },
                         ),
                     )
                     if (showCapabilities) {
@@ -417,7 +432,7 @@ internal fun ManagementOverview(
                         SettingsSubgroupRow(
                             title = "思考深度与备用模型",
                             subtitle = "深度思考、快速模式与自动切换",
-                            icon = HermesIcon.Brain,
+                            icon = HermesIcon.Spark,
                             onClick = { onOpenModule(ParityRoute.ModelAdvanced) },
                         ),
                         SettingsSubgroupRow(
@@ -550,6 +565,26 @@ internal fun ManagementOverview(
             -> emptyList()
         }
 
+    val advancedGroups =
+        buildList {
+            if (preset == InterfaceMode.Simple) add(ManagementGroup.MemoryAndSkills)
+            if (preset != InterfaceMode.Full) {
+                if (onOpenModule != null) add(ManagementGroup.Channels)
+                if (showStorage || onOpenModule != null) add(ManagementGroup.SystemAndData)
+            }
+        }
+    val showingAdvanced = standard && advancedOpen && advancedGroups.isNotEmpty()
+
+    fun selectGroup(group: ManagementGroup) {
+        advancedOpen = false
+        selected = group
+    }
+
+    fun closeDetail() {
+        advancedOpen = false
+        selected = null
+    }
+
     val serverHeroCard: @Composable () -> Unit = {
         if (standard) {
             val scheme = MaterialTheme.colorScheme
@@ -654,14 +689,17 @@ internal fun ManagementOverview(
                 )
             }
 
-            SettingsSectionHeader("日常偏好")
+            val archive = onOpenModule != null || onOpenArchive != null
+            val regularCount = 3 + (if (archive) 1 else 0) + (if (changeMode) 1 else 0)
+            SettingsSectionHeader("常规设置")
+            InterfacePresetRow()
             SettingsSegmentedGroup {
                 ProfileSettingsRow(
                     title = "外观与主题",
                     value = resolvedAppearance,
                     iconRes = HermesIcon.Palette.drawableRes,
                     index = 0,
-                    count = 3,
+                    count = regularCount,
                     modifier = Modifier.testTag("manage-AppearanceAndReading"),
                     onClick = {
                         if (onOpenModule != null) {
@@ -676,18 +714,40 @@ internal fun ManagementOverview(
                     value = resolvedConversationSubtitle,
                     iconRes = HermesIcon.Chat.drawableRes,
                     index = 1,
-                    count = 3,
+                    count = regularCount,
                     onClick = { onOpenLocal("conversations") },
                 )
                 ProfileSettingsRow(
                     title = "声音与语言",
-                    value = "朗读声音、语言、提示词、归档、模式",
+                    value = "朗读声音、界面语言与排版",
                     iconRes = HermesIcon.Speaker.drawableRes,
                     index = 2,
-                    count = 3,
+                    count = regularCount,
                     modifier = Modifier.testTag("manage-VoiceAndLanguage"),
-                    onClick = { selected = ManagementGroup.VoiceAndLanguage },
+                    onClick = { selectGroup(ManagementGroup.VoiceAndLanguage) },
                 )
+                if (archive) {
+                    ProfileSettingsRow(
+                        title = "会话归档",
+                        value = subgroupRows(ManagementGroup.ConversationArchive).joinToString("、") { it.title },
+                        iconRes = HermesIcon.Archive.drawableRes,
+                        index = 3,
+                        count = regularCount,
+                        modifier = Modifier.testTag("manage-ConversationArchive"),
+                        onClick = { selectGroup(ManagementGroup.ConversationArchive) },
+                    )
+                }
+                if (changeMode) {
+                    ProfileSettingsRow(
+                        title = "使用模式",
+                        value = "标准界面或极简私聊",
+                        iconRes = HermesIcon.PanelsVertical.drawableRes,
+                        index = regularCount - 1,
+                        count = regularCount,
+                        modifier = Modifier.testTag("manage-mode"),
+                        onClick = { onOpenLocal("mode") },
+                    )
+                }
             }
         } else {
             val minimalRows = 2 + (if (changeMode) 1 else 0) + (if (updates != null) 1 else 0)
@@ -736,11 +796,11 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = "AI 助手",
-                            subtitle = "当前设置、多助手、能力、备份分享",
+                            subtitle = "当前助手、系统提示词、能力与备份",
                             icon = HermesIcon.Bot,
                             trailing = if (showTrailingMeta) profile else "",
                             tag = "manage-Assistants",
-                            onClick = { selected = ManagementGroup.Assistants },
+                            onClick = { selectGroup(ManagementGroup.Assistants) },
                         ),
                     )
                     if (onOpenModule != null) {
@@ -751,7 +811,7 @@ internal fun ManagementOverview(
                                 icon = HermesIcon.Cloud,
                                 trailing = if (showTrailingMeta) modelSummary else "",
                                 tag = "manage-Models",
-                                onClick = { selected = ManagementGroup.Models },
+                                onClick = { selectGroup(ManagementGroup.Models) },
                             ),
                         )
                     }
@@ -761,7 +821,7 @@ internal fun ManagementOverview(
                             subtitle = "记住的习惯、技能、插件、外部账号",
                             icon = HermesIcon.Skills,
                             tag = "manage-MemoryAndSkills",
-                            onClick = { selected = ManagementGroup.MemoryAndSkills },
+                            onClick = { selectGroup(ManagementGroup.MemoryAndSkills) },
                         ),
                     )
                     if (onOpenModule != null) {
@@ -771,50 +831,51 @@ internal fun ManagementOverview(
                                 subtitle = "Telegram、WhatsApp、Slack 等",
                                 icon = HermesIcon.Comment,
                                 tag = "manage-Channels",
-                                onClick = { selected = ManagementGroup.Channels },
+                                onClick = { selectGroup(ManagementGroup.Channels) },
                             ),
                         )
                     }
                 }
-            SettingsSectionHeader("AI 助手与扩展")
-            SettingsSegmentedGroup {
-                assistantEntries.forEachIndexed { idx, row ->
-                    ProfileSettingsRow(
-                        title = row.title,
-                        value = row.subtitle,
-                        iconRes = row.icon.drawableRes,
-                        index = idx,
-                        count = assistantEntries.size,
-                        trailing =
-                            row.trailing.takeIf(String::isNotBlank)?.let { label ->
-                                {
-                                    Text(
-                                        text = label,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 108.dp).padding(end = 2.dp),
-                                    )
-                                }
-                            },
-                        modifier = row.tag?.let { Modifier.testTag(it) } ?: Modifier,
-                        onClick = row.onClick,
-                    )
+            val regular =
+                assistantEntries.filter { row ->
+                    when (row.tag) {
+                        "manage-MemoryAndSkills" -> ManagementGroup.MemoryAndSkills !in advancedGroups
+                        "manage-Channels" -> ManagementGroup.Channels !in advancedGroups
+                        else -> true
+                    }
                 }
+            SettingsSectionHeader("助手与模型")
+            SettingsRows(regular)
+            if (preset == InterfaceMode.Full && (showStorage || onOpenModule != null)) {
+                ProfileSettingsRow(
+                    title = "系统与数据",
+                    value = subgroupRows(ManagementGroup.SystemAndData).joinToString("、") { it.title },
+                    iconRes = HermesIcon.Settings.drawableRes,
+                    modifier = Modifier.testTag("manage-SystemAndData"),
+                    onClick = { selectGroup(ManagementGroup.SystemAndData) },
+                )
+            } else if (advancedGroups.isNotEmpty()) {
+                ProfileSettingsRow(
+                    title = "高级设置",
+                    value = advancedGroups.joinToString("、") { it.label },
+                    iconRes = HermesIcon.Settings.drawableRes,
+                    modifier = Modifier.testTag("advanced-settings"),
+                    onClick = {
+                        selected = null
+                        advancedOpen = true
+                    },
+                )
             }
-
             val showUsageRow = onOpenModule != null || showUsage
             val footerRows =
                 buildList {
                     if (showUsageRow) add("usage")
-                    add("system")
                     add("updates")
                     if (onOpenModule != null) add("guide")
                     add("about")
                 }
             var footerIdx = 0
-            SettingsSectionHeader("费用、系统与关于")
+            SettingsSectionHeader(if (showUsageRow) "用量与帮助" else "帮助与关于")
             SettingsSegmentedGroup {
                 if (showUsageRow) {
                     ProfileSettingsRow(
@@ -833,15 +894,6 @@ internal fun ManagementOverview(
                         },
                     )
                 }
-                ProfileSettingsRow(
-                    title = "系统与数据",
-                    value = "存储清理、诊断、日志、环境配置",
-                    iconRes = HermesIcon.Settings.drawableRes,
-                    index = footerIdx++,
-                    count = footerRows.size,
-                    modifier = Modifier.testTag("manage-SystemAndData"),
-                    onClick = { selected = ManagementGroup.SystemAndData },
-                )
                 SettingsUpdateOverviewRow(
                     state = updateState,
                     appVersion = appVersion,
@@ -881,7 +933,7 @@ internal fun ManagementOverview(
     }
 
     BackHandler(enabled = LocalPaneBackEnabled.current) {
-        if (selected != null) selected = null else onBack()
+        if (selected != null || showingAdvanced) closeDetail() else onBack()
     }
 
     BoxWithConstraints(
@@ -892,12 +944,16 @@ internal fun ManagementOverview(
     ) {
         val wide = canSplitDirectory(maxWidth.value, LocalDensity.current.fontScale) && standard
         val inlineTitle = maxHeight < 340.dp
-        val protectSwitchScreen = standard && (wide || selected == null)
+        val activeSubgroup = selected?.takeIf { standard && it.isSubgroupPage && subgroupRows(it).isNotEmpty() }
+        val hasDetail = showingAdvanced || activeSubgroup != null
+        if (!hasDetail && (selected != null || advancedOpen)) {
+            LaunchedEffect(selected, advancedOpen) { closeDetail() }
+        }
+        val protectSwitchScreen = standard && (wide || !hasDetail)
         if (protectSwitchScreen) {
             SelfAppControlGuard.ProtectScreen()
         }
 
-        val activeSubgroup = selected?.takeIf { standard && it.isSubgroupPage }
         val homeTopBar: @Composable () -> Unit = {
             if (inlineTitle && onSearch != null) {
                 WorkspaceHeader("设置", null, onBack, onSearch)
@@ -906,12 +962,26 @@ internal fun ManagementOverview(
             }
         }
 
-        if (activeSubgroup != null && !wide) {
-            SettingsSubgroupPage(
-                group = activeSubgroup,
-                rows = subgroupRows(activeSubgroup),
-                onBack = { selected = null },
-            )
+        val detail: @Composable () -> Unit = {
+            if (showingAdvanced) {
+                ProfileSettingsLayout("高级设置", ::closeDetail) {
+                    advancedGroups.forEach { group ->
+                        SettingsSectionHeader(group.label)
+                        SettingsRows(subgroupRows(group))
+                    }
+                }
+            } else if (activeSubgroup != null) {
+                androidx.compose.runtime.key(activeSubgroup) {
+                    SettingsSubgroupPage(
+                        group = activeSubgroup,
+                        rows = subgroupRows(activeSubgroup),
+                        onBack = { selected = null },
+                    )
+                }
+            }
+        }
+        if (hasDetail && !wide) {
+            moveDetail(detail)
         } else {
             Column(Modifier.fillMaxSize()) {
                 if (!inlineTitle) homeTopBar()
@@ -920,7 +990,7 @@ internal fun ManagementOverview(
                         Column(
                             Modifier
                                 .weight(1f)
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(wideTopScroll)
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -929,26 +999,22 @@ internal fun ManagementOverview(
                                 SettingsSearchCapsule(onClick = onSearch)
                             }
                             serverHeroCard()
-                            topGroupsContent()
+                            moveTop(topGroupsContent)
                         }
-                        if (activeSubgroup != null) {
+                        if (hasDetail) {
                             Box(Modifier.weight(1f)) {
-                                SettingsSubgroupPage(
-                                    group = activeSubgroup,
-                                    rows = subgroupRows(activeSubgroup),
-                                    onBack = { selected = null },
-                                )
+                                moveDetail(detail)
                             }
                         } else {
                             Column(
                                 Modifier
                                     .weight(1f)
                                     .testTag("management-list")
-                                    .verticalScroll(scroll)
+                                    .verticalScroll(wideBottomScroll)
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                bottomGroupsContent(true)
+                                moveBottom(bottomGroupsContent, true)
                             }
                         }
                     } else {
@@ -962,8 +1028,8 @@ internal fun ManagementOverview(
                         ) {
                             if (inlineTitle) homeTopBar()
                             serverHeroCard()
-                            topGroupsContent()
-                            bottomGroupsContent(false)
+                            moveTop(topGroupsContent)
+                            moveBottom(bottomGroupsContent, false)
                         }
                     }
                 }
@@ -1006,31 +1072,36 @@ private fun SettingsSubgroupPage(
         title = group.label,
         onBack = onBack,
     ) {
-        SettingsSegmentedGroup {
-            rows.forEachIndexed { index, row ->
-                ProfileSettingsRow(
-                    title = row.title,
-                    value = row.subtitle,
-                    iconRes = row.icon.drawableRes,
-                    index = index,
-                    count = rows.size,
-                    trailing =
-                        row.trailing.takeIf(String::isNotBlank)?.let { label ->
-                            {
-                                Text(
-                                    text = label,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 108.dp),
-                                )
-                            }
-                        },
-                    modifier = row.tag?.let { Modifier.testTag(it) } ?: Modifier,
-                    onClick = row.onClick,
-                )
-            }
+        SettingsRows(rows)
+    }
+}
+
+@Composable
+private fun SettingsRows(entries: List<SettingsSubgroupRow>) {
+    SettingsSegmentedGroup {
+        entries.forEachIndexed { idx, row ->
+            ProfileSettingsRow(
+                title = row.title,
+                value = row.subtitle,
+                iconRes = row.icon.drawableRes,
+                index = idx,
+                count = entries.size,
+                trailing =
+                    row.trailing.takeIf(String::isNotBlank)?.let { label ->
+                        {
+                            Text(
+                                text = label,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 108.dp).padding(end = 2.dp),
+                            )
+                        }
+                    },
+                modifier = row.tag?.let { Modifier.testTag(it) } ?: Modifier,
+                onClick = row.onClick,
+            )
         }
     }
 }
@@ -1132,13 +1203,13 @@ internal fun WorkspaceIndex(
             KeyboardHelp()
             return@ProfileSettingsLayout
         }
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            singleLine = true,
-            label = { Text("查找功能") },
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().testTag("directory-search"),
+        val focus = LocalFocusManager.current
+        CatalogSearchBar(
+            query = search,
+            onQueryChange = { search = it },
+            placeholder = "查找功能",
+            inputModifier = Modifier.testTag("directory-search"),
+            onSearch = { focus.clearFocus() },
         )
         if (search.isBlank()) {
             for (tab in HomeTab.entries) {

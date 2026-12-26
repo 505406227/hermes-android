@@ -92,6 +92,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
@@ -2733,9 +2734,12 @@ private fun SessionHistoryList(
 ) {
     val pull = rememberPullToRefreshState()
     val rows = rememberSidebarRows(items, list, drawerOpen, headerCount = shortcuts.size)
+    val trackEntry = drawerOpen && reportViewport && !multiSelectMode
+    var userScrollCount by remember(list, trackEntry) { mutableIntStateOf(0) }
+    val userScrollObserver = remember(list, trackEntry) { userInputScrollObserver { userScrollCount++ } }
     ConversationListEntry(
         list,
-        drawerOpen && reportViewport && !multiSelectMode,
+        trackEntry,
         items.any {
             !it.cloudArchived &&
                 (
@@ -2745,6 +2749,7 @@ private fun SessionHistoryList(
                 )
         },
         rows.firstOrNull()?.key,
+        userScrollCount,
     )
     val current = items.associateBy { it.key }
     val drawerVisible by rememberUpdatedState(reportViewport)
@@ -2798,6 +2803,7 @@ private fun SessionHistoryList(
                     .offset {
                         IntOffset(0, (sidebarPullReveal.toPx() * pull.distanceFraction).roundToInt())
                     }.padding(horizontal = 14.dp)
+                    .nestedScroll(userScrollObserver)
                     .testTag("session-history-list")
                     .semantics {
                         customActions = listOf(CustomAccessibilityAction("刷新会话列表", ::refreshManually))

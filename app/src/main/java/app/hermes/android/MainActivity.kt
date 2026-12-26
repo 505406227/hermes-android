@@ -607,7 +607,7 @@ class SessionState(
     internal var previewUnavailable by mutableStateOf(false)
     internal var awaitingEarlierReply by mutableStateOf(false)
     internal val awaitingHistory: Boolean get() = messages.isEmpty() && appliedHistory == null && !previewUnavailable
-    internal val showingPreview: Boolean get() = (awaitingHistory || awaitingEarlierReply) && cachedPreview.isNotEmpty()
+    internal val showingPreview: Boolean get() = canShowCachedPreview() && cachedPreview.isNotEmpty()
     internal val displayHistory: List<ChatMsg> get() = if (showingPreview) cachedPreview else messages
     internal var pendingForkSnapshot: String? = null
     var live by mutableStateOf<LiveTurn?>(null)
@@ -1078,6 +1078,10 @@ class SessionState(
 
     /** 已从服务器加载的条数，作为下一次 offset（offset 语义：从最新往回数） */
     override var serverLoaded by mutableStateOf(0)
+    override var reachedBeginning: Boolean = false
+    override var knownRawServerIds: Set<Long> = emptySet()
+    override var earlierRawNonIdCount: Int = 0
+    internal var loadMoreToken: Long = 0L
     internal var historyEpoch: Long = 0L
     internal val webScopeId by lazy {
         java.util.UUID
@@ -4416,6 +4420,29 @@ internal fun Root(
                                 onReceipt = { receipt ->
                                     if (canReceive()) s.reviewStop(turn, connection, receipt)
                                 },
+                                onReplayTruncated = {
+                                    val physicalId = s.historySessionId
+                                    val matchesPhysical =
+                                        !physicalId.isNullOrBlank() &&
+                                            (
+                                                physicalId == attached.storedSessionId ||
+                                                    (
+                                                        attached.contract == NativeChatContract.SessionAuthority &&
+                                                            attached.storedSessionId == attached.sessionId &&
+                                                            physicalId == s.storedSessionId
+                                                    )
+                                            )
+                                    if (canReceive() &&
+                                        !isSessionDenied(s) &&
+                                        canDisplayProfile(s.botProfile) &&
+                                        matchesPhysical &&
+                                        !sprint.isPhysicalSessionDenied(s.botProfile, physicalId) &&
+                                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.storedSessionId) &&
+                                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.sessionId)
+                                    ) {
+                                        historyLoader.requestSessionHistory(s, force = true)
+                                    }
+                                },
                                 readAttachment = attachmentStore::read,
                                 uploadOwner = NativeUploadOwner(dashboardAccount?.storage?.identity ?: accountKey, target),
                                 checkPlacement = { placement, afterUpload ->
@@ -4704,6 +4731,34 @@ internal fun Root(
                         (observeSessionEpoch == null || sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
                     ) {
                         s.reviewStop(turn, connection, receipt)
+                    }
+                },
+                onReplayTruncated = {
+                    val physicalId = s.historySessionId
+                    val matchesPhysical =
+                        !physicalId.isNullOrBlank() &&
+                            (
+                                physicalId == attached.storedSessionId ||
+                                    (
+                                        attached.contract == NativeChatContract.SessionAuthority &&
+                                            attached.storedSessionId == attached.sessionId &&
+                                            physicalId == s.storedSessionId
+                                    )
+                            )
+                    if (state.logged &&
+                        state.authGeneration == auth &&
+                        state.sessions[s.key] === s &&
+                        s.live === turn &&
+                        s.sessionId == attached.resumeSessionId &&
+                        matchesPhysical &&
+                        !isSessionDenied(s) &&
+                        canDisplayProfile(s.botProfile) &&
+                        !sprint.isPhysicalSessionDenied(s.botProfile, physicalId) &&
+                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.storedSessionId) &&
+                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.sessionId) &&
+                        (observeSessionEpoch == null || sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
+                    ) {
+                        historyLoader.requestSessionHistory(s, force = true)
                     }
                 },
                 onSubagentEvent = { event ->
@@ -5510,19 +5565,9 @@ internal fun Root(
         newHeadId: Long?,
     ) {
         target.live?.takeIf { it.finished }?.let { commitTurn(target, it) }
-        val pruned = pruneMessagesForRewind(target.messages, targetMessageId, newHeadId)
-        target.historyEpoch++
-        target.historyRequestToken++
-        target.replaceHistoryOnNextFetch = true
-        target.historyRequest = null
-        target.messages = pruned
-        target.cachedPreview = pruneMessagesForRewind(target.cachedPreview, targetMessageId, newHeadId)
-        target.appliedHistory = null
-        target.serverLoaded = knownServerCount(pruned)
-        target.noMore = false
-        target.historyError = null
+        target.applyLocalRewindState(targetMessageId, newHeadId)
         val rewindSessionKeys = target.knownSessionKeys()
-        historyLoader.evictSessions(rewindSessionKeys)
+        historyLoader.invalidateSessionReads(rewindSessionKeys)
         clearSearchMatchesForKeys(rewindSessionKeys, setOf(target.key))
         if (rewindSessionKeys.isNotEmpty()) {
             localSearch.updateIndex(state.appScope) {
@@ -7231,13 +7276,35 @@ internal fun Root(
         if (state.logged && session.messages.isEmpty() && session.appliedHistory == null && session.historyError == null) {
             historyLoader.requestSessionHistory(session)
         }
-        if (!state.logged || (!session.awaitingHistory && !session.awaitingEarlierReply)) return@LaunchedEffect
-        val page = localSearch.historyPreview(profileSessionKey(session.botProfile, sid)) ?: return@LaunchedEffect
-        if (session.historySessionId == sid && !session.previewUnavailable && state.logged && canDisplayProfile(session.botProfile)) {
-            val cached = mapHistory(page.messages)
-            if (session.awaitingHistory || (session.awaitingEarlierReply && cached.any { it.replyBodyForActions() != null })) {
-                session.cachedPreview = cached
-            }
+        if (!state.logged || !session.canShowCachedPreview()) return@LaunchedEffect
+        val auth = state.authGeneration
+        val epoch = session.historyEpoch
+        val requestToken = session.historyRequestToken
+        val profile = session.botProfile
+        val startGrant = profile?.let(profiles::profileGrant)
+        val previewKey = profileSessionKey(profile, sid)
+        val capturedOwner = historyLoader.sourceAt(profile)
+        val invalidationEpoch = localSearch.sessionInvalidationEpoch(previewKey)
+        val page = localSearch.historyPreview(previewKey) ?: return@LaunchedEffect
+        val stillCurrent =
+            state.logged &&
+                state.authGeneration == auth &&
+                (state.sessions[session.key] === session || state.composer === session) &&
+                session.botProfile == profile &&
+                session.historySessionId == sid &&
+                session.historyEpoch == epoch &&
+                session.historyRequestToken == requestToken &&
+                profile?.let(profiles::profileGrant) == startGrant &&
+                historyLoader.sourceAt(profile) == capturedOwner &&
+                localSearch.sessionInvalidationEpoch(previewKey) == invalidationEpoch &&
+                !isSessionDenied(session) &&
+                canDisplayProfile(profile) &&
+                session.canShowCachedPreview() &&
+                historyLoader.matchesCurrentOwnerForPreview(profile, previewKey, page)
+        if (!stillCurrent) return@LaunchedEffect
+        val cached = mapHistory(page.messages)
+        if (session.awaitingHistory || (session.awaitingEarlierReply && cached.any { it.replyBodyForActions() != null })) {
+            session.cachedPreview = cached
         }
     }
     val currentRoomSlot = roomSlot(session)
@@ -10622,8 +10689,12 @@ internal fun Root(
                                                 page = { sid, offset ->
                                                     if (stillCurrent()) {
                                                         historyLoader
-                                                            .loadHistoryPage(profileSessionKey(profile, sid), offset)
-                                                            .takeIf { stillCurrent() }
+                                                            .loadHistoryPage(
+                                                                profileSessionKey(profile, sid),
+                                                                offset,
+                                                                pagination = session,
+                                                                stillCurrent = ::stillCurrent,
+                                                            ).takeIf { stillCurrent() }
                                                     } else {
                                                         null
                                                     }
@@ -10792,6 +10863,9 @@ internal fun Root(
                                     )
                                 },
                                 secondaryContent = { pane -> panelContent(pane, wave2::closeSplit) },
+                                accountKey = accountKey,
+                                manualExpandedOverride = wave2.splitState.manualExpandedOverride,
+                                onManualExpandedOverrideChange = wave2::updateSplitManualExpandedOverride,
                             ) {
                                 Column(Modifier.fillMaxSize()) {
                                     if (inlineQuestion && firstQuestion != null && sharedContent != null) {
@@ -11847,6 +11921,7 @@ internal fun Root(
                                                             historyLoader.loadHistoryPage(
                                                                 profileSessionKey(session.botProfile, sid),
                                                                 offset,
+                                                                pagination = session,
                                                             )
                                                         },
                                                         onSend = sendFromComposer,
@@ -14599,7 +14674,7 @@ internal fun Root(
             webDraft = webDraft,
             onUseExample = use@{ destination, text ->
                 if (!state.logged || parity.activeRoute != ParityRoute.OnboardingReplay) {
-                    return@use "账号已变更。请重新打开使用帮助。"
+                    return@use "账号已变更。请重新打开使用指南。"
                 }
                 val current = state.current
                 val profile = current.botProfile ?: profiles.directory?.defaultProfile

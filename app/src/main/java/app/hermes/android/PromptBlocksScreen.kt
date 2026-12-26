@@ -52,17 +52,25 @@ internal fun PromptBlocksScreen(
     var showLibrary by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf<SavedPrompt?>(null) }
     var savedLibrary by remember(preferences) { mutableStateOf<List<SavedPrompt>?>(null) }
-    val library by remember(preferences) { derivedStateOf { savedLibrary ?: preferences.promptLibrary() } }
+    val currentLibrary by remember(preferences) { derivedStateOf { savedLibrary ?: preferences.promptLibrary() } }
+    val library = currentLibrary
     var failure by remember { mutableStateOf<String?>(null) }
 
-    fun saveLibrary(next: List<SavedPrompt>) {
-        if (preferences.saveLibrary(next)) {
+    fun saveLibrary(next: List<SavedPrompt>): Boolean {
+        if (preferences.saveLibrary(next, expected = library)) {
             savedLibrary = next
             adding = null
             failure = null
+            return true
+        }
+        val fresh = runCatching { preferences.portablePrompts() }.getOrNull()
+        if (fresh != null && fresh != library) {
+            savedLibrary = fresh
+            failure = "提示词库已在其他窗口更新，未保存本次更改。请核对后重试。"
         } else {
             failure = "无法写入提示词库，已保留原有内容。"
         }
+        return false
     }
 
     fun update(next: List<PromptBlock>) = onSave(model.copy(blocks = next.sortedBy { it.phase }))

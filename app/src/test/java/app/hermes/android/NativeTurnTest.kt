@@ -1549,6 +1549,54 @@ class NativeTurnTest {
         assertEquals(if (directory) 0 else 1, frames.count { it.getString("method") == "prompt.submit" })
     }
 
+    @Test
+    fun replayGapNotifiesHistoryOnceAfterAdoptingTheSnapshotWithoutASubmission() =
+        runTest {
+            for (flags in listOf(emptyList(), listOf("truncated"), listOf("snapshot_required"), listOf("truncated", "snapshot_required"))) {
+                val receipt =
+                    JSONObject()
+                        .put("status", "running")
+                        .put("admission_id", "adm")
+                        .put("ref", JSONObject().put("session_id", "session-1"))
+                val reply = JSONObject().put("events", JSONArray()).put("replay_epoch", "epoch-1")
+                flags.forEach { reply.put(it, true) }
+                val frames = mutableListOf<JSONObject>()
+                val link = scriptedAuthorityConnection(receipt, frames = frames, resume = false, replayReply = reply)
+                val checkpoints = mutableListOf<Long>()
+                val reader = NativeTurnStream(NativeCheckpoint("epoch-1", 2L, "adm", maybeAccepted = true))
+                val live = LiveTurn().also { it.native = reader }
+                try {
+                    val attached = attachNative(link, "session-1", "sub")
+                    attached.snapshot.put("last_sequence", 11L)
+                    frames.clear()
+                    val stop = IllegalStateException("Reached live event loop")
+                    try {
+                        reader.observeAttached(
+                            link,
+                            attached,
+                            live,
+                            onLive = { throw stop },
+                            onReplayTruncated = {
+                                assertTrue(reader.replayIncomplete)
+                                checkpoints += reader.sequence
+                            },
+                            save = { true },
+                        )
+                        error("Unexpected terminal receipt")
+                    } catch (caught: IllegalStateException) {
+                        assertSame(stop, caught)
+                    }
+                    assertEquals(flags.toString(), if (flags.isEmpty()) emptyList() else listOf(11L), checkpoints)
+                    assertEquals(flags.isNotEmpty(), reader.replayIncomplete)
+                    assertEquals(listOf("prompt.receipt", "session.events.since"), frames.map { it.getString("method") })
+                    assertEquals(2L, frames.last().getJSONObject("params").getLong("last_sequence"))
+                } finally {
+                    reader.connection = null
+                    link.close()
+                }
+            }
+        }
+
     private suspend fun scriptedAuthorityConnection(
         submitReply: JSONObject,
         eventAfterSubmit: JSONObject? = null,
@@ -1561,6 +1609,7 @@ class NativeTurnTest {
         stall: String? = null,
         checkReply: JSONObject = receiptReply,
         stallCheck: String? = null,
+        replayReply: JSONObject? = null,
         delayCheck: ((() -> Unit) -> Unit)? = null,
     ): NativeGatewayConnection {
         var checking = false
@@ -1600,7 +1649,8 @@ class NativeTurnTest {
                             }
                             "prompt.submit" -> submitReply
                             "prompt.receipt" -> if (check) checkReply else receiptReply
-                            "session.events.since" -> JSONObject().put("events", JSONArray()).put("replay_epoch", "epoch-1")
+                            "session.events.since" ->
+                                replayReply ?: JSONObject().put("events", JSONArray()).put("replay_epoch", "epoch-1")
                             else -> JSONObject()
                         }
                     val ack =

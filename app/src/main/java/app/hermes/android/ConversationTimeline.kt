@@ -797,6 +797,16 @@ internal class ConversationTimelineClient(
         }
     }
 
+    internal fun hasCursor(
+        profile: String?,
+        sessionId: String,
+        cursor: Long,
+    ): Boolean {
+        val owner = identity() ?: return false
+        val key = cacheKey(owner, profile?.trim()?.takeIf(String::isNotEmpty), sessionId.trim())
+        return synchronized(cacheLock) { cache[key]?.cursor == cursor }
+    }
+
     fun invalidate(
         profile: String? = null,
         sessionId: String? = null,
