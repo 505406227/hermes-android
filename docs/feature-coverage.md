@@ -1,5 +1,11 @@
 # Hermes Android 全量能力覆盖矩阵
 
+> **2026-12-28 `v1.1.1-52` 里程碑实测增量（`0aea245` / `3a7e038` → 构建 52，沿用 `v1.1.1-51` 正式签名）**
+> - **L01–L04**：`scripts/ui_copy_audit.py --check` `4,694` 条 `FLAGGED=0`（线性 Kotlin 词法器 `test_ui_copy_audit.py` `8/8`）、`:app:ktlintCheck` `0` 违规（`ktlint_baseline.py --verify` PASS）、`:app:lintDebug` exit `0`（`Fatal=0, Error=0, DefaultLocale=0, Warning=238`，较 `v1.1.1-51` `-3`）、JVM 单测 **`323` 套件 / `2,748` 项 PASS**；Wave 1/2/3/3.5 四批独立冷盲审全 **`GO (0C/0H/0M)`**。
+> - **L05 API 34**：**`18/18` 独立套件 / `205/205` 用例 PASS**（含 14 基线套件、`SettingsPresetDeviceTest` `37/37` 验证 `344/320/360 dp` 摘要换行、`SessionLookupDeviceTest` `7/7`、`GuideVisualPixelDeviceTest` `3/3`、`PhoneModelChoiceDeviceTest` `5/5`）+ `18/18` 全新界面截图 PIL 与人工核验通过（`BAD_COUNT=0`）。
+> - **L06/L07 隔离原版 Hermes `v1.1.1`（`4f198968`）Round 3**：`dual_client_v111_e2e.py` **`7/7` PASS**（`200/401/200/200`）；`L07` **`7/7` JUnit PASS**（`task1` `22.7s` 与 `task4` `56.0s` 由失败转为通过，`password_leaked=false`、`sensitive_toggled=false`；`l07_v4_03` 弹出确认卡按安全预期未自动落库）；`RealWorld` **`2/3` JUnit**（`rw_long2` 拒付 `14.1s` PASS；`rw_long1` 已领券选配加购 `anc-pro-1` 至 `¥279` 仅差最后点击分享，`rw_long3` 已解除 Wikipedia 阻塞跳转 Fossify Notes 新建笔记弹窗，二者均 `errors=[]` 在 300s 云端模型延迟预算内超时；`18/18` 证据截图 `BAD_COUNT=0`）。
+> - **未覆盖与后续事项**：① `rw_long1` / `rw_long3` 完整 300s+ 收尾与 `l07_v4_03` 人工确认；② 延后的 Astra `NEXT-P/Q/R`（`#834–#836`）可选草稿；③ L08 真实外部三方服务、L09 物理 ARM64 真机、R8 `isMinifyEnabled = true` 与物理真机覆盖升级。
+
 > **2026-12-28 `v1.1.1-51` 增量实测与待打磨登记（`f7067cc` → 构建 51）**
 > - **L01–L04**：`scripts/ui_copy_audit.py --check` `5,415` 条 `FLAGGED=0`、`:app:ktlintCheck` `0` 违规（`ktlint_baseline.py --verify` PASS）、`:app:lintDebug` exit `0`（`Fatal=0, Error=0, DefaultLocale=0, Warning=241`）、JVM 单测 **`322` 套件 / `2,718` 项 PASS**、GitHub CI `52142805736` **SUCCESS**。
 > - **L05 API 34**：`14/14` 独立套件（`15/15` 轮次、**`178/178` 独立用例 PASS**）+ `18/18` 精简界面截图用户确认通过。
