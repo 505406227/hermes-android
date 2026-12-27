@@ -398,6 +398,7 @@ internal fun mergeDuplicateStoredEntry(
 private fun mergeLineageCanonicalEntry(
     existing: DirectorySession,
     incoming: DirectorySession,
+    forkChildKeys: Set<String> = emptySet(),
 ): DirectorySession {
     val cmp = mostRecentDirectorySession.compare(incoming, existing)
     val primary =
@@ -417,7 +418,7 @@ private fun mergeLineageCanonicalEntry(
                 primary.source.ifBlank { secondary.source }
             }
     return primary.copy(
-        aliases = primary.aliases + secondary.aliases,
+        aliases = (primary.aliases + secondary.aliases) - forkChildKeys,
         title = primary.title.ifBlank { secondary.title },
         running = if (mergedArchived) false else (primary.running || secondary.running),
         pinned = primary.pinned || secondary.pinned,
@@ -464,6 +465,8 @@ internal class SessionIdentityIndex private constructor(
             qualifiedKey in archivedStoredIds -> true
             qualifiedKey in canonicalByEntryStored && qualifiedKey !in ambiguousKeys ->
                 entryByCanonical[canonicalByEntryStored[qualifiedKey]]?.archived == true
+            qualifiedKey in canonicalByQualifiedKey && qualifiedKey !in ambiguousKeys ->
+                entryByCanonical[canonicalByQualifiedKey[qualifiedKey]]?.archived == true
             else -> entriesByStoredId.values.any { it.archived && qualifiedKey in it.routingKeys(forkChildKeys, forkParentsByChild) }
         }
 
@@ -699,9 +702,11 @@ internal class SessionIdentityIndex private constructor(
                 val existing = entryByCanonical[canonical]
                 entryByCanonical[canonical] =
                     if (existing == null) {
+                        // Preserve single-entry raw DirectorySession verbatim (SessionIdentityIsolationTest);
+                        // routingKeys enforces fork isolation and mergeLineageCanonicalEntry strips forkChildKeys.
                         entry
                     } else {
-                        mergeLineageCanonicalEntry(existing, entry)
+                        mergeLineageCanonicalEntry(existing, entry, forkChildKeys)
                     }
                 for (qKey in entry.routingKeys(forkChildKeys, forkParentsByChild)) claim(qKey, canonical)
             }

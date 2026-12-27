@@ -4427,4 +4427,92 @@ class Wave4CCoordinatorEdgeTest {
             assertEquals("discord", single.directoryEntry?.source)
         }
     }
+
+    @Test
+    fun isArchivedKeyResolvesSplitLineageAliasAndCanonicalMergeExcludesForkChildKeys() {
+        val profile = "alpha"
+        val root = profileSessionKey(profile, "root")
+        val oldAlias = profileSessionKey(profile, "old-alias")
+        val newerAlias = profileSessionKey(profile, "newer-alias")
+        val olderTip = profileSessionKey(profile, "older-tip")
+        val childFork = profileSessionKey(profile, "child-fork")
+
+        val archivedRoot =
+            DirectorySession(
+                sessionId = oldAlias,
+                aliases = setOf(root, oldAlias, childFork),
+                title = "Root",
+                startedAt = 10L,
+                running = false,
+                lastActiveAt = 10L,
+                storedSessionId = root,
+                lineageRootId = root,
+                archived = true,
+                source = "gateway",
+            )
+        val newerLineage =
+            DirectorySession(
+                sessionId = olderTip,
+                aliases = setOf(root, olderTip, newerAlias, childFork),
+                title = "Root Updated",
+                startedAt = 20L,
+                running = false,
+                lastActiveAt = 20L,
+                storedSessionId = olderTip,
+                lineageRootId = root,
+                archived = false,
+                source = "gateway",
+            )
+        val forkEntry =
+            DirectorySession(
+                sessionId = childFork,
+                aliases = setOf(childFork),
+                title = "Fork",
+                startedAt = 25L,
+                running = false,
+                lastActiveAt = 25L,
+                storedSessionId = childFork,
+                branchedFrom = "root",
+                archived = false,
+                source = "gateway",
+            )
+        val index =
+            SessionIdentityIndex.from(
+                SessionDirectory(stored = listOf(archivedRoot, newerLineage, forkEntry)),
+            )
+        // R38 M2: non-stored aliases owned by the merged archived lineage resolve via canonicalByQualifiedKey.
+        assertTrue(index.isArchivedKey(oldAlias))
+        assertTrue(index.isArchivedKey(newerAlias))
+        // Fork child must remain isolated and NOT inherit parent's archived flag or canonical aliases.
+        assertFalse(index.isArchivedKey(childFork))
+        assertFalse(childFork in requireNotNull(index.findDirectoryEntry(profile, "root")).aliases)
+
+        // Single-entry non-fork lineage keeps raw entry verbatim while routingKeys isolates fork children.
+        val solo = profileSessionKey(profile, "solo")
+        val soloEntry =
+            DirectorySession(
+                sessionId = solo,
+                aliases = setOf(solo, childFork),
+                title = "Solo",
+                startedAt = 30L,
+                running = false,
+                lastActiveAt = 30L,
+                storedSessionId = solo,
+                lineageRootId = solo,
+                archived = false,
+                source = "gateway",
+            )
+        val soloIndex = SessionIdentityIndex.from(SessionDirectory(stored = listOf(soloEntry, forkEntry)))
+        assertFalse(soloIndex.isArchivedKey(childFork))
+        assertTrue(soloIndex.canonicalKey(soloEntry) != soloIndex.canonicalKey(forkEntry))
+        assertEquals(childFork, soloIndex.findDirectoryEntry(profile, "child-fork")?.storedSessionId)
+    }
+
+    @Test
+    fun canMutateDraftReferencesHonorsPreviewUnavailable() {
+        val session = state.trackSession("ref-guard", "alpha", fromNativeCreate = true)
+        assertTrue(session.canMutateDraftReferences())
+        session.previewUnavailable = true
+        assertFalse(session.canMutateDraftReferences())
+    }
 }

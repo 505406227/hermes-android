@@ -1,10 +1,12 @@
 package app.hermes.android
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,15 +14,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,15 +40,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.caverock.androidsvg.RenderOptions
 
 internal typealias TranscriptImageLookup = (TranscriptEntry, Int) -> TranscriptImage?
 
@@ -66,7 +78,7 @@ internal class TranscriptShareState {
 
     fun matches(selection: ExcerptSelection) = preview === selection && checkSources?.invoke() == true
 
-    var format by mutableStateOf(TranscriptFormat.Markdown)
+    var format by mutableStateOf(TranscriptFormat.Picture)
     var hideNames by mutableStateOf(false)
     var selected by mutableStateOf(emptyMap<String, TranscriptEntry>())
     var changed by mutableStateOf(false)
@@ -215,6 +227,60 @@ internal fun ShareCheck(
     }
 }
 
+internal data class SharePickerDoc(
+    val format: WebFormat,
+    val source: String,
+)
+
+internal data class SharePickerDisplay(
+    val text: String,
+    val documents: List<SharePickerDoc>,
+)
+
+private val LEADING_BLANK_LINES_REGEX = Regex("""^(?:[ \t]*\r?\n)+""")
+
+private fun trimBlankEdgesPreservingIndent(segment: String): String =
+    segment
+        .replaceFirst(LEADING_BLANK_LINES_REGEX, "")
+        .trimEnd()
+
+internal fun sharePickerDisplay(
+    body: String,
+    files: List<String>,
+    locale: HermesLocale,
+    mine: Boolean = false,
+): SharePickerDisplay {
+    if (mine) {
+        val literal = if (files.isEmpty()) body else transcriptBody(body, files, locale)
+        return SharePickerDisplay(literal, emptyList())
+    }
+    val docs = messageDocuments(body)
+    if (docs.isEmpty()) {
+        val flattened = flattenInlineMathOutsideCode(body)
+        val fullText = if (files.isEmpty()) flattened else transcriptBody(flattened, files, locale)
+        return SharePickerDisplay(fullText, emptyList())
+    }
+    val proseParts = mutableListOf<String>()
+    val pickerDocs = mutableListOf<SharePickerDoc>()
+    var cursor = 0
+    for (doc in docs) {
+        if (doc.start > cursor) {
+            val gap = trimBlankEdgesPreservingIndent(body.substring(cursor, doc.start))
+            if (gap.isNotBlank()) proseParts += gap
+        }
+        val code = doc.revealed(body, doc.end)
+        if (code.isNotBlank()) pickerDocs += SharePickerDoc(doc.format, code)
+        cursor = maxOf(cursor, doc.end)
+    }
+    if (cursor < body.length) {
+        val tail = trimBlankEdgesPreservingIndent(body.substring(cursor))
+        if (tail.isNotBlank()) proseParts += tail
+    }
+    val prose = flattenInlineMathOutsideCode(proseParts.joinToString("\n\n"))
+    val fullText = if (files.isEmpty()) prose else transcriptBody(prose, files, locale)
+    return SharePickerDisplay(fullText, pickerDocs)
+}
+
 @Composable
 internal fun ShareMessage(
     pick: TranscriptPick,
@@ -226,10 +292,9 @@ internal fun ShareMessage(
     val interactive = pick.flow.preview == null && pick.allowed()
     val locale = LocalHermesLocale.current
     val speaker = entry.shareSpeaker(locale)
-    val text =
-        remember(entry, locale) {
-            if (entry.files.isEmpty()) entry.text else transcriptBody(entry.body, entry.files, locale)
-        }
+    val rawBody = if (entry.body.isEmpty() && entry.files.isEmpty()) entry.text else entry.body
+    val display = remember(entry, rawBody, locale) { sharePickerDisplay(rawBody, entry.files, locale, mine = entry.mine) }
+    val text = display.text
     val first = remember(text) { transcriptTextRanges(text).firstOrNull() }
     val more = first != null && first.last < text.lastIndex
     var reading by remember(pick.flow, entry, interactive) { mutableStateOf(false) }
@@ -267,6 +332,109 @@ internal fun ShareMessage(
                     maxLines = if (more) 6 else Int.MAX_VALUE,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (display.documents.isNotEmpty()) {
+                val previewShape = RoundedCornerShape(10.dp)
+                display.documents.take(2).forEachIndexed { index, doc ->
+                    val svg =
+                        remember(doc.format, doc.source) {
+                            if (doc.format == WebFormat.SVG) parseAssistantSvg(doc.source, darkInk = null) else null
+                        }
+                    if (svg != null) {
+                        val ratio = remember(svg) { svg.aspectRatio().takeIf { it.isFinite() && it > 0f } ?: 1.6f }
+                        val svgDesc =
+                            when (locale) {
+                                HermesLocale.EN -> "SVG graphic"
+                                HermesLocale.AR -> "رسم SVG"
+                                else -> "SVG 图"
+                            }
+                        BoxWithConstraints(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(previewShape)
+                                .background(Color.White, previewShape)
+                                .border(1.dp, scheme.outlineVariant, previewShape)
+                                .padding(8.dp)
+                                .testTag("share-picker-svg-$index"),
+                        ) {
+                            val targetHeight = (maxWidth / ratio).coerceIn(56.dp, 128.dp)
+                            val targetWidth = (targetHeight * ratio).coerceAtMost(maxWidth)
+                            Canvas(
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .width(targetWidth)
+                                    .height(targetHeight)
+                                    .clipToBounds()
+                                    .semantics { contentDescription = svgDesc },
+                            ) {
+                                drawIntoCanvas { canvas ->
+                                    val native = canvas.nativeCanvas
+                                    val saveCount = native.save()
+                                    try {
+                                        svg.renderToCanvas(
+                                            native,
+                                            RenderOptions.create().viewPort(0f, 0f, size.width, size.height),
+                                        )
+                                    } catch (_: Exception) {
+                                        native.restoreToCount(saveCount)
+                                        val label = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
+                                        val paint = TranscriptInk.font(28, TranscriptInk.secondary, weight = true)
+                                        val tx =
+                                            if (locale == HermesLocale.AR) {
+                                                (size.width - 12f - paint.measureText(label)).coerceAtLeast(12f)
+                                            } else {
+                                                12f
+                                            }
+                                        native.drawText(label, tx, size.height / 2f + 10f, paint)
+                                    } finally {
+                                        native.restoreToCount(saveCount)
+                                    }
+                                }
+                            }
+                            Text(
+                                "SVG",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF475569),
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFFF1F3F7))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else {
+                        val docLabel =
+                            when (locale) {
+                                HermesLocale.EN -> if (doc.format == WebFormat.SVG) "SVG graphic" else "HTML preview"
+                                HermesLocale.AR -> if (doc.format == WebFormat.SVG) "رسم SVG" else "معاينة HTML"
+                                else -> if (doc.format == WebFormat.SVG) "SVG 图" else "HTML 网页预览"
+                            }
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(scheme.surfaceContainerHigh)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("share-picker-doc-$index"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                docLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                val extra = display.documents.size - 2
+                if (extra > 0) {
+                    Text(
+                        "+$extra",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
             }
             if (more && interactive) {
                 Text(hermesString(AppStringKey.SHARE_COMPLETE), style = MaterialTheme.typography.bodySmall)

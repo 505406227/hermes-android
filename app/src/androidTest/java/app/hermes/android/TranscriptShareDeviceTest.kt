@@ -121,6 +121,7 @@ class TranscriptShareDeviceTest {
         val picker = SavePicker()
         val selection = ExcerptSelection("Private", listOf(TranscriptRound(listOf(entry))))
         val excerpt = transcriptExcerpt(selection.title, selection.rounds)
+        flow.format = TranscriptFormat.Markdown
         val result = PreparedTranscript(excerpt, flow.format, excerpt.markdown(), emptyList(), emptyList())
         flow.review(selection) { true }
         val approved = flow.outputFor(selection)

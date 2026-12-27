@@ -106,6 +106,45 @@ internal val localServiceTemplates: List<LocalServiceTemplate> =
         LocalServiceTemplate("自定义接口地址", "", ProviderTier.T4_CUSTOM_COMPATIBLE),
     )
 
+internal fun LocalServiceTemplate.displayLabel(locale: HermesLocale): String =
+    when (locale) {
+        HermesLocale.EN ->
+            when (label) {
+                "阿里云百炼 (国际)" -> "Alibaba Cloud Bailian (Global)"
+                "阿里云百炼 (内地)" -> "Alibaba Cloud Bailian (China)"
+                "智谱 Z.AI (国际)" -> "Zhipu Z.AI (Global)"
+                "智谱 GLM (内地)" -> "Zhipu GLM (China)"
+                "Kimi / Moonshot (国际)" -> "Kimi / Moonshot (Global)"
+                "Kimi / Moonshot (内地)" -> "Kimi / Moonshot (China)"
+                "MiniMax (国际)" -> "MiniMax (Global)"
+                "MiniMax (内地)" -> "MiniMax (China)"
+                "硅基流动 (国际)" -> "SiliconFlow (Global)"
+                "硅基流动 (内地)" -> "SiliconFlow (China)"
+                "火山引擎 Ark (内地)" -> "Volcengine Ark (China)"
+                "百度千帆" -> "Baidu Qianfan"
+                "自定义接口地址" -> "Custom endpoint"
+                else -> label
+            }
+        HermesLocale.AR ->
+            when (label) {
+                "阿里云百炼 (国际)" -> "Alibaba Cloud Bailian (عالمي)"
+                "阿里云百炼 (内地)" -> "Alibaba Cloud Bailian (الصين)"
+                "智谱 Z.AI (国际)" -> "Zhipu Z.AI (عالمي)"
+                "智谱 GLM (内地)" -> "Zhipu GLM (الصين)"
+                "Kimi / Moonshot (国际)" -> "Kimi / Moonshot (عالمي)"
+                "Kimi / Moonshot (内地)" -> "Kimi / Moonshot (الصين)"
+                "MiniMax (国际)" -> "MiniMax (عالمي)"
+                "MiniMax (内地)" -> "MiniMax (الصين)"
+                "硅基流动 (国际)" -> "SiliconFlow (عالمي)"
+                "硅基流动 (内地)" -> "SiliconFlow (الصين)"
+                "火山引擎 Ark (内地)" -> "Volcengine Ark (الصين)"
+                "百度千帆" -> "Baidu Qianfan"
+                "自定义接口地址" -> "عنوان مخصص"
+                else -> label
+            }
+        else -> label
+    }
+
 internal val serviceTemplates: List<Pair<String, String>> =
     localServiceTemplates.map { it.label to it.baseUrl }
 
@@ -146,7 +185,15 @@ internal fun ServiceChoice(
                     Text(title, Modifier.weight(1f))
                     AppIcon(AppIconName.ChevronDown, size = 18.dp)
                 }
-                if (customize != null) HermesIconButton(AppIconName.Edit, "名称和地址", customize)
+                if (customize != null) {
+                    val customizeLabel =
+                        when (LocalHermesLocale.current) {
+                            HermesLocale.EN -> "Name and address"
+                            HermesLocale.AR -> "الاسم والعنوان"
+                            else -> "名称和地址"
+                        }
+                    HermesIconButton(AppIconName.Edit, customizeLabel, customize)
+                }
             }
         }
         DropdownMenu(
@@ -178,13 +225,14 @@ internal fun ServiceChoice(
                 )
             }
             if (services.isNotEmpty()) HorizontalDivider()
+            val locale = LocalHermesLocale.current
             localServiceTemplates.forEach { template ->
                 val hostLabel = remember(template.baseUrl) { template.baseUrl.toHttpUrlOrNull()?.host }
                 DropdownMenuItem(
                     leadingIcon = { AppIcon(if (services.isEmpty()) AppIconName.Cloud else AppIconName.Add) },
                     text = {
                         Column {
-                            Text(template.label)
+                            Text(template.displayLabel(locale))
                             if (!hostLabel.isNullOrBlank()) {
                                 Text(
                                     hostLabel,

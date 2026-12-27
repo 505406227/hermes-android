@@ -109,16 +109,113 @@ private fun photoPiece(
     }
 }
 
-private fun ExcerptMessage.toPrint(
+private fun documentPhotoPiece(
+    context: Context,
+    image: File,
+    width: Int,
+): TranscriptPiece {
+    val pad = 12
+    val innerW = (width - pad * 2).coerceAtLeast(1)
+
+    fun decode(): Bitmap =
+        loadComposerPreview(context, Uri.fromFile(image), 3200)
+            ?: throw IOException("所选预览图片无法读取")
+    val probe = decode()
+    val height =
+        try {
+            (probe.height.toFloat() * innerW / probe.width).roundToInt().coerceIn(1, 3200)
+        } finally {
+            probe.recycle()
+        }
+    val cardH = height + pad * 2
+    val cardBg = pen(Color.WHITE)
+    val cardBorder =
+        pen(border).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+    return TranscriptPiece(cardH + 24) {
+        val rect = RectF(0f, 0f, width.toFloat(), cardH.toFloat())
+        drawRoundRect(rect, 22f, 22f, cardBg)
+        drawRoundRect(rect, 22f, 22f, cardBorder)
+        val picture = decode()
+        try {
+            val w = minOf(innerW.toFloat(), height.toFloat() * picture.width / picture.height)
+            val left = pad + (innerW - w) / 2f
+            drawBitmap(picture, null, RectF(left, pad.toFloat(), left + w, (pad + height).toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+        } finally {
+            picture.recycle()
+        }
+    }
+}
+
+private suspend fun ExcerptMessage.toPrint(
     context: Context,
     selected: Map<TranscriptSlot, File>,
     locale: HermesLocale,
+    reserve: () -> File,
+    rasterizeDocument: TranscriptDocumentRasterizer,
 ): PrintedMessage {
     val width = if (mine) INNER - 174 else INNER
     val parts =
         buildList {
             if (body.isNotBlank()) {
-                if (mine) addAll(text(body, width, font(42), gap = 32)) else addAll(TranscriptInk.reply(body, width))
+                if (mine) {
+                    addAll(text(body, width, font(42), gap = 32))
+                } else {
+                    val blocks = excerptBlocks(body)
+                    if (blocks.isEmpty()) {
+                        addAll(text(body, width, font(42)))
+                    } else {
+                        for (part in blocks) {
+                            coroutineContext.ensureActive()
+                            when (part) {
+                                is ExcerptBlock.Prose -> addAll(TranscriptInk.paragraph(part.block, width))
+                                is ExcerptBlock.Code ->
+                                    addAll(
+                                        text(
+                                            part.text.trimEnd('\n', '\r').ifEmpty { " " },
+                                            width,
+                                            font(36, TranscriptInk.primary, fixed = true),
+                                            code = part.language,
+                                        ),
+                                    )
+                                is ExcerptBlock.Document -> {
+                                    val svg =
+                                        if (part.format == WebFormat.SVG) {
+                                            parseAssistantSvg(part.source, darkInk = null)
+                                        } else {
+                                            null
+                                        }
+                                    if (svg != null) {
+                                        add(TranscriptInk.svgPiece(svg, width, locale))
+                                    } else if (part.format == WebFormat.SVG && part.source.length > SVG_MAX_CHARS) {
+                                        add(TranscriptInk.documentFallbackPiece(WebFormat.SVG, width, locale))
+                                    } else {
+                                        val bitmaps = rasterizeDocument(part.format, part.source, (width - 24).coerceAtLeast(1))
+                                        if (bitmaps.isNotEmpty()) {
+                                            try {
+                                                for (bmp in bitmaps) {
+                                                    val tempFile = reserve()
+                                                    tempFile.outputStream().buffered().use { output ->
+                                                        if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                                                            throw IOException("文档预览保存失败")
+                                                        }
+                                                    }
+                                                    add(documentPhotoPiece(context, tempFile, width))
+                                                }
+                                            } finally {
+                                                bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                                            }
+                                        } else {
+                                            add(TranscriptInk.documentFallbackPiece(part.format, width, locale))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             for ((index, file) in files.withIndex()) {
                 val image = selected[TranscriptSlot(key, index)]
@@ -137,13 +234,14 @@ internal suspend fun renderTranscript(
     excerpt: TranscriptExcerpt,
     selected: Map<TranscriptSlot, File>,
     reserve: () -> File,
+    rasterizeDocument: TranscriptDocumentRasterizer = { fmt, src, w -> renderOfflineDocumentBitmaps(context, fmt, src, w) },
 ): List<TranscriptPage> {
     val messages =
         buildList {
             excerpt.title?.let { add(PrintedMessage(null, text(it, INNER, font(57, weight = true), gap = 12))) }
             for (message in excerpt.messages) {
                 coroutineContext.ensureActive()
-                add(message.toPrint(context, selected, excerpt.locale))
+                add(message.toPrint(context, selected, excerpt.locale, reserve, rasterizeDocument))
             }
         }
     val pages = transcriptPages(messages.map { it.measurement }, CONTENT_HEIGHT, LINE_GAP)
