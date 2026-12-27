@@ -112,15 +112,15 @@ internal fun TranscriptToolDialog(
         DialogSystemBars(LocalPalette.current.bg)
         Surface(Modifier.fillMaxSize(), color = LocalPalette.current.bg) {
             TranscriptSearch(
-                entries,
-                { if (target.current()) onReveal(it) },
-                initialQuery,
+                entries = entries,
+                onReveal = { if (target.current()) onReveal(it) },
                 modifier =
                     Modifier
                         .testTag("transcript-tool")
                         .systemBarsPadding()
                         .imePadding()
                         .padding(horizontal = 16.dp),
+                initialQuery = initialQuery,
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(

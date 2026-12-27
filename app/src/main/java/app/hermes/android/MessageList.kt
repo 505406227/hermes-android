@@ -485,7 +485,7 @@ private fun SwipeConversation(
                 ).offset { IntOffset(currentOffset.roundToInt(), 0) }
                 .background(background)
                 .testTag(row.tag)
-                .then(if (showMenu) pressSide.track() else Modifier)
+                .trackMenuPress(pressSide, enabled = showMenu)
                 .combinedClickable(
                     onClick = open,
                     onLongClick =

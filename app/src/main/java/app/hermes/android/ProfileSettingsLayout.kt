@@ -341,10 +341,10 @@ internal fun SettingsNoticeCard(
 internal fun SettingsHomeRow(
     title: String,
     @DrawableRes icon: Int,
+    modifier: Modifier = Modifier,
     index: Int = 0,
     count: Int = 1,
     value: String = "",
-    modifier: Modifier = Modifier,
     valueLtr: Boolean = false,
     status: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,

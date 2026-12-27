@@ -310,7 +310,16 @@ private val shortcutsByChord by lazy {
 }
 
 private val shortcutHeadings by lazy {
-    HermesLocale.entries.map { CommandPaletteSearchEngine.normalizeText(AppStrings.resolve(it, AppStringKey.SETUP_SHORTCUTS)) }.distinct()
+    buildSet {
+        for (locale in HermesLocale.entries) {
+            val heading = CommandPaletteSearchEngine.normalizeText(AppStrings.resolve(locale, AppStringKey.SETUP_SHORTCUTS))
+            add(heading)
+            // For example, "Atajos de teclado" is searchable by either noun, never by "de".
+            add(heading.substringBefore(' '))
+            add(heading.substringAfterLast(' '))
+        }
+        addAll(listOf("键盘", "快捷键", "キーボード", "ショートカット", "لوحة المفاتيح", "shortcut", "tasten", "kürzel"))
+    }
 }
 
 private val shortcutCaptions by lazy {
@@ -323,9 +332,10 @@ private val shortcutCaptions by lazy {
 internal fun keyboardHelpBindings(query: String): List<ExternalShortcutBinding> {
     val clean = CommandPaletteSearchEngine.normalizeText(query)
     val bindings = ExternalKeyboardShortcutRegistry.bindings
-    if (clean.isEmpty() || shortcutHeadings.any { clean in it }) return bindings
+    if (clean.isEmpty()) return bindings
     val exact = shortcutsByChord[compactKeyChord(clean)]
     if (exact != null) return listOf(exact)
+    if (clean in shortcutHeadings) return bindings
     return bindings.filter { binding -> shortcutCaptions.getValue(binding).any { clean in it } }
 }
 

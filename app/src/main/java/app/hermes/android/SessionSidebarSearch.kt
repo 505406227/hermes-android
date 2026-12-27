@@ -153,6 +153,22 @@ private fun SessionSidebarItem.physicalForkKey(): String? =
 private fun SessionSidebarItem.isForkRow(children: Set<String>): Boolean =
     isFork || directoryEntry?.isRealFork(children) == true || physicalForkKey() in children
 
+/** A confirmed sibling is only relevant to deletion. An alias owned by another Bot still requires review. */
+private fun SessionSidebarItem.separateSearchBranches(children: Set<String>): SessionSidebarItem {
+    if (sessionIds.none { it in children } || isForkRow(children)) return this
+    val profile = resolvedProfileName()
+    val removed = sessionIds.intersect(children)
+    val foreign = removed.filterTo(linkedSetOf()) { it.sessionProfile() != profile }
+    val remaining = (sessionIds - removed).ifEmpty { setOfNotNull(physicalForkKey()) }
+    // Never demote every session ID on an unresolved row with no directory/local anchor.
+    val demoteAll = remaining.isEmpty() && directoryEntry == null
+    return copy(
+        sessionIds = if (demoteAll) removed else remaining,
+        reviewAliases = reviewAliases + foreign,
+        deletionAliases = if (demoteAll) deletionAliases else deletionAliases + (removed - foreign - reviewAliases),
+    )
+}
+
 /** Archive labels are presentation only. A lineage root, a title or a different Bot is never an exact match. */
 private fun searchArchiveLabels(
     visible: List<SessionSidebarItem>,
@@ -181,6 +197,22 @@ private fun searchArchiveLabels(
 private fun DirectorySession.searchArchived(labels: Map<String, Boolean>): Boolean =
     if (storedSessionId.sessionProfile() == sessionId.sessionProfile()) labels[storedSessionId] ?: archived else archived
 
+private fun RemoteSessionSearchHit.searchEntry(
+    physical: String,
+    anchor: String,
+    channel: String,
+) = DirectorySession(
+    sessionId = physical,
+    aliases = setOf(physical, anchor),
+    title = title.ifBlank { "未命名会话" },
+    startedAt = lastActiveAt,
+    running = false,
+    lastActiveAt = lastActiveAt,
+    storedSessionId = physical,
+    lineageRootId = anchor,
+    source = channel,
+)
+
 internal fun mergeSidebarSearchResults(
     visible: List<SessionSidebarItem>,
     localHits: List<LocalSessionSearchHit>,
@@ -194,7 +226,8 @@ internal fun mergeSidebarSearchResults(
     forkParentsByChild: Map<String, Set<String>> = emptyMap(),
     archiveLabels: Map<String, Boolean> = searchArchiveLabels(visible, remoteHits, includeExternalChannels),
     onLocalHit: (LocalSessionSearchHit) -> Unit = {},
-    onRemoteHit: (RemoteSessionSearchHit) -> Unit = {},
+    onRemoteFallback: ((RemoteSessionSearchHit, LocalSessionSearchHit) -> Unit)? = null,
+    onRemoteHit: ((RemoteSessionSearchHit) -> Unit)? = null,
 ): List<SidebarSearchMatchRow> {
     fun profileAllowed(profile: String?): Boolean {
         if (selectedBotProfile == null) return true
@@ -203,7 +236,7 @@ internal fun mergeSidebarSearchResults(
 
     fun channelAllowed(source: String?): Boolean = includeExternalChannels || !isExternalChannelSource(source)
 
-    val filteredVisible =
+    val candidates =
         visible.filter { row ->
             profileAllowed(row.resolvedProfileName()) && channelAllowed(row.sourceChannel)
         }
@@ -212,18 +245,20 @@ internal fun mergeSidebarSearchResults(
         forkChildKeys +
             forkIndex?.forkChildKeys.orEmpty() +
             sessionForkChildKeys(localHits.asSequence().map { it.entry }, emptyList()) +
-            sessionForkChildKeys(filteredVisible.asSequence().mapNotNull { it.directoryEntry }, emptyList()) +
-            filteredVisible.mapNotNull { row ->
+            sessionForkChildKeys(candidates.asSequence().mapNotNull { it.directoryEntry }, emptyList()) +
+            candidates.mapNotNull { row ->
                 if (row.isFork) row.physicalForkKey() else null
             }
     val children =
         baseChildren +
-            filteredVisible.mapNotNull { row ->
+            candidates.mapNotNull { row ->
                 row.physicalForkKey()?.takeIf { row.isForkRow(baseChildren) }
             } +
             localHits.mapNotNull { hit ->
                 hit.entry.storedSessionId.takeIf { it.isNotBlank() && hit.entry.isRealFork(baseChildren) }
             }
+
+    val filteredVisible = if (children.isEmpty()) candidates else candidates.map { it.separateSearchBranches(children) }
 
     fun isExcludedBranchIdentity(
         key: String,
@@ -276,6 +311,21 @@ internal fun mergeSidebarSearchResults(
                 known?.directoryEntry?.declaredForkParents(parentsByChild).orEmpty()
         val ownSessionId = known?.directoryEntry?.sessionId
         val mergedSource = known.searchSource(hit.source, compositeId)
+        val target = if (isFork) compositeId else anchor
+        val select: () -> Unit = {
+            if (onRemoteHit != null) {
+                onRemoteHit(hit)
+            } else if (onRemoteFallback != null) {
+                onRemoteFallback(
+                    hit,
+                    LocalSessionSearchHit(
+                        entry = hit.searchEntry(compositeId, target, mergedSource.orEmpty()),
+                        snippet = hit.snippet.takeIf(String::isNotBlank),
+                        messageId = null,
+                    ),
+                )
+            }
+        }
         val verifiedTitle =
             hit.title.takeIf {
                 it.isNotBlank() && isVerifiedDirectSource(mergedSource) && known?.directoryEntry?.storedSessionId == compositeId
@@ -288,18 +338,7 @@ internal fun mergeSidebarSearchResults(
                         title = verifiedTitle ?: known.directoryEntry.title,
                     )
                 known != null && mergedSource.isNullOrBlank() -> null
-                else ->
-                    DirectorySession(
-                        sessionId = compositeId,
-                        aliases = if (isFork) setOf(compositeId) else setOf(compositeId, compositeRoot),
-                        title = hit.title.ifBlank { "未命名会话" },
-                        startedAt = hit.lastActiveAt,
-                        running = false,
-                        lastActiveAt = hit.lastActiveAt,
-                        storedSessionId = compositeId,
-                        lineageRootId = if (isFork) compositeId else compositeRoot,
-                        source = mergedSource.orEmpty(),
-                    )
+                else -> hit.searchEntry(compositeId, target, mergedSource.orEmpty())
             }
         val item =
             if (known != null) {
@@ -318,7 +357,7 @@ internal fun mergeSidebarSearchResults(
                     val mergedDeletion = (known.deletionAliases + extraDeletion) - (mergedReview + keptSessionIds)
                     known.copy(
                         title = hit.title.ifBlank { known.title },
-                        onSelect = { onRemoteHit(hit) },
+                        onSelect = select,
                         directoryEntry = entry,
                         sessionIds = keptSessionIds,
                         reviewAliases = mergedReview,
@@ -332,15 +371,9 @@ internal fun mergeSidebarSearchResults(
                 } else {
                     known.copy(
                         title = hit.title.ifBlank { known.title },
-                        onSelect = { onRemoteHit(hit) },
+                        onSelect = select,
                         directoryEntry = entry,
-                        sessionIds =
-                            known.sessionIds
-                                .filterNot { it in children && it != compositeId }
-                                .toSet()
-                                .ifEmpty { setOf(compositeId) },
-                        reviewAliases = known.reviewAliases,
-                        deletionAliases = known.deletionAliases,
+                        sessionIds = known.sessionIds.ifEmpty { setOf(compositeId) },
                         isFork = known.isFork,
                         sourceChannel = mergedSource,
                         status = if (isExternalChannelSource(mergedSource)) "仅查看" else known.status,
@@ -349,7 +382,7 @@ internal fun mergeSidebarSearchResults(
                     )
                 }
             } else {
-                val rootExtra = compositeRoot.takeIf { isFork && it.isNotBlank() && it != compositeId }
+                val rootExtra = compositeRoot.takeIf { it.isNotBlank() && it != target }
                 val synthReview =
                     if (rootExtra != null && !isExcludedBranchIdentity(rootExtra, hit.profile, remoteParents)) {
                         setOf(rootExtra)
@@ -368,9 +401,9 @@ internal fun mergeSidebarSearchResults(
                     status = if (isExternalChannelSource(hit.source)) "仅查看" else null,
                     selected = false,
                     lastActiveAt = hit.lastActiveAt,
-                    onSelect = { onRemoteHit(hit) },
+                    onSelect = select,
                     directoryEntry = entry,
-                    sessionIds = if (isFork) setOf(compositeId) else setOf(compositeId, anchor),
+                    sessionIds = setOf(compositeId, target),
                     reviewAliases = synthReview,
                     deletionAliases = synthDeletion,
                     isFork = isFork,
@@ -477,13 +510,7 @@ internal fun mergeSidebarSearchResults(
                     known.copy(
                         title = verifiedTitle ?: known.title,
                         onSelect = { onLocalHit(hit) },
-                        sessionIds =
-                            known.sessionIds
-                                .filterNot { it in children && it != entry.storedSessionId }
-                                .toSet()
-                                .ifEmpty { keys },
-                        reviewAliases = known.reviewAliases,
-                        deletionAliases = known.deletionAliases,
+                        sessionIds = known.sessionIds.ifEmpty { keys },
                         isFork = known.isFork,
                         sourceChannel = localSource,
                         directoryEntry =
@@ -837,6 +864,8 @@ internal fun SidebarSearchResults(
             effectiveForkIndex,
             mergedForkParents,
             archiveLabels,
+            onHit,
+            onRemoteHit,
         ) {
             mergeSidebarSearchResults(
                 visible = visible,
@@ -851,33 +880,13 @@ internal fun SidebarSearchResults(
                 forkParentsByChild = mergedForkParents,
                 archiveLabels = archiveLabels,
                 onLocalHit = { if (remoteSearch?.canRead(it) != false) onHit(it) },
-                onRemoteHit = { hit ->
-                    if (remoteSearch?.canRead(hit) != true) return@mergeSidebarSearchResults
-                    if (onRemoteHit != null) {
-                        onRemoteHit(hit)
-                    } else {
-                        val compositeId = profileSessionKey(hit.profile, hit.sessionId)
-                        val compositeRoot = profileSessionKey(hit.profile, hit.lineageRootId.ifBlank { hit.sessionId })
-                        onHit(
-                            LocalSessionSearchHit(
-                                entry =
-                                    DirectorySession(
-                                        sessionId = compositeId,
-                                        aliases = setOf(compositeId, compositeRoot),
-                                        title = hit.title.ifBlank { "未命名会话" },
-                                        startedAt = hit.lastActiveAt,
-                                        running = false,
-                                        lastActiveAt = hit.lastActiveAt,
-                                        storedSessionId = compositeId,
-                                        lineageRootId = compositeRoot,
-                                        source = hit.source,
-                                    ),
-                                snippet = hit.snippet.takeIf(String::isNotBlank),
-                                messageId = null,
-                            ),
-                        )
-                    }
+                onRemoteFallback = { hit, local ->
+                    if (remoteSearch?.canRead(hit) == true) onHit(local)
                 },
+                onRemoteHit =
+                    onRemoteHit?.let { select ->
+                        { hit -> if (remoteSearch?.canRead(hit) == true) select(hit) }
+                    },
             )
         }
     val duplicateBotLabels =

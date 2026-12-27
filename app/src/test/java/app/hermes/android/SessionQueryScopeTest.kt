@@ -925,6 +925,68 @@ class SessionQueryScopeTest {
         }
 
     @Test
+    fun remoteFallbackUsesTheSameBranchAsTheVisibleRowAndKeepsCompressedHistory() {
+        val root = profileSessionKey("alpha", "old")
+        val tip = profileSessionKey("alpha", "new")
+        val foreign = profileSessionKey("beta", "new")
+        val hit = RemoteSessionSearchHit("new", "old", "alpha", "Report", "found", "cli", lastActiveAt = 27L)
+        val opened = mutableListOf<LocalSessionSearchHit>()
+        val direct = mutableListOf<RemoteSessionSearchHit>()
+
+        fun row(
+            children: Set<String>,
+            visible: List<SessionSidebarItem> = emptyList(),
+            select: ((RemoteSessionSearchHit) -> Unit)? = null,
+        ) = mergeSidebarSearchResults(
+            visible = visible,
+            localHits = emptyList(),
+            remoteHits = listOf(hit),
+            terms = listOf("report"),
+            forkChildKeys = children,
+            onRemoteFallback = { original, local ->
+                assertTrue(original === hit)
+                opened += local
+            },
+            onRemoteHit = select,
+        ).single().item
+
+        for (children in listOf(setOf(tip), setOf(root), setOf(foreign), emptySet())) {
+            opened.clear()
+            val item = row(children)
+            assertTrue(opened.isEmpty())
+            item.onSelect()
+            val local = opened.single()
+            val anchor = if (tip in children || root in children) tip else root
+            assertEquals(tip, local.entry.storedSessionId)
+            assertEquals(anchor, local.entry.lineageRootId)
+            assertEquals(setOf(tip, anchor), local.entry.aliases)
+            assertEquals(item.sessionIds, local.entry.aliases)
+            assertEquals(anchor, item.directoryEntry?.lineageRootId)
+            assertEquals(item.sessionIds, item.directoryEntry?.aliases)
+            assertTrue(root in item.deletionReviewKeys())
+            if (root in children) assertFalse(root in item.accessReviewKeys())
+            assertEquals(hit.lastActiveAt, local.entry.lastActiveAt)
+            assertEquals(hit.title, local.entry.title)
+            assertEquals(hit.snippet, local.snippet)
+            assertNull(local.messageId)
+        }
+        // A visible branch can establish the physical identity before either index has caught up.
+        opened.clear()
+        val branch = row(setOf(tip))
+        val inferred = row(emptySet(), visible = listOf(branch))
+        assertTrue(inferred.isFork)
+        assertTrue(opened.isEmpty())
+        inferred.onSelect()
+        assertEquals(setOf(tip), opened.single().entry.aliases)
+        assertEquals(tip, opened.single().entry.lineageRootId)
+
+        opened.clear()
+        row(setOf(tip)) { direct += it }.onSelect()
+        assertEquals(listOf(hit), direct)
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test
     fun nonForkKnownSearchMatchesStripConfirmedForkChildKeys() {
         val root = profileSessionKey("alpha", "root-main")
         val rootAlias = profileSessionKey("alpha", "root-alias")
@@ -974,6 +1036,82 @@ class SessionQueryScopeTest {
             ).single()
         assertFalse(localMerged.item.isFork)
         assertEquals(setOf(root, rootAlias), localMerged.item.sessionIds)
+
+        val review = profileSessionKey("alpha", "older-unresolved")
+        var selected = 0
+        val visible =
+            known.copy(
+                onSelect = { selected++ },
+                reviewAliases = setOf(review),
+                cloudArchived = true,
+            )
+        val titleOnly =
+            mergeSidebarSearchResults(
+                visible = listOf(visible),
+                localHits = emptyList(),
+                remoteHits = emptyList(),
+                terms = listOf("main"),
+                forkChildKeys = setOf(childKey),
+            ).single()
+        assertEquals(
+            visible.copy(sessionIds = setOf(root, rootAlias), deletionAliases = setOf(childKey)),
+            titleOnly.item,
+        )
+        assertTrue(titleOnly.archived)
+        titleOnly.item.onSelect()
+        assertEquals(1, selected)
+        for (row in listOf(remoteMerged, localMerged, titleOnly)) {
+            assertTrue(row.item.allowsSessionAccess("alpha") { _, id -> id == "child-fork" })
+            assertTrue(childKey in row.item.deletionReviewKeys())
+        }
+        assertFalse(titleOnly.item.allowsSessionAccess("alpha") { _, id -> id == "older-unresolved" })
+
+        val foreign = profileSessionKey("beta", "child-fork")
+        val existing = profileSessionKey("alpha", "deletion-only")
+        val mixed = visible.copy(sessionIds = visible.sessionIds + foreign, deletionAliases = setOf(existing))
+        val remoteHit = RemoteSessionSearchHit("root-main", "root-main", "alpha", "Main Thread", "hit", "cli")
+        val localHit = LocalSessionSearchHit(rootEntry, "hit", 1L)
+        for (source in listOf("title", "local", "remote")) {
+            val row =
+                mergeSidebarSearchResults(
+                    visible = listOf(mixed),
+                    localHits = if (source == "local") listOf(localHit) else emptyList(),
+                    remoteHits = if (source == "remote") listOf(remoteHit) else emptyList(),
+                    terms = listOf("main"),
+                    forkChildKeys = setOf(childKey, foreign),
+                ).single().item
+            assertEquals(source, setOf(root, rootAlias), row.sessionIds)
+            assertEquals(source, setOf(review, foreign), row.reviewAliases)
+            assertEquals(source, setOf(childKey, existing), row.deletionAliases)
+            assertEquals(source, mixed.deletionReviewKeys(), row.deletionReviewKeys())
+            assertFalse(source, row.allowsSessionAccess("alpha") { _, _ -> false })
+        }
+
+        val childA = profileSessionKey("alpha", "child-a")
+        val childB = profileSessionKey("alpha", "child-b")
+        val unanchored =
+            SessionSidebarItem(
+                key = "group:main",
+                title = "Main Thread",
+                status = null,
+                selected = false,
+                lastActiveAt = 0L,
+                sessionIds = setOf(childA, childB),
+                profileName = "alpha",
+                onSelect = {},
+            )
+        val unanchoredHit =
+            mergeSidebarSearchResults(
+                visible = listOf(unanchored),
+                localHits = emptyList(),
+                remoteHits = emptyList(),
+                terms = listOf("main"),
+                forkChildKeys = setOf(childA, childB),
+            ).single().item
+        assertEquals(setOf(childA, childB), unanchoredHit.sessionIds)
+        assertTrue(unanchoredHit.accessReviewKeys().containsAll(setOf(childA, childB)))
+        assertFalse(unanchoredHit.allowsSessionAccess("alpha") { _, id -> id == "child-a" })
+        assertFalse(unanchored.copy(sessionIds = emptySet()).allowsSessionAccess("alpha") { _, _ -> false })
     }
 }
 

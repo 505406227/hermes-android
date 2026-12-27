@@ -248,7 +248,7 @@ private fun LibraryActionTarget(
     val commands = rememberLibraryCommands(item, actions, onDismiss)
     Box(
         modifier =
-            modifier.then(pressSide.track()).combinedClickable(
+            modifier.trackMenuPress(pressSide).combinedClickable(
                 onClickLabel = "查看成果",
                 onLongClickLabel = "更多操作",
                 onClick = { if (actions.canRead(item)) onOpen(item) },

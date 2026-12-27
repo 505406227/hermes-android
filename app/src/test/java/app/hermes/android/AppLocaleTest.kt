@@ -285,6 +285,46 @@ class AppLocaleTest {
     }
 
     @Test
+    fun everyResolvedTemplateKeepsTheSameArgumentsAndUsesTheExpectedScript() {
+        val pattern = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?(?:[tT][a-zA-Z]|[a-zA-Z])""")
+
+        fun arguments(text: String): List<String> =
+            pattern
+                .findAll(text.replace("%%", ""))
+                .map { it.value }
+                .sorted()
+                .toList()
+
+        fun sampleCount(text: String): Int {
+            val matches = pattern.findAll(text.replace("%%", "")).toList()
+            val maxIndexed = matches.mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
+            val unindexed = matches.count { it.groupValues[1].isEmpty() }
+            return maxOf(maxIndexed, unindexed)
+        }
+
+        for (key in AppStringKey.entries) {
+            val zhTemplate = AppStrings.resolve(HermesLocale.ZH_CN, key)
+            val expected = arguments(zhTemplate)
+            for (locale in HermesLocale.explicitLocales) {
+                val text = AppStrings.resolve(locale, key)
+                val context = "$locale $key"
+                assertTrue(context, text.isNotBlank())
+                assertEquals(context, expected, arguments(text))
+                // Japanese labels legitimately share Han characters with Chinese.
+                if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                    assertFalse(context, text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN })
+                }
+                val arity = sampleCount(zhTemplate)
+                if (arity > 0) {
+                    val samples = Array(arity) { (it + 1) * 17 }
+                    val formatted = String.format(locale.toJavaLocale() ?: Locale.ROOT, text, *samples)
+                    assertEquals(context, formatted, AppStrings.resolve(locale, key, *samples))
+                }
+            }
+        }
+    }
+
+    @Test
     fun xmlResourceCatalogsAndLocalesConfigMaintainStrictKeyAndPlaceholderParity() {
         val resDir = locateResDir()
         val localesConfig = File(resDir, "xml/locales_config.xml")
@@ -316,14 +356,54 @@ class AppLocaleTest {
         }
 
         // Verify all existing translatable base strings are translated in values-en and values-ar (zero MissingTranslation).
+        val baseFiles = listOf("strings.xml", "phone_assist_strings.xml", "workspace_widget.xml")
+        val baseValues =
+            baseFiles
+                .flatMap { path -> parseStringResources(File(resDir, "values/$path")).entries }
+                .associate { it.key to it.value }
         val baseTranslatable =
-            listOf("values/strings.xml", "values/phone_assist_strings.xml", "values/workspace_widget.xml")
-                .flatMap { path -> parseTranslatableKeys(File(resDir, path)) }
+            baseFiles
+                .flatMap { path -> parseTranslatableKeys(File(resDir, "values/$path")) }
                 .toSet()
+        val enAll =
+            File(resDir, "values-en")
+                .listFiles { f -> f.extension == "xml" }
+                .orEmpty()
+                .flatMap { parseStringResources(it).entries }
+                .associate { it.key to it.value }
+        val arAll =
+            File(resDir, "values-ar")
+                .listFiles { f -> f.extension == "xml" }
+                .orEmpty()
+                .flatMap { parseStringResources(it).entries }
+                .associate { it.key to it.value }
         val enBase = parseStringResources(File(resDir, "values-en/strings.xml")).keys
         val arBase = parseStringResources(File(resDir, "values-ar/strings.xml")).keys
         assertTrue("values-en/strings.xml missing base keys: ${baseTranslatable - enBase}", enBase.containsAll(baseTranslatable))
         assertTrue("values-ar/strings.xml missing base keys: ${baseTranslatable - arBase}", arBase.containsAll(baseTranslatable))
+        val generalPlaceholder = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?(?:[tT][a-zA-Z]|[a-zA-Z])""")
+        for ((localeDir, map) in listOf("values-en" to enAll, "values-ar" to arAll)) {
+            for ((name, value) in map) {
+                assertFalse(
+                    "$localeDir/$name leaked Han characters: $value",
+                    value.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                )
+                val baseVal = baseValues[name] ?: continue
+                val expectedArgs =
+                    generalPlaceholder
+                        .findAll(baseVal.replace("%%", ""))
+                        .map { it.value }
+                        .sorted()
+                        .toList()
+                val actualArgs =
+                    generalPlaceholder
+                        .findAll(value.replace("%%", ""))
+                        .map { it.value }
+                        .sorted()
+                        .toList()
+                assertEquals("$localeDir/$name placeholder mismatch", expectedArgs, actualArgs)
+            }
+        }
     }
 
     private fun locateResDir(): File {

@@ -62,7 +62,12 @@ class TranscriptSearchDeviceTest {
             HermesTheme {
                 CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
                     Column {
-                        TranscriptSearch(entries, { opened.add(it.key) }, "first", waiting)
+                        TranscriptSearch(
+                            entries = entries,
+                            onReveal = { opened.add(it.key) },
+                            initialQuery = "first",
+                            dispatcher = waiting,
+                        )
                     }
                 }
             }
@@ -95,7 +100,12 @@ class TranscriptSearchDeviceTest {
                 val direction = if (locale.value == HermesLocale.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
                 CompositionLocalProvider(LocalHermesLocale provides locale.value, LocalLayoutDirection provides direction) {
                     Column(Modifier.widthIn(max = 300.dp)) {
-                        TranscriptSearch(page.value, { opened.add(it.key) }, "find", Dispatchers.Unconfined)
+                        TranscriptSearch(
+                            entries = page.value,
+                            onReveal = { opened.add(it.key) },
+                            initialQuery = "find",
+                            dispatcher = Dispatchers.Unconfined,
+                        )
                     }
                 }
             }
@@ -177,7 +187,12 @@ class TranscriptSearchDeviceTest {
             ) {
                 HermesTheme {
                     Column(Modifier.size(300.dp, if (short.value) 220.dp else 520.dp)) {
-                        TranscriptSearch(entries, { opened.add(it.key) }, "needle", Dispatchers.Unconfined)
+                        TranscriptSearch(
+                            entries = entries,
+                            onReveal = { opened.add(it.key) },
+                            initialQuery = "needle",
+                            dispatcher = Dispatchers.Unconfined,
+                        )
                     }
                 }
             }
@@ -223,7 +238,12 @@ class TranscriptSearchDeviceTest {
         ui.setContent {
             HermesTheme {
                 CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
-                    TranscriptSearch(page.value, { opened.add(it.key) }, "needle", Dispatchers.Unconfined)
+                    TranscriptSearch(
+                        entries = page.value,
+                        onReveal = { opened.add(it.key) },
+                        initialQuery = "needle",
+                        dispatcher = Dispatchers.Unconfined,
+                    )
                 }
             }
         }

@@ -215,7 +215,10 @@ internal fun SessionSidebarItem.accessReviewKeys(): Set<String> =
 internal fun SessionSidebarItem.allowsSessionAccess(
     profile: String?,
     denied: (String?, String?) -> Boolean,
-): Boolean = accessReviewKeys().none { it.sessionProfile() != profile || denied(profile, it.rawSessionId()) }
+): Boolean {
+    val keys = accessReviewKeys()
+    return keys.isNotEmpty() && keys.none { it.sessionProfile() != profile || denied(profile, it.rawSessionId()) }
+}
 
 internal fun SessionSidebarItem.matchesPendingApproval(
     keys: Set<String>,
@@ -3532,7 +3535,7 @@ internal fun SidebarSessionRow(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(rowShape)
-                .then(if (canOpenContextMenu) pressSide.track() else Modifier)
+                .trackMenuPress(pressSide, enabled = canOpenContextMenu)
                 .then(swipeGestureModifier),
     ) {
         // Underlying start-side swipe action rail (Archive tonal + optional Delete danger)
