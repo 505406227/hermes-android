@@ -454,7 +454,7 @@ class HardBugsBaselineLabDeviceTest {
                         okCount++
                         rounds.put("R$r:ok")
                     }
-                    PhoneSubmission.Stale -> {
+                    PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> {
                         staleCount++
                         rounds.put("R$r:stale")
                     }

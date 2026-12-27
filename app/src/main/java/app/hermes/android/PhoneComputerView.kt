@@ -33,6 +33,7 @@ internal class PhonePixels(
     val tileDigests: List<String> = emptyList(),
     val tileCols: Int = VISUAL_TILE_COLS,
     val tileRows: Int = VISUAL_TILE_ROWS,
+    val elementDigests: Map<GuideVisualBox, String> = emptyMap(),
 ) {
     fun fromImage(
         x: Int,
@@ -54,6 +55,9 @@ internal class PhonePixels(
         localBox: GuideVisualBox,
     ): Boolean {
         if (area != other.area || !localBox.valid) return false
+        val seenExact = elementDigests[localBox]
+        val otherExact = other.elementDigests[localBox]
+        if (seenExact != null && otherExact != null) return seenExact == otherExact
         val expectedTiles = tileCols * tileRows
         val hasTiles =
             tileCols > 0 &&
@@ -113,6 +117,13 @@ internal class PhoneComputerView(
     ): PhoneElement? {
         if (index == null || index !in 1L..count.toLong() || proof != elementToken(index.toInt())) return null
         return frame.elements.getOrNull(index.toInt() - 1)
+    }
+
+    fun locateDrag(args: JSONObject): Pair<PhoneElement, PhoneElement>? {
+        if (args.hasDragCoordinates()) return null
+        val start = locate(args.nativeInteger("from_element"), args.opt("from_token") as? String) ?: return null
+        val end = locate(args.nativeInteger("to_element"), args.opt("to_token") as? String) ?: return null
+        return start to end
     }
 
     fun encode(
@@ -229,11 +240,24 @@ internal suspend fun Bitmap.encodePhoneView(
     mark: Boolean,
     hasVisibleEditable: Boolean = frame.hasVisibleEditable,
     encodePng: Boolean = true,
+    verifyBoxes: Collection<GuideVisualBox> = emptyList(),
 ): Pair<PhonePixels, String>? {
     val fingerprint = visualFingerprint() ?: return null
     // Always run local OCR safety checks so hybrid AX + Canvas/WebView views never skip scanning.
     val lines = readVisualLines(hasVisibleEditable) ?: return null
     if (unsafeVisualText(lines.map { it.label }, hasVisibleEditable)) return null
+    val requestedBoxes = LinkedHashSet<GuideVisualBox>()
+    requestedBoxes.addAll(verifyBoxes)
+    if (count > 0) {
+        for (element in frame.elements.take(count)) {
+            if (element.role == PhoneRole.Text) continue
+            val box = element.box() ?: continue
+            val cx = box.left + box.width / 2
+            val cy = box.top + box.height / 2
+            visibleLocalTargetBox(area, box, cx, cy)?.let(requestedBoxes::add)
+        }
+    }
+    val elementDigests = boxDigests(requestedBoxes)
     return withContext(Dispatchers.Default) {
         var scale = min(1f, 1456f / maxOf(width, height))
         if (!encodePng) {
@@ -248,6 +272,7 @@ internal suspend fun Bitmap.encodePhoneView(
                 fingerprint.tileDigests,
                 fingerprint.cols,
                 fingerprint.rows,
+                elementDigests,
             ) to ""
         }
         repeat(5) {
@@ -276,6 +301,7 @@ internal suspend fun Bitmap.encodePhoneView(
                         fingerprint.tileDigests,
                         fingerprint.cols,
                         fingerprint.rows,
+                        elementDigests,
                     ) to Base64.getEncoder().encodeToString(bytes.toByteArray())
                 }
             } finally {

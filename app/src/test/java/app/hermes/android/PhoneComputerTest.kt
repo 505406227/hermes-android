@@ -416,6 +416,30 @@ class PhoneComputerTest {
             }
         }
 
+    @Test
+    fun bothDragEndpointsMustBelongToTheSameVisibleFrameAndTheirExactIndices() {
+        val view = dragView()
+        val newer = PhoneComputerView(view.frame, view.pid)
+        val limited = PhoneComputerView(view.frame, view.pid, token = view.token, count = 1)
+        val valid = indexedDrag(view)
+        val (from, to) = requireNotNull(view.locateDrag(valid))
+        assertSame(view.frame.elements[0], from)
+        assertSame(view.frame.elements[1], to)
+        assertNull(newer.locateDrag(valid))
+        assertNull(limited.locateDrag(valid))
+
+        for ((field, index) in listOf("from_token" to 1, "to_token" to 2)) {
+            assertNull(view.locateDrag(indexedDrag(view).put(field, newer.elementToken(index))))
+            assertNull(view.locateDrag(indexedDrag(view).put(field, view.elementToken(3 - index))))
+            assertNull(view.locateDrag(indexedDrag(view).apply { remove(field) }))
+        }
+        assertNull(view.locateDrag(indexedDrag(view).put("from_element", 0)))
+        assertNull(view.locateDrag(indexedDrag(view).put("to_element", 4)))
+        assertNull(view.locateDrag(indexedDrag(view).put("from_x", 22)))
+        assertNull(view.locateDrag(indexedDrag(view).put("to_coordinate", JSONObject.NULL)))
+        assertNotNull(newer.locateDrag(indexedDrag(newer)))
+    }
+
     @Test fun numbersBelongToTheExactScreenAndCoordinatesUseTheSentImage() {
         val button = PhoneElement("0.1", PhoneRole.Button, "规格", "20 140 180 240")
         val checkBox = PhoneElement("0.2", PhoneRole.Button, "开启声音", "20 260 180 340", checkable = true, checked = true)
@@ -474,6 +498,88 @@ class PhoneComputerTest {
         assertTrue(noTilesA.regionMatches(noTilesA, bottomTarget))
         assertFalse(noTilesA.regionMatches(noTilesB, bottomTarget))
     }
+
+    private fun dragView(): PhoneComputerView {
+        val rows =
+            listOf(
+                PhoneElement("0.1", PhoneRole.Button, "First", "0 0 100 80"),
+                PhoneElement("0.2", PhoneRole.Button, "Second", "0 80 100 160"),
+                PhoneElement("0.3", PhoneRole.Button, "Third", "0 160 100 240"),
+            )
+        return PhoneComputerView(PhoneFrame(1, 0, 0, rows, packageName = "example"), 3)
+    }
+
+    private fun indexedDrag(
+        view: PhoneComputerView,
+        end: Int = 2,
+    ): JSONObject =
+        JSONObject()
+            .put("session", "hermes-0123456789ab")
+            .put("from_element", 1)
+            .put("to_element", end)
+            .put("from_token", view.elementToken(1))
+            .put("to_token", view.elementToken(end))
+
+    @Test
+    fun missingDragReferencesNeverReachTheControllerAndStopLaterWrites() =
+        runBlocking {
+            val view = dragView()
+            val detail = """{"action":"drag","from_element":1,"to_element":2}"""
+            val batch = """{"action":"run_steps","steps":[$detail,{"action":"type","text":"hi"}]}"""
+            val next = script("type_text", """{"session":"hermes-0123456789ab","text":"hi"}""")
+            val calls = mutableListOf<String>()
+
+            suspend fun reject(payload: JSONObject) {
+                for (request in listOf(detail, batch)) {
+                    val driver =
+                        requireNotNull(
+                            phoneComputerExecution(request, { true }) {
+                                calls += it.name
+                                JSONObject().put("ok", true)
+                            },
+                        )
+                    val output = driver.run(script("drag", payload.toString())).getString("output")
+                    assertEquals("stale_element", JSONObject(output).optString("code"))
+                    assertFalse(output.contains(view.token))
+                    assertTrue(driver.run(next).getString("output").contains("isError"))
+                    assertTrue(driver.run(script("drag", indexedDrag(view).toString())).getString("output").contains("isError"))
+                    assertTrue(calls.isEmpty())
+                }
+            }
+
+            // v1.1.1 currently supplies the two indices without either view reference.
+            reject(
+                indexedDrag(view).apply {
+                    remove("from_token")
+                    remove("to_token")
+                },
+            )
+            for (field in listOf("from_token", "to_token")) {
+                for (value in listOf(null, JSONObject.NULL, 1, false, "", "  ")) {
+                    reject(indexedDrag(view).put(field, value))
+                }
+            }
+        }
+
+    @Test
+    fun coordinatesCannotCarryReferencesFromAnIndexedDrag() =
+        runBlocking {
+            val detail = """{"action":"drag","from_coordinate":[10,20],"to_coordinate":[30,40]}"""
+            val points = """{"session":"hermes-0123456789ab","from_x":10,"from_y":20,"to_x":30,"to_y":40}"""
+            var called = 0
+            for (field in listOf("from_token", "to_token")) {
+                val driver =
+                    requireNotNull(
+                        phoneComputerExecution(detail, { true }) {
+                            called++
+                            JSONObject().put("ok", true)
+                        },
+                    )
+                val mixed = JSONObject(points).put(field, dragView().elementToken(1))
+                assertTrue(driver.run(script("drag", mixed.toString())).getString("output").contains("isError"))
+            }
+            assertEquals(0, called)
+        }
 
     @Test fun supportsUpstreamKeysHorizontalScrollLongPressDoubleClickAndDrag() =
         runBlocking {
@@ -657,19 +763,24 @@ class PhoneComputerTest {
             assertEquals(1, doubleClickCalls)
 
             // drag by elements and by coordinates; mismatched coordinates rejected.
+            val dragView = dragView()
             var dragElCalls = 0
-            val dragEl =
+
+            fun dragDriver() =
                 requireNotNull(
                     phoneComputerExecution("""{"action":"drag","from_element":1,"to_element":3}""", { true }) {
                         dragElCalls++
                         JSONObject().put("ok", true)
                     },
                 )
-            dragEl.run(script("drag", """{"session":"hermes-0123456789ab","from_element":1,"to_element":3}"""))
+
+            dragDriver().run(script("drag", indexedDrag(dragView, 3).toString()))
             assertEquals(1, dragElCalls)
-            // Mixed element drag carrying an invalid/mismatched coordinate key must be rejected.
-            dragEl.run(script("drag", """{"session":"hermes-0123456789ab","from_element":1,"to_element":3,"from_x":"bad"}"""))
-            dragEl.run(script("drag", """{"session":"hermes-0123456789ab","from_element":1,"to_element":3,"from_x":10}"""))
+            // Use a fresh execution for each mixed request. A spent grant rejects even valid calls.
+            for (extra in listOf("bad", 10)) {
+                val mixed = indexedDrag(dragView, 3).put("from_x", extra)
+                assertTrue(dragDriver().run(script("drag", mixed.toString())).getString("output").contains("isError"))
+            }
             assertEquals(1, dragElCalls)
             // Malformed non-integer from_element alongside valid coords must also be rejected.
             var mixedBadElCalls = 0
@@ -789,8 +900,7 @@ class PhoneComputerTest {
                 )
             assertFalse(fgDrag.run(get).getString("output").contains("isError"))
             assertTrue(fgDrag.run(get).getString("output").contains("isError"))
-            val dragPayload =
-                """{"session":"hermes-0123456789ab","from_element":1,"to_element":2,"delivery_mode":"foreground"}"""
+            val dragPayload = indexedDrag(dragView()).put("delivery_mode", "foreground").toString()
             assertFalse(fgDrag.run(script("drag", dragPayload)).getString("output").contains("isError"))
             assertEquals(listOf("get_window_state", "drag"), dragSeen)
 
@@ -1062,6 +1172,219 @@ class PhoneComputerTest {
                 assertEquals(errCode, listOf("scroll"), calls)
             }
         }
+
+    private val refreshButton =
+        PhoneElement("0.4", PhoneRole.Button, "查看详情", "20 100 160 170", setOf(PhoneStep.Open))
+    private val stableWindow = PhoneFrame(8, 0, 0, listOf(refreshButton), packageName = "demo.catalog")
+
+    @Test fun ordinaryAxButtonMayReacquireBeforeSubmissionButNeverReplayAResult() {
+        for (result in PhoneSubmission.entries) {
+            val read = GuideTargetRead(stableWindow, refreshButton, PhoneStep.Open, allowSameFrameRetry = true)
+            var reads = 0
+            var submissions = 0
+            val actual =
+                runBoundedReadAttempts {
+                    val rebuilt = stableWindow.copy(elements = listOf(refreshButton.copy()))
+                    read.attempt(rebuilt, { ++reads == 2 }) { index ->
+                        assertEquals(0, index)
+                        submissions++
+                        result
+                    }
+                }
+            assertEquals(result, actual)
+            assertEquals(2, reads)
+            assertEquals(1, submissions)
+        }
+    }
+
+    @Test fun failedRefreshHasOnlyOneExtraReadWithinOriginalBudget() {
+        for (budget in 1..3) {
+            val read = GuideTargetRead(stableWindow, refreshButton, PhoneStep.Open, allowSameFrameRetry = true)
+            var reads = 0
+            val result =
+                runBoundedReadAttempts<PhoneSubmission>(maxAttempts = budget) {
+                    read.attempt(stableWindow, {
+                        reads++
+                        false
+                    }) { error("No fresh node") }
+                }
+            assertNull(result)
+            assertEquals(minOf(2, budget), reads)
+        }
+    }
+
+    @Test fun changedFrameAfterNodeLossCannotUseFallbackByLabelOrPosition() {
+        val target = refreshButton
+        val page = stableWindow
+        val changes =
+            listOf(
+                page.copy(packageName = "other.catalog"),
+                page.copy(window = 9),
+                page.copy(display = 1),
+                page.copy(rotation = 1),
+                page.copy(truncated = true),
+                page.copy(hasVisibleEditable = true),
+                page.copy(destructiveDialog = true),
+                page.copy(redactedBoxes = listOf(GuideVisualBox(30, 100, 90, 120))),
+                page.copy(elements = listOf(target.copy(path = "0.5"))),
+                page.copy(elements = listOf(target.copy(bounds = "20 105 160 175"))),
+                page.copy(elements = listOf(target.copy(checkable = true, checked = true))),
+                page.copy(elements = listOf(target.copy(steps = emptySet()))),
+                page.copy(elements = listOf(target, target.copy(path = "0.3"))),
+                page.copy(elements = listOf(target, PhoneElement("0.7", PhoneRole.Text, "新提示", "20 200 90 225"))),
+            )
+        for (changed in changes) {
+            val read = GuideTargetRead(page, target, PhoneStep.Open, allowSameFrameRetry = true)
+            val initial = read.attempt(page, { false }) { error("Detached") }
+            assertSame(ReadAttemptResult.Retry, initial)
+            val second = read.attempt(changed, { error("Changed page") }) { error("No fallback") }
+            assertEquals(ReadAttemptResult.Done<PhoneSubmission>(null), second)
+        }
+    }
+
+    @Test fun nonAxOrSensitiveOrAmbiguousTargetsCannotGetAnExtraRead() {
+        fun denied(
+            target: PhoneElement = refreshButton,
+            step: PhoneStep = PhoneStep.Open,
+            page: PhoneFrame = stableWindow.copy(elements = listOf(target)),
+            allowed: Boolean = true,
+        ) {
+            val read = GuideTargetRead(page, target, step, allowSameFrameRetry = allowed)
+            val result = read.attempt(page, { false }) { error("Detached") }
+            assertEquals(ReadAttemptResult.Done<PhoneSubmission>(null), result)
+        }
+        denied(allowed = false)
+        denied(refreshButton.copy(label = ""))
+        denied(refreshButton.copy(label = "确认"))
+        denied(refreshButton.copy(label = "提交订单"))
+        denied(refreshButton.copy(checkable = true, checked = true))
+        denied(refreshButton.copy(role = PhoneRole.Editor))
+        denied(page = stableWindow.copy(hasVisibleEditable = true))
+        denied(page = stableWindow.copy(destructiveDialog = true))
+        denied(page = stableWindow.copy(redactedBoxes = listOf(GuideVisualBox(1, 1, 8, 8))))
+        denied(page = stableWindow.copy(truncated = true))
+        denied(page = stableWindow.copy(elements = listOf(refreshButton, refreshButton.copy(path = "0.5"))))
+        for (step in PhoneStep.entries - PhoneStep.Open) denied(refreshButton.copy(steps = setOf(step)), step)
+    }
+
+    @Test fun streamingSiblingTextTickMayReacquireUnchangedPlainButtonWithSameButtonGuard() {
+        val target = refreshButton
+        val page = stableWindow
+        val ticked =
+            page.copy(
+                elements =
+                    listOf(
+                        PhoneElement("0.1", PhoneRole.Text, "聊天会话 · 实时更新 #2", "20 20 300 70"),
+                        target.copy(path = "0.5"),
+                    ),
+            )
+        for (result in PhoneSubmission.entries) {
+            val read =
+                GuideTargetRead(
+                    expected = page,
+                    element = target,
+                    step = PhoneStep.Open,
+                    allowSameFrameRetry = false,
+                    allowSameButtonRetry = true,
+                )
+            var reads = 0
+            var submissions = 0
+            val actual =
+                runBoundedReadAttempts {
+                    read.attempt(ticked, { ++reads == 2 }) { idx ->
+                        assertEquals(1, idx)
+                        submissions++
+                        result
+                    }
+                }
+            assertEquals(result, actual)
+            assertEquals(2, reads)
+            assertEquals(1, submissions)
+        }
+        val forbiddenChanges =
+            listOf(
+                ticked.copy(packageName = "other.catalog"),
+                ticked.copy(window = 9),
+                ticked.copy(rotation = 1),
+                ticked.copy(truncated = true),
+                ticked.copy(hasVisibleEditable = true),
+                ticked.copy(destructiveDialog = true),
+                ticked.copy(redactedBoxes = listOf(GuideVisualBox(30, 100, 90, 120))),
+                ticked.copy(elements = listOf(target.copy(bounds = "20 105 160 175"))),
+                ticked.copy(elements = listOf(target.copy(steps = emptySet()))),
+                ticked.copy(elements = listOf(target.copy(checkable = true, checked = true))),
+                ticked.copy(elements = listOf(target, target.copy(path = "0.9"))),
+                // Overlapping forbidden sibling text or new overlapping button/editor must fail closed.
+                ticked.copy(
+                    elements =
+                        listOf(
+                            target,
+                            PhoneElement("0.8", PhoneRole.Text, "删除", "40 110 140 160"),
+                        ),
+                ),
+                ticked.copy(
+                    elements =
+                        listOf(
+                            target,
+                            PhoneElement("0.8", PhoneRole.Button, "详情", "40 110 140 160"),
+                        ),
+                ),
+                ticked.copy(
+                    elements =
+                        listOf(
+                            target,
+                            PhoneElement("0.8", PhoneRole.Editor, "备注", "40 110 140 160"),
+                        ),
+                ),
+                ticked.copy(
+                    elements =
+                        listOf(
+                            target.copy(fullLabelDigest = "different-digest"),
+                        ),
+                ),
+            )
+        for (changed in forbiddenChanges) {
+            val read =
+                GuideTargetRead(
+                    expected = page,
+                    element = target,
+                    step = PhoneStep.Open,
+                    allowSameFrameRetry = false,
+                    allowSameButtonRetry = true,
+                )
+            assertSame(ReadAttemptResult.Retry, read.attempt(page, { false }) { error("Detached") })
+            assertEquals(ReadAttemptResult.Done<PhoneSubmission>(null), read.attempt(changed, { error("Blocked") }) { error("Blocked") })
+        }
+        val somChecker =
+            GuideTargetRead(
+                expected = page,
+                element = target,
+                step = PhoneStep.Open,
+                allowSameFrameRetry = false,
+                allowSameButtonRetry = true,
+            )
+        assertTrue(somChecker.canReacquireForSom(ticked))
+        assertFalse(
+            somChecker.canReacquireForSom(
+                ticked.copy(elements = listOf(target, PhoneElement("0.8", PhoneRole.Text, "提交订单", "40 110 140 160"))),
+            ),
+        )
+    }
+
+    @Test fun aSuccessfulRefreshKeepsTheExistingSingleSubmitPath() {
+        val read = GuideTargetRead(stableWindow, refreshButton, PhoneStep.Open, allowSameFrameRetry = false)
+        val moved = stableWindow.copy(elements = listOf(refreshButton.copy(path = "0.7")))
+        var calls = 0
+        val result =
+            runBoundedReadAttempts {
+                read.attempt(moved, { true }) {
+                    calls++
+                    PhoneSubmission.Unconfirmed
+                }
+            }
+        assertEquals(PhoneSubmission.Unconfirmed, result)
+        assertEquals(1, calls)
+    }
 
     @Test fun boundedReadAttemptsRetriesOnlyTransientMutationsAndFailsClosed() {
         var transientCalls = 0

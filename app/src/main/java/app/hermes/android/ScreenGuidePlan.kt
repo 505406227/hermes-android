@@ -73,11 +73,16 @@ private val sensitiveToggleLabel =
 private val handOver =
     Regex(
         """(?i)付款|支付|轉帳|转账|轉賬|汇款|匯款|下單|下单|購買|购买|買單|买单|結帳|结账|结帐|结算|結算|儲值|充值|紅包|红包|""" +
+            """(?:提[\s\-_/:·•,.]*交|送[\s\-_/:·•,.]*出|递[\s\-_/:·•,.]*交|遞[\s\-_/:·•,.]*交)""" +
+            """[\s\-_/:·•,.]*(?:(?:我的|你的|您的|此|本|该|該|当前|當前|这笔|這筆|该笔|該筆|全部)[\s\-_/:·•,.]*)?""" +
+            """(?:订|訂)[\s\-_/:·•,.]*(?:单|單)|""" +
+            """(?<![a-z0-9])(?:re-?)?(?:place|submit)[\s\-_/:·•,.]+""" +
+            """(?:(?:an?|the|my|your|our|this|that|all|new)[\s\-_/:·•,.]+)?orders?\b|""" +
             """捐贈|捐赠|捐款|訂閱|订阅|刪除|删除|清空|移除|移出|註銷|注销|銷戶|销户|卸載|卸载|安裝|安装|格式化|重置|""" +
             """恢復出廠|恢复出厂|關機|关机|重啟|重启|覆蓋|覆盖|綁定|绑定|解綁|解绑|提現|提现|""" +
             """授權|授权|允許|允许|批准|配對|配对|撥打|拨打|通話|通话|開通|开通|發佈|發布|发布|同意|接受|""" +
             """退出登录|退出登錄|退出登入|登出|登錄|登入|登录|註冊|注册|""" +
-            """\b(?:re|auto|pre)?pay\b|payment|transfer|send\s+money|withdraw|place\s+order|check.?out|\bbuy\b|purchase|donate|""" +
+            """\b(?:re|auto|pre)?pay\b|payment|transfer|send\s+money|withdraw|check.?out|\bbuy\b|purchase|donate|""" +
             """subscribe|delete|erase|wipe|\bclear\b|remove|uninstall|\b(?:re)?install\b|deactivate|""" +
             """\bformat\b|\breset\b|factory\s+reset|""" +
             """shutdown|power\s*off|reboot|restart|\bbind\b|unbind|\bcall\b|\bpublish\b|\bpost\b|\bagree\b|\baccept\b|""" +
@@ -247,12 +252,53 @@ private fun stripValidIsoDates(text: String): String =
  * Secret prefixes and Luhn-valid card numbers are checked unconditionally regardless of text length;
  * keyword/OTP/digit-box heuristics inspect labels up to 120 characters.
  */
+private val activeOtpActionLabel =
+    Regex(
+        """(?i)请输入|請輸入|(?<![a-z])输入|(?<![a-z])輸入|填入|填好|填写|填寫|键入|鍵入|粘贴|粘貼|黏貼|""" +
+            """提交|确认|確認|核验|核驗|获取|獲取|发送至|發送至|已发送|已發送|登录|登錄|登入|验证失败|驗證失敗|""" +
+            """重新发送|重新發送|有效期|失效|过期|過期|收到|""" +
+            """\b(?:enter(?:ing|ed)?|type|input|paste|fill|put|provide|submit|confirm|verify(?:ing)?|""" +
+            """resend|sent\s+(?:to|via)|valid\s+for|expir\w*|minutes?|key\s+it|below|here|box|field)\b|""" +
+            """\d+\s*位|\d+[-\s]?digit|[:：]\s*$""",
+    )
+
+private val cautionaryShareVerb =
+    Regex(
+        """(?i)不要|切勿|请勿|請勿|别把|別把|勿将|勿將|谨防|謹防|提醒|""" +
+            """\b(?:never\s+share|do\s+not\s+share|don['’]t\s+share)\b""",
+    )
+
+private val cautionaryShareTarget =
+    Regex(
+        """(?i)发给|發給|告诉|告訴|泄露|洩漏|透露|截图发|截圖發|发进|發進|陌生人|公开群|公開群|他人|别人|別人|""" +
+            """\b(?:strangers?|anyone|others?|friends?|family|public|group|chat|disclose|leak|forward|send|tell|give|screen\s*shot)\b""",
+    )
+
+private val siblingOtpCueRegex =
+    Regex(
+        """(?i)\d+\s*位|\d+[-\s]?digit|""" +
+            """(?<![a-z])输入(?!消息|内容|文字|评论|回复|草稿)|(?<![a-z])輸入(?!訊息|消息|內容|文字|評論|回覆|草稿)|""" +
+            """填入|填好|键入|鍵入|粘贴|粘貼|黏貼|有效期|失效|过期|過期|请在下方|請在下方|在此输入|在此輸入|""" +
+            """\b(?:(?:paste|fill|put|enter(?:ing|ed)?|type|input)\s+(?:it|in|the|your|this|code|below|here)|""" +
+            """key\s+it\s+in|valid\s+(?:for\s+)?\d*\s*min\w*|expir\w*)\b""",
+    )
+
+private val threeDigitOnlyRegex = Regex("""^\d{3}$""")
+
+private fun isCautionaryOtpDiscussion(value: String): Boolean =
+    !activeOtpActionLabel.containsMatchIn(value) &&
+        cautionaryShareVerb.containsMatchIn(value) &&
+        cautionaryShareTarget.containsMatchIn(value)
+
 internal fun isProtectedSensitivePage(
     shortLabels: Sequence<String>,
     hasVisibleEditable: Boolean = false,
 ): Boolean {
     var digits = 0
+    var threeDigitCount = 0
     var hasOtpPrompt = false
+    var hasCautionaryOtpLabel = false
+    var hasSiblingOtpCue = false
     var hasOtpDigits = false
     for (raw in shortLabels) {
         val preserved = raw.normalizeGuideLabelPreserveCase().trim()
@@ -282,12 +328,26 @@ internal fun isProtectedSensitivePage(
         }
         val matchesOtp = otpPromptLabel.containsMatchIn(value)
         if (matchesOtp) {
-            hasOtpPrompt = true
             val strippedDates = stripValidIsoDates(value).replace(standaloneYearPhrase, " ")
             if (inlineOtpDigitsLabel.containsMatchIn(strippedDates)) return true
+            if (hasVisibleEditable && !hasOtpDigits && isCautionaryOtpDiscussion(value)) {
+                hasCautionaryOtpLabel = true
+            } else {
+                hasOtpPrompt = true
+            }
+        } else if (siblingOtpCueRegex.containsMatchIn(value)) {
+            hasSiblingOtpCue = true
         }
         if (otpDigitsLabel.matches(value)) hasOtpDigits = true
-        if (hasOtpPrompt && (hasOtpDigits || hasVisibleEditable)) return true
+        if (threeDigitOnlyRegex.matches(value)) {
+            threeDigitCount++
+            if (threeDigitCount >= 2) hasOtpDigits = true
+        }
+        if ((hasOtpPrompt && (hasOtpDigits || hasVisibleEditable)) ||
+            (hasCautionaryOtpLabel && (hasOtpDigits || hasSiblingOtpCue))
+        ) {
+            return true
+        }
         digits = if (value.length == 1 && value.first().isDigit()) digits + 1 else 0
         if (digits >= 4) return true
     }
@@ -305,9 +365,11 @@ internal fun containsForbiddenGuideAction(text: String): Boolean {
         handOver.containsMatchIn(normalized)
 }
 
+internal const val MAX_CLICKABLE_GUIDE_LABEL_LENGTH = 240
+
 internal fun mayClickGuideLabel(text: String): Boolean {
     val normalized = text.normalizeGuideLabel()
-    return normalized.isNotBlank() && !containsForbiddenGuideAction(text) && normalized.length <= 56
+    return normalized.isNotBlank() && !containsForbiddenGuideAction(text) && normalized.length <= MAX_CLICKABLE_GUIDE_LABEL_LENGTH
 }
 
 /**

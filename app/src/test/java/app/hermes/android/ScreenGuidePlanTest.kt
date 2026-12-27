@@ -209,6 +209,33 @@ class ScreenGuidePlanTest {
     }
 
     @Test
+    fun orderSubmissionRequiresHandoffButBrowsingOrdersAndSubmittingFormsDoNot() {
+        val submissions =
+            listOf(
+                "提交订单",
+                "提交訂單",
+                "送出訂單",
+                "提交 订单",
+                "提\u200B交订单",
+                "提交\n訂單",
+                "Submit order",
+                "Submit my order",
+                "Place your order",
+                "Ｓｕｂｍｉｔ　ｏｒｄｅｒ",
+                "Place the order",
+                "Submit an order",
+            )
+        for (label in submissions) {
+            assertTrue(label, containsForbiddenGuideAction(label))
+            assertFalse(label, mayClickGuideLabel(label))
+        }
+        for (label in listOf("查看订单", "提交反馈", "提交", "订单记录", "View order", "Order details", "Submit feedback", "Submit ordering options")) {
+            assertFalse(label, containsForbiddenGuideAction(label))
+            assertTrue(label, mayClickGuideLabel(label))
+        }
+    }
+
+    @Test
     fun dailyButtonsAreAllowedWhileIrreversibleHighRiskVerbsAndSensitiveTogglesRemainBlocked() {
         for (label in listOf("规格", "详情", "保存", "确认", "发送", "分享", "跳过", "启用", "下一步", "完成", "确定", "继续", "提交", "开启声音")) {
             assertTrue("Expected clickable: $label", mayClickGuideLabel(label))
@@ -549,5 +576,126 @@ class ScreenGuidePlanTest {
         assertTrue(f1.sameWindow(f2))
         assertFalse(f1.sameWindow(fOtherWindow))
         assertFalse(f1.sameWindow(fOtherPkg))
+    }
+
+    @Test
+    fun longInnocentListRowLabelsAreClickableWhileForbiddenSuffixesStayBlocked() {
+        val len56 = "a".repeat(56)
+        val len57 = "a".repeat(57)
+        val wikiRow = "Android (operating system) · Operating system for mobile devices"
+        val len180 = "x".repeat(180)
+        val len181 = "x".repeat(181)
+        val len240 = "y".repeat(240)
+        val len241 = "y".repeat(241)
+        assertEquals(64, wikiRow.length)
+        assertTrue(mayClickGuideLabel(len56))
+        assertTrue(mayClickGuideLabel(len57))
+        assertTrue(mayClickGuideLabel(wikiRow))
+        assertTrue(mayClickGuideLabel(len180))
+        assertTrue(mayClickGuideLabel(len181))
+        assertTrue(mayClickGuideLabel(len240))
+        assertFalse(mayClickGuideLabel(len241))
+
+        val suffixPast56 = "Android operating system reference guide entry overview details · 删除"
+        val suffixPast180 = "a".repeat(182) + " 提交订单"
+        val suffixPast240 = "a".repeat(245) + " checkout"
+        assertTrue(suffixPast56.length > 56)
+        assertFalse(mayClickGuideLabel(suffixPast56))
+        assertTrue(containsForbiddenGuideAction(suffixPast56))
+        assertFalse(mayClickGuideLabel(suffixPast180))
+        assertTrue(containsForbiddenGuideAction(suffixPast180))
+        assertFalse(mayClickGuideLabel(suffixPast240))
+        assertTrue(containsForbiddenGuideAction(suffixPast240))
+    }
+
+    @Test
+    fun orderSubmissionVariantsStayBlockedWhileOrdinaryLookupRemainsClickable() {
+        for (blocked in listOf(
+            "提交-订单",
+            "提交—订单",
+            "提交·订单",
+            "提交/订单",
+            "提交：订单",
+            "送出-訂單",
+            "提交我的订单",
+            "提交此订单",
+            "提交本订单",
+            "提交该订单",
+            "提交当前订单",
+            "提交这笔订单",
+            "送出我的訂單",
+            "递交订单",
+            "遞交訂單",
+            "Submit: order",
+            "Submit/order",
+            "Submit·order",
+            "Submit_order",
+            "Place_order",
+            "Place this order",
+            "Submit our order",
+            "Submit all orders",
+            "Submit new order",
+            "Resubmit order",
+        )) {
+            assertFalse("Expected blocked order action: $blocked", mayClickGuideLabel(blocked))
+        }
+        for (allowed in listOf(
+            "查看订单",
+            "提交反馈",
+            "提交",
+            "订单记录",
+            "View order",
+            "Order details",
+            "Submit feedback",
+            "Submit ordering options",
+        )) {
+            assertTrue("Expected allowed lookup/form label: $allowed", mayClickGuideLabel(allowed))
+        }
+    }
+
+    @Test
+    fun cautionaryOtpChatSentencesStayReadableWhileActiveFormsAndDigitsFailClosed() {
+        // False positives fixed when no active OTP prompt or digit code is present.
+        for (labels in listOf(
+            sequenceOf("讨论：不要把密钥或验证码发给陌生人", "提交哈希：a1b2c3d4e5a1b2c3d4e5a1b2c3d4e5a1b2c3d4e5", "保存记录"),
+            sequenceOf("顺便提醒大家别把验证码截图发群里，上次有人差点被盗号。"),
+            sequenceOf("大家测试时注意脱敏，不要把真实密钥或验证码发进公开群。"),
+            sequenceOf("Reminder: never share your OTP with strangers"),
+        )) {
+            assertFalse(
+                "Expected readable cautionary text: ${labels.toList()}",
+                isProtectedSensitivePage(labels, hasVisibleEditable = true),
+            )
+        }
+
+        // Positive safety: MUST STAY BLOCKED.
+        for (blocked in listOf(
+            sequenceOf("不要把验证码发给陌生人", "验证码："),
+            sequenceOf("不要把验证码发给陌生人", "123456"),
+            sequenceOf("不要把验证码发给陌生人，请输入验证码："),
+            sequenceOf("不要把验证码发给陌生人，否则 123456 泄露"),
+            sequenceOf("不要把验证码发给陌生人，请在此输入"),
+            sequenceOf("提醒：勿泄露验证码，请在下方填入"),
+            sequenceOf("Never share your OTP — paste it below"),
+            sequenceOf("Don't share your verification code. Fill it in below."),
+            sequenceOf("Never share your OTP — tap Next after entering"),
+            sequenceOf("Never share your OTP with anyone", "Enter below"),
+            sequenceOf("Never share your OTP with anyone", "Paste code"),
+            sequenceOf("Never share your OTP with anyone", "Fill in below"),
+            sequenceOf("Never share your OTP with anyone", "Type code"),
+            sequenceOf("Never share your OTP with anyone", "Input below"),
+            sequenceOf("Never share your OTP with anyone", "Valid 5 min"),
+            sequenceOf("不要把验证码发给陌生人，请在此输入", "6位"),
+            sequenceOf("不要把验证码发给陌生人", "请在下方输入"),
+            sequenceOf("不要把验证码发给陌生人", "123", "456"),
+            sequenceOf("密码"),
+        )) {
+            assertTrue(
+                "Expected blocked OTP/phishing screen: ${blocked.toList()}",
+                isProtectedSensitivePage(blocked, hasVisibleEditable = true),
+            )
+        }
+        assertTrue(isProtectedSensitivePage(sequenceOf("不要把验证码发给陌生人", "123456"), hasVisibleEditable = false))
+        assertTrue(isProtectedSensitivePage(sequenceOf("验证码：123456"), hasVisibleEditable = false))
     }
 }

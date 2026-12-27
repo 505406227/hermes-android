@@ -146,7 +146,40 @@ class GuideVisualTest {
             for (i in 0 until VISUAL_TILE_COLS) {
                 assertTrue(cols[i] <= cols[i + 1])
             }
+            val rows = tileBounds(size, VISUAL_TILE_ROWS)
+            assertEquals(VISUAL_TILE_ROWS + 1, rows.size)
+            assertEquals(0, rows.first())
+            assertEquals(size, rows.last())
+            for (i in 0 until VISUAL_TILE_ROWS) {
+                assertTrue(rows[i] <= rows[i + 1])
+            }
         }
+    }
+
+    @Test
+    fun regionMatchesPrefersExactElementDigestsAndFallsBackToTiles() {
+        val area = GuideVisualBox(0, 0, 400, 800)
+        // Starts inside tile row 0 (y < 800 / 24 = 33) so tile 0 overlaps buttonBox for fallback checks.
+        val buttonBox = GuideVisualBox(20, 10, 380, 120)
+        val totalTiles = VISUAL_TILE_COLS * VISUAL_TILE_ROWS
+        val tilesA = List(totalTiles) { "a" }
+        val tilesB = List(totalTiles) { if (it == 0) "b" else "a" }
+
+        val seen = PhonePixels(area, 400, 800, "fullA", emptyList(), tilesA, elementDigests = mapOf(buttonBox to "btn-exact"))
+        val siblingTick =
+            PhonePixels(area, 400, 800, "fullB", emptyList(), tilesB, elementDigests = mapOf(buttonBox to "btn-exact"))
+        val buttonChanged =
+            PhonePixels(area, 400, 800, "fullC", emptyList(), tilesA, elementDigests = mapOf(buttonBox to "btn-other"))
+        val noExactDigest = PhonePixels(area, 400, 800, "fullB", emptyList(), tilesB)
+
+        // Exact element digest ignores neighboring streaming text that dirtied tile 0.
+        assertTrue(seen.regionMatches(siblingTick, buttonBox))
+        // Even a single changed pixel inside the button fails closed despite matching tiles.
+        assertFalse(seen.regionMatches(buttonChanged, buttonBox))
+        // Missing exact digest on either side falls back to tile digests and rejects dirty tile 0.
+        assertFalse(seen.regionMatches(noExactDigest, buttonBox))
+        assertFalse(noExactDigest.regionMatches(seen, buttonBox))
+        assertTrue(seen.regionMatches(PhonePixels(area, 400, 800, "fullA", emptyList(), tilesA), buttonBox))
     }
 
     @Test

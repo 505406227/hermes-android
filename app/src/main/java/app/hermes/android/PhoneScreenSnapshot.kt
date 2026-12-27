@@ -36,6 +36,7 @@ internal data class PhoneElement(
     val editor: PhoneEditorProof? = null,
     val checkable: Boolean = false,
     val checked: Boolean = false,
+    val fullLabelDigest: String? = null,
 ) {
     override fun toString() = "PhoneElement($role)"
 }
