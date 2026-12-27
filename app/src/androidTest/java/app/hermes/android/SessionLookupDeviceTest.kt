@@ -249,6 +249,71 @@ class SessionLookupDeviceTest {
         ui.onNodeWithText("输入关键词查找对话、群聊、消息、Bot、成果或定时任务。").assertIsDisplayed()
     }
 
+    @Test fun anExactMessageAndItsChatShareTheArchiveBadgeAfterAnExplicitServerSearch() {
+        val key = profileSessionKey("alpha", "same")
+        val entry = DirectorySession(key, setOf(key), "旅行札记", 100L, false)
+        val localHit = LocalSessionSearchHit(entry, "今天出发", 9L)
+        val local =
+            object : LocalSessionSearchSource {
+                override val revision = MutableStateFlow(0L)
+
+                override suspend fun search(
+                    query: String,
+                    forkChildKeys: Set<String>,
+                ) = listOf(localHit)
+            }
+        var requests = 0
+        val lookup =
+            object : SessionLookup {
+                override val participants = setOf("alpha")
+
+                override fun canRead(hit: LocalSessionSearchHit) = true
+
+                override fun canRead(hit: RemoteSessionSearchHit) = true
+
+                override suspend fun search(
+                    query: String,
+                    profile: String?,
+                    external: Boolean,
+                    manual: Boolean,
+                ): Result<RemoteSessionResults> {
+                    check(manual)
+                    requests++
+                    val remote = RemoteSessionSearchHit("same", "same", "alpha", "旅行札记", "出发", "cli", archived = true)
+                    return Result.success(RemoteSessionResults(listOf(remote)))
+                }
+            }
+        val opened = mutableListOf<LocalSessionSearchHit>()
+        ui.setContent {
+            HermesTheme {
+                SidebarSearchResults(
+                    LocalPalette.current,
+                    "出发",
+                    emptyList(),
+                    local,
+                    { opened += it },
+                    Modifier.fillMaxSize(),
+                    remoteSearch = lookup,
+                    onRemoteHit = { error("Use the exact local message") },
+                )
+            }
+        }
+        val results = ui.onNodeWithTag("sidebar-search-results")
+        results.performScrollToNode(hasText("旅行札记"))
+        ui.onNodeWithText("已归档").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(0, requests) }
+        results.performScrollToNode(hasText("在当前实例中搜索"))
+        ui.onNodeWithText("在当前实例中搜索").performClick()
+        results.performScrollToNode(hasText("已归档"))
+        ui.onNodeWithText("已归档").assertIsDisplayed().performClick()
+        results.performScrollToNode(hasText("旅行札记 · 已归档", substring = true))
+        ui.onNodeWithText("旅行札记 · 已归档", substring = true).assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            assertEquals(1, requests)
+            assertEquals(listOf(localHit, localHit), opened)
+        }
+    }
+
     @Test fun sidebarSearchRendersSeparateMessageHitsAcrossPhysicalHistories() {
         val p1 =
             DirectorySession(

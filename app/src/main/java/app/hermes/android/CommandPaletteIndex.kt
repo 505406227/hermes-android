@@ -635,7 +635,7 @@ internal object CommandPaletteIndexBuilder {
             settingItem(
                 id = "setting:interface_preset",
                 route = CommandPaletteSettingRoute.INTERFACE_PRESET,
-                title = AppStrings.resolve(snapshot.locale, AppStringKey.PRESET_QUICK),
+                title = AppStrings.resolve(snapshot.locale, AppStringKey.PRESET_LAYOUT),
                 subtitle = AppStrings.resolve(snapshot.locale, AppStringKey.PRESET_SUMMARY),
                 aliases = InterfaceSearchTerms.preset,
                 keywords = InterfaceSearchTerms.presetKeywords,
@@ -1861,28 +1861,38 @@ internal class CommandPaletteSearchEngine(
     ): Int {
         val m = a.length
         val n = b.length
-        if (kotlin.math.abs(m - n) > limit) return limit + 1
-        val dp = Array(m + 1) { IntArray(n + 1) }
-        for (i in 0..m) dp[i][0] = i
-        for (j in 0..n) dp[0][j] = j
+        val outside = limit + 1
+        if (kotlin.math.abs(m - n) > limit) return outside
+
+        // An accepted match stays within |j - i| <= limit. Keep one guard on either side
+        // and a second previous row for adjacent transpositions, even for long pasted titles.
+        val center = limit + 1
+        val width = 2 * limit + 3
+        var older = IntArray(width) { outside }
+        var previous = IntArray(width) { outside }
+        var current = IntArray(width)
+        for (j in 0..min(n, limit)) previous[center + j] = j
         for (i in 1..m) {
-            var rowMin = Int.MAX_VALUE
-            for (j in 1..n) {
+            current.fill(outside)
+            if (i <= limit) current[center - i] = i
+            var rowMin = min(i, outside)
+            for (j in maxOf(1, i - limit)..min(n, i + limit)) {
+                val slot = center + (j - i)
                 val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                var best =
-                    min(
-                        min(dp[i - 1][j] + 1, dp[i][j - 1] + 1),
-                        dp[i - 1][j - 1] + cost,
-                    )
+                var best = minOf(previous[slot + 1] + 1, current[slot - 1] + 1, previous[slot] + cost)
                 if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-                    best = min(best, dp[i - 2][j - 2] + 1)
+                    best = min(best, older[slot] + 1)
                 }
-                dp[i][j] = best
-                if (best < rowMin) rowMin = best
+                current[slot] = best
+                rowMin = min(rowMin, best)
             }
-            if (rowMin > limit) return limit + 1
+            if (rowMin > limit) return outside
+            val reusable = older
+            older = previous
+            previous = current
+            current = reusable
         }
-        return dp[m][n]
+        return min(previous[center + (n - m)], outside)
     }
 
     private fun findRawHighlight(

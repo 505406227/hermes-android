@@ -3,37 +3,51 @@ package app.hermes.android
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.edit
 import app.hermes.android.designsystem.HermesIcon
 
@@ -91,86 +105,154 @@ internal fun rememberInterfaceMode(): InterfaceMode {
 internal fun InterfacePresetRow() {
     val mode = rememberInterfaceMode()
     var open by rememberSaveable { mutableStateOf(false) }
-    ProfileSettingsRow(
-        title = hermesString(AppStringKey.PRESET_QUICK),
-        supportingContent = { SettingsDetailText(mode.layoutValue()) },
-        iconRes = HermesIcon.Mode.drawableRes,
+    SettingsHomeRow(
+        title = hermesString(AppStringKey.PRESET_LAYOUT),
+        icon = HermesIcon.Mode.drawableRes,
+        value = hermesString(mode.labelKey),
         modifier = Modifier.testTag("interface-preset"),
         onClick = { open = true },
     )
     if (open) InterfacePresetDialog { open = false }
 }
 
+/**
+ * Cancel, Back and the three radio rows answer the same opening. Ignore callbacks
+ * already queued when it closes. An embedded picker can answer again on its next render.
+ */
 @Composable
-internal fun InterfacePresetDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(hermesString(AppStringKey.PRESET_LAYOUT)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                InterfacePresetOptions(onChosen = onDismiss)
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(hermesString(AppStringKey.ACTION_CANCEL)) } },
-    )
+internal fun rememberPresetResponse(onDismiss: () -> Unit): (InterfaceMode?) -> Unit {
+    val prefs = interfacePreferences()
+    var generation by remember(prefs) { mutableIntStateOf(0) }
+    val shown = generation
+    DisposableEffect(prefs) {
+        onDispose { generation++ }
+    }
+    return { choice ->
+        if (generation == shown) {
+            generation++
+            if (choice != null) prefs.edit { putString(PRESET_KEY, choice.name) }
+            onDismiss()
+        }
+    }
 }
 
 @Composable
-internal fun InterfacePresetOptions(onChosen: () -> Unit) {
-    val mode = rememberInterfaceMode()
-    val prefs = interfacePreferences()
-    Text(hermesString(AppStringKey.PRESET_SCOPE))
-    Column(Modifier.selectableGroup()) {
-        InterfaceMode.entries.forEach { option ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("preset-${option.name}")
-                    .selectable(
-                        selected = option == mode,
-                        role = Role.RadioButton,
-                        onClick = {
-                            prefs.edit { putString(PRESET_KEY, option.name) }
-                            onChosen()
-                        },
-                    ).padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = option == mode, onClick = null)
-                Column(Modifier.weight(1f)) {
-                    Text(hermesString(option.labelKey), style = MaterialTheme.typography.titleSmall)
-                    Text(hermesString(option.descriptionKey), style = MaterialTheme.typography.bodyMedium)
+internal fun InterfacePresetDialog(onDismiss: () -> Unit) {
+    val finish = rememberPresetResponse(onDismiss)
+    Dialog(onDismissRequest = { finish(null) }) {
+        InterfacePresetPanel(finish)
+    }
+}
+
+@Composable
+internal fun InterfacePresetPanel(finish: (InterfaceMode?) -> Unit) {
+    val title = hermesString(AppStringKey.PRESET_LAYOUT)
+    Surface(
+        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().semantics { paneTitle = title },
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        BoxWithConstraints {
+            // Keep Cancel in reach. When even two touch targets barely fit, let it scroll with the choices.
+            val inlineCancel = maxHeight < 144.dp
+            val cancel: @Composable () -> Unit = {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    TextButton(onClick = { finish(null) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(hermesString(AppStringKey.ACTION_CANCEL))
+                    }
                 }
+            }
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        title,
+                        modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    PresetChoices(finish)
+                    if (inlineCancel) cancel()
+                }
+                if (!inlineCancel) cancel()
             }
         }
     }
 }
 
 @Composable
-internal fun WelcomeQuickStart(
-    show: Boolean,
-    onToggle: () -> Unit,
+internal fun InterfacePresetOptions(onChosen: () -> Unit) {
+    PresetChoices(rememberPresetResponse(onChosen))
+}
+
+@Composable
+private fun PresetChoices(finish: (InterfaceMode?) -> Unit) {
+    val mode = rememberInterfaceMode()
+    val input = LocalInputModeManager.current
+    // Touch starts at the explanation. Keyboard users start at their current choice.
+    val initialFocus = remember { mode.takeIf { input.inputMode == InputMode.Keyboard } }
+    Column(Modifier.selectableGroup()) {
+        InterfaceMode.entries.forEach { option ->
+            PresetOption(
+                option = option,
+                selected = option == mode,
+                requestFocus = option == initialFocus,
+                onSelect = { finish(option) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PresetOption(
+    option: InterfaceMode,
+    selected: Boolean,
+    requestFocus: Boolean,
+    onSelect: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        InterfacePresetRow()
-        val expansion = hermesString(if (show) AppStringKey.SETUP_EXPANDED else AppStringKey.SETUP_COLLAPSED)
-        TextButton(
-            onClick = onToggle,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("welcome-tutorial")
-                    .semantics { stateDescription = expansion },
+    val focus = remember { FocusRequester() }
+    val title = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    if (requestFocus) LaunchedEffect(focus) { focus.requestFocus() }
+    if (focused) {
+        // The description can be taller than the viewport. Keep the title and radio together.
+        LaunchedEffect(title) {
+            withFrameNanos { }
+            title.bringIntoView()
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("preset-${option.name}")
+            .focusRequester(focus)
+            .onFocusChanged { focused = it.isFocused }
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onSelect,
+            ).padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().bringIntoViewRequester(title),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(hermesString(if (show) AppStringKey.START_HIDE else AppStringKey.START_SHOW))
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                modifier = Modifier.testTag("preset-mark-${option.name}"),
+            )
+            Text(hermesString(option.labelKey), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         }
-        if (show) {
-            QuickStartGuide()
-            Text(hermesString(AppStringKey.START_REPLAY))
-        }
+        Text(
+            hermesString(option.descriptionKey),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

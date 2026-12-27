@@ -9634,21 +9634,26 @@ internal fun Root(
     val homeMotion = rememberSlidingMotion(navigation.tab.ordinal)
     var pendingStandard by remember(navigation, usageMode) { mutableStateOf<StandardModeDestination?>(null) }
 
+    fun actionLabel(key: AppStringKey): (HermesLocale) -> String = { AppStrings.resolve(it, key) }
+
     fun inStandardMode(
-        label: String,
+        label: (HermesLocale) -> String,
+        shortcutOrigin: NavigationOrigin? = null,
+        ready: () -> Boolean = { true },
         open: () -> Unit,
     ) {
         if (!state.logged || state.authGeneration != navigation.generation) return
-        if (minimal) pendingStandard = StandardModeDestination(label, state.current, open) else open()
+        if (minimal) pendingStandard = StandardModeDestination(label, state.current, shortcutOrigin, ready, open) else open()
     }
 
-    fun openSearch() = inStandardMode("搜索对话和功能") { parity.commandPaletteController.open() }
+    fun openSearch() = inStandardMode(actionLabel(AppStringKey.SETUP_SEARCH)) { parity.commandPaletteController.open() }
 
-    fun openDirectory() = inStandardMode("功能目录", parity::openDirectory)
+    fun openDirectory() = inStandardMode(actionLabel(AppStringKey.MENU_DIRECTORY), open = parity::openDirectory)
+
+    fun canChangeTab(): Boolean = scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
 
     fun navigateTab(tab: HomeTab) {
-        if (!state.logged || state.authGeneration != navigation.generation) return
-        if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) return
+        if (!state.logged || state.authGeneration != navigation.generation || !canChangeTab()) return
 
         fun select() {
             if (navigation.page == HomePage.Chat) saveReadingPositionNow(state.current)
@@ -9657,7 +9662,7 @@ internal fun Root(
             scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
             navigation.selectTab(tab, nextRoute())
         }
-        if (tab == HomeTab.Management) select() else inStandardMode(tab.label, ::select)
+        if (tab == HomeTab.Management) select() else inStandardMode(actionLabel(tab.titleKey), open = ::select)
     }
 
     fun chooseRecentPrivate() {
@@ -9737,22 +9742,24 @@ internal fun Root(
 
     pendingStandard?.let { target ->
         StandardModeRequest(
-            "切换到标准模式后打开「${target.label}」，当前私聊和草稿会保留。",
-            onCancel = { pendingStandard = null },
+            target.message(LocalHermesLocale.current),
+            onCancel = { if (pendingStandard === target) pendingStandard = null },
             onContinue = {
-                pendingStandard = null
-                if (state.logged && state.authGeneration == navigation.generation && target.source === state.current) {
-                    changeMode(UsageMode.Standard, keepDestination = true)
-                    target.open()
+                if (pendingStandard === target) {
+                    pendingStandard = null
+                    if (state.logged && state.authGeneration == navigation.generation) {
+                        target.continueOnce(navigation, state.current) {
+                            changeMode(UsageMode.Standard, keepDestination = true)
+                        }
+                    }
                 }
             },
         )
     }
 
     if (hiddenResult != null) {
-        val label = if (hiddenResult.kind == ResultKind.Group) "群聊" else "定时任务"
         StandardModeRequest(
-            "这条通知来自$label，当前私聊草稿会保留。",
+            hermesString(if (hiddenResult.kind == ResultKind.Group) AppStringKey.MODE_REVIEW_GROUP else AppStringKey.MODE_REVIEW_TASK),
             onCancel = { if (requestedResult === activeResult) requestedResult = null },
             onContinue = {
                 if (requestedResult === activeResult &&
@@ -9772,8 +9779,8 @@ internal fun Root(
                 LaunchedEffect(keys) { requestedRooms = null }
             } else {
                 StandardModeRequest(
-                    only?.let { "打开「${it.room.name}」查看待处理事项，当前私聊草稿会保留。" }
-                        ?: "打开群聊列表查看待处理事项，当前私聊草稿会保留。",
+                    only?.let { hermesString(AppStringKey.MODE_REVIEW_ROOM, LocalHermesLocale.current.isolateTitle(it.room.name)) }
+                        ?: hermesString(AppStringKey.MODE_REVIEW_ROOMS),
                     onCancel = { requestedRooms = null },
                     onContinue = {
                         requestedRooms = null
@@ -10122,7 +10129,7 @@ internal fun Root(
                 workspace == null,
         onSelect = ::navigateTab,
         onSearch = ::openSearch,
-        onDirectory = { inStandardMode("键盘快捷键", parity::openKeyboardHelp) },
+        onDirectory = { inStandardMode(actionLabel(AppStringKey.SETUP_SHORTCUTS), open = parity::openKeyboardHelp) },
         allowShortcuts = {
             !hasPendingReview() &&
                 !parity.commandPaletteController.visible &&
@@ -11094,6 +11101,7 @@ internal fun Root(
                     },
                 ) { openSidebar ->
                     val keyboardOwner = taskAccess.locate(session)
+                    val shortcutLocale by rememberUpdatedState(LocalHermesLocale.current)
                     val parityShortcutAuthBots =
                         verifiedRoutes.map { prof ->
                             val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
@@ -11126,6 +11134,21 @@ internal fun Root(
                                             parityShortcutAuthBots.getOrNull(it.index)?.first?.let(taskAccess::owner)
                                         }
 
+                                    fun ready(): Boolean {
+                                        val issue =
+                                            action.shortcutIssue(
+                                                selectedBot,
+                                                profiles.directory?.profiles.orEmpty(),
+                                                { profile -> if (profiles.canStartChat(profile)) taskAccess.owner(profile) else null },
+                                            ) {
+                                                transcriptTarget?.canOpen(state.current, transcriptRequest) == true
+                                            }
+                                        if (issue == null) return true
+                                        state.hint = AppStrings.resolve(shortcutLocale, issue)
+                                        return false
+                                    }
+                                    if (!ready()) return@hermesExternalKeyboardShortcuts true
+
                                     fun performAction(): Boolean =
                                         handleParityExternalShortcut(
                                             action = action,
@@ -11148,17 +11171,14 @@ internal fun Root(
                                                 ) {
                                                     openBotDraft(target, uiAuth)
                                                 } else {
-                                                    state.hint = "原 Bot 已变化。请刷新后重试。"
+                                                    state.hint = AppStrings.resolve(shortcutLocale, AppStringKey.START_UNAVAILABLE)
                                                 }
                                             },
                                             onTranscriptTool = ::openTranscriptTool,
                                             onAdjacent = { adjacentRequest = navigation.captureOrigin(session) to it },
                                         )
                                     if (minimal && action.requiresStandardMode) {
-                                        val label = ExternalKeyboardShortcutRegistry.bindings.first { it.action == action }.label
-                                        inStandardMode(label) {
-                                            if (state.current === session && navigation.isCurrentOrigin(source, session)) performAction()
-                                        }
+                                        inStandardMode(action::shortcutTitle, source, ::ready) { performAction() }
                                         true
                                     } else {
                                         performAction()
@@ -15516,11 +15536,14 @@ internal fun Root(
 
             fun stillOpen(target: SessionState): Boolean = shareDirectory().isOpen(target)
 
-            fun canShareInto(target: SessionState): Boolean {
+            fun canShareWithEditor(
+                target: SessionState,
+                directory: ShareDirectorySnapshot,
+            ): Boolean {
                 if (!state.logged || state.authGeneration != shareAuth || !allowedRecipient(target.botProfile)) return false
                 if (!canEditTarget(target) ||
                     isSessionDenied(target) ||
-                    directoryRouter.identityIndex().crossesForkBoundary(target) ||
+                    directory.index.crossesForkBoundary(target) ||
                     target.stale ||
                     target.placeholderSid ||
                     target.preparingPhonePrompt ||
@@ -15536,12 +15559,16 @@ internal fun Root(
                 if (room != null) return page == null && !minimal && groups.canReadRoom(room)
                 if (target.hostedRoomKey != null || isExternalChannelSource(target.sourceChannel)) return false
                 if (target.sessionId != null && !canListSessions(target.botProfile)) return false
-                return stillOpen(target)
+                return directory.isOpen(target)
             }
 
-            fun canShareEntry(entry: DirectorySession): Boolean {
+            fun canShareInto(target: SessionState): Boolean = canShareWithEditor(target, shareDirectory())
+
+            fun canShareEntry(
+                entry: DirectorySession,
+                current: ShareDirectorySnapshot,
+            ): Boolean {
                 val owner = entry.sessionId.sessionProfile()
-                val current = shareDirectory()
                 return state.logged &&
                     state.authGeneration == shareAuth &&
                     allowedRecipient(owner) &&
@@ -15683,7 +15710,7 @@ internal fun Root(
                 cancelLibrary = { if (pendingLibraryDraft === selectedTransfer) pendingLibraryDraft = null },
                 rooms = if (minimal || page != null) emptyList() else groups.rooms.filter(groups::canReadRoom),
                 currentRoom = currentRoom,
-                canEdit = ::canShareInto,
+                canEdit = ::canShareWithEditor,
                 canUseEntry = ::canShareEntry,
                 currentDirectory = ::shareDirectory,
                 canDisplayProfile = ::allowedRecipient,
@@ -15711,16 +15738,18 @@ internal fun Root(
                 onNew = ::placeNew,
                 onLocal = ::placePrivate,
                 onRemote = { entry, batch ->
-                    if (entry in state.directory.sessions() && canShareEntry(entry)) {
-                        val index = shareDirectory().index
+                    val directory = shareDirectory()
+                    if (entry in state.directory.sessions() && canShareEntry(entry, directory)) {
+                        val index = directory.index
                         val canonical = index.canonicalKey(entry)
                         val routed = index.normalizedForRouting(entry)
                         val target = directorySession(routed)
                         place(target, batch, {
+                            val latest = shareDirectory()
                             entry in state.directory.sessions() &&
-                                canShareEntry(entry) &&
+                                canShareEntry(entry, latest) &&
                                 target.botProfile == entry.sessionId.sessionProfile() &&
-                                shareDirectory().matches(entry, canonical, target, routed)
+                                latest.matches(entry, canonical, target, routed)
                         }) {
                             revealDestinationChat()
                             selectDirectorySession(routed)
@@ -16373,6 +16402,7 @@ internal fun Root(
                     navigation.showDetail(HermesWorkspace.Library(profile = owner.profile, requestedOwner = owner))
                 }
             },
+            canChangeTab = ::canChangeTab,
             onNavigate = ::navigateTab,
             onSelectBot = { target -> openBotDraft(target, state.authGeneration) },
             onContinueRoutineInChat = { prof, sid, reply ->

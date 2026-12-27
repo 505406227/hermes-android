@@ -1,17 +1,22 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -48,58 +54,98 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TranscriptSearch(
     entries: List<TranscriptEntry>,
     onReveal: (TranscriptEntry) -> Unit,
     initialQuery: String = "",
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
 ) {
     var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     val keyboard = LocalSoftwareKeyboardController.current
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        label = { Text(hermesString(AppStringKey.FIND_TEXT)) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-        modifier = Modifier.fillMaxWidth().testTag("transcript-query"),
-    )
     val term = query
-    if (term.isBlank()) return
-
     // A new query or a different history page retires the old list before it can be tapped.
     val results =
         remember(entries, term, dispatcher) {
             mutableStateOf<List<TranscriptMatch>?>(null, referentialEqualityPolicy())
         }
+    val latest by rememberUpdatedState(results)
     var chosen by remember(term) { mutableStateOf<TranscriptMatch?>(null) }
     LaunchedEffect(results) {
-        results.value =
-            withContext(dispatcher) {
-                findTranscriptMatches(entries, term) { ensureActive() }
-            }
+        if (term.isNotBlank()) {
+            results.value =
+                withContext(dispatcher) {
+                    findTranscriptMatches(entries, term) { ensureActive() }
+                }
+        }
     }
-    val hits = results.value
-    if (hits.isNullOrEmpty()) {
-        val message = if (hits == null) AppStringKey.FIND_BUSY else AppStringKey.FIND_EMPTY
-        Text(
-            hermesString(message),
-            Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            color = LocalPalette.current.ink2,
-        )
-        return
-    }
+    val hits = results.value.orEmpty()
     val index = chosen?.let(hits::indexOf)?.takeIf { it >= 0 } ?: 0
-    val hit = hits[index]
-    if (chosen != hit) {
+    val hit = hits.getOrNull(index)
+    if (hit != null && chosen != hit) {
         val previous = chosen
         SideEffect { if (chosen == previous) chosen = hit }
     }
+    val entry = remember(entries, hit?.entryKey) { hit?.let { match -> entries.first { it.key == match.entryKey } } }
 
-    val entry = remember(entries, hit.entryKey) { entries.first { it.key == hit.entryKey } }
+    fun current() = latest === results && query == term && chosen == hit
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        // The keyboard may leave less height than the controls alone. Keep a separate reader viewport.
+        val reserve = if (entry == null) 0.dp else minOf(112.dp, maxHeight * 0.4f)
+        val available = maxHeight - reserve
+        Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = available)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                header()
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text(hermesString(AppStringKey.FIND_TEXT)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    modifier = Modifier.fillMaxWidth().testTag("transcript-query"),
+                )
+                if (entry != null) {
+                    TranscriptSearchNavigation(
+                        entries,
+                        entry,
+                        index,
+                        hits,
+                        onSelect = { if (current()) chosen = it },
+                        onOpen = { if (current()) onReveal(entry) },
+                    )
+                } else if (term.isNotBlank()) {
+                    val message = if (results.value == null) AppStringKey.FIND_BUSY else AppStringKey.FIND_EMPTY
+                    Text(
+                        hermesString(message),
+                        Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        color = LocalPalette.current.ink2,
+                    )
+                }
+            }
+            if (entry != null) TranscriptTextReader(entry.text, Modifier.fillMaxSize(), hit)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TranscriptSearchNavigation(
+    entries: List<TranscriptEntry>,
+    entry: TranscriptEntry,
+    index: Int,
+    hits: List<TranscriptMatch>,
+    onSelect: (TranscriptMatch) -> Unit,
+    onOpen: () -> Unit,
+) {
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -113,10 +159,10 @@ internal fun TranscriptSearch(
             color = LocalPalette.current.ink,
             fontWeight = FontWeight.Medium,
         )
-        TextButton(onClick = { chosen = hits[index - 1] }, enabled = index > 0) {
+        TextButton(onClick = { onSelect(hits[index - 1]) }, enabled = index > 0) {
             Text(hermesString(AppStringKey.FIND_PREVIOUS))
         }
-        TextButton(onClick = { chosen = hits[index + 1] }, enabled = index < hits.lastIndex) {
+        TextButton(onClick = { onSelect(hits[index + 1]) }, enabled = index < hits.lastIndex) {
             Text(hermesString(AppStringKey.FIND_NEXT))
         }
     }
@@ -145,12 +191,11 @@ internal fun TranscriptSearch(
             fontWeight = FontWeight.Medium,
         )
         if (entry.row != null || entry.groupEvent != null) {
-            TextButton(onClick = { if (query == term) onReveal(entry) }) {
+            TextButton(onClick = onOpen) {
                 Text(hermesString(AppStringKey.FIND_ORIGINAL))
             }
         }
     }
-    TranscriptTextReader(entry.text, Modifier.fillMaxSize(), hit)
 }
 
 @Composable

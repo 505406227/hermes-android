@@ -16,6 +16,22 @@
     <string name="parity_nav_settings">设置</string>
     <string name="parity_nav_search_palette">全局搜索与命令面板</string>
 
+    <string name="parity_keys_send">发送输入框中的内容</string>
+    <string name="parity_keys_close">关闭浮层或选择停止方式</string>
+    <string name="parity_keys_sidebar">展开或收起侧栏</string>
+    <string name="parity_keys_files">打开工作区文件</string>
+    <string name="parity_keys_help">查看快捷键说明</string>
+    <string name="parity_keys_previous">上一个对话</string>
+    <string name="parity_keys_next">下一个对话</string>
+    <string name="parity_keys_bot">切换到第 %1$d 个助手</string>
+    <string name="parity_mode_review_title">在标准模式中查看</string>
+    <string name="parity_mode_review_accept">切回标准并继续</string>
+    <string name="parity_mode_review_item">「%1$s」需要标准模式。当前私聊和草稿会保留。</string>
+    <string name="parity_mode_review_group">这条通知来自群聊，当前私聊草稿会保留。</string>
+    <string name="parity_mode_review_task">这条通知来自定时任务，当前私聊草稿会保留。</string>
+    <string name="parity_mode_review_room">打开「%1$s」查看待处理事项，当前私聊草稿会保留。</string>
+    <string name="parity_mode_review_rooms">打开群聊列表查看待处理事项，当前私聊草稿会保留。</string>
+
     <string name="parity_tools_unavailable">对话暂不可用</string>
     <string name="parity_tools_together">多 Bot 协作</string>
     <string name="parity_tools_group_manage">群聊管理</string>
@@ -376,7 +392,7 @@
     <string name="parity_hint_activity">向左轻滑即可打开会话活动。</string>
     <string name="parity_language_title">应用语言</string>
     <string name="parity_language_system">跟随系统</string>
-    <string name="parity_language_system_desc">与 Android 系统应用语言保持一致（当前：%1$s）</string>
+    <string name="parity_language_system_desc">当前：%1$s</string>
     <string name="parity_language_rtl_badge">RTL 从右到左</string>
     <string name="parity_language_native_note">支持 Android 14+ 原生分应用语言切换，即时生效且无需重启进程。</string>
     <string name="parity_language_open_system_settings">Android 系统应用语言设置</string>
@@ -387,9 +403,9 @@
     <string name="parity_preset_simple">简洁</string>
     <string name="parity_preset_advanced">进阶</string>
     <string name="parity_preset_full">完整</string>
-    <string name="parity_preset_simple_hint">会话右上角先显示常用操作，点「展开全部操作」查看更多。记忆与技能在「高级设置」里。</string>
-    <string name="parity_preset_advanced_hint">右上角优先显示分支、分屏等可用操作，点「整理与更多操作」查看更多。记忆与技能移到设置首页。</string>
-    <string name="parity_preset_full_hint">右上角直接展开整理选项，其他工具仍在「对话工具」里。高级功能按组放在设置首页。</string>
+    <string name="parity_preset_simple_hint">仅显示常用操作</string>
+    <string name="parity_preset_advanced_hint">常用操作与记忆、技能</string>
+    <string name="parity_preset_full_hint">展开全部操作与设置分组</string>
     <string name="parity_preset_scope">点选立即生效，适用于本机所有账号的标准界面。不会修改授权、模型或通知。</string>
     <string name="parity_preset_summary">菜单布局 · 简洁、进阶、完整</string>
     <string name="parity_start_hide">收起入门指南</string>
@@ -493,6 +509,7 @@
     <string name="parity_setup_search">搜索对话和功能</string>
     <string name="parity_setup_not_found">没有找到相关功能。</string>
     <string name="parity_setup_clear_search">清除搜索</string>
+    <string name="parity_setup_schedule_busy">请返回日程确认修改，或等待保存完成。</string>
     <string name="parity_setup_shortcuts">键盘快捷键</string>
     <string name="parity_setup_switch">切换本机或远程</string>
     <string name="parity_setup_read">朗读声音</string>

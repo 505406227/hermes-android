@@ -126,7 +126,7 @@ private fun flattenInlineMathSegmentsOnly(text: String): String {
                 is InlineMathSegment.Plain -> append(segment.text)
                 is InlineMathSegment.Math ->
                     when (val res = segment.result) {
-                        is LatexParseResult.Parsed -> res.nodes.forEach { append(it.flattenPlain()) }
+                        is LatexParseResult.Parsed -> append(res.nodes.pickerFormula())
                         is LatexParseResult.Fallback -> append(segment.rawDelimiterText)
                     }
             }
@@ -188,7 +188,7 @@ internal fun flattenInlineMathForPicker(text: String): String {
         } else {
             when (val res = parseLatexExpression(inner)) {
                 is LatexParseResult.Parsed -> {
-                    val flattened = res.nodes.joinToString("") { it.flattenPlain() }
+                    val flattened = res.nodes.pickerFormula()
                     out.append(flattened.trim())
                 }
                 is LatexParseResult.Fallback -> out.append(text, i, close + 2)

@@ -559,6 +559,100 @@ class SessionQueryScopeTest {
         }
 
     @Test
+    fun sidebarSearchShowsCachedArchiveStatusAndKeepsTheOriginalHitForNavigation() {
+        val key = profileSessionKey("alpha", "same")
+        val entry = DirectorySession(key, setOf(key), "alpha", 100L, false, archived = true)
+        val selected = mutableListOf<LocalSessionSearchHit>()
+        for (message in listOf(null, 9L)) {
+            val local = LocalSessionSearchHit(entry, if (message == null) null else "line 9", message)
+            val row =
+                mergeSidebarSearchResults(
+                    emptyList(),
+                    listOf(local),
+                    emptyList(),
+                    listOf("alpha"),
+                    onLocalHit = { selected += it },
+                ).single()
+            assertFalse(row.fromCloud)
+            assertTrue(row.archived)
+            assertEquals(local.snippet, row.snippet)
+            assertTrue(selected.isEmpty())
+            row.item.onSelect()
+            assertTrue(local === selected.single())
+            selected.clear()
+        }
+    }
+
+    @Test
+    fun archiveLabelsStayWithOnePhysicalSessionWhenTheLocalMessageReplacesTheCloudSummary() {
+        val key = profileSessionKey("alpha", "same")
+        val root = profileSessionKey("alpha", "root")
+        val entry = DirectorySession(key, setOf(key), "alpha", 100L, false, lineageRootId = root)
+        val hit = LocalSessionSearchHit(entry, "line 9", 9L)
+        val remote = RemoteSessionSearchHit("same", "root", "alpha", "alpha", "text", "cli", archived = true)
+        val selected = mutableListOf<LocalSessionSearchHit>()
+
+        fun rows(vararg cloud: RemoteSessionSearchHit) =
+            mergeSidebarSearchResults(
+                emptyList(),
+                listOf(hit),
+                cloud.toList(),
+                listOf("alpha"),
+                onLocalHit = { selected += it },
+                onRemoteHit = { error("Local position must win") },
+            )
+
+        val both = rows(remote, remote.copy(profile = "beta", archived = false))
+        assertEquals(2, both.size)
+        assertFalse(both.single { it.fromCloud }.archived)
+        val local = both.single { !it.fromCloud }
+        assertTrue(local.archived)
+        assertEquals("line 9", local.snippet)
+        assertTrue(selected.isEmpty())
+        local.item.onSelect()
+        assertTrue(hit === selected.single())
+        assertFalse(hit.entry.archived)
+        assertFalse(rows(remote.copy(sessionId = "other")).single().archived)
+        assertFalse(rows(remote.copy(source = "telegram")).single().archived)
+        assertFalse(rows(remote.copy(profile = "beta")).single { !it.fromCloud }.archived)
+        assertFalse(rows(remote.copy(archived = false)).single().archived)
+    }
+
+    @Test
+    fun currentDirectoryArchiveLabelsReplaceAStaleCachedFlagOnlyForTheSamePhysicalSession() {
+        val tip = profileSessionKey("alpha", "tip")
+        val earlier = profileSessionKey("alpha", "earlier")
+        val entry = DirectorySession(tip, setOf(tip, earlier), "same", 100L, false)
+        val current =
+            SessionSidebarItem(
+                key = "same",
+                title = entry.title,
+                status = null,
+                selected = false,
+                lastActiveAt = 100L,
+                onSelect = { error("No navigation while matching") },
+                directoryEntry = entry,
+                sessionIds = entry.aliases,
+            )
+
+        fun label(
+            row: SessionSidebarItem,
+            cached: DirectorySession,
+        ) = mergeSidebarSearchResults(
+            listOf(row),
+            listOf(LocalSessionSearchHit(cached, "line", 9L)),
+            emptyList(),
+            listOf("line"),
+        ).single().archived
+
+        val archived = current.copy(cloudArchived = true)
+        assertFalse(label(current, entry.copy(archived = true)))
+        assertTrue(label(archived, entry))
+        assertFalse(label(archived, entry.copy(storedSessionId = earlier)))
+        assertTrue(label(current, entry.copy(storedSessionId = earlier, archived = true)))
+    }
+
+    @Test
     fun drawerUsesExactLocalPositionAheadOfServerSnippetAndNeverMergesTwoBots() {
         val scoped = profileSessionKey("alpha", "same")
         val local =
@@ -829,6 +923,58 @@ class SessionQueryScopeTest {
             guard.invalidate()
             assertFalse(guard.isCurrent(newToken, "新词", "0:0"))
         }
+
+    @Test
+    fun nonForkKnownSearchMatchesStripConfirmedForkChildKeys() {
+        val root = profileSessionKey("alpha", "root-main")
+        val rootAlias = profileSessionKey("alpha", "root-alias")
+        val childKey = profileSessionKey("alpha", "child-fork")
+        val rootEntry =
+            DirectorySession(
+                sessionId = root,
+                aliases = setOf(root, rootAlias),
+                title = "Main Thread",
+                startedAt = 10L,
+                running = false,
+                storedSessionId = root,
+                source = "cli",
+            )
+        val known =
+            SessionSidebarItem(
+                key = "session:$root",
+                title = "Main Thread",
+                status = null,
+                selected = false,
+                lastActiveAt = 10L,
+                onSelect = {},
+                directoryEntry = rootEntry,
+                sessionIds = setOf(root, rootAlias, childKey),
+                isFork = false,
+                profileName = "alpha",
+                sourceChannel = "cli",
+            )
+        val remoteMerged =
+            mergeSidebarSearchResults(
+                visible = listOf(known),
+                localHits = emptyList(),
+                remoteHits = listOf(RemoteSessionSearchHit("root-main", "root-main", "alpha", "Main Thread", "hit", "cli")),
+                terms = listOf("main"),
+                forkChildKeys = setOf(childKey),
+            ).single()
+        assertFalse(remoteMerged.item.isFork)
+        assertEquals(setOf(root, rootAlias), remoteMerged.item.sessionIds)
+
+        val localMerged =
+            mergeSidebarSearchResults(
+                visible = listOf(known),
+                localHits = listOf(LocalSessionSearchHit(rootEntry, "hit", 1L)),
+                remoteHits = emptyList(),
+                terms = listOf("main"),
+                forkChildKeys = setOf(childKey),
+            ).single()
+        assertFalse(localMerged.item.isFork)
+        assertEquals(setOf(root, rootAlias), localMerged.item.sessionIds)
+    }
 }
 
 private class FakeSessionSearchDb : SessionSearchDb {

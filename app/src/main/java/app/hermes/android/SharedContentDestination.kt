@@ -122,9 +122,9 @@ internal fun SharedContentDestination(
     store: ComposerAttachmentStore,
     rooms: List<HostedGroupRoom>,
     currentRoom: HostedGroupRoom?,
-    canEdit: (SessionState) -> Boolean,
+    canEdit: (SessionState, ShareDirectorySnapshot) -> Boolean,
     canDisplayProfile: (String?) -> Boolean,
-    canUseEntry: (DirectorySession) -> Boolean,
+    canUseEntry: (DirectorySession, ShareDirectorySnapshot) -> Boolean,
     newDrafts: List<PrivateDraftRecipient>,
     access: TaskAccess,
     intake: AttachmentIntake,
@@ -173,7 +173,7 @@ internal fun SharedContentDestination(
         buildList {
             val currentOwner = current.botProfile?.let(access::owner)
             val currentEditor = intake.dropOwner(current)
-            if (currentOwner != null && currentEditor != null && canEdit(current)) {
+            if (currentOwner != null && currentEditor != null && canEdit(current, directory)) {
                 val label = currentRoom?.name ?: current.displayTitle.ifBlank { "新会话" }
                 val id = ShareRecipient(currentId, currentOwner, editor = currentEditor, group = currentRoom)
                 add(ShareChoice(id, "当前 · $label") { if (state.current === current) onLocal(current, batch) })
@@ -203,9 +203,9 @@ internal fun SharedContentDestination(
                             }
                     }
                 val editor = local?.let(intake::dropOwner)
-                if (local != null && (editor == null || !canEdit(local) || local.botProfile != profile)) continue
+                if (local != null && (editor == null || !canEdit(local, directory) || local.botProfile != profile)) continue
                 if (entry == null && local == null) continue
-                if (entry != null && (!directory.isOpen(entry) || !canUseEntry(entry))) continue
+                if (entry != null && (!directory.isOpen(entry) || !canUseEntry(entry, directory))) continue
                 if (!canDisplayProfile(profile) || row.sessionIds.any { it.sessionProfile() != profile }) continue
                 val address = "private:$profile:${entry?.storedSessionId ?: row.key}"
                 val id =
@@ -287,7 +287,7 @@ internal fun SharedContentDestination(
                     routed != null &&
                         snapshot.matches(entry, receipt.canonical, receipt.editor?.session, routed) &&
                         access.captureDirectoryPermission(receipt.owner, snapshot.accessKeys(entry))() &&
-                        canUseEntry(entry)
+                        canUseEntry(entry, snapshot)
                 } != false
         if (currentSelection) choice.select() else stale = true
     }

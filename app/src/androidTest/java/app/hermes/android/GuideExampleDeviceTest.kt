@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -59,6 +60,7 @@ class GuideExampleDeviceTest {
     private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
     private val guide = OnboardingStore(prefs, "synthetic")
     private var opening by mutableStateOf(0)
+    private var language by mutableStateOf(HermesLocale.ZH_CN)
     private var issue by mutableStateOf<AppStringKey?>(null)
     private var fail = false
     private val session = SessionState("synthetic").apply { botProfile = "alpha" }
@@ -191,11 +193,15 @@ class GuideExampleDeviceTest {
         ui.runOnIdle { assertEquals(1, reads) }
     }
 
-    private fun mount() {
+    private fun mount(fontScale: Float = 1.6f) {
         ui.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val scale = minOf(constraints.maxWidth / 340f, constraints.maxHeight / 480f)
-                CompositionLocalProvider(LocalInterfacePreferences provides prefs, LocalDensity provides Density(scale, 1.6f)) {
+                CompositionLocalProvider(
+                    LocalInterfacePreferences provides prefs,
+                    LocalHermesLocale provides language,
+                    LocalDensity provides Density(scale, fontScale),
+                ) {
                     HermesTheme {
                         Box(Modifier.size(330.dp, 448.dp)) {
                             key(opening) {
@@ -507,6 +513,115 @@ class GuideExampleDeviceTest {
                 assertEquals(ideas.take(index + 1).map { it.prompt }, drafts)
                 assertEquals(drafts, attempts)
             }
+        }
+    }
+
+    @Test
+    fun everyTranslatedExampleAddsOnlyTheDisplayedDraftAtDoubleFontSize() {
+        mount(fontScale = 2f)
+        val expected = mutableListOf<String>()
+        val primary = setOf(HermesLocale.SYSTEM, HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)
+        val locales = HermesLocale.entries.filterNot { it in primary }
+        assertTrue(locales.isNotEmpty())
+        for (locale in locales) {
+            val ideas = OnboardingDefaults.starterIdeas(locale)
+            for (idea in ideas) {
+                ui.runOnIdle {
+                    language = locale
+                    opening++
+                }
+                ui.onNodeWithText(AppStrings.resolve(locale, AppStringKey.START_EXAMPLE)).performScrollTo().performClick()
+                ui.onNodeWithText(idea.title).performScrollTo().assertIsDisplayed()
+                ui.onNodeWithText(idea.prompt).performScrollTo().assertIsDisplayed()
+                val caption = AppStrings.resolve(locale, AppStringKey.START_DRAFT)
+                val tag = hasTestTag("use-example-${idea.id}")
+                val text = mutableListOf<TextLayoutResult>()
+                ui
+                    .onNode(hasAnyAncestor(tag) and hasText(caption), useUnmergedTree = true)
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(text)) }
+                val layout = text.single()
+                assertFalse(layout.hasVisualOverflow)
+                assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
+                assertEquals(caption.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+                ui.runOnIdle { assertEquals(expected, attempts) }
+                val action = ui.onNodeWithContentDescription(AppStrings.resolve(locale, AppStringKey.START_ADD_DRAFT, idea.title, label))
+                action
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                    .assertIsEnabled()
+                    .performClick()
+                expected += idea.prompt
+                ui.runOnIdle {
+                    assertEquals(expected, attempts)
+                    assertEquals(expected, drafts)
+                }
+                action.assertIsNotEnabled()
+            }
+        }
+    }
+
+    private fun invokeDetached(action: () -> Boolean) {
+        val result = runCatching(action)
+        val error = result.exceptionOrNull()
+        if (error != null) {
+            assertTrue(
+                "Unexpected error: $error",
+                error is IllegalStateException && error.message?.contains("not currently attached") == true,
+            )
+        } else {
+            assertTrue(result.getOrThrow())
+        }
+    }
+
+    @Test
+    fun oldExampleActionsCannotAddTextAfterTranslationCollapseOrReopening() {
+        mount()
+        expand()
+        val idea = OnboardingDefaults.starterIdeas.first()
+        val action = ui.onNode(hasTestTag("use-example-${idea.id}"))
+
+        fun readClick(): () -> Boolean {
+            val config =
+                action
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                    .fetchSemanticsNode()
+                    .config
+            return requireNotNull(config[SemanticsActions.OnClick].action)
+        }
+
+        val original = readClick()
+        ui.runOnIdle { language = HermesLocale.JA }
+        val japanese = OnboardingDefaults.starterIdeas(HermesLocale.JA).first()
+        ui.onNodeWithText(japanese.prompt).performScrollTo().assertIsDisplayed()
+        val translated = readClick()
+        ui.runOnIdle {
+            invokeDetached(original)
+            assertTrue(attempts.isEmpty())
+        }
+        ui.onNodeWithText(AppStrings.resolve(HermesLocale.JA, AppStringKey.START_HIDE_EXAMPLE)).performScrollTo().performClick()
+        action.assertDoesNotExist()
+        ui.runOnIdle {
+            invokeDetached(translated)
+            assertTrue(attempts.isEmpty())
+        }
+        val show = ui.onNodeWithText(AppStrings.resolve(HermesLocale.JA, AppStringKey.START_EXAMPLE))
+        show.performScrollTo().performClick()
+        val closed = readClick()
+        ui.runOnIdle { opening++ }
+        show.performScrollTo().performClick()
+        val current = readClick()
+        ui.runOnIdle {
+            invokeDetached(closed)
+            invokeDetached(original)
+            invokeDetached(translated)
+            assertTrue(attempts.isEmpty())
+            assertTrue(current())
+            assertTrue(current())
+            assertEquals(listOf(japanese.prompt), attempts)
+            assertEquals(attempts, drafts)
         }
     }
 

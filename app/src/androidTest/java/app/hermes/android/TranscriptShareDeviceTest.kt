@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.app.Activity
+import android.graphics.Bitmap
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -13,11 +14,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasText
@@ -26,19 +32,24 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
+import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hermes.android.designsystem.HermesTheme
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
@@ -48,6 +59,69 @@ class TranscriptShareDeviceTest {
     private val flow = TranscriptShareState()
     private val author = "Noura"
     private val entry = TranscriptEntry("message", author, false, "x".repeat(511) + "👋 نهاية")
+
+    @Test
+    fun previewKeepsKeyboardFocusOnImageChoicesWhenAnApprovedImageFinishesLoading() {
+        val bytes = ByteArrayOutputStream()
+        val bitmap = createBitmap(16, 16)
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+        } finally {
+            bitmap.recycle()
+        }
+        val pending = CompletableDeferred<ByteArray>()
+        val calls = AtomicInteger()
+        val image =
+            TranscriptImage({ true }, fromGroup = true) {
+                calls.incrementAndGet()
+                pending.await()
+            }
+        val attachment = entry.copy(text = "body", body = "body", files = listOf("pending.png"))
+        val review = ExcerptSelection(null, listOf(TranscriptRound(listOf(attachment))))
+        flow.format = TranscriptFormat.Picture
+        flow.review(review) { true }
+        lateinit var input: InputModeManager
+
+        fun awaitText(label: String) {
+            ui.waitUntil(timeoutMillis = 10_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+        }
+
+        try {
+            ui.setContent {
+                input = LocalInputModeManager.current
+                HermesTheme {
+                    ProvideHermesLocaleLayoutDirection(HermesLocale.EN) {
+                        Column(Modifier.widthIn(max = 320.dp)) {
+                            TranscriptPreview(review, flow, { _, _ -> image }, flow.outputFor(review))
+                        }
+                    }
+                }
+            }
+            awaitText("Save file")
+            val choose = ui.onNodeWithText("Choose images")
+            choose.performScrollTo().performClick()
+            awaitText("pending.png")
+            ui.onNodeWithText("pending.png").performScrollTo().performClick()
+            assertEquals(0, calls.get())
+            ui.onNodeWithText("Load group images (1)").performClick()
+            ui.waitUntil(timeoutMillis = 10_000) { calls.get() == 1 }
+            ui.onNodeWithText("Save file").assertDoesNotExist()
+            ui.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
+            choose.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
+            choose.assertIsFocused()
+            pending.complete(bytes.toByteArray())
+            awaitText("Save file")
+            choose.assertIsDisplayed().assertIsFocused().performKeyInput {
+                keyDown(Key.Enter)
+                keyUp(Key.Enter)
+            }
+            awaitText("pending.png")
+            ui.onNodeWithText("pending.png").assertIsOn()
+            assertEquals(1, calls.get())
+        } finally {
+            pending.cancel()
+        }
+    }
 
     @Test
     fun theSingleToggleIncludesTheSpeakerAndTheWholeSurrogatePairAndTail() {

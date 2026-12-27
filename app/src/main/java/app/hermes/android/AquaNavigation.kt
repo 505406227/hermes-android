@@ -101,7 +101,7 @@ private fun RailNavigationDestination(
                 if (entry == HomeTab.Management) UpdateDot(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp))
             }
             Text(
-                entry.label,
+                entry.localizedTitle(),
                 color = ink,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -144,7 +144,7 @@ internal fun WorkspaceNavigationRail(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         IconButton(onClick = onSearch, modifier = Modifier.size(48.dp).testTag("rail-search")) {
-            HermesIconGlyph(HermesIcon.Search, "搜索对话和功能", tint = colors.primary)
+            HermesIconGlyph(HermesIcon.Search, hermesString(AppStringKey.SETUP_SEARCH), tint = colors.primary)
         }
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (entry in HomeTab.entries) {

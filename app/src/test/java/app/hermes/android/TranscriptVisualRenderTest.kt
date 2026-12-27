@@ -69,8 +69,47 @@ class TranscriptVisualRenderTest {
         assertEquals("Cost $1,000 today", flattenInlineMathForPicker("Cost $1,000 today"))
         val math = flattenInlineMathForPicker("""Value is $0$ and $\boxed{\,x^{x}=e^{x\ln x}\,}$.""")
         assertTrue("Value is 0 and " in math)
+        assertTrue("x^x=e^(x ln x)" in math)
         assertTrue("\\boxed" !in math)
         assertTrue("$" !in math)
+    }
+
+    @Test
+    fun pickerPreservesTheScopeOfGroupedScriptsAndNamedFunctions() {
+        val examples =
+            listOf(
+                """x^x=e^{x\ln x}""" to "x^x=e^(x ln x)",
+                """e^{i\pi}+1=0""" to "e^(iπ)+1=0",
+                """a_{n+1}=b_{k}^{n-1}""" to "a_(n+1)=b_k^(n−1)",
+                """{a+b}^{2}+c^{12}""" to "(a+b)^2+c^12",
+                """{x^2}^3+x^{2^3}""" to "(x^2)^3+x^(2^3)",
+                """a^{\frac{n+1}{2}}""" to "a^((n+1)/(2))",
+                """\sin^2 x+\cos^2 x=1""" to "sin^2 x+cos^2 x=1",
+                """\log_{10}x+\ln(y)""" to "log_10 x+ln(y)",
+                """\frac{e^{x+y}}{x_{i+1}}""" to "(e^(x+y))/(x_(i+1))",
+                """x^{\mathbf{a+b}}""" to "x^(a+b)",
+                """x^{\ln x}+y^{\sin t}""" to "x^(ln x)+y^(sin t)",
+                """x^2 3+a_i y""" to "x^2 3+a_i y",
+                """lnx+\text{literal}""" to "lnx+literal",
+            )
+        for ((tex, expected) in examples) {
+            assertEquals(tex, expected, flattenInlineMathForPicker("\\[$tex\\]"))
+            assertEquals(tex, expected, flattenInlineMathForPicker("$$" + tex + "$$"))
+        }
+    }
+
+    @Test
+    fun onlyParsedMathInAssistantProseGetsThePickerNotation() {
+        val tex = """e^{x\ln x}"""
+        val formula = "\\($tex\\)"
+        val message = "See $formula, then `$formula`."
+        val display = sharePickerDisplay(message, emptyList(), HermesLocale.EN)
+        assertEquals("See e^(x ln x), then `$formula`.", display.text)
+        assertEquals(message, sharePickerDisplay(message, emptyList(), HermesLocale.EN, mine = true).text)
+        val unknown = """\[x^{a\unknown b}\]"""
+        assertEquals(unknown, flattenInlineMathForPicker(unknown))
+        val parsed = parseLatexExpression(tex) as LatexParseResult.Parsed
+        assertEquals("e^xlnx", parsed.nodes.single().flattenPlain())
     }
 
     @Test
@@ -88,6 +127,28 @@ class TranscriptVisualRenderTest {
             }
             val piece = TranscriptInk.documentFallbackPiece(WebFormat.HTML, 800, locale)
             assertTrue(piece.height in 1..3996)
+        }
+    }
+
+    @Test
+    fun documentFailureNamesTheCorrectFormatInEveryAppLanguage() {
+        val expected =
+            mapOf(
+                HermesLocale.ZH_CN to ("SVG 图预览暂不可用" to "HTML 网页预览暂不可用"),
+                HermesLocale.EN to ("SVG preview unavailable" to "HTML preview unavailable"),
+                HermesLocale.AR to ("تعذّر عرض معاينة SVG" to "تعذّر عرض معاينة HTML"),
+                HermesLocale.JA to ("SVG をプレビューできません" to "HTML をプレビューできません"),
+                HermesLocale.KO to ("SVG 미리보기를 표시할 수 없습니다" to "HTML 미리보기를 표시할 수 없습니다"),
+                HermesLocale.DE to ("SVG-Vorschau nicht verfügbar" to "HTML-Vorschau nicht verfügbar"),
+                HermesLocale.FR to ("Aperçu SVG indisponible" to "Aperçu HTML indisponible"),
+                HermesLocale.ES to ("Vista previa SVG no disponible" to "Vista previa HTML no disponible"),
+                HermesLocale.PT_BR to ("Prévia de SVG indisponível" to "Prévia de HTML indisponível"),
+            )
+        assertEquals(HermesLocale.explicitLocales.toSet(), expected.keys)
+        for (locale in HermesLocale.entries) {
+            val (svg, html) = expected.getValue(if (locale == HermesLocale.SYSTEM) HermesLocale.ZH_CN else locale)
+            assertEquals(svg, TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale))
+            assertEquals(html, TranscriptInk.documentFallbackLabel(WebFormat.HTML, locale))
         }
     }
 
@@ -162,7 +223,8 @@ class TranscriptVisualRenderTest {
         val display = sharePickerDisplay(assistant, emptyList(), HermesLocale.EN)
         val proseOnly = display.text.substringBefore("```tex")
         assertTrue("Before" in proseOnly)
-        assertTrue("Expected flattened formula in proseOnly=[$proseOnly]", "x^x=e^xlnx" in proseOnly)
+        assertEquals("Before\n\nx^x=e^(x ln x)", proseOnly.trim())
+        assertFalse("x^x=e^xlnx" in proseOnly)
         assertFalse("$$" in proseOnly)
         assertFalse("\\boxed" in proseOnly)
         assertTrue("$$" in display.text.substringAfter("```tex"))

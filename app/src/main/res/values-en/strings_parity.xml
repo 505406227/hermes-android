@@ -16,6 +16,22 @@
     <string name="parity_nav_settings">Settings</string>
     <string name="parity_nav_search_palette">Search &amp; Command Palette</string>
 
+    <string name="parity_keys_send">Send the draft</string>
+    <string name="parity_keys_close">Dismiss or choose how to stop</string>
+    <string name="parity_keys_sidebar">Show or hide the sidebar</string>
+    <string name="parity_keys_files">Open workspace files</string>
+    <string name="parity_keys_help">Show keyboard shortcuts</string>
+    <string name="parity_keys_previous">Previous chat</string>
+    <string name="parity_keys_next">Next chat</string>
+    <string name="parity_keys_bot">Switch to assistant %1$d</string>
+    <string name="parity_mode_review_title">Switch to standard mode?</string>
+    <string name="parity_mode_review_accept">Switch and continue</string>
+    <string name="parity_mode_review_item">“%1$s” needs standard mode. Your private chat and draft will be kept.</string>
+    <string name="parity_mode_review_group">This notification is from a group chat. Your private draft will be kept.</string>
+    <string name="parity_mode_review_task">This notification is from a scheduled task. Your private draft will be kept.</string>
+    <string name="parity_mode_review_room">Open “%1$s” to see pending items. Your private draft will be kept.</string>
+    <string name="parity_mode_review_rooms">Open group chats to see pending items. Your private draft will be kept.</string>
+
     <string name="parity_tools_unavailable">Chat unavailable</string>
     <string name="parity_tools_together">Work with other bots</string>
     <string name="parity_tools_group_manage">Manage group</string>
@@ -376,7 +392,7 @@
     <string name="parity_hint_activity">Swipe left slightly to open conversation activity.</string>
     <string name="parity_language_title">App Language</string>
     <string name="parity_language_system">System Default</string>
-    <string name="parity_language_system_desc">Follows Android system language (currently: %1$s)</string>
+    <string name="parity_language_system_desc">Current: %1$s</string>
     <string name="parity_language_rtl_badge">RTL Right-to-Left</string>
     <string name="parity_language_native_note">Uses Android 14+ native per-app language switching with immediate layout updates and no process restart.</string>
     <string name="parity_language_open_system_settings">Android App Language Settings</string>
@@ -387,9 +403,9 @@
     <string name="parity_preset_simple">Simple</string>
     <string name="parity_preset_advanced">Advanced</string>
     <string name="parity_preset_full">Full</string>
-    <string name="parity_preset_simple_hint">The chat menu shows common actions first. Tap “Show all actions” for more. Find memory and skills in Advanced settings.</string>
-    <string name="parity_preset_advanced_hint">See branches and split view when available. Tap “Organize and more” for other actions. Memory and skills move to the main settings page.</string>
-    <string name="parity_preset_full_hint">Organize chats directly from the menu. Other tools stay in “Chat tools”. Advanced features appear in groups on the main settings page.</string>
+    <string name="parity_preset_simple_hint">Essentials only</string>
+    <string name="parity_preset_advanced_hint">Everyday actions, memory &amp; skills</string>
+    <string name="parity_preset_full_hint">Show all actions and settings</string>
     <string name="parity_preset_scope">Changes apply immediately to the standard interface for all accounts on this device. Permissions, models and notifications stay the same.</string>
     <string name="parity_preset_summary">Menu layout · Simple, Advanced, Full</string>
     <string name="parity_start_hide">Hide quick start</string>
@@ -493,6 +509,7 @@
     <string name="parity_setup_search">Search chats and features</string>
     <string name="parity_setup_not_found">No matching features.</string>
     <string name="parity_setup_clear_search">Clear search</string>
+    <string name="parity_setup_schedule_busy">Confirm your changes in the schedule or wait for it to finish saving.</string>
     <string name="parity_setup_shortcuts">Keyboard shortcuts</string>
     <string name="parity_setup_switch">Switch between local and remote</string>
     <string name="parity_setup_read">Reading voice</string>

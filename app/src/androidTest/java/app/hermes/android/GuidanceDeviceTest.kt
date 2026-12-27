@@ -349,7 +349,7 @@ class GuidanceDeviceTest {
                                             emptyText = null,
                                         )
                                     } else {
-                                        Text(navigation.tab.label)
+                                        Text(navigation.tab.localizedTitle())
                                     }
                                 }
                             }

@@ -651,4 +651,155 @@ class MobileNavigationTest {
             }
         }
     }
+
+    @Test
+    fun aConfirmedShortcutValidatesBeforeTheModeSwitchRewritesTheReturnPath() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val session = SessionState("private")
+        navigation.viaHistory = true
+        val origin = navigation.captureOrigin(session)
+        val events = mutableListOf<String>()
+        val destination =
+            StandardModeDestination(ExternalShortcutAction.SearchInConversation::shortcutTitle, session, origin) {
+                assertEquals(HomePage.Messages, navigation.backTo)
+                events.add("open")
+            }
+        assertTrue(navigation.isCurrentOrigin(origin, session))
+        destination.continueOnce(navigation, session) {
+            events.add("standard")
+            navigation.viaHistory = false
+            navigation.backTo = HomePage.Messages
+        }
+        assertFalse(navigation.isCurrentOrigin(origin, session))
+        navigation.viaHistory = true
+        navigation.backTo = null
+        assertTrue(navigation.isCurrentOrigin(origin, session))
+        destination.continueOnce(navigation, session) { error("Second confirmation") }
+        assertEquals(listOf("standard", "open"), events)
+    }
+
+    @Test
+    fun staleShortcutsCannotChangeModeOrReopenEvenIfTheOriginalScreenReturns() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val session = SessionState("private")
+        val origin = navigation.captureOrigin(session)
+
+        val searchLabel = ExternalShortcutAction.SearchInConversation::shortcutTitle
+
+        fun request() = StandardModeDestination(searchLabel, session, origin) { error("Stale operation") }
+
+        val target = request()
+        navigation.backTo = HomePage.Messages
+        target.continueOnce(navigation, session) { error("Changed destination") }
+        navigation.backTo = null
+        target.continueOnce(navigation, session) { error("Replayed confirmation") }
+        request().continueOnce(navigation, SessionState("private")) { error("Different instance") }
+        request().continueOnce(MobileNavigation(HomePage.Chat, "user", 10), session) { error("Different grant") }
+        session.holdForAccessLoss()
+        request().continueOnce(navigation, session) { error("Access changed") }
+    }
+
+    @Test
+    fun aNumberedShortcutNeverChangesModeForAMissingReorderedOrReplacedAssistant() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val session = SessionState("private")
+        val origin = navigation.captureOrigin(session)
+        val bot = TaskOwner("example", "user", 9, 1L, "writer", 3L, 4L to 0L)
+        val action = ExternalShortcutAction.SwitchBotIndex(1)
+        val order = listOf("reader", "writer")
+        var roster = order
+        var owner: TaskOwner? = bot
+
+        fun available() = action.shortcutIssue(bot, roster, { owner }) { error("No transcript lookup") } == null
+
+        fun pending() = StandardModeDestination(action::shortcutTitle, session, origin, ::available) { error("Unexpected switch") }
+
+        assertTrue(available())
+        val missing = ExternalShortcutAction.SwitchBotIndex(8)
+        assertEquals(
+            AppStringKey.START_UNAVAILABLE,
+            missing.shortcutIssue(null, roster, { error("No selected assistant") }) { error("No transcript lookup") },
+        )
+        val reordered = pending()
+        roster = order.reversed()
+        assertFalse(available())
+        reordered.continueOnce(navigation, session) { error("Changed order") }
+        roster = order
+        reordered.continueOnce(navigation, session) { error("Old confirmation") }
+        val replaced = pending()
+        owner = bot.copy(grant = 4L)
+        assertFalse(available())
+        replaced.continueOnce(navigation, session) { error("Replaced owner") }
+        owner = null
+        assertFalse(available())
+        owner = bot
+        val events = mutableListOf<String>()
+        val valid = StandardModeDestination(action::shortcutTitle, session, origin, ::available) { events += "open" }
+        valid.continueOnce(navigation, session) { events += "switch" }
+        assertEquals(listOf("switch", "open"), events)
+    }
+
+    @Test
+    fun losingTheTranscriptBeforeShortcutConfirmationLeavesThePrivateLayoutInPlace() {
+        val session = SessionState("reader")
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val origin = navigation.captureOrigin(session)
+        val action = ExternalShortcutAction.SearchInConversation
+        var readable = true
+        val target = ConversationTranscriptTarget(session, null) { readable }
+
+        fun issue() = action.shortcutIssue(null, emptyList(), { error("Not a numbered shortcut") }) { target.canOpen(session, null) }
+
+        assertNull(issue())
+        val request =
+            StandardModeDestination(action::shortcutTitle, session, origin, { issue() == null }) { error("Unexpected reader") }
+        readable = false
+        assertEquals(AppStringKey.TOOLS_UNAVAILABLE, issue())
+        request.continueOnce(navigation, session) { error("Mode changed after losing the transcript") }
+        readable = true
+        request.continueOnce(navigation, session) { error("Expired request was reused") }
+        assertFalse(target.canOpen(session, TranscriptRequest(TranscriptTool.Share)))
+        assertFalse(target.canOpen(SessionState(session.key), null))
+        assertTrue(target.canOpen(session, null))
+        assertNull(
+            ExternalShortcutAction.OpenCommandPalette.shortcutIssue(null, emptyList(), { error("No bot needed") }) {
+                error("No transcript needed")
+            },
+        )
+    }
+
+    @Test
+    fun directoryTabSelectionWaitsForTheEditorAndIgnoresCallbacksFromAnExpiredDestination() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val schedule = ScheduleNavigation()
+        var saving = true
+        val detach = schedule.attach(true, ScheduleNavigation.Destination({ !saving }, { false }))
+        navigation.selectTab(HomeTab.Management, "alpha")
+        navigation.managementPage.value = "servers"
+        navigation.overlay = NavigationOverlay.Directory
+
+        fun choose(tab: HomeTab) {
+            assertEquals(NavigationOverlay.Directory, navigation.overlay)
+            if (schedule.canLeaveWorkspace() && schedule.canLeavePane()) navigation.selectTab(tab, "alpha")
+        }
+        for (tab in HomeTab.entries) {
+            assertFalse(navigation.openDirectoryTab(tab, "user", 9, ::choose))
+            assertEquals(NavigationOverlay.Directory, navigation.overlay)
+            assertEquals("servers", navigation.managementPage.value)
+            assertFalse(navigation.openDirectoryTab(tab, "other", 9) { error("Wrong account") })
+            assertFalse(navigation.openDirectoryTab(tab, "user", 10) { error("Wrong generation") })
+        }
+        saving = false
+        for (tab in HomeTab.entries) {
+            navigation.overlay = NavigationOverlay.Directory
+            assertTrue(navigation.openDirectoryTab(tab, "user", 9, ::choose))
+            assertNull(navigation.overlay)
+            assertEquals(tab, navigation.tab)
+            assertFalse(navigation.openDirectoryTab(tab, "user", 9) { error("Already delivered") })
+        }
+        navigation.overlay = NavigationOverlay.Shortcuts
+        assertFalse(navigation.openDirectoryTab(HomeTab.Activity, "user", 9) { error("Help is read-only") })
+        assertEquals(NavigationOverlay.Shortcuts, navigation.overlay)
+        detach()
+    }
 }

@@ -2253,7 +2253,7 @@ internal fun SidebarServerQuickSwitcherPanel(
     servers: List<SidebarServerQuickOption>,
     onSelectServer: (String) -> Unit,
     onOpenServerSettings: (() -> Unit)?,
-    onDismiss: () -> Unit = {},
+    onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val locale = LocalHermesLocale.current

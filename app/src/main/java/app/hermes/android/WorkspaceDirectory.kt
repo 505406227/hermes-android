@@ -56,7 +56,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -93,7 +92,7 @@ internal fun WorkspaceHeader(
         title = title,
         modifier = modifier,
         subtitle = instance,
-        navigation = { HermesIconTouchButton(HermesIcon.Back, stringResource(R.string.navigate_back), onBack) },
+        navigation = { HermesIconTouchButton(HermesIcon.Back, navigationBackLabel(), onBack) },
         trailingExtra = { HermesIconTouchButton(HermesIcon.Search, hermesString(AppStringKey.SETUP_SEARCH), onSearch) },
     )
 }
@@ -149,6 +148,7 @@ internal fun DirectoryRow(
     emphasized: Boolean = false,
     problem: Boolean = false,
     expanded: Boolean? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -182,7 +182,7 @@ internal fun DirectoryRow(
             .then(if (tag == null) Modifier else Modifier.testTag(tag))
             .semantics {
                 if (expansion != null) stateDescription = expansion
-            }.clickable(role = Role.Button, onClick = onClick)
+            }.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1027,7 +1027,7 @@ internal fun WorkspaceDirectory(
 
         val header: @Composable () -> Unit = {
             WorkspaceHeader(
-                title = tab.label,
+                title = tab.localizedTitle(),
                 instance = instance,
                 onBack = onBack,
                 onSearch = onSearch,

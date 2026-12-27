@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,15 +15,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -31,17 +41,23 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
 import java.util.UUID
 
 class ChatMenuPresetDeviceTest {
@@ -53,6 +69,8 @@ class ChatMenuPresetDeviceTest {
     private val prefs = targetContext.getSharedPreferences(file, Context.MODE_PRIVATE)
     private val organization = SessionOrganization(prefs)
     private val events = mutableListOf<String>()
+    private lateinit var inputMode: InputModeManager
+    private var expectedMenuFont = TextUnit.Unspecified
     private val session =
         SessionState("chat").apply {
             botProfile = "alpha"
@@ -111,9 +129,19 @@ class ChatMenuPresetDeviceTest {
     @Composable
     private fun MenuTestTheme(
         tallRows: Boolean,
+        enlarged: Boolean,
         content: @Composable () -> Unit,
     ) {
         HermesTheme {
+            val normal = MaterialTheme.typography.bodyLarge
+            val size = if (enlarged) normal.fontSize * 1.45f else normal.fontSize
+            SideEffect { expectedMenuFont = size }
+            if (enlarged) {
+                // Scale the menu text itself. A Popup has its own window density.
+                val large = normal.copy(fontSize = size, lineHeight = normal.lineHeight * 1.45f)
+                MaterialTheme(typography = MaterialTheme.typography.copy(bodyLarge = large), content = content)
+                return@HermesTheme
+            }
             if (!tallRows) {
                 content()
                 return@HermesTheme
@@ -131,6 +159,7 @@ class ChatMenuPresetDeviceTest {
 
     private fun mount(
         tallRows: Boolean = false,
+        enlarged: Boolean = false,
         showExternalOptions: Boolean = true,
         callbacks: SidebarMutationCallbacks = mutations,
     ) {
@@ -140,7 +169,9 @@ class ChatMenuPresetDeviceTest {
                 LocalHermesLocale provides locale,
                 LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
             ) {
-                MenuTestTheme(tallRows) {
+                val input = LocalInputModeManager.current
+                SideEffect { inputMode = input }
+                MenuTestTheme(tallRows, enlarged) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         ChatOverflowMenu(
                             actions = actions,
@@ -303,6 +334,170 @@ class ChatMenuPresetDeviceTest {
         for (label in listOf("归档会话", "重命名", "置顶会话", "删除会话", "浏览器")) ui.onNodeWithText(label).assertExists()
         tap("最近对话和栏目")
         ui.runOnIdle { assertEquals(listOf("reference", "directory", "recents"), events) }
+    }
+
+    @Test
+    fun expandingWithEnterPreservesFocusAtTheShortcutAndWaitsForAnotherPress() {
+        mount(showExternalOptions = false)
+        open()
+        val reveal = ui.onNodeWithText("展开全部操作").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+        reveal.performSemanticsAction(SemanticsActions.RequestFocus)
+        reveal.assertIsFocused().performKeyInput {
+            keyDown(Key.Enter)
+            keyUp(Key.Enter)
+        }
+        ui.onNodeWithText("菜单布局").assertDoesNotExist()
+        ui.onNodeWithText("相关分支").assertExists()
+        val layout = ui.onNodeWithText("菜单布局 · 简洁").assertIsDisplayed().assertIsFocused()
+        layout.performKeyInput {
+            keyDown(Key.Enter)
+            keyUp(Key.Enter)
+        }
+        ui.onNodeWithTag("preset-Simple").assertIsSelected()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithTag("context-actions").assertDoesNotExist()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+    }
+
+    @Test
+    fun everyPresetKeepsLayoutAboveOrganizationAndDoubleDisclosureOnlyExpands() {
+        mount(tallRows = true, showExternalOptions = false)
+        val modes = listOf(InterfaceMode.Simple, InterfaceMode.Advanced, InterfaceMode.Full)
+        for ((index, mode) in modes.withIndex()) {
+            open()
+            val disclosure =
+                when (mode) {
+                    InterfaceMode.Simple -> "展开全部操作"
+                    InterfaceMode.Advanced -> "整理与更多操作"
+                    InterfaceMode.Full -> null
+                }
+            val label = "菜单布局 · " + AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)
+            val layout = ui.onNodeWithText(label)
+            if (disclosure != null) {
+                layout.assertDoesNotExist()
+                val trigger = ui.onNodeWithText(disclosure).performScrollTo().assertIsDisplayed()
+                val click = requireNotNull(trigger.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+                ui.runOnIdle {
+                    assertTrue(click())
+                    assertTrue(click())
+                }
+                ui.onNodeWithText(disclosure).assertDoesNotExist()
+                layout.assertIsDisplayed()
+            }
+            val y = layout.fetchSemanticsNode().positionInRoot.y
+            for (name in listOf("重命名", "归档会话", "删除会话")) {
+                assertTrue(
+                    "$label above $name",
+                    y <
+                        ui
+                            .onNodeWithText(name)
+                            .fetchSemanticsNode()
+                            .positionInRoot.y,
+                )
+            }
+            layout.performScrollTo().performClick()
+            ui.onNodeWithTag("preset-" + mode.name).assertIsSelected()
+            val next = modes.getOrNull(index + 1)
+            if (next != null) choose(next) else ui.onNodeWithText("取消").performClick()
+            ui.runOnIdle { assertTrue(events.isEmpty()) }
+        }
+        open()
+        ui.onNodeWithText("菜单布局 · 完整").assertExists()
+        ui.onNodeWithText("删除会话").assertExists()
+    }
+
+    @Test
+    fun eachChatMenuOffersAReadableLayoutChoice() {
+        checkMenuLabels(HermesLocale.ZH_CN, enlarged = false)
+    }
+
+    @Test
+    fun enlargedArabicChatMenuKeepsTheWholeLayoutChoiceInRightToLeftOrder() {
+        checkMenuLabels(HermesLocale.AR, enlarged = true)
+    }
+
+    private fun checkMenuLabels(
+        language: HermesLocale,
+        enlarged: Boolean,
+    ) {
+        locale = language
+        mount(showExternalOptions = false, enlarged = enlarged)
+        val rtl = language.isRtl
+
+        fun readable(label: String) {
+            ui
+                .onNodeWithText(label)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertHasClickAction()
+                .assertIsEnabled()
+            val layouts = mutableListOf<TextLayoutResult>()
+            val text = ui.onNodeWithText(label, useUnmergedTree = true)
+            text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            val layout = layouts.single()
+            assertEquals(if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr, layout.layoutInput.layoutDirection)
+            assertEquals(expectedMenuFont, layout.layoutInput.style.fontSize)
+            assertFalse(label, layout.hasVisualOverflow)
+            val node = text.fetchSemanticsNode()
+            val visible = node.boundsInRoot
+            assertTrue(label, visible.width + 1f >= node.size.width && visible.height + 1f >= node.size.height)
+        }
+
+        for (mode in InterfaceMode.entries) {
+            val title = if (rtl) "المزيد من إجراءات المحادثة" else "更多会话操作"
+            ui.onNodeWithContentDescription(title).performScrollTo().performClick()
+            val layout = (if (rtl) "تخطيط القائمة · " else "菜单布局 · ") + AppStrings.resolve(language, mode.labelKey)
+            val disclosure =
+                when (mode) {
+                    InterfaceMode.Simple -> if (rtl) "عرض كل الإجراءات" else "展开全部操作"
+                    InterfaceMode.Advanced -> if (rtl) "تنظيم والمزيد" else "整理与更多操作"
+                    InterfaceMode.Full -> null
+                }
+            val delete = if (rtl) "حذف المحادثة" else "删除会话"
+            if (disclosure != null) {
+                ui.onNodeWithText(delete).assertDoesNotExist()
+                readable(disclosure)
+                captureMenu(language, mode)
+                tap(disclosure)
+                ui.onNodeWithText(disclosure).assertDoesNotExist()
+            } else {
+                readable(if (rtl) "المحادثات الأخيرة والأقسام" else "最近对话和栏目")
+                readable(delete)
+                captureMenu(language, mode)
+            }
+            readable(layout)
+            tap(layout)
+            ui.onNodeWithTag("preset-" + mode.name).assertIsSelected()
+            when (mode) {
+                InterfaceMode.Simple -> choose(InterfaceMode.Advanced)
+                InterfaceMode.Advanced -> choose(InterfaceMode.Full)
+                InterfaceMode.Full -> ui.onNodeWithText(if (rtl) "إلغاء" else "取消").performClick()
+            }
+            ui.runOnIdle { assertTrue(events.isEmpty()) }
+        }
+        ui.runOnIdle { assertEquals("Full", prefs.getString("standard_menu_preset", null)) }
+    }
+
+    private fun captureMenu(
+        language: HermesLocale,
+        mode: InterfaceMode,
+    ) {
+        if (InstrumentationRegistry.getArguments().getString("capture_shots") != "true") return
+        val dir = File(targetContext.getExternalFilesDir(null) ?: targetContext.filesDir, "ui_preview_shots")
+        check(dir.isDirectory || dir.mkdirs())
+        val file = File(dir, "chat_${language.name}_${mode.name}.png")
+        check(!file.exists() || file.delete())
+        val image = ui.onNodeWithTag("context-actions").captureToImage().asAndroidBitmap()
+        try {
+            file.outputStream().buffered().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            assertEquals(image.width, bounds.outWidth)
+            assertEquals(image.height, bounds.outHeight)
+        } finally {
+            image.recycle()
+        }
     }
 
     @Test

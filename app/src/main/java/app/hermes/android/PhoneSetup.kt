@@ -632,11 +632,9 @@ internal fun PhoneModelPicker(
                                     attempt.success()
                                     result =
                                         when (locale) {
-                                            HermesLocale.EN ->
-                                                "${received.size} models available. Chat access is verified on first send."
-                                            HermesLocale.AR ->
-                                                "${received.size} نماذج متاحة. يُتحقّق من صلاحية المحادثة عند أول إرسال."
-                                            else -> "可选择 ${received.size} 个模型。首次发送时验证对话权限。"
+                                            HermesLocale.EN -> "${received.size} models listed (access verified on send)"
+                                            HermesLocale.AR -> "عدد النماذج المتاحة: ${received.size} (يُتحقق عند الإرسال)"
+                                            else -> "可选 ${received.size} 个模型（发送时验证权限）"
                                         }
                                 }
                             } catch (cancelled: CancellationException) {

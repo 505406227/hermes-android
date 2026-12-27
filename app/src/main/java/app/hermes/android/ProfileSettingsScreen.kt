@@ -610,7 +610,7 @@ internal fun ProfileSettingsScreen(
                 )
             }
         "preset" ->
-            ProfileSettingsLayout(hermesString(AppStringKey.PRESET_QUICK), { page = "" }) {
+            ProfileSettingsLayout(hermesString(AppStringKey.PRESET_LAYOUT), { page = "" }) {
                 InterfacePresetOptions { page = "" }
             }
         "mode" ->

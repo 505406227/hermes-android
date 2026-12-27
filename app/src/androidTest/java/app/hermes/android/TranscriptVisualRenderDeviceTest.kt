@@ -12,21 +12,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,7 +42,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -86,18 +93,34 @@ class TranscriptVisualRenderDeviceTest {
     private fun shotsDir(): File {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "ui_preview_shots")
-        if (!dir.isDirectory) dir.mkdirs()
+        check(dir.isDirectory || dir.mkdirs())
         return dir
     }
 
-    private fun saveBitmap(
+    private fun verifyPng(
+        file: File,
+        source: Bitmap,
+    ) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        assertEquals(file.name, "image/png", bounds.outMimeType)
+        assertEquals(file.name, source.width, bounds.outWidth)
+        assertEquals(file.name, source.height, bounds.outHeight)
+    }
+
+    private fun captureNode(
         name: String,
-        bitmap: Bitmap,
+        node: SemanticsNodeInteraction,
     ) {
         if (!shouldCaptureShots()) return
         val file = File(shotsDir(), name)
-        file.outputStream().buffered().use { out ->
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+        check(!file.exists() || file.delete())
+        val image = node.captureToImage().asAndroidBitmap()
+        try {
+            file.outputStream().buffered().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            verifyPng(file, image)
+        } finally {
+            image.recycle()
         }
     }
 
@@ -263,7 +286,8 @@ class TranscriptVisualRenderDeviceTest {
                     nonWhiteRatio(decoded, startYFrac = 0.74f, endYFrac = 0.96f) > 0.04,
                 )
                 if (shouldCaptureShots()) {
-                    firstPage.copyTo(File(shotsDir(), "share_export_page_01.png"), overwrite = true)
+                    val copy = firstPage.copyTo(File(shotsDir(), "share_export_page_01.png"), overwrite = true)
+                    verifyPng(copy, decoded)
                 }
             } finally {
                 decoded.recycle()
@@ -295,17 +319,7 @@ class TranscriptVisualRenderDeviceTest {
             ui.onAllNodesWithTag("excerpt-page-1").fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithTag("excerpt-page-1").assertIsDisplayed()
-        if (shouldCaptureShots()) {
-            try {
-                val img = ui.onNodeWithTag("share-preview-root").captureToImage().asAndroidBitmap()
-                try {
-                    saveBitmap("share_preview_picture_default.png", img)
-                } finally {
-                    img.recycle()
-                }
-            } catch (_: Exception) {
-            }
-        }
+        captureNode("share_preview_picture_default.png", ui.onNodeWithTag("share-preview-root"))
     }
 
     @Test
@@ -325,21 +339,56 @@ class TranscriptVisualRenderDeviceTest {
         ui.onNodeWithTag("share-picker-svg-0", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithTag("share-picker-doc-1", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("Result check:", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("x^x=e^(x ln x)", substring = true, useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("<svg", substring = true, useUnmergedTree = true).assertDoesNotExist()
         ui.onNodeWithText("<!doctype", substring = true, useUnmergedTree = true).assertDoesNotExist()
         ui.onNodeWithText("<script", substring = true, useUnmergedTree = true).assertDoesNotExist()
         ui.onNodeWithText("\\boxed", substring = true, useUnmergedTree = true).assertDoesNotExist()
         ui.onNodeWithText("$$", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        if (shouldCaptureShots()) {
-            try {
-                val img = ui.onNodeWithTag("share-picker-root").captureToImage().asAndroidBitmap()
-                try {
-                    saveBitmap("share_picker_rendered.png", img)
-                } finally {
-                    img.recycle()
+        captureNode("share_picker_rendered.png", ui.onNodeWithTag("share-picker-root"))
+    }
+
+    @Test
+    fun sharePickerKeepsTheSvgBadgeOutsideTheDrawingAndReadsTheSelectedLanguage() {
+        val entry = TranscriptEntry("label", "Hermes", false, richAssistantBody, body = richAssistantBody)
+        val pick = TranscriptPick(listOf(entry), TranscriptShareState(), { true }) { true }
+        var language by mutableStateOf(HermesLocale.ZH_CN)
+        val labels =
+            mapOf(
+                HermesLocale.ZH_CN to ("SVG 图" to "HTML 网页预览"),
+                HermesLocale.EN to ("SVG graphic" to "HTML preview"),
+                HermesLocale.AR to ("رسم SVG" to "معاينة HTML"),
+                HermesLocale.JA to ("SVG 画像" to "HTML プレビュー"),
+                HermesLocale.KO to ("SVG 이미지" to "HTML 미리보기"),
+                HermesLocale.DE to ("SVG-Grafik" to "HTML-Vorschau"),
+                HermesLocale.FR to ("Image SVG" to "Aperçu HTML"),
+                HermesLocale.ES to ("Imagen SVG" to "Vista previa HTML"),
+                HermesLocale.PT_BR to ("Imagem SVG" to "Prévia de HTML"),
+            )
+        assertEquals(HermesLocale.explicitLocales.toSet(), labels.keys)
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalHermesLocale provides language,
+                LocalLayoutDirection provides if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+            ) {
+                HermesTheme {
+                    Column(Modifier.width(300.dp).verticalScroll(rememberScrollState())) {
+                        ShareMessage(pick, entry)
+                    }
                 }
-            } catch (_: Exception) {
             }
+        }
+        for ((locale, captions) in labels) {
+            ui.runOnIdle { language = locale }
+            val art = ui.onNodeWithContentDescription(captions.first, useUnmergedTree = true)
+            art.performScrollTo().assertIsDisplayed()
+            val badge = ui.onNodeWithTag("share-picker-badge-0", useUnmergedTree = true)
+            badge.performScrollTo().assertIsDisplayed()
+            val image = art.fetchSemanticsNode()
+            val mark = badge.fetchSemanticsNode()
+            assertTrue(locale.name, image.positionInRoot.y + image.size.height <= mark.positionInRoot.y + 1f)
+            ui.onNodeWithText(captions.second, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            ui.runOnIdle { assertTrue(pick.flow.selected.isEmpty()) }
         }
     }
 
@@ -411,45 +460,87 @@ class TranscriptVisualRenderDeviceTest {
                     }
                 }
             }
+
+            fun group(
+                tag: String,
+                present: Boolean,
+            ) {
+                val row = ui.onNodeWithTag(tag)
+                if (present) row.performScrollTo().assertIsDisplayed() else row.assertDoesNotExist()
+            }
+
+            val overview = ui.onNodeWithTag("settings-preset-root")
             for (mode in InterfaceMode.entries) {
                 ui.runOnIdle {
-                    prefs.edit().putString("standard_menu_preset", mode.name).commit()
+                    assertTrue(prefs.edit().putString("standard_menu_preset", mode.name).commit())
                 }
-                ui.waitForIdle()
                 val label = AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)
-                val expected = AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PRESET_LAYOUT_VALUE, label)
-                ui.onNodeWithText(expected, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-                if (shouldCaptureShots()) {
-                    try {
-                        val img = ui.onNodeWithTag("settings-preset-root").captureToImage().asAndroidBitmap()
-                        try {
-                            saveBitmap("settings_${mode.name.lowercase()}.png", img)
-                        } finally {
-                            img.recycle()
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
+                val stem = "settings_${mode.name.lowercase()}"
+                ui.onNodeWithTag("manage-ServersAndConnections").performScrollTo()
+                ui.onNodeWithTag("interface-preset").performScrollTo().assertIsDisplayed()
+                ui.onNodeWithText(label, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+                captureNode("$stem.png", overview)
+
+                group("manage-MemoryAndSkills", mode != InterfaceMode.Simple)
+                group("manage-Channels", mode == InterfaceMode.Full)
+                group("advanced-settings", mode != InterfaceMode.Full)
+                group("manage-SystemAndData", mode == InterfaceMode.Full)
+                captureNode("${stem}_groups.png", overview)
             }
             ui.runOnIdle { showDialog = true }
-            ui.waitForIdle()
-            ui.onNodeWithTag("preset-Simple").assertIsDisplayed()
-            ui.onNodeWithTag("preset-Advanced").assertIsDisplayed()
-            ui.onNodeWithTag("preset-Full").assertIsDisplayed()
-            assertFalse(prefs.getString("standard_menu_preset", null).isNullOrBlank())
-            if (shouldCaptureShots()) {
-                try {
-                    val img = ui.onNode(isDialog()).captureToImage().asAndroidBitmap()
-                    try {
-                        saveBitmap("preset_dialog.png", img)
-                    } finally {
-                        img.recycle()
-                    }
-                } catch (_: Exception) {
-                }
+            for (mode in InterfaceMode.entries) {
+                val choice = ui.onNodeWithTag("preset-" + mode.name)
+                if (!choice.isDisplayed()) choice.performScrollTo()
+                choice.assertIsDisplayed()
+                if (mode == InterfaceMode.Full) choice.assertIsSelected() else choice.assertIsNotSelected()
             }
+            assertEquals("Full", prefs.getString("standard_menu_preset", null))
+            val title = ui.onNodeWithText("菜单布局", useUnmergedTree = true)
+            if (!title.isDisplayed()) title.performScrollTo()
+            title.assertIsDisplayed()
+            captureNode("preset_dialog.png", ui.onNode(isDialog()))
         } finally {
             context.deleteSharedPreferences(prefsName)
         }
+    }
+
+    /** Captures decluttered Welcome screen when `-e capture_shots true`. */
+    @Test
+    fun welcomeStaysCleanWithoutTutorialOrPreset() {
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                    Box(Modifier.width(360.dp).fillMaxHeight().testTag("welcome-clean-root")) {
+                        ProjectWelcome(sharedCount = 0, onContinue = {})
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("project-disclosure").assertIsDisplayed()
+        ui.onNodeWithTag("welcome-local").assertIsDisplayed()
+        ui.onNodeWithTag("welcome-remote").assertIsDisplayed()
+        ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
+        ui.onNodeWithTag("interface-preset").assertDoesNotExist()
+        captureNode("welcome_clean.png", ui.onNodeWithTag("welcome-clean-root"))
+    }
+
+    /** Captures decluttered Local Connection screen when `-e capture_shots true`. */
+    @Test
+    fun connectionHeaderStaysCleanWithoutInlineGuide() {
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                    Box(Modifier.width(360.dp).padding(16.dp).testTag("connection-clean-root")) {
+                        Column(Modifier.fillMaxWidth()) {
+                            ConnectionHeader(local = true, enabled = true, onAbout = {}, switch = {})
+                            LocalModelChoice(model = "", models = emptyList(), loading = false) {}
+                        }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("connection-mode").assertIsDisplayed()
+        ui.onNodeWithTag("connection-guide").assertDoesNotExist()
+        captureNode("connection_local_clean.png", ui.onNodeWithTag("connection-clean-root"))
     }
 }

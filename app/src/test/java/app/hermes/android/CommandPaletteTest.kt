@@ -234,7 +234,7 @@ class CommandPaletteTest {
             items.single {
                 (it.target as? CommandPaletteTarget.OpenSetting)?.route == CommandPaletteSettingRoute.INTERFACE_PRESET
             }
-        assertEquals("快捷设置", preset.title)
+        assertEquals("菜单布局", preset.title)
         assertTrue(preset.isAvailable)
         assertEquals(CommandPaletteExecutionSafety.NAVIGATE_ONLY, preset.safety)
         assertEquals(CommandPaletteCategory.SETTING, preset.category)
@@ -281,8 +281,33 @@ class CommandPaletteTest {
         for (query in listOf("完整功能设置", "进阶模式", "新手模式", "会话右上角菜单", "快捷设置", "右上角菜单", "kjsz")) {
             checkQuery(query, CommandPaletteSettingRoute.INTERFACE_PRESET)
         }
-        for (query in listOf("新手教程", "首次使用", "入门指南", "使用指南")) {
+        val layoutQueries =
+            listOf(
+                "新手设置",
+                "入门设置",
+                "进阶设置",
+                "完整设置",
+                "新手布局",
+                "进阶布局",
+                "完整布局",
+                "完整菜单",
+                "简洁模式",
+                "完整模式",
+                "beginner settings",
+                "advanced layout",
+                "full menu",
+                "ｍｅｎｕ　ｌａｙｏｕｔ",
+                "إعدادات المبتدئين",
+            )
+        for (query in layoutQueries) {
+            checkQuery(query, CommandPaletteSettingRoute.INTERFACE_PRESET)
+            assertEquals(query, "preset", filterLocalSettingsEntries(query).first().localPage)
+            assertFalse(query, filterLocalSettingsEntries(query).any { it.localPage == "mode" })
+        }
+        for (query in listOf("新手教程", "首次使用", "入门指南", "使用指南", "首次进入教程", "新手引导")) {
             checkQuery(query, CommandPaletteSettingRoute.USAGE_GUIDE)
+            assertEquals(query, ParityRoute.OnboardingReplay, filterParityRouteCatalog(query).first().route)
+            assertFalse(query, filterLocalSettingsEntries(query).any { it.localPage == "preset" })
         }
         val guide = sent.last()
         val route = mapCommandPaletteSettingRoute((guide.target as CommandPaletteTarget.OpenSetting).route)
@@ -466,6 +491,54 @@ class CommandPaletteTest {
 
         // Non-matching query stays empty
         assertTrue(engine.search(items, "zzzz-nonexistent-xyz").isEmpty())
+    }
+
+    @Test
+    fun typoSearchKeepsTheOneAndTwoEditBoundariesAndRanksCloserMatchesFirst() {
+        val engine = CommandPaletteSearchEngine()
+
+        fun search(
+            query: String,
+            vararg words: String,
+        ): List<CommandPaletteSearchHit> {
+            val entries =
+                words.map { word ->
+                    CommandPaletteItem(
+                        id = word,
+                        category = CommandPaletteCategory.SETTING,
+                        title = word,
+                        target = CommandPaletteTarget.OpenSettingsSection(SettingsSectionLink.General),
+                    )
+                }
+            return engine.search(entries, query)
+        }
+
+        val short = search("abcdef", "abcedf", "abcef", "abxdef", "xbydef", "abdcfe")
+        assertEquals(setOf("abcedf", "abcef", "abxdef"), short.map { it.item.id }.toSet())
+        assertTrue(short.all { it.matchedBy == "fuzzy_typo" })
+
+        val long = search("abcdefg", "bacdefg", "abcdegf", "abdcfeg", "acdfg", "abxdcefg", "zbcdefh", "xbydezg", "abcd")
+        assertEquals(setOf("bacdefg", "abcdegf"), long.take(2).map { it.item.id }.toSet())
+        assertEquals(setOf("abdcfeg", "acdfg", "abxdcefg", "zbcdefh"), long.drop(2).map { it.item.id }.toSet())
+        assertTrue(long.all { it.matchedBy == "fuzzy_typo" })
+        assertTrue(long[1].score > long[2].score)
+    }
+
+    @Test
+    fun aTypoNearTheEndOfALongPastedTitleKeepsTheOriginalSessionTarget() {
+        val prefix = "q".repeat(4096)
+        val sessions =
+            listOf(
+                CommandPaletteSessionEntry("one", prefix + "start", profileId = "default"),
+                CommandPaletteSessionEntry("other", prefix + "zzzzz", profileId = "planner"),
+            )
+        val snapshot = sampleSnapshot(connected = false).copy(sessions = sessions)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val result = CommandPaletteSearchEngine().search(items, prefix + "strat", categoryFilter = CommandPaletteCategory.SESSION).single()
+        assertEquals("fuzzy_typo", result.matchedBy)
+        assertEquals(CommandPaletteExecutionSafety.NAVIGATE_ONLY, result.item.safety)
+        assertEquals(CommandPaletteTarget.OpenSession("one", "default", snapshot.scope.serverOrigin), result.item.target)
+        assertEquals(prefix + "start", result.item.title)
     }
 
     @Test
@@ -829,7 +902,7 @@ class CommandPaletteTest {
         for (
         (query, title) in
         listOf(
-            "Quick settings" to "الإعدادات السريعة",
+            "Quick settings" to "تخطيط القائمة",
             "新手教程" to "دليل الاستخدام",
             "高级设置" to "الإعدادات المتقدمة",
             "General Settings" to "الإعدادات العامة",
@@ -853,10 +926,45 @@ class CommandPaletteTest {
         assertEquals(before.id, after.id)
         assertEquals(before.scope, after.scope)
         assertEquals(before.target, after.target)
-        assertEquals("Quick settings", after.title)
+        assertEquals("Menu layout", after.title)
         assertEquals("Menu layout · Simple, Advanced, Full", after.subtitle)
         palette.retainFirstSubmission().invoke()
         assertEquals(listOf(after), sent)
+    }
+
+    @Test
+    fun localizedLayoutGuideAndSectionNamesStaySearchableOfflineAfterChangingLanguage() {
+        val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
+        val engine = CommandPaletteSearchEngine(tracker)
+        val snapshot = sampleSnapshot(connected = false).copy(locale = HermesLocale.ZH_CN)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+
+        fun route(query: String): CommandPaletteTarget {
+            val first = engine.search(items, query, snapshot.scope.storageKey).first().item
+            assertEquals(query, CommandPaletteExecutionSafety.NAVIGATE_ONLY, first.safety)
+            return first.target
+        }
+        for (source in HermesLocale.explicitLocales) {
+            for (section in SettingsSectionLink.entries) {
+                val query = AppStrings.resolve(source, section.titleKey)
+                assertEquals(query, CommandPaletteTarget.OpenSettingsSection(section), route(query))
+                assertEquals(query, section.page, filterLocalSettingsEntries(query).first().localPage)
+            }
+            for (key in listOf(AppStringKey.PRESET_QUICK, AppStringKey.PRESET_LAYOUT)) {
+                val query = AppStrings.resolve(source, key)
+                val target = route(query) as CommandPaletteTarget.OpenSetting
+                assertEquals(query, CommandPaletteSettingRoute.INTERFACE_PRESET, target.route)
+                assertEquals(query, "preset", filterLocalSettingsEntries(query).first().localPage)
+            }
+            val guide = AppStrings.resolve(source, AppStringKey.START_GUIDE)
+            val target = route(guide) as CommandPaletteTarget.OpenSetting
+            assertEquals(guide, CommandPaletteSettingRoute.USAGE_GUIDE, target.route)
+            assertEquals(guide, ParityRoute.OnboardingReplay, filterParityRouteCatalog(guide).first().route)
+        }
+        val chat = route("会话内的右上角菜单") as CommandPaletteTarget.OpenSetting
+        assertEquals(CommandPaletteSettingRoute.INTERFACE_PRESET, chat.route)
+        val introduction = route("首进入教程") as CommandPaletteTarget.OpenSetting
+        assertEquals(CommandPaletteSettingRoute.USAGE_GUIDE, introduction.route)
     }
 
     @Test

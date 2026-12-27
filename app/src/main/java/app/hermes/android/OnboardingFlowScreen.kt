@@ -14,6 +14,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -259,6 +260,9 @@ private fun GuideExamples(
         } else {
             val locale = LocalHermesLocale.current
             val ideas = remember(locale) { OnboardingDefaults.starterIdeas(locale) }
+            // A queued accessibility action must not add a draft from an earlier language or visit.
+            val currentExamples = remember(owner, locale) { mutableStateOf(true) }
+            DisposableEffect(currentExamples) { onDispose { currentExamples.value = false } }
             ideas.forEach { example ->
                 val addDescription = hermesString(AppStringKey.START_ADD_DRAFT, example.title, name)
                 SettingsControlSection(example.title) {
@@ -283,22 +287,26 @@ private fun GuideExamples(
                                 actions.bringIntoView()
                             }
                         }
-                        HermesButton(
-                            text = hermesString(AppStringKey.START_DRAFT),
-                            modifier =
-                                Modifier.testTag("use-example-${example.id}").semantics {
-                                    contentDescription = addDescription
+                        key(currentExamples, example.id) {
+                            HermesButton(
+                                text = hermesString(AppStringKey.START_DRAFT),
+                                modifier =
+                                    Modifier.testTag("use-example-${example.id}").semantics {
+                                        contentDescription = addDescription
+                                    },
+                                style = HermesButtonStyle.Tonal,
+                                maxLines = Int.MAX_VALUE,
+                                centerWrappedLabel = true,
+                                enabled = !applied,
+                                onClick = {
+                                    if (currentExamples.value && !applied) {
+                                        val message = onUseExample(example.prompt)
+                                        applied = message == null
+                                        failure = message?.let { ExampleFailure(example.id, it) }
+                                    }
                                 },
-                            style = HermesButtonStyle.Tonal,
-                            enabled = !applied,
-                            onClick = {
-                                if (!applied) {
-                                    val message = onUseExample(example.prompt)
-                                    applied = message == null
-                                    failure = message?.let { ExampleFailure(example.id, it) }
-                                }
-                            },
-                        )
+                            )
+                        }
                     }
                 }
             }

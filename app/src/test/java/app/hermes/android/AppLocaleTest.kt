@@ -391,6 +391,9 @@ class AppLocaleTest {
                 "CONTROL_",
                 "SHARE_",
                 "DELETE_",
+                "KEYS_",
+                "MODE_REVIEW_",
+                "LANGUAGE_",
             )
         val placeholderRegex = Regex("%\\d+\\$[sd]")
         for ((locale, folder) in catalog) {
@@ -473,7 +476,7 @@ class AppLocaleTest {
         ) {
             for (term in terms + modes) {
                 val item = filterLocalSettingsEntries(term, locale).single { it.localPage == "preset" }
-                assertEquals(terms.first(), item.title)
+                assertEquals(AppStrings.resolve(locale, AppStringKey.PRESET_LAYOUT), item.title)
                 assertEquals(AppStrings.resolve(locale, AppStringKey.SETUP_GENERAL), item.groupLabel)
             }
             val advanced = AppStrings.resolve(locale, AppStringKey.SETUP_ADVANCED)
@@ -482,22 +485,184 @@ class AppLocaleTest {
     }
 
     @Test
+    fun extraLanguagesNameTheSameControlsInQuickStartAndTheLayoutPicker() {
+        val settings =
+            mapOf(
+                HermesLocale.JA to "クイック設定",
+                HermesLocale.KO to "빠른 설정",
+                HermesLocale.DE to "Schnelleinstellungen",
+                HermesLocale.FR to "Réglages rapides",
+                HermesLocale.ES to "Ajustes rápidos",
+                HermesLocale.PT_BR to "Configurações rápidas",
+            )
+        for ((locale, title) in settings) {
+            fun label(key: AppStringKey): String = AppStrings.resolve(locale, key)
+            assertEquals(title, label(AppStringKey.PRESET_QUICK))
+            val labels = InterfaceMode.entries.map { label(it.labelKey) }
+            assertEquals(3, labels.distinct().size)
+            val descriptions = InterfaceMode.entries.map { label(it.descriptionKey) }
+            assertEquals(3, descriptions.distinct().size)
+            for (mode in InterfaceMode.entries) {
+                val option = label(mode.labelKey)
+                val value = AppStrings.resolve(locale, AppStringKey.PRESET_LAYOUT_VALUE, option)
+                assertTrue(value, option in value && label(AppStringKey.PRESET_LAYOUT) in value && '%' !in value)
+                assertTrue(option, option in label(AppStringKey.PRESET_SUMMARY))
+                val detail = label(mode.descriptionKey)
+                assertTrue(mode.name, detail.isNotBlank() && detail.length <= 42)
+                assertTrue(mode.name, detail != AppStrings.resolve(HermesLocale.EN, mode.descriptionKey))
+            }
+            for (key in listOf(AppStringKey.NAV_SETTINGS, AppStringKey.START_GUIDE, AppStringKey.START_REVIEW_TIPS)) {
+                assertTrue(key.name, label(key) in label(AppStringKey.START_REPLAY))
+            }
+            for (key in listOf(AppStringKey.START_CONNECT_HINT, AppStringKey.START_CHAT_HINT, AppStringKey.START_PHONE_HINT)) {
+                assertTrue(key.name, label(key).isNotBlank() && label(key) != AppStrings.resolve(HermesLocale.EN, key))
+            }
+        }
+    }
+
+    @Test
+    fun localizedChatWarningsAndGuideActionsKeepTheirUserTextAndScope() {
+        val title = "Plan %1\$s · 75%"
+        val assistant = "Helper %2\$s"
+        val id = profileSessionKey("alpha", "doc")
+        val item =
+            SessionSidebarItem(
+                key = "session:$id",
+                title = title,
+                status = null,
+                selected = true,
+                lastActiveAt = 3L,
+                onSelect = { error("Preview must not open the chat") },
+                sessionIds = setOf(id),
+                profileName = "alpha",
+                sourceChannel = "gateway",
+            )
+        val allowed = assessSessionDelete(item, null)
+        val blocked = assessSessionDelete(item.copy(hasLocalDraft = true), null)
+        assertTrue(allowed.canDelete)
+        assertFalse(blocked.canDelete)
+        for (locale in HermesLocale.explicitLocales) {
+            fun label(key: AppStringKey): String = AppStrings.resolve(locale, key)
+            val overwrite = AppStrings.resolve(locale, AppStringKey.TOP_OVERWRITE, title)
+            assertTrue(overwrite, title in overwrite)
+            if (locale != HermesLocale.EN) {
+                for (key in listOf(AppStringKey.TOP_BACK, AppStringKey.TOP_SEARCH, AppStringKey.TOP_RENAME, AppStringKey.TOP_OPEN_SPLIT)) {
+                    assertTrue(key.name, label(key) != AppStrings.resolve(HermesLocale.EN, key))
+                }
+            }
+            val impact = allowed.warningText(locale)
+            assertTrue(impact, title in impact)
+            assertTrue(impact, blocked.warningText(locale).endsWith(label(AppStringKey.MENU_HANDLE_DRAFT)))
+            val add = AppStrings.resolve(locale, AppStringKey.START_ADD_DRAFT, title, assistant)
+            assertTrue(add, title in add && assistant in add)
+            assertTrue(assistant, assistant in AppStrings.resolve(locale, AppStringKey.START_ACTIVE, assistant))
+            assertTrue(locale.name, label(AppStringKey.START_ACTIVITY_HINT) != label(AppStringKey.START_ACTIVITY_RTL))
+            for (mode in InterfaceMode.entries) {
+                val term = label(mode.labelKey)
+                assertTrue(term, filterLocalSettingsEntries(term, locale).any { it.localPage == "preset" })
+            }
+            if (locale != HermesLocale.EN) {
+                assertFalse(locale.name, impact == allowed.warningText(HermesLocale.EN))
+                assertFalse(locale.name, add == AppStrings.resolve(HermesLocale.EN, AppStringKey.START_ADD_DRAFT, title, assistant))
+            }
+        }
+    }
+
+    @Test
     fun starterMessagesKeepTheirIdentityAndNeverRequestImmediateScheduling() {
         val original = OnboardingDefaults.starterIdeas
         val english = OnboardingDefaults.starterIdeas(HermesLocale.EN)
         val arabic = OnboardingDefaults.starterIdeas(HermesLocale.AR)
-        val fallback = OnboardingDefaults.starterIdeas(HermesLocale.JA)
         assertEquals(listOf("plan_day", "explain_code", "summarize_doc", "automate_routine"), original.map { it.id })
-        for (list in listOf(english, arabic, fallback)) {
+        for (locale in HermesLocale.entries) {
+            val list = OnboardingDefaults.starterIdeas(locale)
             assertEquals(original.map { it.id }, list.map { it.id })
             assertEquals(4, list.map { it.prompt }.distinct().size)
             assertTrue(list.all { it.title.isNotBlank() && it.prompt.isNotBlank() })
         }
-        assertEquals(english, fallback)
+        assertEquals(original, OnboardingDefaults.starterIdeas(HermesLocale.SYSTEM))
         assertTrue(original.last().prompt.endsWith("暂不创建任务。"))
         assertTrue(english.last().prompt.endsWith("Do not create a task yet."))
         assertTrue(arabic.last().prompt.endsWith("ولا تنشئ مهمة الآن."))
         assertEquals("تخطيط القائمة · متقدم", AppStrings.resolve(HermesLocale.AR, AppStringKey.PRESET_LAYOUT_VALUE, "متقدم"))
+    }
+
+    @Test
+    fun translatedExamplesKeepTheVisibleTitleAndTheExactDraftTogether() {
+        fun verify(
+            locale: HermesLocale,
+            vararg expected: String,
+        ) {
+            val ideas = OnboardingDefaults.starterIdeas(locale)
+            assertEquals(locale.name, expected.toList(), ideas.flatMap { listOf(it.title, it.prompt) })
+        }
+
+        verify(
+            HermesLocale.JA,
+            "今日の優先順位を決める",
+            "まず今日やることを私に聞いてから、特に大切なことを3つ選ぶのを手伝ってください。",
+            "技術用語を身近な例で理解する",
+            "キャッシュとは何か、身近な例を使って説明してください。",
+            "文書や表を要約する",
+            "このあと資料を送ります。主な結論、リスク、次にやることをまとめてください。",
+            "毎週のリマインダーを下書きする",
+            "毎週月曜日にやることを知らせる文面を考えてください。まず下書きを見せてください。まだタスクは作成しないでください。",
+        )
+        verify(
+            HermesLocale.KO,
+            "오늘 할 일의 우선순위 정하기",
+            "오늘 할 일이 무엇인지 먼저 물어본 다음, 가장 중요한 일 세 가지를 고를 수 있게 도와주세요.",
+            "기술 개념 쉽게 이해하기",
+            "캐시가 무엇인지 일상생활의 예를 들어 설명해 주세요.",
+            "문서나 표 요약하기",
+            "잠시 후에 자료를 보낼게요. 주요 결론과 위험 요소, 다음에 할 일을 정리해 주세요.",
+            "주간 알림 초안 작성하기",
+            "매주 월요일에 할 일을 알려 줄 알림 문구를 작성해 주세요. 먼저 초안을 보여 주세요. 아직 작업을 만들지 마세요.",
+        )
+        verify(
+            HermesLocale.DE,
+            "Meinen Tag planen",
+            "Frag mich zuerst, was ich heute vorhabe. Hilf mir dann, die drei wichtigsten Aufgaben auszuwählen.",
+            "Einen Fachbegriff verstehen",
+            "Erkläre mir an einem Beispiel aus dem Alltag, was ein Cache ist.",
+            "Ein Dokument oder eine Tabelle zusammenfassen",
+            "Ich schicke dir gleich ein Dokument. Fasse bitte die wichtigsten Ergebnisse, Risiken und nächsten Schritte zusammen.",
+            "Eine wöchentliche Erinnerung entwerfen",
+            "Entwirf eine Erinnerung an meine Aufgaben für jeden Montag. Zeig mir zuerst den Entwurf. Lege noch keine Aufgabe an.",
+        )
+        verify(
+            HermesLocale.FR,
+            "Organiser ma journée",
+            "Demandez-moi ce que je dois faire aujourd’hui, puis aidez-moi à choisir les trois tâches les plus importantes.",
+            "Comprendre un terme technique",
+            "Expliquez-moi ce qu’est un cache à l’aide d’un exemple de la vie quotidienne.",
+            "Résumer un document ou un tableau",
+            "Je vais vous envoyer un document. Résumez les principales conclusions, les risques et les prochaines étapes.",
+            "Rédiger un rappel hebdomadaire",
+            "Rédigez un rappel de mes tâches pour chaque lundi. Montrez-moi d’abord le brouillon. Ne créez pas encore de tâche.",
+        )
+        verify(
+            HermesLocale.ES,
+            "Organizar mi día",
+            "Pregúntame qué tengo que hacer hoy y ayúdame a elegir las tres tareas más importantes.",
+            "Entender un concepto técnico",
+            "Explícame qué es una memoria caché con un ejemplo de la vida cotidiana.",
+            "Resumir un documento o una tabla",
+            "Enseguida te enviaré un documento. Resume las conclusiones principales, los riesgos y los próximos pasos.",
+            "Redactar un recordatorio semanal",
+            "Redacta un recordatorio de mis tareas para cada lunes. Muéstrame primero el borrador. No crees ninguna tarea todavía.",
+        )
+        verify(
+            HermesLocale.PT_BR,
+            "Planejar meu dia",
+            "Primeiro, pergunte o que tenho para fazer hoje. Depois, me ajude a escolher as três tarefas mais importantes.",
+            "Entender um conceito técnico",
+            "Explique o que é memória cache com um exemplo do dia a dia.",
+            "Resumir um documento ou uma tabela",
+            "Vou enviar um documento em seguida. Resuma as principais conclusões, os riscos e os próximos passos.",
+            "Esboçar um lembrete semanal",
+            "Escreva um lembrete das minhas tarefas para toda segunda-feira. Mostre o rascunho primeiro. Ainda não crie nenhuma tarefa.",
+        )
     }
 
     @Test
@@ -596,5 +761,38 @@ class AppLocaleTest {
         assertEquals("Text size · 100% · 窗光 · Dark", custom.settingsAppearance(HermesLocale.EN))
         assertEquals("\u2068Text size · 100% · 窗光\u2069 · داكن", custom.settingsAppearance(HermesLocale.AR))
         assertEquals("Text size · 100% · 窗光", custom.name)
+    }
+
+    @Test
+    fun directoryKeepsTheTypedTitleAndTargetWhenTheDisplayLanguageChanges() {
+        val languages = listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)
+        for (source in HermesLocale.entries) {
+            val settings = AppStrings.resolve(source, AppStringKey.NAV_SETTINGS)
+            val pages = filterLocalSettingsEntries(settings, HermesLocale.AR).map { it.localPage }
+            assertTrue(settings, "general" in pages && "advanced" in pages)
+        }
+        val modules = filterParityRouteCatalog("")
+        for (typed in languages) {
+            for (displayed in languages) {
+                for (entry in modules) {
+                    val name = entry.route.placement().localizedTitle(typed)
+                    val hits = filterParityRouteCatalog("  $name  ", entry.group, displayed)
+                    assertEquals("$typed → $displayed · $name", 1, hits.count { it.route == entry.route })
+                    val other = ParityRouteGroup.entries.first { it != entry.group }
+                    assertFalse(name, entry in filterParityRouteCatalog(name, other, displayed))
+                }
+                for (page in LOCAL_SETTINGS_SEARCH_ENTRIES) {
+                    val name = AppStrings.resolve(typed, page.titleKey)
+                    val hits = filterLocalSettingsEntries(" $name ", displayed)
+                    val target = hits.single { it.localPage == page.localPage }
+                    assertEquals("$typed → $displayed · $name", page.localPage, hits.first().localPage)
+                    assertEquals(AppStrings.resolve(displayed, page.titleKey), target.title)
+                    assertEquals(AppStrings.resolve(displayed, page.groupLabelKey), target.groupLabel)
+                }
+                val group = filterParityRouteCatalog(AppStrings.resolve(typed, AppStringKey.SETUP_MEMORY), locale = displayed)
+                assertTrue(group.any { it.route == ParityRoute.SkillCurator })
+                assertTrue(group.any { it.route == ParityRoute.MemoryEditor })
+            }
+        }
     }
 }
