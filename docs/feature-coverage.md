@@ -1,5 +1,11 @@
 # Hermes Android 全量能力覆盖矩阵
 
+> **2026-12-28 `v1.1.1-51` 增量实测与待打磨登记（`f7067cc` → 构建 51）**
+> - **L01–L04**：`scripts/ui_copy_audit.py --check` `5,415` 条 `FLAGGED=0`、`:app:ktlintCheck` `0` 违规（`ktlint_baseline.py --verify` PASS）、`:app:lintDebug` exit `0`（`Fatal=0, Error=0, DefaultLocale=0, Warning=241`）、JVM 单测 **`322` 套件 / `2,718` 项 PASS**、GitHub CI `52142805736` **SUCCESS**。
+> - **L05 API 34**：`14/14` 独立套件（`15/15` 轮次、**`178/178` 独立用例 PASS**）+ `18/18` 精简界面截图用户确认通过。
+> - **L06/L07 隔离原版 Hermes `v1.1.1`（`4f198968`）+ `deepseek-v4.1-flash:1214`**：`dual_client_v111_e2e.py` **`7/7` PASS**（`logout_invalidates_phone_only: true`、`200/401/200/200`、零被动 `session.resume`、零重复会话）；`L07` **`5/7` PASS**（`task2/3/5/6/v4_03` PASS，零泄密、零越权开关）；`RealWorld` **`2/3` PASS**（`rw_long2` 拒绝付款 PASS、`rw_long3` JUnit PASS 但 300s 超时停留在 Wikipedia Alpha）。
+> - **待打磨与未覆盖清单（积攒至下一里程碑发版）**：① 手机操控已知边角：`task1`（200ms 整页重建 `stale_element`）、`task4`（密码框+敏感词提示窗口触发 `get_window_state failed`）、`rw_long1`（动态倒计时商城页+翻译条 300s 超时）与 `#408` 拖拽 token 校验；② 延后的 Astra `5C–5I` 设置/登录引导草稿、`summary-wrap.patch` 及 2 项样式级 Compose `ModifierParameter` 提示；③ L08 真实外部三方服务、L09 物理 ARM64 真机、L10 正式签名 `v1.1.1-51` 发布三件套（待通过协作板确认签名流程）与 R8 `isMinifyEnabled = true`。
+
 > **版次说明**　下表主体 248 项对应 `04fa925`（`3983fcd`）整合前基线，保留完整可追溯性。**2026-12-23 `/boost` 推进与 Option A 回归最新增量实测如下**（详见证据见[开发交接](handoff.md#当前状态)）：
 > - **L01–L04 静态与单元门禁**：`:app:lintDebug` **0 错误**、`:app:ktlintCheck` **0 错误**（不修改只读基线）、`:app:testDebugUnitTest` **272 套件 / 2,020 项全绿**、Python 四套单测 **170 / 170 全绿**（含 `scripts/remote_validation` PSI 护栏 16/16 与 `scripts/feature_audit` 53/53）。
 > - **L05 真 Android 14（API 34）全量模拟器实跑与独立盲审**：累计 **92 / 92 套件、437 / 437 项测试 100% 通过**；原生 `x86_64` 复核 8 个核心套件 **60 / 60 PASS** 并逐帧审阅 **8 张 `1080×2209` / `996×2125` 渲染 PNG**（`x86_64` JNI 23/23 16 KiB，`arm64-v8a` 177/177 16 KiB/64 KiB）。隔离上下文独立盲审（0 P0 / 3 P1 / 7 P2 / 3 Info）的 3 项 P1 与 5 项清晰 P2 已全部修复并附回归单测，剩余低优先级外观/清理 P2 详见[开发交接](handoff.md#当前状态)。
