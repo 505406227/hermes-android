@@ -4473,7 +4473,8 @@ internal class SprintWorkspaceController(
             val hits =
                 allHits
                     .filter { it.current(access) }
-                    .distinctBy { it.profile to it.lineageRootId }
+                    // Keep physical tips until the display has the current fork links. Never deduplicate across Bots.
+                    .distinctBy { it.profile to it.sessionId }
                     .sortedByDescending { it.lastActiveAt }
             Result.success(RemoteSessionResults(hits, failures))
         } else {

@@ -138,19 +138,22 @@ internal fun privateMessageSummary(
     events: List<TaskResult>,
     requests: List<MessageRequest>,
     cached: ChatMsg? = null,
+    index: SessionIdentityIndex = SessionIdentityIndex.from(SessionDirectory(stored = listOfNotNull(row.directoryEntry))),
     read: (String) -> Boolean = { false },
 ): MessageSummary {
+    val mixed = session != null && index.crossesForkBoundary(session)
     val matching =
         events
             .filter { result ->
-                result.source.kind == ResultKind.Native &&
+                !mixed &&
+                    result.source.kind == ResultKind.Native &&
                     result.source.profile == row.resolvedProfileName() &&
-                    row.sessionIds.any(result.source::belongsToSession)
+                    result.source.belongsToRead(row.sessionIds, index)
             }
     val deliveries = matching.deliveries { it.source.task }
-    val local = session?.takeIf { !it.previewUnavailable && it.botProfile == row.resolvedProfileName() }
+    val local = session?.takeIf { !mixed && !it.previewUnavailable && it.botProfile == row.resolvedProfileName() }
     val last =
-        listOfNotNull(local?.messages?.lastVisibleMessage(), cached.takeUnless { session?.previewUnavailable == true })
+        listOfNotNull(local?.messages?.lastVisibleMessage(), cached.takeUnless { mixed || session?.previewUnavailable == true })
             .maxByOrNull { it.sentAt }
     val recent = deliveries.maxByOrNull { it.occurred }
     val preview =
@@ -166,7 +169,15 @@ internal fun privateMessageSummary(
         } else {
             row.displayStatus
         }
-    return composeSummary(status, preview, maxOf(row.lastActiveAt, last?.sentAt ?: 0), matching, deliveries, requests, read)
+    return composeSummary(
+        status,
+        preview,
+        maxOf(row.lastActiveAt, last?.sentAt ?: 0),
+        matching,
+        deliveries,
+        if (mixed) emptyList() else requests,
+        read,
+    )
 }
 
 internal fun groupMessageSummary(

@@ -160,7 +160,7 @@ class DesignIntegrationDeviceTest {
                             onUseExample = {
                                 if (failOnce) {
                                     failOnce = false
-                                    "未能保存草稿。请重试。"
+                                    AppStringKey.GUIDE_SAVE_DRAFT
                                 } else {
                                     drafts.add(it)
                                     null
@@ -179,7 +179,7 @@ class DesignIntegrationDeviceTest {
                             onRefreshBots = { error("No implicit reads") },
                             onReadProgress = {
                                 readProgress++
-                                "桌面端引导进行中。"
+                                AppStringKey.GUIDE_DESKTOP_RUNNING
                             },
                             onClose = {},
                         )
@@ -208,7 +208,7 @@ class DesignIntegrationDeviceTest {
             }
             val example = ui.onNodeWithTag("use-example-plan_day")
             example.performScrollTo().performClick()
-            ui.onNodeWithText("未能保存草稿。请重试。").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("未能保存草稿。请检查手机存储后重试。").performScrollTo().assertIsDisplayed()
             assertTrue(drafts.isEmpty())
             example.performScrollTo().performClick()
             ui.onNodeWithText("查看桌面端引导状态").performScrollTo().performClick()

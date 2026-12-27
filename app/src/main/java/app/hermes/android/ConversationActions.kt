@@ -4,34 +4,37 @@ import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 
 /** Strongly-typed IDs for actions surfaced in the Session Hub bottom sheet and conversation menus. */
-internal enum class ConversationActionId {
-    Search,
-    Share,
-    Reference,
-    Branches,
-    InviteGroup,
-    IndependentReview,
-    Delegate,
-    ViewGroup,
-    RenameGroup,
-    StopGroup,
-    DisbandGroup,
+internal enum class ConversationActionId(
+    val labelKey: AppStringKey,
+    val subtitleKey: AppStringKey? = null,
+) {
+    Search(AppStringKey.MENU_SEARCH),
+    Share(AppStringKey.ACTION_SHARE),
+    Reference(AppStringKey.MENU_REFERENCE),
+    Branches(AppStringKey.MENU_BRANCHES),
+    InviteGroup(AppStringKey.TOOLS_INVITE),
+    IndependentReview(AppStringKey.TOOLS_REVIEW, AppStringKey.TOOLS_REVIEW_HINT),
+    Delegate(AppStringKey.TOOLS_DELEGATE, AppStringKey.TOOLS_DELEGATE_HINT),
+    ViewGroup(AppStringKey.TOOLS_MEMBERS),
+    RenameGroup(AppStringKey.TOOLS_RENAME_ROOM),
+    StopGroup(AppStringKey.TOOLS_STOP_GROUP),
+    DisbandGroup(AppStringKey.TOOLS_DISBAND),
+    ContextUsage(AppStringKey.TOOLS_CONTEXT),
 }
 
 /** Grouping sections inside the Session Hub bottom sheet. */
 internal enum class ConversationActionSection(
-    val title: String,
+    val titleKey: AppStringKey,
 ) {
-    Tools("会话工具"),
-    Collaboration("多 Bot 协作"),
-    GroupManage("群聊管理"),
+    Tools(AppStringKey.MENU_TOOLS),
+    Collaboration(AppStringKey.TOOLS_TOGETHER),
+    GroupManage(AppStringKey.TOOLS_GROUP_MANAGE),
 }
 
 /** Single action entry rendered in the Session Hub bottom sheet. */
 @Immutable
 internal data class ConversationAction(
     val id: ConversationActionId,
-    val label: String,
     val subtitle: String? = null,
     @param:DrawableRes val iconRes: Int = defaultConversationActionIcon(id),
     val section: ConversationActionSection = defaultConversationActionSection(id),
@@ -122,6 +125,7 @@ internal data class AuthAccountInfo(
 @DrawableRes
 internal fun defaultConversationActionIcon(id: ConversationActionId): Int =
     when (id) {
+        ConversationActionId.ContextUsage -> R.drawable.ic_info
         ConversationActionId.Search -> R.drawable.ic_session_search
         ConversationActionId.Share -> R.drawable.ic_share
         ConversationActionId.Reference -> R.drawable.ic_attach_document
@@ -141,6 +145,7 @@ internal fun defaultConversationActionSection(id: ConversationActionId): Convers
         ConversationActionId.Share,
         ConversationActionId.Reference,
         ConversationActionId.Branches,
+        ConversationActionId.ContextUsage,
         -> ConversationActionSection.Tools
         ConversationActionId.IndependentReview,
         ConversationActionId.Delegate,

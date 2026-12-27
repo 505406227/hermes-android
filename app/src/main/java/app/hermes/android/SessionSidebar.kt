@@ -32,6 +32,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,8 +51,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -135,6 +138,7 @@ import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -182,6 +186,9 @@ internal data class SessionSidebarItem(
     val hasPendingApproval: Boolean = false,
     val localHistoryKey: String? = null,
     val displayStatus: SessionDisplayStatus = SessionDisplayStatus.Idle,
+    // Extra identities require permission. Other branches only widen the scope of deletion.
+    val reviewAliases: Set<String> = emptySet(),
+    val deletionAliases: Set<String> = emptySet(),
 )
 
 internal fun SessionSidebarItem.resolvedProfileName(): String? =
@@ -201,6 +208,15 @@ internal fun effectiveSidebarForkKeys(
                 ?.takeIf { row.isFork || row.directoryEntry?.isRealFork(baseForkKeys) == true }
         }
 
+internal fun SessionSidebarItem.accessReviewKeys(): Set<String> =
+    (directoryEntry?.allKnownKeys().orEmpty() - deletionAliases) + sessionIds + reviewAliases
+
+/** Access follows the chosen branch, including any unresolved or foreign aliases. */
+internal fun SessionSidebarItem.allowsSessionAccess(
+    profile: String?,
+    denied: (String?, String?) -> Boolean,
+): Boolean = accessReviewKeys().none { it.sessionProfile() != profile || denied(profile, it.rawSessionId()) }
+
 internal fun SessionSidebarItem.matchesPendingApproval(
     keys: Set<String>,
     forkChildKeys: Set<String> = emptySet(),
@@ -214,35 +230,59 @@ internal fun SessionSidebarItem.matchesPendingApproval(
             key.startsWith("archived:") -> key.removePrefix("archived:")
             else -> null
         }
-    if (stripped != null && stripped in keys) return true
-    if (sessionIds.any { it in keys }) return true
     val dir = directoryEntry
-    if (dir != null) {
-        if (dir.sessionId in keys ||
-            (!isFork && !dir.isRealFork(forkChildKeys) && dir.storedSessionId !in forkChildKeys && dir.lineageRootId in keys)
-        ) {
-            return true
+    if (dir != null && (isFork || dir.isRealFork(forkChildKeys))) {
+        val hasLegacyParent =
+            dir.sessionId !in forkChildKeys &&
+                dir.storedSessionId in forkChildKeys &&
+                dir.branchedFrom.isNullOrBlank() &&
+                dir.forkAfterRowId == null
+        val sameSession = !hasLegacyParent && dir.sessionId in keys
+        return sameSession || dir.storedSessionId in keys || (key.startsWith("local:") && stripped in keys)
+    }
+    if (dir == null) {
+        val physical = localHistoryKey ?: sessionIds.singleOrNull()
+        if (isFork || physical in forkChildKeys) {
+            return physical in keys || (key.startsWith("local:") && stripped in keys)
         }
+    }
+    if (stripped != null && stripped in keys) return true
+    if (sessionIds.any { it in keys && it !in forkChildKeys }) return true
+    if (dir != null) {
+        if (dir.sessionId in keys || (dir.lineageRootId !in forkChildKeys && dir.lineageRootId in keys)) return true
         val stored = dir.storedSessionId
         if (!stored.isNullOrBlank() && stored in keys) return true
     }
     return false
 }
 
+internal fun SessionSidebarItem.withActivityGuards(
+    pending: Set<String>,
+    running: Set<String> = emptySet(),
+    forkChildKeys: Set<String> = emptySet(),
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): SessionSidebarItem {
+    if (pending.isEmpty() && running.isEmpty()) return this
+    if (hasPendingApproval) return this
+    if (matchesPendingApproval(pending, forkChildKeys)) return copy(hasPendingApproval = true)
+    if (deletionBlockedReason != null) return this
+    if (deletionReviewKeys().any { it in pending || (it !in sessionIds && it in running) }) {
+        return copy(deletionBlockedReason = AppStrings.resolve(locale, AppStringKey.DELETE_BLOCKED_RELATED))
+    }
+    return this
+}
+
 internal fun applyPendingApprovalFlags(
     items: List<SessionSidebarItem>,
     pendingApprovalSessionKeys: Set<String>,
     forkChildKeys: Set<String> = emptySet(),
-): List<SessionSidebarItem> {
-    if (pendingApprovalSessionKeys.isEmpty()) return items
-    return items.map { item ->
-        if (item.hasPendingApproval || !item.matchesPendingApproval(pendingApprovalSessionKeys, forkChildKeys)) {
-            item
-        } else {
-            item.copy(hasPendingApproval = true)
-        }
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): List<SessionSidebarItem> =
+    if (pendingApprovalSessionKeys.isEmpty()) {
+        items
+    } else {
+        items.map { it.withActivityGuards(pendingApprovalSessionKeys, forkChildKeys = forkChildKeys, locale = locale) }
     }
-}
 
 internal data class SidebarRow(
     val key: String,
@@ -267,6 +307,8 @@ internal data class SidebarServerQuickOption(
     val address: String = "",
     val health: ServerHealthSnapshot? = null,
     val isCurrent: Boolean = false,
+    val healthCheck: ServerCheck = ServerCheck(),
+    val isLocal: Boolean = false,
 )
 
 @Immutable
@@ -290,8 +332,18 @@ internal data class SessionDeleteAssessment(
     val blockedReason: String?,
     val isPinnedWarning: Boolean,
     val hasLocalDraftWarning: Boolean,
-    val warningText: String,
-)
+    private val reviewedTitle: String?,
+) {
+    val warningText: String get() = warningText(HermesLocale.ZH_CN)
+
+    fun warningText(locale: HermesLocale): String {
+        val title = reviewedTitle ?: return ""
+        val impact = AppStrings.resolve(locale, AppStringKey.MENU_DELETE_IMPACT, locale.isolateTitle(title))
+        return if (hasLocalDraftWarning) impact + "\n" + AppStrings.resolve(locale, AppStringKey.MENU_HANDLE_DRAFT) else impact
+    }
+}
+
+internal fun HermesLocale.isolateTitle(title: String): String = if (isRtl) "\u2068${title}\u2069" else title
 
 internal fun isVerifiedDirectSource(source: String?): Boolean {
     val clean = source?.trim()?.lowercase(Locale.ROOT) ?: return false
@@ -356,6 +408,51 @@ internal fun sidebarCanonicalDedupKey(
     }
 }
 
+internal class ArchiveReview {
+    val access = linkedSetOf<String>()
+    val deletion = linkedSetOf<String>()
+}
+
+/** Review each version before normalization and merging remove aliases from the drawer row. */
+internal fun SessionIdentityIndex.archiveReviewKeys(
+    directory: SessionDirectory,
+    archived: Collection<DirectorySession>,
+): Map<String, ArchiveReview> {
+    if (archived.isEmpty()) return emptyMap()
+    val keys = mutableMapOf<String, ArchiveReview>()
+
+    fun ArchiveReview.include(entry: DirectorySession) {
+        access.addAll(entry.branchAccessKeys(normalizedForRouting(entry), forkChildKeys, forkParentsByChild))
+        deletion.addAll(entry.allKnownKeys())
+        deletion.addAll(entry.deletionLineage)
+    }
+    for (entry in archived) keys.getOrPut(canonicalKey(entry)) { ArchiveReview() }.include(entry)
+    for (entry in directory.sessions()) keys[canonicalKey(entry)]?.include(entry)
+    return keys
+}
+
+/** The displayed entry can omit an alias that still participates in the access decision. */
+internal fun SessionSidebarItem.guardedForDrawer(
+    state: ChatState,
+    denied: (String?, String?) -> Boolean,
+): SessionSidebarItem? {
+    val generation = state.authGeneration
+    val profile = resolvedProfileName()
+    if (!allowsSessionAccess(profile, denied)) return null
+    return copy(onSelect = {
+        if (state.logged && state.authGeneration == generation && state.appScope.isActive && allowsSessionAccess(profile, denied)) {
+            onSelect()
+        }
+    })
+}
+
+private fun SessionSidebarItem.retainingAccessReview(other: SessionSidebarItem): SessionSidebarItem {
+    val extra = other.accessReviewKeys() - accessReviewKeys()
+    val deletions = other.deletionReviewKeys() - deletionReviewKeys() - extra
+    if (extra.isEmpty() && deletions.isEmpty()) return this
+    return copy(reviewAliases = reviewAliases + extra, deletionAliases = deletionAliases + deletions)
+}
+
 internal fun mergeSidebarAllItems(
     recent: List<SessionSidebarItem>,
     missing: List<SessionSidebarItem>,
@@ -394,7 +491,8 @@ internal fun mergeSidebarAllItems(
             } else {
                 null
             }
-        merged.putIfAbsent(archiveKey ?: sidebarCanonicalDedupKey(row, resolvedForkChildKeys), row)
+        val key = archiveKey ?: sidebarCanonicalDedupKey(row, resolvedForkChildKeys)
+        merged[key] = merged[key]?.retainingAccessReview(row) ?: row
     }
     for (row in archived) {
         val canonical = sidebarCanonicalDedupKey(row, resolvedForkChildKeys)
@@ -453,6 +551,7 @@ internal fun mergeSidebarAllItems(
                 } else {
                     (base.sessionIds + other.sessionIds) - resolvedForkChildKeys
                 }
+            val mergedAccess = base.accessReviewKeys() + other.accessReviewKeys()
             merged[canonical] =
                 base.copy(
                     selected = base.selected || other.selected,
@@ -461,6 +560,8 @@ internal fun mergeSidebarAllItems(
                     status = base.status ?: other.status,
                     directoryEntry = mergedDir,
                     sessionIds = mergedSessionIds,
+                    reviewAliases = mergedAccess - mergedSessionIds,
+                    deletionAliases = (base.deletionReviewKeys() + other.deletionReviewKeys()) - mergedAccess,
                     sourceChannel = mergedSource,
                     isFork = mergedIsFork,
                     hasPendingApproval = base.hasPendingApproval || other.hasPendingApproval,
@@ -515,7 +616,7 @@ internal fun assessSessionDelete(
             blockedReason = "这份草稿关联了两个会话，暂不可删除",
             isPinnedWarning = false,
             hasLocalDraftWarning = false,
-            warningText = "",
+            reviewedTitle = null,
         )
     }
     if (item.isExternalChannelItem() || item.hasUnknownSourceChannel()) {
@@ -524,7 +625,7 @@ internal fun assessSessionDelete(
             blockedReason = if (item.isExternalChannelItem()) "外部渠道会话仅支持查看，不可删除" else "会话来源尚未核实，暂不可删除",
             isPinnedWarning = false,
             hasLocalDraftWarning = false,
-            warningText = "",
+            reviewedTitle = null,
         )
     }
     if (item.key.startsWith("group:") || item.key.startsWith("local:")) {
@@ -533,7 +634,7 @@ internal fun assessSessionDelete(
             blockedReason = "此条目不支持私聊删除",
             isPinnedWarning = false,
             hasLocalDraftWarning = false,
-            warningText = "",
+            reviewedTitle = null,
         )
     }
     val activeStatusBlock =
@@ -550,19 +651,12 @@ internal fun assessSessionDelete(
                 else -> null
             }
     val isPinned = item.cloudPinned || localShelf == SessionShelf.Pinned
-    val warning =
-        buildString {
-            append("将从服务器永久删除「${item.title}」及其对话记录（可能连带清除已压缩的历史链与关联子会话），且无法一键恢复。")
-            if (item.hasLocalDraft) {
-                append("\n请先处理尚未发送的草稿。")
-            }
-        }
     return SessionDeleteAssessment(
         canDelete = activeStatusBlock == null && !isPinned,
         blockedReason = activeStatusBlock ?: "请先取消置顶".takeIf { isPinned },
         isPinnedWarning = isPinned,
         hasLocalDraftWarning = item.hasLocalDraft,
-        warningText = warning,
+        reviewedTitle = item.title,
     )
 }
 
@@ -799,18 +893,6 @@ internal fun sidebarSwipeAccessibilityActionLabels(
         if (policy.canPin) add(if (isPinned) "取消置顶" else "置顶")
     }
 
-internal fun formatSidebarServerHealthSubtitle(health: ServerHealthSnapshot?): String =
-    when (health?.state) {
-        ServerHealthState.HEALTHY ->
-            health.latencyMs?.let { "在线 · ${it}ms" } ?: "在线正常"
-        ServerHealthState.UNKNOWN -> "已保存"
-        ServerHealthState.CHECKING -> "连接中…"
-        ServerHealthState.GATEWAY_STOPPED -> ServerHealthState.GATEWAY_STOPPED.label
-        ServerHealthState.DEGRADED -> "服务受限"
-        ServerHealthState.UNREACHABLE -> "无法连接"
-        null -> "已保存"
-    }
-
 internal fun resolveSidebarRowDisplayStatus(
     row: SidebarRow,
     item: SessionSidebarItem?,
@@ -841,6 +923,7 @@ internal data class SidebarMutationCallbacks(
 
 private val LocalSessionOrganization = staticCompositionLocalOf<SessionOrganization?> { null }
 internal val LocalShelfForkKeys = staticCompositionLocalOf<Set<String>> { emptySet() }
+private val LocalForkParentsByChild = staticCompositionLocalOf<Map<String, Set<String>>> { emptyMap() }
 
 /** Only permission-filtered entries from the current account may contribute to acknowledgements. */
 internal data class DrawerDestinations(
@@ -876,9 +959,15 @@ internal fun sessionSidebarItems(
     canDisplayProfile: (String?) -> Boolean = { true },
     includeCached: Boolean = false,
     archivedEntries: List<DirectorySession> = emptyList(),
+    index: SessionIdentityIndex = SessionIdentityIndex.from(state.directory, archived = archivedEntries, forkLinks = forkLinks),
+    denied: (String?, String?) -> Boolean = { _, _ -> false },
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<SessionSidebarItem> {
-    val index = SessionIdentityIndex.from(state.directory, archived = archivedEntries, forkLinks = forkLinks)
     val forkChildKeys = index.forkChildKeys
+    val busy =
+        state.directory.activities
+            .filterValues { it != NativeSessionActivity.Idle }
+            .keys
     val matched = mutableSetOf<String>()
     val matchedCanonicals = mutableSetOf<String>()
     val remote =
@@ -886,6 +975,8 @@ internal fun sessionSidebarItems(
             if (entry.title.isBlank() || !canDisplayProfile(entry.sessionId.sessionProfile())) return@mapNotNull null
             val routed = index.normalizedForRouting(entry)
             val local = index.findLocalSession(routed, state.sessions.values)
+            val routingIds = routed.routingKeys(forkChildKeys, index.forkParentsByChild)
+            val accessIds = entry.branchAccessKeys(routed, forkChildKeys, index.forkParentsByChild)
             if (local != null && !matched.add(local.key)) return@mapNotNull null
             if (local != null) matchedCanonicals.add(index.canonicalKey(routed))
             val inFlight = local?.takeIf { it.isSidebarNativeActivity(state.directory.checkedThrough) }
@@ -900,7 +991,9 @@ internal fun sessionSidebarItems(
                 lastActiveAt = maxOf(routed.lastActiveAt, inFlight?.localMessageActivityAt ?: 0L),
                 onSelect = { onRemote(routed) },
                 directoryEntry = routed,
-                sessionIds = routed.sidebarIds(forkChildKeys),
+                sessionIds = routingIds,
+                reviewAliases = accessIds - routingIds,
+                deletionAliases = entry.allKnownKeys() - accessIds,
                 localHistoryKey = local?.sidebarHistoryKey(),
                 profileName = routed.sessionId.sessionProfile(),
                 sourceChannel = routed.source,
@@ -909,7 +1002,7 @@ internal fun sessionSidebarItems(
                 hasLocalDraft = local?.hasComposerDraft == true,
                 displayStatus = typedStatus,
                 isFork = index.isFork(routed),
-            )
+            ).withActivityGuards(emptySet(), busy, locale = locale)
         }
     val local =
         state.sessions.values.mapNotNull { session ->
@@ -936,6 +1029,9 @@ internal fun sessionSidebarItems(
                 )
             }
             val crossesFork = index.crossesForkBoundary(session)
+            if (crossesFork && session.knownSessionKeys().any { denied(session.botProfile, it.rawSessionId()) }) {
+                return@mapNotNull null
+            }
             val keepQuarantinedDraft =
                 crossesFork &&
                     (
@@ -991,7 +1087,9 @@ internal fun sessionSidebarItems(
                 selected = !externalSelection && session.key == state.currentKey,
                 lastActiveAt = session.localMessageActivityAt,
                 onSelect = { onLocal(session.key) },
-                sessionIds = session.sidebarIds(index),
+                // A mixed cache retains its editor, never a shortcut to either history.
+                sessionIds = if (crossesFork) emptySet() else session.sidebarIds(index),
+                reviewAliases = if (crossesFork) session.knownSessionKeys() else emptySet(),
                 localHistoryKey = session.takeUnless { crossesFork }?.sidebarHistoryKey(),
                 profileName = session.botProfile,
                 sourceChannel = session.sourceChannel,
@@ -1009,8 +1107,15 @@ internal fun sessionSidebarItems(
     val composer = state.composer
     val editorSelected = !externalSelection && composer.key == state.currentKey
     val combined = if (extraItems.isEmpty()) recent else (recent + extraItems).distinctBy { it.key }.sortedWith(rank)
+    val visibleLinks =
+        forkLinks.filter { link ->
+            val profile = link.childSessionId.sessionProfile()
+            link.parentSessionId.sessionProfile() == profile &&
+                (link.parentAlias == null || link.parentAlias.sessionProfile() == profile) &&
+                canDisplayProfile(profile)
+        }
     val withForks =
-        sidebarForkTree(combined, forkLinks) { id, fallback ->
+        sidebarForkTree(combined, visibleLinks) { id, fallback ->
             val entry = DirectorySession(id, setOf(id), fallback, 0L, false)
             val localSession = index.findLocalSession(entry, state.sessions.values)
             val typedStatus = localSession?.displayStatus() ?: SessionDisplayStatus.Idle
@@ -1027,6 +1132,7 @@ internal fun sessionSidebarItems(
             )
         }
     if (composer.hostedRoomKey != null ||
+        (composer.botProfile != null && !canDisplayProfile(composer.botProfile)) ||
         composer.key in state.sessions ||
         (!editorSelected && !composer.hasComposerDraft)
     ) {
@@ -1129,11 +1235,16 @@ internal fun SessionDrawer(
     isOffline: Boolean = false,
     supportsCloudArchive: Boolean = false,
     cloudArchivedItems: List<SessionSidebarItem> = emptyList(),
+    identityIndex: SessionIdentityIndex =
+        SessionIdentityIndex.from(state.directory, cloudArchivedItems.mapNotNull { it.directoryEntry }, forkLinks),
+    denied: (String?, String?) -> Boolean = { _, _ -> false },
     cloudArchivedLoading: Boolean = false,
     onLoadArchivedSessions: (() -> Unit)? = null,
     mutations: SidebarMutationCallbacks = SidebarMutationCallbacks(),
     serverName: String? = null,
     serverHealth: ServerHealthSnapshot? = null,
+    currentServerOriginKey: String? = null,
+    serverHealthCheck: ServerCheck = ServerCheck(),
     savedServers: List<SidebarServerQuickOption> = emptyList(),
     onQuickSwitchServer: ((String) -> Unit)? = null,
     onOpenServerSettings: (() -> Unit)? = null,
@@ -1267,16 +1378,14 @@ internal fun SessionDrawer(
                     externalSelection = externalSelection,
                     canDisplayProfile = canDisplayProfile,
                     includeCached = true,
-                    archivedEntries = cloudArchivedItems.mapNotNull { it.directoryEntry },
+                    index = identityIndex,
+                    denied = denied,
+                    locale = LocalHermesLocale.current,
                 )
             val confirmed = organization?.entries.orEmpty().filterNot { it.entry?.storedSessionId in pendingShelfAccess }
-            val shelfForkKeys =
-                sessionForkChildKeys(
-                    state.directory.sessions().asSequence() + cloudArchivedItems.mapNotNull { it.directoryEntry }.asSequence(),
-                    forkLinks,
-                )
+            val shelfForkKeys = identityIndex.forkChildKeys
             val missing =
-                confirmed.missingRows(recent, canDisplayProfile, shelfForkKeys) {
+                confirmed.missingRows(recent, canDisplayProfile, shelfForkKeys, identityIndex.forkParentsByChild) {
                     close()
                     onRemote(it)
                 }
@@ -1291,8 +1400,12 @@ internal fun SessionDrawer(
                     )
                 }
             val drawerForkKeys = effectiveSidebarForkKeys(shelfForkKeys, confirmed, recent + missing + archivedWithClose)
-            val mergedItems = mergeSidebarAllItems(recent, missing, archivedWithClose, drawerForkKeys)
-            val allItems = applyPendingApprovalFlags(mergedItems, pendingApprovalSessionKeys, drawerForkKeys)
+            val mergedItems =
+                mergeSidebarAllItems(recent, missing, archivedWithClose, drawerForkKeys).mapNotNull { row ->
+                    row.guardedForDrawer(state, denied)
+                }
+            val allItems =
+                applyPendingApprovalFlags(mergedItems, pendingApprovalSessionKeys, drawerForkKeys, LocalHermesLocale.current)
             val projectsWithClose =
                 projectItems.map { project ->
                     project.copy(
@@ -1318,6 +1431,7 @@ internal fun SessionDrawer(
                 LocalAvatarPageVisible provides drawerVisible,
                 LocalSessionOrganization provides organization,
                 LocalShelfForkKeys provides drawerForkKeys,
+                LocalForkParentsByChild provides identityIndex.forkParentsByChild,
                 LocalSidebarMutations provides mutations,
                 LocalDrawerDestinations provides destinations,
             ) {
@@ -1328,6 +1442,7 @@ internal fun SessionDrawer(
                     onSheetWidth = { sheetWidth = it },
                     items = allItems,
                     forkChildKeys = drawerForkKeys,
+                    forkIndex = identityIndex,
                     directory = state.directory,
                     onClose = ::close,
                     onNewChat = {
@@ -1386,6 +1501,8 @@ internal fun SessionDrawer(
                     onLoadArchivedSessions = onLoadArchivedSessions,
                     serverName = serverName,
                     serverHealth = serverHealth,
+                    currentServerOriginKey = currentServerOriginKey,
+                    serverHealthCheck = serverHealthCheck,
                     savedServers = savedServers,
                     onQuickSwitchServer = onQuickSwitchServer,
                     onOpenServerSettings =
@@ -1455,6 +1572,32 @@ internal fun SessionDrawer(
     }
 }
 
+internal fun resolveEffectiveSidebarServers(
+    savedServers: List<SidebarServerQuickOption>,
+    serverName: String?,
+    serverHealth: ServerHealthSnapshot?,
+    currentServerOriginKey: String? = null,
+    serverHealthCheck: ServerCheck = ServerCheck(),
+): List<SidebarServerQuickOption> =
+    if (savedServers.isNotEmpty()) {
+        savedServers
+    } else if (!serverName.isNullOrBlank()) {
+        val verifiedOrigin = currentServerOriginKey?.takeIf(String::isNotBlank)
+        val fallbackOrigin = verifiedOrigin ?: serverName
+        listOf(
+            SidebarServerQuickOption(
+                originKey = fallbackOrigin,
+                name = serverName,
+                health = if (verifiedOrigin != null) serverHealth?.takeIf { it.originKey == verifiedOrigin } else null,
+                healthCheck = if (verifiedOrigin != null) serverHealthCheck else ServerCheck(),
+                isCurrent = true,
+                isLocal = verifiedOrigin == phoneOrigin.toString(),
+            ),
+        )
+    } else {
+        emptyList()
+    }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SessionSidebar(
@@ -1493,6 +1636,8 @@ private fun SessionSidebar(
     onLoadArchivedSessions: (() -> Unit)?,
     serverName: String?,
     serverHealth: ServerHealthSnapshot?,
+    currentServerOriginKey: String? = null,
+    serverHealthCheck: ServerCheck = ServerCheck(),
     savedServers: List<SidebarServerQuickOption>,
     onQuickSwitchServer: ((String) -> Unit)?,
     onOpenServerSettings: (() -> Unit)?,
@@ -1509,6 +1654,7 @@ private fun SessionSidebar(
     initialScopeTab: Int,
     previewUnreadDragOffset: Offset?,
     forkChildKeys: Set<String> = emptySet(),
+    forkIndex: SessionIdentityIndex? = null,
     footer: (@Composable (Boolean, () -> Unit) -> Unit)?,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1598,29 +1744,22 @@ private fun SessionSidebar(
     val showInlineBotBadge = selectedBotFilter == null && botFilterOptions.size >= 2
     val closed = drawer.currentValue == DrawerValue.Closed && drawer.targetValue == DrawerValue.Closed
     val effectiveServers =
-        remember(savedServers, serverName, serverHealth) {
-            if (savedServers.isNotEmpty()) {
-                savedServers
-            } else if (!serverName.isNullOrBlank()) {
-                listOf(
-                    SidebarServerQuickOption(
-                        originKey = serverName,
-                        name = serverName,
-                        health = serverHealth,
-                        isCurrent = true,
-                    ),
-                )
-            } else {
-                emptyList()
-            }
+        remember(savedServers, serverName, serverHealth, currentServerOriginKey, serverHealthCheck) {
+            resolveEffectiveSidebarServers(
+                savedServers = savedServers,
+                serverName = serverName,
+                serverHealth = serverHealth,
+                currentServerOriginKey = currentServerOriginKey,
+                serverHealthCheck = serverHealthCheck,
+            )
         }
-    val currentServer = effectiveServers.firstOrNull { it.isCurrent } ?: effectiveServers.firstOrNull()
+    val currentServer = effectiveServers.singleOrNull { it.isCurrent }
     val headerServerName =
         currentServer?.name?.trim()?.ifBlank { null }
             ?: currentServer?.address?.trim()?.ifBlank { null }
             ?: serverName?.trim()?.ifBlank { null }
             ?: "Hermes"
-    val headerHealth = currentServer?.health ?: serverHealth
+    val headerStatus = currentServer?.connectionStatus(LocalHermesLocale.current)
     val canExpandServers = effectiveServers.isNotEmpty() || onOpenServerSettings != null
 
     // The stateful sheet installs its own predictive Back callback. When covered, keep
@@ -1681,7 +1820,7 @@ private fun SessionSidebar(
         } else {
             SidebarServerHeader(
                 serverName = headerServerName,
-                health = headerHealth,
+                status = headerStatus,
                 expanded = serverSwitcherOpen,
                 canExpand = canExpandServers,
                 onToggleExpand = {
@@ -1698,7 +1837,7 @@ private fun SessionSidebar(
                 enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(160)),
                 exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140)) + shrinkVertically(tween(140)),
             ) {
-                SidebarServerQuickSwitcherPanel(
+                DrawerServerSwitcher(
                     servers = effectiveServers,
                     onSelectServer = { originKey ->
                         serverSwitcherOpen = false
@@ -1802,6 +1941,8 @@ private fun SessionSidebar(
                 palette = palette,
                 query = query.trim(),
                 visible = items,
+                forkChildKeys = effectiveForkKeys,
+                forkIndex = forkIndex,
                 source = localSearch,
                 onHit = onSearchHit,
                 modifier = listArea,
@@ -2000,7 +2141,7 @@ private fun SessionSidebar(
 @Composable
 private fun SidebarServerHeader(
     serverName: String,
-    health: ServerHealthSnapshot?,
+    status: ServerConnectionStatus?,
     expanded: Boolean,
     canExpand: Boolean,
     onToggleExpand: () -> Unit,
@@ -2008,18 +2149,11 @@ private fun SidebarServerHeader(
     onClose: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val semantic = LocalHermesSemanticColors.current
-    val statusDotColor =
-        when (health?.state) {
-            ServerHealthState.HEALTHY -> semantic.success
-            ServerHealthState.CHECKING -> scheme.onSurfaceVariant.copy(alpha = 0.45f)
-            ServerHealthState.UNKNOWN -> scheme.onSurfaceVariant
-            ServerHealthState.GATEWAY_STOPPED,
-            ServerHealthState.DEGRADED,
-            -> semantic.warning
-            ServerHealthState.UNREACHABLE -> semantic.danger
-            null -> semantic.success
-        }
+    val statusDotColor = status?.dotColor() ?: scheme.onSurfaceVariant
+    val locale = LocalHermesLocale.current
+    val switchLabel = hermesString(AppStringKey.SITE_CHOOSER, locale.isolateTitle(serverName))
+    val expansion = hermesString(if (expanded) AppStringKey.SETUP_EXPANDED else AppStringKey.SETUP_COLLAPSED)
+    val connection = status?.text ?: hermesString(AppStringKey.SITE_NONE)
 
     Row(
         modifier =
@@ -2047,8 +2181,8 @@ private fun SidebarServerHeader(
                         .testTag("sidebar-server-switcher")
                         .semantics {
                             heading()
-                            contentDescription = "切换服务器：$serverName"
-                            stateDescription = if (expanded) "已展开" else "已收起"
+                            contentDescription = switchLabel
+                            stateDescription = "$expansion · $connection"
                         }.padding(vertical = 4.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -2071,7 +2205,7 @@ private fun SidebarServerHeader(
                                 .clearAndSetSemantics {},
                     )
                     Text(
-                        text = serverName,
+                        text = locale.isolateTitle(serverName),
                         modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -2098,6 +2232,22 @@ private fun SidebarServerHeader(
     }
 }
 
+// DropdownMenu already scrolls. Only the inline drawer needs a bounded, independent list.
+@Composable
+internal fun DrawerServerSwitcher(
+    servers: List<SidebarServerQuickOption>,
+    onSelectServer: (String) -> Unit,
+    onOpenServerSettings: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val viewport = (maxHeight * 0.6f).coerceAtLeast(48.dp)
+        Box(Modifier.heightIn(max = viewport).verticalScroll(rememberScrollState())) {
+            SidebarServerQuickSwitcherPanel(servers, onSelectServer, onOpenServerSettings, onDismiss)
+        }
+    }
+}
+
 @Composable
 internal fun SidebarServerQuickSwitcherPanel(
     servers: List<SidebarServerQuickOption>,
@@ -2106,7 +2256,7 @@ internal fun SidebarServerQuickSwitcherPanel(
     onDismiss: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    val semantic = LocalHermesSemanticColors.current
+    val locale = LocalHermesLocale.current
     Column(
         modifier =
             Modifier
@@ -2118,17 +2268,8 @@ internal fun SidebarServerQuickSwitcherPanel(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         servers.forEach { server ->
-            val dotColor =
-                when (server.health?.state) {
-                    ServerHealthState.HEALTHY -> semantic.success
-                    ServerHealthState.CHECKING -> scheme.onSurfaceVariant.copy(alpha = 0.45f)
-                    ServerHealthState.UNKNOWN -> scheme.onSurfaceVariant
-                    ServerHealthState.GATEWAY_STOPPED,
-                    ServerHealthState.DEGRADED,
-                    -> semantic.warning
-                    ServerHealthState.UNREACHABLE -> semantic.danger
-                    null -> scheme.onSurfaceVariant
-                }
+            val status = server.connectionStatus(locale)
+            val dotColor = status.dotColor()
             val rowShape = RoundedCornerShape(12.dp)
             val titleColor = if (server.isCurrent) scheme.onPrimaryContainer else scheme.onSurface
             val subtitleColor =
@@ -2145,7 +2286,7 @@ internal fun SidebarServerQuickSwitcherPanel(
                         .clip(rowShape)
                         .background(if (server.isCurrent) scheme.primaryContainer else Color.Transparent, rowShape)
                         .clickable(role = Role.Button) {
-                            if (!server.isCurrent || server.originKey == phoneOrigin.toString()) {
+                            if (!server.isCurrent || server.isLocal) {
                                 onSelectServer(server.originKey)
                             } else {
                                 onDismiss()
@@ -2166,30 +2307,19 @@ internal fun SidebarServerQuickSwitcherPanel(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = server.name.ifBlank { server.address.ifBlank { server.originKey } },
+                        text = locale.isolateTitle(server.name.ifBlank { server.address.ifBlank { server.originKey } }),
                         color = titleColor,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         fontWeight = if (server.isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (server.health?.state == ServerHealthState.CHECKING) {
-                        HermesShimmerPill(width = 56.dp, height = 12.dp)
-                    } else {
-                        Text(
-                            text =
-                                if (server.address.isNotBlank() && servers.count { it.name == server.name } > 1) {
-                                    "${server.address} · ${formatSidebarServerHealthSubtitle(server.health)}"
-                                } else {
-                                    formatSidebarServerHealthSubtitle(server.health)
-                                },
-                            color = subtitleColor,
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    val duplicateName = server.address.isNotBlank() && servers.count { it.name == server.name } > 1
+                    val detail = if (duplicateName) "${locale.isolateTitle(server.address)} · ${status.text}" else status.text
+                    Text(
+                        text = detail,
+                        color = subtitleColor,
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                    )
                 }
                 if (server.isCurrent) {
                     AppIcon(
@@ -2220,12 +2350,9 @@ internal fun SidebarServerQuickSwitcherPanel(
             ) {
                 AppIcon(name = AppIconName.Settings, size = 20.dp, tint = scheme.onSurface)
                 Text(
-                    text = "服务器设置",
+                    text = hermesString(AppStringKey.SITE_SETTINGS),
                     color = scheme.onSurface,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
                 )
                 AppIcon(
@@ -3188,19 +3315,17 @@ internal fun SidebarSessionRow(
     val haptics = LocalHapticFeedback.current
     val reducedMotion = rememberReducedMotion()
     val organization = LocalSessionOrganization.current
+    val forkParents = LocalForkParentsByChild.current
     val rowForkKeys =
         effectiveSidebarForkKeys(
             LocalShelfForkKeys.current,
             organization?.entries.orEmpty(),
             listOfNotNull(item),
         )
+    val sidebarLocale = LocalHermesLocale.current
     val effectiveItem =
-        remember(item, pendingApprovalSessionKeys, rowForkKeys) {
-            if (item != null && !item.hasPendingApproval && item.matchesPendingApproval(pendingApprovalSessionKeys, rowForkKeys)) {
-                item.copy(hasPendingApproval = true)
-            } else {
-                item
-            }
+        remember(item, pendingApprovalSessionKeys, rowForkKeys, sidebarLocale) {
+            item?.withActivityGuards(pendingApprovalSessionKeys, forkChildKeys = rowForkKeys, locale = sidebarLocale)
         }
     val selected = effectiveItem?.selected == true
     val displayStatus = resolveSidebarRowDisplayStatus(row, effectiveItem, pendingApprovalSessionKeys, rowForkKeys)
@@ -3289,7 +3414,7 @@ internal fun SidebarSessionRow(
         } else if (isGroupRow && mutations.onGroupArchive != null) {
             mutations.onGroupArchive.invoke(targetItem, !isArchived)
         } else {
-            organization?.change(targetItem, if (isArchived) null else SessionShelf.Archived, rowForkKeys)
+            organization?.change(targetItem, if (isArchived) null else SessionShelf.Archived, rowForkKeys, forkParents)
         }
     }
 
@@ -3299,7 +3424,7 @@ internal fun SidebarSessionRow(
         if (!isGroupRow && mutations.onCloudPin != null) {
             mutations.onCloudPin.invoke(targetItem, !isPinned)
         } else {
-            organization?.change(targetItem, if (isPinned) null else SessionShelf.Pinned, rowForkKeys)
+            organization?.change(targetItem, if (isPinned) null else SessionShelf.Pinned, rowForkKeys, forkParents)
         }
     }
 
@@ -3755,8 +3880,8 @@ internal fun SidebarSessionRow(
             editingId = deleteEditingId,
             mutations = mutations,
             organization = organization,
-            deleteTitle = "删除这条会话？",
-            deleteLabel = "确认删除",
+            deleteTitle = hermesString(AppStringKey.MENU_ASK_THIS),
+            deleteLabel = hermesString(AppStringKey.MENU_CONFIRM_DELETE),
             dismiss = { deleteEditingId = null },
         )
     }

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.Density
 import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -37,7 +39,10 @@ class SessionLookupDeviceTest {
             object : LocalSessionSearchSource {
                 override val revision = MutableStateFlow(0L)
 
-                override suspend fun search(query: String): List<LocalSessionSearchHit> {
+                override suspend fun search(
+                    query: String,
+                    forkChildKeys: Set<String>,
+                ): List<LocalSessionSearchHit> {
                     check(!localFails)
                     return emptyList()
                 }
@@ -147,7 +152,10 @@ class SessionLookupDeviceTest {
             object : LocalSessionSearchSource {
                 override val revision = MutableStateFlow(0L)
 
-                override suspend fun search(query: String): List<LocalSessionSearchHit> =
+                override suspend fun search(
+                    query: String,
+                    forkChildKeys: Set<String>,
+                ): List<LocalSessionSearchHit> =
                     if (query == "旧词") {
                         staleStarted.complete(Unit)
                         staleGate.await()
@@ -282,7 +290,10 @@ class SessionLookupDeviceTest {
             object : LocalSessionSearchSource {
                 override val revision = MutableStateFlow(0L)
 
-                override suspend fun search(query: String): List<LocalSessionSearchHit> = hits
+                override suspend fun search(
+                    query: String,
+                    forkChildKeys: Set<String>,
+                ): List<LocalSessionSearchHit> = hits
             }
         val opened = mutableListOf<Pair<String, Long?>>()
         val earlierCalls = mutableListOf<String>()
@@ -348,8 +359,10 @@ class SessionLookupDeviceTest {
             object : LocalSessionSearchSource {
                 override val revision = revision
 
-                override suspend fun search(query: String): List<LocalSessionSearchHit> =
-                    if (query.contains("合同")) indexed.toList() else emptyList()
+                override suspend fun search(
+                    query: String,
+                    forkChildKeys: Set<String>,
+                ): List<LocalSessionSearchHit> = if (query.contains("合同")) indexed.toList() else emptyList()
             }
         val fetchedCalls = mutableListOf<Pair<String, Int>>()
         val onlineState = mutableStateOf(true)
@@ -466,5 +479,110 @@ class SessionLookupDeviceTest {
         }
         ui.onNodeWithContentDescription("清空搜索").performClick()
         ui.onNodeWithText("输入关键词查找对话、群聊、消息、Bot、成果或定时任务。").assertIsDisplayed()
+    }
+
+    @Test fun learningAboutAForkRegroupsLocalHitsWithoutRepeatingTheRemoteSearch() {
+        val child = profileSessionKey("alpha", "tip")
+        val known = mutableStateOf(emptySet<String>())
+        val received = mutableListOf<Set<String>>()
+        val local =
+            object : LocalSessionSearchSource {
+                override val revision = MutableStateFlow(0L)
+
+                override suspend fun search(
+                    query: String,
+                    forkChildKeys: Set<String>,
+                ): List<LocalSessionSearchHit> {
+                    received += forkChildKeys
+                    return emptyList()
+                }
+            }
+        var requests = 0
+        val lookup =
+            object : SessionLookup {
+                override val participants = setOf("alpha")
+
+                override fun canRead(hit: LocalSessionSearchHit) = true
+
+                override fun canRead(hit: RemoteSessionSearchHit) = true
+
+                override suspend fun search(
+                    query: String,
+                    profile: String?,
+                    external: Boolean,
+                    manual: Boolean,
+                ): Result<RemoteSessionResults> {
+                    check(manual)
+                    requests++
+                    return Result.success(RemoteSessionResults(emptyList()))
+                }
+            }
+        ui.setContent {
+            HermesTheme {
+                SidebarSearchResults(
+                    LocalPalette.current,
+                    "查找",
+                    emptyList(),
+                    local,
+                    {},
+                    Modifier.fillMaxSize(),
+                    remoteSearch = lookup,
+                    forkChildKeys = known.value,
+                )
+            }
+        }
+        ui.onNodeWithText("本机没有匹配的会话").assertIsDisplayed()
+        ui.onNodeWithText("在当前实例中搜索").performScrollTo().performClick()
+        ui.onNodeWithText("没有匹配的会话").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(1, requests)
+            assertEquals(emptySet<String>(), received.last())
+            known.value = setOf(child)
+        }
+        ui.runOnIdle {
+            assertEquals(setOf(child), received.last())
+            assertEquals(1, requests)
+        }
+    }
+
+    @Test fun sqliteKeepsArchivedForkHitsOnTheirOwnPhysicalMessagesAndNeverCombinesTheirTerms() {
+        val root = profileSessionKey("alpha", "root")
+        val tip = profileSessionKey("alpha", "tip")
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE sessions ($SEARCH_SESSION_COLUMNS)")
+            db.execSQL("CREATE TABLE bodies (stored_id,body_key,server_id,role,sent_at,body,folded)")
+            val keys = JSONArray(listOf(root, tip)).toString()
+            for ((i, id) in listOf(root, tip).withIndex()) {
+                db.execSQL(
+                    "INSERT INTO sessions VALUES (?,?,?,'同名记录',?,1,2,1,1,'cli',?,0,null)",
+                    arrayOf<Any>(id, root, root, keys, i),
+                )
+                val body = if (id == root) "上午 记录" else "下午 记录"
+                db.execSQL(
+                    "INSERT INTO bodies VALUES (?,'server:42',42,'user',4,?,?)",
+                    arrayOf(id, body, foldSessionSearchText(body)),
+                )
+            }
+            val store = AndroidSessionSearchDb(db)
+
+            fun search(
+                input: String,
+                branches: Set<String>,
+            ) = store.findSessionHits("owner", sessionSearchTerms(input), branches) {}
+            assertEquals(2, search("上午 下午", emptySet()).size)
+            assertEquals(0, search("上午 下午", setOf(tip)).size)
+            assertEquals(1, search("同名", emptySet()).size)
+            assertEquals(2, search("同名", setOf(tip)).size)
+            val matches = search("记录", setOf(tip)).filter(LocalSessionSearchHit::isMessageHit)
+            assertEquals(2, matches.map(LocalSessionSearchHit::stableKey).distinct().size)
+            val archived = matches.single { it.entry.archived }
+            assertEquals(tip, archived.source?.storedId)
+            assertEquals(42L, archived.messageId)
+            assertEquals("下午 记录", archived.snippet)
+            val current = matches.single { !it.entry.archived }
+            assertEquals(root, current.source?.storedId)
+            assertEquals(42L, current.messageId)
+            assertEquals("上午 记录", current.snippet)
+        }
     }
 }

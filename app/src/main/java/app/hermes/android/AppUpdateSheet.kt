@@ -71,7 +71,7 @@ internal fun rememberAppUpdates(): AppUpdates? {
 
 @Composable
 internal fun AboutClientLabel(compact: Boolean = false) {
-    Text(if (compact) "关于" else "关于 Hermes")
+    Text(hermesString(if (compact) AppStringKey.START_ABOUT else AppStringKey.SETUP_ABOUT))
     UpdateDot(Modifier.padding(start = 6.dp))
 }
 

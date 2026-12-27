@@ -31,16 +31,14 @@ internal fun List<TranscriptRound>.initialShareKey(anchor: ShareAnchor?): String
 }
 
 internal enum class TranscriptFormat(
-    val label: String,
+    val labelKey: AppStringKey,
     val mime: String,
     val extension: String,
 ) {
-    Text("文本", "text/plain", "txt"),
-    Markdown("Markdown", "text/markdown", "md"),
-    Picture("长图", "image/png", "png"),
+    Text(AppStringKey.SHARE_TEXT, "text/plain", "txt"),
+    Markdown(AppStringKey.SHARE_MARKDOWN, "text/markdown", "md"),
+    Picture(AppStringKey.SHARE_IMAGE, "image/png", "png"),
 }
-
-internal const val EXCERPT_NAME = "会话摘录"
 
 internal data class ExcerptMessage(
     val key: String,
@@ -57,8 +55,10 @@ internal data class ExcerptMessage(
 internal class TranscriptExcerpt(
     val title: String?,
     val messages: List<ExcerptMessage>,
+    val locale: HermesLocale = HermesLocale.ZH_CN,
 ) {
-    val subject: String get() = title?.take(128)?.trimEndSurrogate() ?: EXCERPT_NAME
+    private val fallback = AppStrings.resolve(locale, AppStringKey.SHARE_SUBJECT)
+    val subject: String get() = title?.take(128)?.trimEndSurrogate() ?: fallback
     val hasFiles: Boolean get() = messages.any { it.files.isNotEmpty() }
 
     fun fileName(
@@ -71,7 +71,7 @@ internal class TranscriptExcerpt(
                 .take(64)
                 .trimEndSurrogate()
                 .trim { it == '.' || it.isWhitespace() }
-                .ifBlank { EXCERPT_NAME }
+                .ifBlank { fallback }
         val suffix = if (page == null) "" else "-" + page.toString().padStart(2, '0')
         return "$base$suffix.${format.extension}"
     }
@@ -87,7 +87,7 @@ internal class TranscriptExcerpt(
                 if (isNotEmpty()) appendLine()
                 append("## ").appendLine(entry.speaker)
                 appendLine()
-                appendLine(transcriptBody(entry.body, entry.files))
+                appendLine(transcriptBody(entry.body, entry.files, locale))
             }
         }
 
@@ -97,7 +97,7 @@ internal class TranscriptExcerpt(
             for (entry in messages) {
                 if (isNotEmpty()) appendLine()
                 appendLine(entry.speaker)
-                appendLine(transcriptBody(entry.body, entry.files))
+                appendLine(transcriptBody(entry.body, entry.files, locale))
             }
         }
 }
@@ -110,7 +110,10 @@ internal fun transcriptExcerpt(
     title: String?,
     rounds: List<TranscriptRound>,
     hideNames: Boolean = false,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): TranscriptExcerpt {
+    val self = AppStrings.resolve(locale, AppStringKey.SHARE_ME)
+    val assistant = AppStrings.resolve(locale, AppStringKey.SHARE_ASSISTANT)
     val aliases = mutableMapOf<String, Int>()
     if (hideNames) {
         for (round in rounds) {
@@ -124,10 +127,10 @@ internal fun transcriptExcerpt(
             round.messages.mapIndexed { index, entry ->
                 val speaker =
                     when {
-                        !hideNames -> entry.speaker.oneLine().ifBlank { if (entry.mine) "我" else "助手" }
-                        entry.mine -> "我"
-                        aliases.size <= 1 -> "助手"
-                        else -> "助手 ${aliases.getValue(entry.speakerKey)}"
+                        !hideNames -> entry.shareSpeaker(locale).oneLine().ifBlank { if (entry.mine) self else assistant }
+                        entry.mine -> self
+                        aliases.size <= 1 -> assistant
+                        else -> AppStrings.resolve(locale, AppStringKey.SHARE_ALIAS, aliases.getValue(entry.speakerKey))
                     }
                 ExcerptMessage(entry.key, speaker, entry.mine, entry.body, entry.files, index == 0)
             }
@@ -137,5 +140,8 @@ internal fun transcriptExcerpt(
         title?.oneLine()?.takeUnless {
             hideNames || it.isEmpty() || it == nativeOpeningTitle(messages.firstOrNull()?.body.orEmpty())
         }
-    return TranscriptExcerpt(heading, messages)
+    return TranscriptExcerpt(heading, messages, locale)
 }
+
+internal fun TranscriptEntry.shareSpeaker(locale: HermesLocale): String =
+    if (mine && speaker == "你") AppStrings.resolve(locale, AppStringKey.SHARE_YOU) else speaker

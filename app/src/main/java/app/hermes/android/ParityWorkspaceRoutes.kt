@@ -1515,7 +1515,7 @@ internal fun ParityRouteHost(
     onboardingStore: OnboardingStore,
     helpState: androidx.compose.runtime.saveable.SaveableStateHolder,
     guideDestination: ExampleDestination?,
-    onUseExample: (ExampleDestination, String) -> String?,
+    onUseExample: (ExampleDestination, String) -> AppStringKey?,
     onManageBot: (String) -> String?,
     mobileGrantStore: MobileGrantStore,
     mobileCoordinator: MobileExecutionCoordinator,
@@ -2147,7 +2147,7 @@ internal fun ParityRouteHost(
                     val destination = requireNotNull(guideDestination)
                     val bots = authorizedBots.filter { profiles.canStartChat(it.first) }
                     val botGrants = bots.associate { it.first to profiles.profileGrant(it.first) }
-                    val readProgress: (suspend () -> String)? =
+                    val readProgress: (suspend () -> AppStringKey)? =
                         if (activeProfile == "default" && allowed) {
                             {
                                 val caller = buildGatewayRpcCaller(api, activeProfile)
@@ -2165,10 +2165,10 @@ internal fun ParityRouteHost(
                                     }
                                 check(stillAuthorized())
                                 when {
-                                    progress.skipped -> "已跳过桌面端引导。"
-                                    progress.activeRunId != null -> "桌面端引导进行中。"
-                                    progress.completed -> "桌面端没有待完成的引导。"
-                                    else -> "请在 Hermes 桌面端查看引导。"
+                                    progress.skipped -> AppStringKey.GUIDE_DESKTOP_SKIPPED
+                                    progress.activeRunId != null -> AppStringKey.GUIDE_DESKTOP_RUNNING
+                                    progress.completed -> AppStringKey.GUIDE_DESKTOP_DONE
+                                    else -> AppStringKey.GUIDE_DESKTOP_OPEN
                                 }
                             }
                         } else {
@@ -2182,7 +2182,7 @@ internal fun ParityRouteHost(
                         exampleDestination = destination,
                         exampleIssue = destination.rejection(session, uiAuth, activeProfile, grant, profiles.canStartChat(activeProfile)),
                         onUseExample = use@{ prompt ->
-                            if (!isCurrentPage()) return@use "请重新打开使用指南。"
+                            if (!isCurrentPage()) return@use AppStringKey.GUIDE_REOPEN
                             val issue = onUseExample(destination, prompt)
                             if (issue == null) onDismiss()
                             issue

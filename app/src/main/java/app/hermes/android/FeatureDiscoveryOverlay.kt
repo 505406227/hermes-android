@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -92,12 +93,18 @@ internal fun GuidanceHint(
     val geometry = HermesDesign.dimens
     val clearance = with(LocalDensity.current) { geometry.spacing.coachClearance.toPx() }
     val position = remember(clearance) { HintPosition(clearance) }
+    val label =
+        when {
+            message != null -> message
+            target.cue == GuidanceCue.Activity && LocalLayoutDirection.current == LayoutDirection.Rtl -> AppStringKey.START_SWIPE_RIGHT
+            else -> target.cue.message
+        }
     Popup(
         popupPositionProvider = position,
         properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false),
     ) {
         ContextualHelp(
-            message = hermesString(message ?: target.cue.message),
+            message = hermesString(label),
             modifier = Modifier.widthIn(max = geometry.sizes.coachCardWidth).testTag("guide-${target.cue.id}"),
             onDismiss = target::dismiss,
         )

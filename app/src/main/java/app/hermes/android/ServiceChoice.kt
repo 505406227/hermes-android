@@ -223,7 +223,7 @@ internal fun LocalModelChoice(
         OutlinedTextField(
             value = model,
             onValueChange = { onChange(it) },
-            label = { Text("模型") },
+            label = { Text(hermesString(AppStringKey.START_MODEL)) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             isError = model.isNotEmpty() && !PhoneProtocol.modelId.matches(model.trim()),
@@ -235,7 +235,7 @@ internal fun LocalModelChoice(
                 } else if (!loading && models.isNotEmpty()) {
                     HermesIconButton(
                         AppIconName.ChevronDown,
-                        "选择模型",
+                        hermesString(AppStringKey.START_CHOOSE_MODEL),
                         {
                             focus.clearFocus()
                             query = ""
@@ -266,7 +266,7 @@ internal fun LocalModelChoice(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "选择模型",
+                    text = hermesString(AppStringKey.START_CHOOSE_MODEL),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
@@ -276,7 +276,7 @@ internal fun LocalModelChoice(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("搜索模型名") },
+                        placeholder = { Text(hermesString(AppStringKey.START_FIND_MODEL)) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -284,7 +284,7 @@ internal fun LocalModelChoice(
                 }
                 if (matching.isEmpty()) {
                     Text(
-                        text = "没有匹配的模型",
+                        text = hermesString(AppStringKey.START_NO_MODEL),
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),

@@ -15,36 +15,89 @@ internal fun ResultSource.canListInInbox(
         !sessionDenied(bot, storedId)
 }
 
+/** Only ordinary compression may share a read receipt. Unclaimed old aliases remain valid on a linear chain. */
+private fun SessionIdentityIndex.oneReadOwner(
+    profile: String,
+    keys: Set<String>,
+): Boolean {
+    val fork = keys.any(forkChildKeys::contains)
+    var known: String? = null
+    for (key in keys) {
+        if (key.sessionProfile() != profile) return false
+        val owner = canonicalKey(profile, key) ?: return false
+        if (!fork && owner.startsWith("raw:")) continue
+        if (known != null && known != owner) return false
+        known = owner
+    }
+    return true
+}
+
+private fun ResultSource.readKeys(profile: String): Set<String> =
+    setOf(profileSessionKey(profile, owner), profileSessionKey(profile, storedId))
+
+internal fun ResultSource.belongsToRead(
+    ids: Set<String>,
+    index: SessionIdentityIndex,
+): Boolean {
+    val bot = profile ?: return false
+    if (kind != ResultKind.Native || ids.none(::belongsToSession)) return false
+    return index.oneReadOwner(bot, ids + readKeys(bot))
+}
+
+/** The unread result may name an earlier alias absent from the visible row. Recheck it before acknowledgement. */
+internal class PrivateReadScope private constructor(
+    private val profile: String,
+    val sessions: Set<String>,
+    private val evidence: Set<String>,
+    private val children: Set<String>,
+) {
+    fun retains(
+        target: SessionState,
+        index: SessionIdentityIndex,
+    ): Boolean {
+        if (target.botProfile != profile || target.hostedRoomKey != null || target.previewUnavailable) return false
+        if (index.crossesForkBoundary(target)) return false
+        val now = target.knownSessionKeys()
+        if (sessions.isEmpty()) return now.isEmpty()
+        return now.any(sessions::contains) &&
+            evidence.intersect(index.forkChildKeys) == children &&
+            index.oneReadOwner(profile, evidence + now)
+    }
+
+    companion object {
+        fun capture(
+            profile: String,
+            ids: Set<String>,
+            matching: List<TaskResult>,
+            index: SessionIdentityIndex,
+        ): PrivateReadScope? {
+            val evidence = matching.flatMapTo(ids.toMutableSet()) { it.source.readKeys(profile) }
+            if (!index.oneReadOwner(profile, evidence)) return null
+            return PrivateReadScope(profile, ids, evidence, evidence.intersect(index.forkChildKeys))
+        }
+    }
+}
+
 internal fun privateEntrySnapshot(
     target: SessionState?,
     entry: DirectorySession?,
     results: List<TaskResult>,
     marked: (String) -> Boolean,
     hasRead: (String) -> Boolean,
+    index: SessionIdentityIndex = SessionIdentityIndex.from(SessionDirectory(stored = listOfNotNull(entry))),
 ): UnreadSnapshot {
-    val profile =
-        target?.botProfile ?: entry?.sessionId?.sessionProfile() ?: return UnreadSnapshot()
-    if (target?.previewUnavailable == true ||
-        target?.hostedRoomKey != null ||
-        entry != null &&
-        (
-            entry.sessionId.sessionProfile() != profile ||
-                target != null &&
-                entry.findLocal(listOf(target)) !== target
-        )
+    val profile = target?.botProfile ?: entry?.sessionId?.sessionProfile() ?: return UnreadSnapshot()
+    if (target?.previewUnavailable == true || target?.hostedRoomKey != null) return UnreadSnapshot()
+    if (target != null && index.crossesForkBoundary(target)) return UnreadSnapshot()
+    if (entry != null &&
+        (entry.sessionId.sessionProfile() != profile || target != null && index.findLocalSession(entry, listOf(target)) !== target)
     ) {
         return UnreadSnapshot()
     }
-    val ids =
-        (entry?.allKnownKeys().orEmpty() + target?.knownSessionKeys().orEmpty()).filter {
-            it.sessionProfile() ==
-                profile
-        }
-    val items =
-        results
-            .filter { item ->
-                item.unread && item.source.profile == profile && ids.any(item.source::belongsToSession)
-            }.mapTo(linkedSetOf()) { it.key }
+    val routed = entry?.let(index::normalizedForRouting)
+    val ids = routed?.routingKeys(index.forkChildKeys).orEmpty() + target?.knownSessionKeys().orEmpty()
+    val matching = results.filter { it.unread && it.source.profile == profile && it.source.belongsToRead(ids, index) }
+    val scope = PrivateReadScope.capture(profile, ids, matching, index) ?: return UnreadSnapshot()
     val notices =
         target
             ?.messageRequests()
@@ -55,14 +108,23 @@ internal fun privateEntrySnapshot(
     val keys =
         buildSet {
             target?.let { add("local:${it.key}") }
-            entry?.lineageRootId?.takeIf { it.sessionProfile() == profile }?.let { add("lineage:$it") }
-            if (entry ==
-                null
-            ) {
-                target?.sessionId?.let { add("lineage:${profileSessionKey(profile, it)}") }
+            if (entry != null) {
+                add(index.canonicalKey(entry))
+            } else if (target != null) {
+                val owner = index.canonicalKey(target)
+                if (owner?.startsWith("fork:") == true) {
+                    add(owner)
+                } else {
+                    target.sessionId?.let { add("lineage:${profileSessionKey(profile, it)}") }
+                }
             }
         }
-    return UnreadSnapshot(items, notices, keys.filter(marked).toSet())
+    return UnreadSnapshot(
+        results = matching.mapTo(linkedSetOf()) { it.key },
+        notices = notices,
+        marks = keys.filter(marked).toSet(),
+        privateScope = scope,
+    )
 }
 
 internal fun groupEntrySnapshot(

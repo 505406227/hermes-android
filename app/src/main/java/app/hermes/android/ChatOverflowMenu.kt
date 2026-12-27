@@ -47,24 +47,24 @@ internal fun MinimalConversationMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        HermesIconButton(AppIconName.More, "更多会话操作", { expanded = true }, selected = expanded)
+        HermesIconButton(AppIconName.More, hermesString(AppStringKey.MENU_MORE), { expanded = true }, selected = expanded)
         ContextActionMenu(expanded, { expanded = false }) {
-            ContextActionItem("新对话", simpleIcon(AppIconName.NewChat)) {
+            ContextActionItem(hermesString(AppStringKey.CHAT_NEW), simpleIcon(AppIconName.NewChat)) {
                 expanded = false
                 onNew()
             }
-            ContextActionItem("管理", simpleIcon(AppIconName.Settings)) {
+            ContextActionItem(hermesString(AppStringKey.MENU_MANAGE), simpleIcon(AppIconName.Settings)) {
                 expanded = false
                 navigate(HomeTab.Management)
             }
             HorizontalDivider()
-            ContextActionItem("打开功能目录", simpleIcon(AppIconName.Menu)) {
+            ContextActionItem(hermesString(AppStringKey.MENU_OPEN_INDEX), simpleIcon(AppIconName.Menu)) {
                 expanded = false
                 openDirectory()
             }
             for (tab in HomeTab.entries) {
                 if (tab != HomeTab.Management) {
-                    ContextActionItem("标准模式 · ${tab.label}", tab.icon.drawableRes) {
+                    ContextActionItem(hermesString(AppStringKey.MENU_STANDARD, tab.localizedTitle()), tab.icon.drawableRes) {
                         expanded = false
                         navigate(tab)
                     }
@@ -74,66 +74,206 @@ internal fun MinimalConversationMenu(
     }
 }
 
-private enum class ConversationToolGroup(
-    val title: String,
+@Composable
+internal fun HomeTab.localizedTitle(): String =
+    hermesString(
+        when (this) {
+            HomeTab.Conversations -> AppStringKey.NAV_CHATS
+            HomeTab.Activity -> AppStringKey.MENU_ACTIVITY
+            HomeTab.Resources -> AppStringKey.MENU_RESOURCES
+            HomeTab.Management -> AppStringKey.MENU_MANAGE
+        },
+    )
+
+@Composable
+private fun shelfLabel(
+    action: AppStringKey,
+    issue: ControlIssue?,
+): String {
+    val label = hermesString(action)
+    val reason =
+        when (issue) {
+            null -> return label
+            ControlIssue.Checking -> AppStringKey.MENU_LOADING
+            ControlIssue.Offline -> AppStringKey.MENU_OFFLINE
+            ControlIssue.Restricted -> AppStringKey.MENU_RESTRICTED
+            ControlIssue.Unknown -> AppStringKey.MENU_UNKNOWN
+            ControlIssue.Denied -> AppStringKey.MENU_DENIED
+            ControlIssue.Unsupported -> AppStringKey.MENU_UNSUPPORTED
+            ControlIssue.Model -> AppStringKey.MENU_MODEL
+            ControlIssue.Missing -> AppStringKey.MENU_MISSING
+            ControlIssue.NewSession -> AppStringKey.MENU_AFTER_START
+            ControlIssue.Busy -> AppStringKey.MENU_BUSY
+        }
+    return hermesString(AppStringKey.MENU_UNAVAILABLE, label, hermesString(reason))
+}
+
+internal enum class ChatReviewAction(
+    val label: AppStringKey,
     val icon: HermesIcon,
-    val summary: String,
+    val overlay: ParityChatOverlay,
 ) {
-    Read("回看对话", HermesIcon.Clock, "时间线、输入历史和成果"),
-    Create("输入与执行", HermesIcon.Prompt, "队列、语音、任务模板和粘贴"),
-    Organize("整理对话", HermesIcon.Group, "伙伴和批量管理"),
+    Timeline(AppStringKey.MENU_TIMELINE, HermesIcon.Clock, ParityChatOverlay.Timeline),
+    Input(AppStringKey.MENU_INPUT, HermesIcon.Edit, ParityChatOverlay.InputHistory),
+    Results(AppStringKey.MENU_RESULTS, HermesIcon.Folder, ParityChatOverlay.ArtifactDiscovery),
+}
+
+/** The three private readers have different owners. Recheck the displayed one before leaving the menu. */
+internal class ChatReview(
+    private val session: SessionState,
+    private val current: () -> Boolean,
+    private val timeline: () -> Boolean,
+    private val input: () -> Boolean,
+    private val results: () -> Boolean,
+) {
+    private val origin = TimelineLocation(session.key, null).boundTo(session)
+
+    fun allows(action: ChatReviewAction): Boolean {
+        if (session.hostedRoomKey != null || !origin.belongsTo(session) || !current()) return false
+        return when (action) {
+            ChatReviewAction.Timeline -> timeline()
+            ChatReviewAction.Input -> input()
+            ChatReviewAction.Results -> results()
+        }
+    }
+
+    fun open(
+        action: ChatReviewAction,
+        visit: (ParityChatOverlay) -> Unit,
+    ) {
+        if (allows(action)) visit(action.overlay)
+    }
+}
+
+internal class RoomResultReview(
+    val room: HostedGroupRoom,
+    private val retained: () -> Boolean,
+) {
+    fun current(): Boolean = room.created && room.members.isNotEmpty() && retained()
+
+    private fun includes(item: TaskResult): Boolean =
+        item.source.kind == ResultKind.Group && item.source.profile == room.profile && item.source.owner == room.key
+
+    fun entries(items: List<TaskResult>): List<TaskResult> = if (current()) items.filter(::includes) else emptyList()
+}
+
+@Composable
+internal fun RoomResultTool(
+    review: RoomResultReview,
+    results: List<TaskResult>,
+    onResult: (TaskResult) -> Unit,
+) {
+    var opened by remember(review.room.key) { mutableStateOf<RoomResultReview?>(null) }
+    val shown = opened
+    if (review.current()) {
+        DirectoryRow(hermesString(AppStringKey.MENU_GROUP_RESULTS), HermesIcon.Inbox) {
+            if (review.current()) opened = review
+        }
+    }
+    if (shown == null) return
+    if (!review.current() || !shown.current()) {
+        SideEffect { if (opened === shown) opened = null }
+        return
+    }
+    val visible = shown.entries(results)
+    ResultHistoryDialog(
+        results = visible,
+        group = true,
+        onResult = { item ->
+            if (opened === shown && shown.current() && review.current() && item in visible) {
+                opened = null
+                onResult(item)
+            }
+        },
+        onDismiss = { if (opened === shown) opened = null },
+    )
+}
+
+private enum class ConversationToolGroup(
+    val title: AppStringKey,
+    val icon: HermesIcon,
+) {
+    Read(AppStringKey.MENU_REVIEW, HermesIcon.Clock),
+    Create(AppStringKey.MENU_CREATE, HermesIcon.Prompt),
+    Organize(AppStringKey.MENU_SORT, HermesIcon.Group),
 }
 
 /** These are actions on the current conversation. Opening the chooser never changes the recipient. */
 @Composable
 internal fun ConversationTools(
     profile: String?,
-    showHistory: Boolean,
+    review: ChatReview?,
     editable: Boolean,
     canUseQueue: Boolean,
     openOverlay: (ParityChatOverlay) -> Unit,
     openPage: (ParityRoute) -> Unit,
 ) {
     var expanded by remember { mutableStateOf<ConversationToolGroup?>(null) }
+    val locale = LocalHermesLocale.current
+    val separator = locale.listSeparator()
+    val readers = review?.let { ChatReviewAction.entries.filter(it::allows) }.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (group in ConversationToolGroup.entries) {
-            if (group == ConversationToolGroup.Read && !showHistory) continue
+            if (group == ConversationToolGroup.Read) {
+                if (readers.isEmpty()) continue
+                if (readers.size == 1) {
+                    val entry = readers.single()
+                    DirectoryRow(hermesString(entry.label), entry.icon) { review?.open(entry, openOverlay) }
+                    continue
+                }
+            }
             val open = expanded == group
             val summary =
                 when (group) {
-                    ConversationToolGroup.Read -> group.summary
+                    ConversationToolGroup.Read ->
+                        if (readers.size == ChatReviewAction.entries.size) {
+                            hermesString(AppStringKey.MENU_REVIEW_HINT)
+                        } else {
+                            readers.joinToString(separator) { AppStrings.resolve(locale, it.label) }
+                        }
                     ConversationToolGroup.Create ->
                         buildList {
-                            if (canUseQueue) add("队列")
-                            if (editable) add("语音和粘贴")
-                            add("任务模板")
-                        }.joinToString("、")
-                    ConversationToolGroup.Organize -> if (profile == null) "批量管理" else group.summary
+                            if (canUseQueue) add(hermesString(AppStringKey.MENU_QUEUE))
+                            if (editable) add(hermesString(AppStringKey.MENU_PASTE))
+                            add(hermesString(AppStringKey.MENU_TEMPLATES))
+                        }.joinToString(separator)
+                    ConversationToolGroup.Organize ->
+                        hermesString(if (profile == null) AppStringKey.MENU_BATCH else AppStringKey.MENU_SORT_HINT)
                 }
-            DirectoryRow(group.title, group.icon, summary, expanded = open) { expanded = if (open) null else group }
+            DirectoryRow(hermesString(group.title), group.icon, summary, expanded = open) {
+                expanded = if (open) null else group
+            }
             if (!open) continue
             Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 when (group) {
                     ConversationToolGroup.Read -> {
-                        DirectoryRow("时间线", HermesIcon.Clock) { openOverlay(ParityChatOverlay.Timeline) }
-                        DirectoryRow("输入历史", HermesIcon.Edit) { openOverlay(ParityChatOverlay.InputHistory) }
-                        DirectoryRow("本次对话的成果", HermesIcon.Folder) { openOverlay(ParityChatOverlay.ArtifactDiscovery) }
+                        for (entry in readers) {
+                            DirectoryRow(hermesString(entry.label), entry.icon) { review?.open(entry, openOverlay) }
+                        }
                     }
                     ConversationToolGroup.Create -> {
                         if (canUseQueue) {
-                            DirectoryRow("发送队列", HermesIcon.Inbox) { openOverlay(ParityChatOverlay.QueueAndStop) }
+                            DirectoryRow(hermesString(AppStringKey.MENU_SEND_QUEUE), HermesIcon.Inbox) {
+                                openOverlay(ParityChatOverlay.QueueAndStop)
+                            }
                         }
                         if (editable) {
-                            DirectoryRow("实时语音", HermesIcon.Mic) { openPage(ParityRoute.LiveVoice) }
-                            DirectoryRow("粘贴与媒体", HermesIcon.Image) { openOverlay(ParityChatOverlay.SmartPasteAndRichMedia) }
+                            DirectoryRow(hermesString(AppStringKey.MENU_VOICE), HermesIcon.Mic) { openPage(ParityRoute.LiveVoice) }
+                            DirectoryRow(hermesString(AppStringKey.MENU_MEDIA), HermesIcon.Image) {
+                                openOverlay(ParityChatOverlay.SmartPasteAndRichMedia)
+                            }
                         }
-                        DirectoryRow("任务模板", HermesIcon.Prompt) { openPage(ParityRoute.TaskTemplates) }
+                        DirectoryRow(hermesString(AppStringKey.MENU_TEMPLATES), HermesIcon.Prompt) { openPage(ParityRoute.TaskTemplates) }
                     }
                     ConversationToolGroup.Organize -> {
                         if (profile != null) {
-                            DirectoryRow("伙伴快捷操作", HermesIcon.Bot) { openOverlay(ParityChatOverlay.AgentQuickPanel(profile)) }
+                            DirectoryRow(hermesString(AppStringKey.MENU_ASSISTANT), HermesIcon.Bot) {
+                                openOverlay(ParityChatOverlay.AgentQuickPanel(profile))
+                            }
                         }
-                        DirectoryRow("批量管理对话", HermesIcon.Group) { openOverlay(ParityChatOverlay.SessionBatch) }
+                        DirectoryRow(hermesString(AppStringKey.MENU_BATCH_CHATS), HermesIcon.Group) {
+                            openOverlay(ParityChatOverlay.SessionBatch)
+                        }
                     }
                 }
             }
@@ -266,44 +406,44 @@ internal fun ChatOverflowMenu(
         HermesIconButton(
             icon = AppIconName.More,
             selected = expanded,
-            contentDescription = "更多会话操作",
+            contentDescription = hermesString(AppStringKey.MENU_MORE),
             onClick = {
                 showAll = false
                 opening = if (opening == null) ChatMenuTarget(target(), mutations.retainEdit) else null
             },
         )
         ContextActionMenu(expanded, { consume() }) {
-            ContextActionItem("新对话", simpleIcon(AppIconName.NewChat)) {
+            ContextActionItem(hermesString(AppStringKey.CHAT_NEW), simpleIcon(AppIconName.NewChat)) {
                 if (consume()) onNewChat()
             }
             for (action in focused) {
                 val label =
                     when (action.id) {
-                        ConversationActionId.Search -> "查找聊天记录"
-                        ConversationActionId.Share -> "分享"
+                        ConversationActionId.Search -> hermesString(AppStringKey.MENU_SEARCH)
+                        ConversationActionId.Share -> hermesString(AppStringKey.ACTION_SHARE)
                         else -> continue
                     }
                 ContextActionItem(label, action.iconRes) {
                     if (consume()) action.onClick()
                 }
             }
-            ContextActionItem("对话工具", simpleIcon(AppIconName.Tool)) {
+            ContextActionItem(hermesString(AppStringKey.MENU_TOOLS), simpleIcon(AppIconName.Tool)) {
                 if (consume()) showTools = true
             }
             // Keep active controls reachable even when the user prefers a short menu.
             if (splitOpen && onToggleSplit != null) {
-                ContextActionItem("关闭分屏", simpleIcon(AppIconName.SplitV)) {
+                ContextActionItem(hermesString(AppStringKey.MENU_CLOSE_SPLIT), simpleIcon(AppIconName.SplitV)) {
                     if (consume()) onToggleSplit()
                 }
             }
             if (bubbleOpen && onBubble != null) {
-                ContextActionItem("关闭气泡", R.drawable.ic_session_bubble) {
+                ContextActionItem(hermesString(AppStringKey.MENU_CLOSE_BUBBLE), R.drawable.ic_session_bubble) {
                     if (consume()) onBubble()
                 }
             }
             HorizontalDivider()
             if (mode == InterfaceMode.Simple && !showAll) {
-                ContextActionItem("展开全部操作", simpleIcon(AppIconName.ChevronDown)) {
+                ContextActionItem(hermesString(AppStringKey.MENU_SHOW_ALL), simpleIcon(AppIconName.ChevronDown)) {
                     if (shown != null && opening === shown) showAll = true
                 }
                 return@ContextActionMenu
@@ -311,8 +451,8 @@ internal fun ChatOverflowMenu(
             for (action in focused) {
                 val label =
                     when (action.id) {
-                        ConversationActionId.Reference -> "引用会话"
-                        ConversationActionId.Branches -> "相关分支"
+                        ConversationActionId.Reference -> hermesString(AppStringKey.MENU_REFERENCE)
+                        ConversationActionId.Branches -> hermesString(AppStringKey.MENU_BRANCHES)
                         else -> continue
                     }
                 ContextActionItem(label, action.iconRes) {
@@ -320,56 +460,59 @@ internal fun ChatOverflowMenu(
                 }
             }
             if (!splitOpen && onToggleSplit != null) {
-                ContextActionItem("分屏查看", simpleIcon(AppIconName.SplitV)) {
+                ContextActionItem(hermesString(AppStringKey.MENU_SPLIT), simpleIcon(AppIconName.SplitV)) {
                     if (consume()) onToggleSplit()
                 }
             }
             if (!bubbleOpen && onBubble != null) {
-                ContextActionItem("悬浮气泡", R.drawable.ic_session_bubble) {
+                ContextActionItem(hermesString(AppStringKey.MENU_BUBBLE), R.drawable.ic_session_bubble) {
                     if (consume()) onBubble()
                 }
             }
             if (mode == InterfaceMode.Advanced && !showAll) {
-                ContextActionItem("整理与更多操作", simpleIcon(AppIconName.ChevronDown)) {
+                ContextActionItem(hermesString(AppStringKey.MENU_ORGANIZE), simpleIcon(AppIconName.ChevronDown)) {
                     if (shown != null && opening === shown) showAll = true
                 }
                 return@ContextActionMenu
             }
             if (policy.canRename) {
-                ContextActionItem("重命名", R.drawable.ic_edit) {
+                ContextActionItem(hermesString(AppStringKey.MENU_RENAME), R.drawable.ic_edit) {
                     request(ChatEdit.Rename)
                 }
             }
-            val restriction = policy.shelfIssue?.let { " · ${it.label}" }.orEmpty()
             if (item != null && !archived && (policy.canPin || policy.shelfIssue != null)) {
-                ContextActionItem((if (pinned) "取消置顶" else "置顶会话") + restriction, R.drawable.ic_pin, enabled = policy.canPin) {
+                ContextActionItem(
+                    shelfLabel(if (pinned) AppStringKey.MENU_UNPIN else AppStringKey.MENU_PIN, policy.shelfIssue),
+                    R.drawable.ic_pin,
+                    enabled = policy.canPin,
+                ) {
                     organize(if (pinned) ShelfAction.Unpin else ShelfAction.Pin)
                 }
             }
             if (item != null && (policy.canArchive || policy.shelfIssue != null)) {
                 ContextActionItem(
-                    (if (archived) "恢复会话" else "归档会话") + restriction,
+                    shelfLabel(if (archived) AppStringKey.MENU_RESTORE else AppStringKey.MENU_ARCHIVE, policy.shelfIssue),
                     R.drawable.ic_archive,
                     enabled = policy.canArchive,
                 ) {
                     organize(if (archived) ShelfAction.Restore else ShelfAction.Archive)
                 }
             }
-            ContextActionItem("浏览器", R.drawable.ic_browser) {
+            ContextActionItem(hermesString(AppStringKey.MENU_BROWSER), R.drawable.ic_browser) {
                 if (consume()) showBrowser = true
             }
-            ContextActionItem("最近对话和栏目", simpleIcon(AppIconName.Comment)) {
+            ContextActionItem(hermesString(AppStringKey.MENU_RECENTS), simpleIcon(AppIconName.Comment)) {
                 if (consume()) onRecents()
             }
-            ContextActionItem("功能目录", simpleIcon(AppIconName.Menu)) {
+            ContextActionItem(hermesString(AppStringKey.MENU_DIRECTORY), simpleIcon(AppIconName.Menu)) {
                 if (consume()) onDirectory()
             }
-            ContextActionItem("菜单布局 · ${mode.label}", HermesIcon.Mode.drawableRes) {
+            ContextActionItem(mode.layoutValue(), HermesIcon.Mode.drawableRes) {
                 if (consume()) showLayout = true
             }
             if (policy.canDelete) {
                 HorizontalDivider()
-                ContextActionItem("删除会话", R.drawable.ic_delete, destructive = true) {
+                ContextActionItem(hermesString(AppStringKey.MENU_DELETE), R.drawable.ic_delete, destructive = true) {
                     request(ChatEdit.Delete)
                 }
             }
@@ -433,9 +576,9 @@ internal class SessionEditReview(
 @Composable
 private fun SessionChangedDialog(dismiss: () -> Unit) {
     HermesConfirmDialog(
-        title = "会话状态已变化",
-        impact = "请核对会话列表，再重新选择操作。",
-        confirmLabel = "知道了",
+        title = hermesString(AppStringKey.MENU_CHANGED),
+        impact = hermesString(AppStringKey.MENU_CHECK),
+        confirmLabel = hermesString(AppStringKey.MENU_DISMISS),
         onConfirm = dismiss,
         onDismiss = dismiss,
     )
@@ -450,8 +593,8 @@ internal fun SessionEditDialog(
     policy: SidebarRowActionPolicy,
     initialTitle: String? = null,
     onSaved: () -> Unit = {},
-    deleteTitle: String = "删除会话？",
-    deleteLabel: String = "删除",
+    deleteTitle: String = hermesString(AppStringKey.MENU_ASK_DELETE),
+    deleteLabel: String = hermesString(AppStringKey.ACTION_DELETE),
     recheck: ((SessionEditReview) -> SessionSidebarItem?)? = null,
     dismiss: () -> Unit,
 ) {
@@ -476,7 +619,7 @@ internal fun SessionEditDialog(
     val haptics = LocalHapticFeedback.current
     val largeText = LocalDensity.current.fontScale >= 1.5f
     var title by remember(review) { mutableStateOf(initialTitle?.takeIf { it.isNotBlank() } ?: item.title) }
-    var error by remember(review) { mutableStateOf<String?>(null) }
+    var error by remember(review) { mutableStateOf<AppStringKey?>(null) }
     var busy by remember(review) { mutableStateOf(false) }
     var finished by remember(review) { mutableStateOf(false) }
 
@@ -535,7 +678,7 @@ internal fun SessionEditDialog(
             } else if (result?.exceptionOrNull() is SessionDeletionReviewChanged) {
                 expired = true
             } else {
-                error = if (deleting) "请先确认会话是否已删除" else "请检查会话标题是否已更改"
+                error = if (deleting) AppStringKey.MENU_DELETE_CHECK else AppStringKey.MENU_RENAME_CHECK
             }
         }
     }
@@ -546,7 +689,7 @@ internal fun SessionEditDialog(
         shape = RoundedCornerShape(28.dp),
         title = {
             Text(
-                if (deleting) deleteTitle else "重命名会话",
+                if (deleting) deleteTitle else hermesString(AppStringKey.MENU_RENAME_TITLE),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
@@ -560,26 +703,37 @@ internal fun SessionEditDialog(
                 ) {
                     if (deleting) {
                         Text(
-                            policy.deleteAssessment?.warningText.orEmpty(),
+                            policy.deleteAssessment?.warningText(LocalHermesLocale.current).orEmpty(),
                             style = MaterialTheme.typography.bodyMedium,
                             color = scheme.onSurfaceVariant,
                         )
                     } else {
                         if (item.title != review.initialTitle) {
-                            Text("当前标题已更新为「${item.title}」。保存会覆盖这个标题。", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                hermesString(AppStringKey.MENU_RENAME_CHANGED, LocalHermesLocale.current.isolateTitle(item.title)),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                         OutlinedTextField(
                             value = title,
                             onValueChange = { if (!busy) title = it },
                             enabled = !busy,
-                            label = { Text("会话标题") },
+                            label = { Text(hermesString(AppStringKey.MENU_TITLE)) },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-                (pause?.reason ?: error)?.let {
+                val notice =
+                    when (pause) {
+                        ControlIssue.Offline -> hermesString(AppStringKey.MENU_PAUSE_OFFLINE)
+                        ControlIssue.Restricted -> hermesString(AppStringKey.MENU_PAUSE_NETWORK)
+                        ControlIssue.Unknown -> hermesString(AppStringKey.MENU_PAUSE_UNKNOWN)
+                        null -> error?.let { hermesString(it) }
+                        else -> pause.reason
+                    }
+                notice?.let {
                     Text(
                         it,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -592,7 +746,7 @@ internal fun SessionEditDialog(
         confirmButton = {
             val cancel: @Composable (Modifier) -> Unit = { modifier ->
                 HermesButton(
-                    text = "取消",
+                    text = hermesString(AppStringKey.ACTION_CANCEL),
                     style = HermesButtonStyle.Tonal,
                     enabled = !busy,
                     onClick = ::cancelEdit,
@@ -603,10 +757,10 @@ internal fun SessionEditDialog(
                 HermesButton(
                     text =
                         when {
-                            deleting && busy -> "删除中…"
+                            deleting && busy -> hermesString(AppStringKey.MENU_DELETING)
                             deleting -> deleteLabel
-                            busy -> "保存中…"
-                            else -> "保存"
+                            busy -> hermesString(AppStringKey.MENU_SAVING)
+                            else -> hermesString(AppStringKey.ACTION_SAVE)
                         },
                     style = if (deleting) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
                     enabled = canSubmit(),

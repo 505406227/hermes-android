@@ -152,8 +152,8 @@ internal fun SessionListEditDialog(
     editingId: Pair<String, String>?,
     mutations: SidebarMutationCallbacks,
     organization: SessionOrganization?,
-    deleteTitle: String = "删除会话？",
-    deleteLabel: String = "删除",
+    deleteTitle: String = hermesString(AppStringKey.MENU_ASK_DELETE),
+    deleteLabel: String = hermesString(AppStringKey.ACTION_DELETE),
     forkChildKeys: Set<String> = LocalShelfForkKeys.current,
     dismiss: () -> Unit,
 ) {

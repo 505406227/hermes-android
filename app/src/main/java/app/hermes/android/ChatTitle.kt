@@ -24,11 +24,29 @@ internal fun ServiceAvailability.captureTitleRoute(): () -> Boolean {
     }
 }
 
-internal fun ControlIssue?.renamePause(): ControlIssue? =
+internal fun SessionState.visiblePrivateTitle(
+    verified: Boolean,
+    locale: HermesLocale,
+): String =
+    if (verified && !previewUnavailable && !forkQuarantined) {
+        displayTitle
+    } else {
+        AppStrings.resolve(locale, AppStringKey.TOOLS_UNAVAILABLE)
+    }
+
+internal class ChatTitleProblem(
+    val key: AppStringKey,
+) : IllegalStateException(AppStrings.resolve(HermesLocale.ZH_CN, key))
+
+internal fun ControlIssue?.renamePauseKey(): AppStringKey? =
     when (this) {
-        ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown -> this
+        ControlIssue.Offline -> AppStringKey.MENU_PAUSE_OFFLINE
+        ControlIssue.Restricted -> AppStringKey.MENU_PAUSE_NETWORK
+        ControlIssue.Unknown -> AppStringKey.MENU_PAUSE_UNKNOWN
         else -> null
     }
+
+internal fun ControlIssue?.renamePause(): ControlIssue? = this?.takeIf { it.renamePauseKey() != null }
 
 /** A shared root or compression alias cannot authorize writing to a different stored session. */
 internal fun SessionSidebarItem.targetsHistory(session: SessionState): Boolean {
@@ -113,8 +131,8 @@ internal suspend fun saveChatTitle(
         rename == null ||
         !resolveSidebarRowActionPolicy(current, false, mutations, null).canRename
     ) {
-        return Result.failure(IllegalStateException("会话状态已变化，请重新打开。"))
+        return Result.failure(ChatTitleProblem(AppStringKey.TOP_CHANGED))
     }
-    if (current.title != shown.title) return Result.failure(IllegalStateException("标题刚刚更新，请核对后再保存。"))
+    if (current.title != shown.title) return Result.failure(ChatTitleProblem(AppStringKey.TOP_REVIEW))
     return rename(current, newTitle)
 }

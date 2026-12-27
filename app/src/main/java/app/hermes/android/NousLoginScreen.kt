@@ -67,12 +67,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-internal enum class LoginAuthTab(
-    val label: String,
-) {
-    NOUS("Nous"),
-    PASSWORD("密码"),
-}
+internal enum class LoginAuthTab { NOUS, PASSWORD }
 
 @Immutable
 internal data class LoginAuthModeUiState(
@@ -277,9 +272,10 @@ internal fun NousLoginScreen(
 
     removal?.let { server ->
         SettingsConfirmDialog(
-            title = "移除这台服务器？",
-            impact = serverRemovalExplanation(server.display),
-            confirmLabel = "确认移除",
+            title = hermesString(AppStringKey.START_REMOVE_SITE),
+            impact = serverRemovalExplanation(server.display, LocalHermesLocale.current),
+            cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
+            confirmLabel = hermesString(AppStringKey.START_REMOVE_CONFIRM),
             destructive = true,
             onConfirm = {
                 if (job != null && (server == activeServer || server == target)) cancel()
@@ -336,7 +332,7 @@ internal fun NousLoginScreen(
             )
             if (sharedCount > 0) {
                 SettingsNoticeCard(
-                    "已收到 $sharedCount 项分享。登录后可加入草稿。",
+                    hermesString(AppStringKey.START_LOGIN_SHARED, sharedCount),
                     tone = HermesBadgeTone.Secondary,
                     iconRes = R.drawable.ic_share,
                 )
@@ -352,7 +348,7 @@ internal fun NousLoginScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        "连接服务器",
+                        hermesString(AppStringKey.START_SIGN_IN),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
@@ -364,7 +360,7 @@ internal fun NousLoginScreen(
                             error = null
                         },
                         modifier = Modifier.fillMaxWidth().testTag("login-address"),
-                        label = { Text("服务器地址") },
+                        label = { Text(hermesString(AppStringKey.START_ADDRESS)) },
                         placeholder = { Text("https://hermes.example.com") },
                         singleLine = true,
                         enabled = !pending,
@@ -378,7 +374,7 @@ internal fun NousLoginScreen(
                                     { Text(target.display) }
                                 }
                                 address.isEmpty() -> {
-                                    { Text("输入自己的 Hermes 服务器地址。") }
+                                    { Text(hermesString(AppStringKey.START_ADDRESS_HINT)) }
                                 }
                                 else -> null
                             },
@@ -392,7 +388,7 @@ internal fun NousLoginScreen(
                             tone = HermesBadgeTone.Warning,
                         )
                         HermesButton(
-                            text = "改用 HTTPS",
+                            text = hermesString(AppStringKey.START_USE_HTTPS),
                             onClick = {
                                 address = target.display.replaceFirst("http://", "https://")
                                 confirmed = null
@@ -409,7 +405,7 @@ internal fun NousLoginScreen(
                                 tone = HermesBadgeTone.Warning,
                             )
                             HermesButton(
-                                text = "改用 HTTPS",
+                                text = hermesString(AppStringKey.START_USE_HTTPS),
                                 onClick = {
                                     address = suggestion.display.replaceFirst("http://", "https://")
                                     error = null
@@ -418,7 +414,9 @@ internal fun NousLoginScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
-                            TextButton(onClick = { address = suggestion.display }) { Text("采用 ${suggestion.display}") }
+                            TextButton(onClick = { address = suggestion.display }) {
+                                Text(hermesString(AppStringKey.START_SUGGEST, LocalHermesLocale.current.isolateTitle(suggestion.display)))
+                            }
                         }
                     }
                     Button(
@@ -426,7 +424,13 @@ internal fun NousLoginScreen(
                         enabled = canConnect,
                         shape = buttonShape,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-continue"),
-                    ) { Text("连接", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold) }
+                    ) {
+                        Text(
+                            hermesString(AppStringKey.ACTION_CONNECT),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             } else {
                 // Connected server header bar directly below ConnectionHeader
@@ -452,7 +456,7 @@ internal fun NousLoginScreen(
                         onClick = ::editAddress,
                         enabled = !pending,
                         modifier = Modifier.heightIn(min = HandTarget),
-                    ) { Text("修改地址") }
+                    ) { Text(hermesString(AppStringKey.START_EDIT_ADDRESS)) }
                 }
 
                 when {
@@ -476,12 +480,12 @@ internal fun NousLoginScreen(
                         }
                     !modeState.supportsNous && !modeState.supportsPassword ->
                         SettingsNoticeCard(
-                            text = "此服务器不支持手机登录",
+                            text = hermesString(AppStringKey.START_NOT_SUPPORTED),
                             tone = HermesBadgeTone.Neutral,
                         )
                     pending && activeTab == LoginAuthTab.NOUS ->
                         SettingsNoticeCard(
-                            text = "正在等待 Nous 授权，完成后将自动核对账号。",
+                            text = hermesString(AppStringKey.START_WAIT_NOUS),
                             tone = HermesBadgeTone.Secondary,
                         )
                 }
@@ -489,7 +493,7 @@ internal fun NousLoginScreen(
 
             if (modeState.showModeSwitcher && loginSite != null) {
                 HermesSegmentedControl(
-                    options = LoginAuthTab.entries.map { it.label },
+                    options = listOf("Nous", hermesString(AppStringKey.START_PASSWORD)),
                     selectedIndex = if (activeTab == LoginAuthTab.PASSWORD) 1 else 0,
                     enabled = !pending,
                     onSelect = { idx ->
@@ -512,7 +516,7 @@ internal fun NousLoginScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        "账号和密码只发给上方服务器。",
+                        hermesString(AppStringKey.START_PASSWORD_HINT),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -523,7 +527,7 @@ internal fun NousLoginScreen(
                             error = null
                         },
                         modifier = Modifier.fillMaxWidth().testTag("login-username"),
-                        label = { Text("账号") },
+                        label = { Text(hermesString(AppStringKey.START_ACCOUNT)) },
                         singleLine = true,
                         enabled = !pending,
                         keyboardOptions =
@@ -540,21 +544,29 @@ internal fun NousLoginScreen(
                             error = null
                         },
                         modifier = Modifier.fillMaxWidth().testTag("login-password"),
-                        label = { Text("密码") },
+                        label = { Text(hermesString(AppStringKey.START_PASSWORD)) },
                         singleLine = true,
                         enabled = !pending,
                         visualTransformation =
                             if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
+                            val visibility =
+                                hermesString(
+                                    if (passwordVisible) AppStringKey.START_PASSWORD_VISIBLE else AppStringKey.START_PASSWORD_HIDDEN,
+                                )
                             TextButton(
                                 enabled = !pending,
                                 onClick = { passwordVisible = !passwordVisible },
                                 modifier =
                                     Modifier.semantics {
-                                        stateDescription = if (passwordVisible) "密码可见" else "密码已隐藏"
+                                        stateDescription = visibility
                                     },
                             ) {
-                                Text(if (passwordVisible) "隐藏" else "显示")
+                                Text(
+                                    hermesString(
+                                        if (passwordVisible) AppStringKey.START_HIDE_PASSWORD else AppStringKey.START_SHOW_PASSWORD,
+                                    ),
+                                )
                             }
                         },
                         keyboardOptions =
@@ -587,12 +599,18 @@ internal fun NousLoginScreen(
                     enabled = retryHint == null,
                     shape = buttonShape,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-retry"),
-                ) { Text(retryHint ?: "重试", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold) }
+                ) {
+                    Text(
+                        retryHint ?: hermesString(AppStringKey.ACTION_RETRY),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             } else if (loginSite != null && activeTab == LoginAuthTab.PASSWORD) {
                 val canSubmit = canSubmitPasswordLogin(target, username, password, pending, modeState)
                 if (!pending && !canSubmit && (username.isNotBlank() || password.isNotEmpty())) {
                     Text(
-                        if (username.isBlank()) "请输入账号。" else "请输入密码。",
+                        hermesString(if (username.isBlank()) AppStringKey.START_NEED_ACCOUNT else AppStringKey.START_NEED_PASSWORD),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -608,7 +626,7 @@ internal fun NousLoginScreen(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        text = if (pending) "正在登录…" else "密码登录",
+                        text = hermesString(if (pending) AppStringKey.START_SIGNING_IN else AppStringKey.START_USE_PASSWORD),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -625,17 +643,19 @@ internal fun NousLoginScreen(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        text = if (pending) "正在登录…" else "使用 Nous 登录",
+                        text = hermesString(if (pending) AppStringKey.START_SIGNING_IN else AppStringKey.START_USE_NOUS),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
             if (pending) {
-                TextButton(onClick = ::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消登录") }
+                TextButton(onClick = ::cancel, modifier = Modifier.fillMaxWidth()) {
+                    Text(hermesString(AppStringKey.START_CANCEL_LOGIN))
+                }
             }
             if (servers.isNotEmpty()) {
-                SettingsSectionHeader("已保存的服务器")
+                SettingsSectionHeader(hermesString(AppStringKey.START_SAVED))
                 SettingsSegmentedGroup {
                     servers.forEachIndexed { index, server ->
                         Row(
@@ -659,7 +679,11 @@ internal fun NousLoginScreen(
                             }
                             HermesIconButton(
                                 icon = AppIconName.Trash,
-                                contentDescription = "从列表移除 ${server.display}",
+                                contentDescription =
+                                    hermesString(
+                                        AppStringKey.START_REMOVE_FROM_LIST,
+                                        LocalHermesLocale.current.isolateTitle(server.display),
+                                    ),
                                 onClick = { removal = server },
                             )
                         }

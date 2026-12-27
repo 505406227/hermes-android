@@ -65,7 +65,7 @@ class TranscriptReviewTest {
     @Test
     fun aMidWriteWithdrawalStopsFurtherChunksAndNamesStayHiddenAcrossOutputs() {
         val hidden = transcriptExcerpt(chosen.title, chosen.rounds, hideNames = true)
-        assertEquals(EXCERPT_NAME, hidden.subject)
+        assertEquals("会话摘录", hidden.subject)
         assertFalse(hidden.markdown().contains("本人"))
         assertFalse(hidden.plainText().contains("topic"))
         assertTrue(hidden.markdown().contains("photo.png"))
@@ -80,5 +80,48 @@ class TranscriptReviewTest {
         result.close()
         assertFalse(result.readable())
         assertTrue(runCatching { result.write(bytes) }.isFailure)
+    }
+
+    @Test
+    fun aReviewedExportStopsOnTheFirstPrivacyOrFormatChangeEvenBeforeTheNextFrame() {
+        val flow = TranscriptShareState()
+        var allowed = true
+        flow.review(chosen) { allowed }
+        val displayed = flow.outputFor(chosen)
+        assertTrue(displayed())
+        flow.hideNames = true
+        assertFalse(displayed())
+        val hidden = flow.outputFor(chosen)
+        assertTrue(hidden())
+        flow.format = TranscriptFormat.Picture
+        assertFalse(hidden())
+        val image = flow.outputFor(chosen)
+        assertTrue(image())
+        allowed = false
+        assertFalse(image())
+        flow.back()
+        allowed = true
+        flow.review(chosen.copy()) { true }
+        assertFalse(image())
+    }
+
+    @Test
+    fun hiddenNamesAndAttachmentsUseTheReviewLanguageWithoutChangingUserContent() {
+        val a = row.copy(key = "a", speaker = "Secret", speakerKey = "A", mine = false)
+        val b = a.copy(key = "b", speakerKey = "B")
+        val rounds = listOf(TranscriptRound(listOf(row, a, b)))
+        val english = transcriptExcerpt("private", rounds, hideNames = true, locale = HermesLocale.EN)
+        assertEquals("Chat excerpt", english.subject)
+        assertEquals("Chat excerpt.txt", english.fileName(TranscriptFormat.Text))
+        assertEquals(listOf("Me", "Assistant 1", "Assistant 2"), english.messages.map { it.speaker })
+        for (output in listOf(english.plainText(), english.markdown())) {
+            assertTrue("Attachment · photo.png" in output)
+            assertTrue("review" in output)
+            assertFalse("Secret" in output || "private" in output || "本人" in output)
+        }
+        val arabic = transcriptExcerpt("private", rounds, hideNames = true, locale = HermesLocale.AR)
+        assertTrue("المرفق · photo.png" in arabic.markdown())
+        assertEquals("مقتطف من المحادثة", arabic.subject)
+        assertFalse("Secret" in arabic.plainText())
     }
 }

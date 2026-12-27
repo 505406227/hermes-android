@@ -83,14 +83,21 @@ private fun PictureChoice(
     close: () -> Unit,
 ) {
     var draft by remember { mutableStateOf(checked) }
-    val ready = draft.all { slot -> options.singleOrNull { it.slot == slot }?.source?.available() == true }
+    val shown = draft
+
+    fun ready() = shown.all { slot -> options.singleOrNull { it.slot == slot }?.source?.available() == true }
     val groupFiles = options.count { it.source.fromGroup && it.slot in draft }
     HermesConfirmDialog(
-        title = "选择图片",
-        confirmLabel = if (groupFiles > 0) "读取 $groupFiles 张群图片" else "确定",
-        cancelLabel = "取消",
-        confirmEnabled = ready,
-        onConfirm = { onPick(draft) },
+        title = hermesString(AppStringKey.SHARE_CHOOSE_IMAGES),
+        confirmLabel =
+            if (groupFiles > 0) {
+                hermesString(AppStringKey.SHARE_READ_GROUP, groupFiles)
+            } else {
+                hermesString(AppStringKey.ACTION_CONFIRM)
+            },
+        cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
+        confirmEnabled = ready(),
+        onConfirm = { if (draft == shown && ready()) onPick(shown) },
         onDismiss = close,
         body = {
             LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
@@ -128,12 +135,12 @@ private fun PictureChoice(
                         }
                         Column(Modifier.weight(1f)) {
                             Text(option.name, fontSize = 14.sp)
-                            val slot = "所选第 ${option.round} 轮 · 附件 ${option.slot.index + 1}"
+                            val slot = hermesString(AppStringKey.SHARE_SLOT, option.round, option.slot.index + 1)
                             Text(
                                 if (!available) {
-                                    "已不可用 · $slot"
+                                    hermesString(AppStringKey.SHARE_UNAVAILABLE_SLOT, slot)
                                 } else if (option.source.fromGroup) {
-                                    "从群聊读取 · $slot"
+                                    hermesString(AppStringKey.SHARE_REMOTE_SLOT, slot)
                                 } else {
                                     slot
                                 },
@@ -159,13 +166,16 @@ internal fun ColumnScope.TranscriptPreview(
     val format = flow.format
     val pictures = format == TranscriptFormat.Picture
     val hide = flow.hideNames
-    val excerpt = remember(selection, hide) { transcriptExcerpt(selection.title, selection.rounds, hide) }
+    // Translate controls live. Keep the reviewed document stable until the next explicit preview.
+    val locale = LocalHermesLocale.current
+    val language = remember(selection) { locale }
+    val excerpt = remember(selection, hide) { transcriptExcerpt(selection.title, selection.rounds, hide, language) }
     val options =
         remember(selection, pictures, photos != null) {
             if (pictures) selection.pictureOptions(photos) else emptyList()
         }
     var selected by remember(selection) { mutableStateOf(emptySet<TranscriptSlot>()) }
-    var picking by remember { mutableStateOf(false) }
+    var picking by remember(selection, pictures, hide) { mutableStateOf(false) }
     val images = remember(options, selected) { options.filter { it.slot in selected }.associate { it.slot to it.source } }
     val groupFiles = images.values.count { it.fromGroup }
     var readRequested by remember(selection, pictures, hide) { mutableStateOf(false) }
@@ -176,7 +186,7 @@ internal fun ColumnScope.TranscriptPreview(
             itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            TextButton(onClick = flow::back) { Text("返回勾选") }
+            TextButton(onClick = flow::back) { Text(hermesString(AppStringKey.SHARE_EDIT)) }
             Row(
                 Modifier
                     .heightIn(min = HandTarget)
@@ -187,55 +197,61 @@ internal fun ColumnScope.TranscriptPreview(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 ShareCheck(hide)
-                Text("隐藏标题和名称", fontSize = 14.sp, color = LocalPalette.current.ink)
+                Text(hermesString(AppStringKey.SHARE_HIDE), fontSize = 14.sp, color = LocalPalette.current.ink)
             }
         }
         HermesSegmentedControl(
-            TranscriptFormat.entries.map { it.label },
+            TranscriptFormat.entries.map { hermesString(it.labelKey) },
             format.ordinal,
             { flow.format = TranscriptFormat.entries[it] },
             Modifier.fillMaxWidth(),
         )
         if (options.isNotEmpty()) {
-            TextButton(onClick = { picking = true }) { Text("选择图片") }
+            TextButton(onClick = { if (allowed()) picking = true }) { Text(hermesString(AppStringKey.SHARE_CHOOSE_IMAGES)) }
         }
-        if (hide) Hint("正文与文件名保持原样，请检查其中的个人信息")
-        if (excerpt.hasFiles && !pictures) Hint("仅分享文件名，不含原文件")
+        if (hide) Hint(hermesString(AppStringKey.SHARE_CHECK_PRIVATE))
+        if (excerpt.hasFiles && !pictures) Hint(hermesString(AppStringKey.SHARE_FILENAMES))
         if (pictures && excerpt.hasFiles) {
             Hint(
                 when {
-                    images.isNotEmpty() -> "已选 ${images.size} 张图片，其余附件仅列文件名"
-                    options.isEmpty() -> "当前附件只能列出文件名"
-                    else -> "未选择的图片仅列文件名"
+                    images.isNotEmpty() -> hermesString(AppStringKey.SHARE_CHOSEN_IMAGES, images.size)
+                    options.isEmpty() -> hermesString(AppStringKey.SHARE_ONLY_NAMES)
+                    else -> hermesString(AppStringKey.SHARE_SKIPPED_IMAGES)
                 },
             )
         }
     }
     if (pictures && picking) {
         PictureChoice(options, selected, onPick = {
-            selected = it
-            readRequested = true
-            picking = false
+            if (picking && allowed()) {
+                selected = it
+                readRequested = true
+                picking = false
+            }
         }, close = { picking = false })
     }
     if (pictures && (selected.size != images.size || images.values.any { !it.available() })) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("图片已不可用，请重新选择", color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = { selected = emptySet() }) { Text("只保留文件名") }
+            Text(hermesString(AppStringKey.SHARE_LOST_IMAGE), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { selected = emptySet() }) { Text(hermesString(AppStringKey.SHARE_NAMES_ONLY)) }
             controls()
         }
         return
     }
     if (groupFiles > 0 && !readRequested) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            TextButton(onClick = { readRequested = true }) { Text("重新读取 $groupFiles 张群图片") }
-            TextButton(onClick = { selected = emptySet() }) { Text("只保留文件名") }
+            TextButton(onClick = { if (allowed()) readRequested = true }) {
+                Text(hermesString(AppStringKey.SHARE_RELOAD_GROUP, groupFiles))
+            }
+            TextButton(onClick = { selected = emptySet() }) { Text(hermesString(AppStringKey.SHARE_NAMES_ONLY)) }
             controls()
         }
         return
     }
     key(excerpt, format, images) {
-        PreparePreview(excerpt, format, images, allowed, controls) { selected = emptySet() }
+        val shown = selected
+        val permitted = { selected == shown && allowed() }
+        PreparePreview(excerpt, format, images, permitted, controls) { selected = emptySet() }
     }
 }
 
@@ -255,7 +271,7 @@ private fun ColumnScope.PreparePreview(
 ) {
     val context = LocalContext.current
     var ready by remember { mutableStateOf<PreparedTranscript?>(null) }
-    var issue by remember { mutableStateOf<String?>(null) }
+    var issue by remember { mutableStateOf<AppStringKey?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val permission by rememberUpdatedState(allowed)
     LaunchedEffect(retry) {
@@ -269,92 +285,98 @@ private fun ColumnScope.PreparePreview(
             awaitCancellation()
         } catch (cancelled: CancellationException) {
             currentCoroutineContext().ensureActive()
-            issue = "读取中断，请检查所选图片后重试。"
+            issue = AppStringKey.SHARE_INTERRUPTED
         } catch (failure: Exception) {
             issue =
                 when {
-                    failure is ServiceReadDeferred -> connectionProblem(failure.issue)
-                    images.isEmpty() -> "无法生成预览。请检查可用空间。"
-                    else -> "图片无法读取。可重新选择或只保留文件名。"
+                    failure is ServiceReadDeferred -> guidanceReadKey(failure.issue)
+                    images.isEmpty() -> AppStringKey.SHARE_STORAGE
+                    else -> AppStringKey.SHARE_READ_ERROR
                 }
         } finally {
             owner?.close()
         }
     }
     val result = ready
-    if (result == null) {
-        val message = issue
-        Box(
-            Modifier.fillMaxWidth().weight(1f),
-            contentAlignment = if (message != null) Alignment.Center else Alignment.TopCenter,
-        ) {
-            if (message != null) {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(message, color = LocalPalette.current.ink2)
-                    TextButton(onClick = { if (permission()) retry++ }) { Text("重试") }
-                    if (images.isNotEmpty()) {
-                        TextButton(
-                            onClick = flowBack@{
-                                if (!permission()) return@flowBack
-                                withoutImages()
-                            },
-                        ) { Text("只保留文件名") }
+    when {
+        result == null -> {
+            val message = issue
+            Box(
+                Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = if (message != null) Alignment.Center else Alignment.TopCenter,
+            ) {
+                if (message != null) {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(hermesString(message), color = LocalPalette.current.ink2)
+                        TextButton(onClick = { if (permission()) retry++ }) { Text(hermesString(AppStringKey.ACTION_RETRY)) }
+                        if (images.isNotEmpty()) {
+                            TextButton(
+                                onClick = flowBack@{
+                                    if (!permission()) return@flowBack
+                                    withoutImages()
+                                },
+                            ) { Text(hermesString(AppStringKey.SHARE_NAMES_ONLY)) }
+                        }
                     }
-                }
-            } else if (format == TranscriptFormat.Picture) {
-                HermesShimmerBox(
-                    modifier = Modifier.fillMaxSize().padding(vertical = 10.dp),
-                    shape = RoundedCornerShape(12.dp),
-                )
-            } else {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp)
-                        .clip(MaterialTheme.shapes.medium)
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    listOf(0.46f, 0.92f, 0.86f, 0.90f, 0.72f, 0.58f).forEach { fraction ->
-                        HermesShimmerBox(
-                            modifier = Modifier.fillMaxWidth(fraction).height(13.dp),
-                            shape = RoundedCornerShape(6.dp),
-                        )
+                } else if (format == TranscriptFormat.Picture) {
+                    HermesShimmerBox(
+                        modifier = Modifier.fillMaxSize().padding(vertical = 10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                } else {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        listOf(0.46f, 0.92f, 0.86f, 0.90f, 0.72f, 0.58f).forEach { fraction ->
+                            HermesShimmerBox(
+                                modifier = Modifier.fillMaxWidth(fraction).height(13.dp),
+                                shape = RoundedCornerShape(6.dp),
+                            )
+                        }
                     }
                 }
             }
         }
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { controls() }
-        return
-    }
-    if (result.text != null) {
-        TranscriptTextReader(
-            result.text,
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(top = 10.dp)
-                .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(14.dp),
-        )
-    } else {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            itemsIndexed(result.pages) { index, page ->
-                SheetPreview(page, index, result.pages.size)
+        result.text != null -> {
+            TranscriptTextReader(
+                result.text,
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(14.dp),
+            )
+        }
+        else -> {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(result.pages) { index, page ->
+                    SheetPreview(page, index, result.pages.size)
+                }
             }
         }
     }
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-        if (result.text != null && result.asFile) Hint("内容较长，将分享 .${format.extension} 文件")
-        if (result.pages.size > 1) Hint("共 ${result.pages.size} 张长图。分享时分开发送，保存时打包为 ZIP。")
         controls()
-        TranscriptExportActions(result, allowed)
+        if (result != null) {
+            if (result.text != null && result.asFile) Hint(hermesString(AppStringKey.SHARE_LONG, format.extension))
+            if (result.pages.size > 1) Hint(hermesString(AppStringKey.SHARE_PAGES, result.pages.size))
+            TranscriptExportActions(result, allowed)
+        }
     }
 }
 
@@ -386,12 +408,12 @@ private fun SheetPreview(
     if (image == null) {
         if (failed) {
             Box(area.background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                Text("预览图片已失效")
+                Text(hermesString(AppStringKey.SHARE_PAGE_LOST))
             }
         } else {
             HermesShimmerBox(modifier = area, shape = RoundedCornerShape(12.dp))
         }
     } else {
-        Image(image, "第 ${index + 1} 张，共 $total 张长图", area.testTag("excerpt-page-${index + 1}"))
+        Image(image, hermesString(AppStringKey.SHARE_PAGE, index + 1, total), area.testTag("excerpt-page-${index + 1}"))
     }
 }

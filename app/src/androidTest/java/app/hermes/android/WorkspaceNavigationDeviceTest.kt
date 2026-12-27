@@ -232,12 +232,13 @@ class WorkspaceNavigationDeviceTest {
     fun contextualToolsPreserveTheRecipientAndHideUnavailableEditingActions() {
         val selected = mutableListOf<ParityChatOverlay>()
         var editable by mutableStateOf(false)
+        val session = SessionState("private")
         ui.setContent {
             Compact {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ConversationTools(
                         profile = "partner-a",
-                        showHistory = true,
+                        review = ChatReview(session, { true }, { true }, { editable }, { true }),
                         editable = editable,
                         canUseQueue = editable,
                         openOverlay = { selected.add(it) },
@@ -247,6 +248,8 @@ class WorkspaceNavigationDeviceTest {
             }
         }
         ui.onNodeWithText("回看对话").performScrollTo().performClick()
+        ui.onNodeWithText("输入历史").assertDoesNotExist()
+        ui.onNodeWithText("本次对话的成果").assertExists()
         ui.onNodeWithText("时间线").performScrollTo().performClick()
         ui.onNodeWithText("输入与执行").performScrollTo().performClick()
         ui.onNodeWithText("发送队列").assertDoesNotExist()
@@ -999,5 +1002,98 @@ class WorkspaceNavigationDeviceTest {
             ui.onNodeWithTag("directory-Activity").performScrollToNode(hasTestTag("activity-idle"))
             ui.onNodeWithTag("activity-idle").assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun theOnlyRemainingReaderIsDirectAndAnOldTapCannotOpenAReplacementSession() {
+        val session =
+            SessionState("review").apply {
+                botProfile = "alpha"
+                sessionId = "first"
+            }
+        val selected = mutableListOf<ParityChatOverlay>()
+        var canRead by mutableStateOf(true)
+        ui.setContent {
+            Compact {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ConversationTools(
+                        profile = null,
+                        review = ChatReview(session, { canRead }, { true }, { false }, { false }),
+                        editable = false,
+                        canUseQueue = false,
+                        openOverlay = { selected += it },
+                        openPage = { error("Unexpected route") },
+                    )
+                }
+            }
+        }
+        ui.onNodeWithText("回看对话").assertDoesNotExist()
+        ui.onNodeWithText("输入历史").assertDoesNotExist()
+        ui.onNodeWithText("本次对话的成果").assertDoesNotExist()
+        val timeline = ui.onNodeWithText("时间线").performScrollTo()
+        val stale = checkNotNull(timeline.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.runOnIdle {
+            session.sessionId = "second"
+            canRead = false
+            assertTrue(stale())
+            assertTrue(selected.isEmpty())
+        }
+        timeline.assertDoesNotExist()
+        ui.runOnIdle { canRead = true }
+        timeline.performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(ParityChatOverlay.Timeline), selected) }
+    }
+
+    @Test
+    fun aGroupOpensOnlyItsOwnTaskResultsAndARegrantNeedsAnotherTap() {
+        val room = HostedGroupRoom("alpha", "one", "Demo", listOf(HostedGroupMember("alpha")), true, 0L)
+        val session = SessionState("group").apply { hostedRoomKey = room.key }
+        val shown = TaskResult(ResultSource(ResultKind.Group, "alpha", room.key, "one", "Visible"), 1L, "Done", "One")
+        val rows =
+            listOf(
+                shown.copy(source = shown.source.copy(owner = room.copy(id = "two").key, title = "Another room")),
+                shown.copy(source = shown.source.copy(kind = ResultKind.Native, title = "Private")),
+                shown,
+            )
+        var version by mutableStateOf(1)
+        val visits = mutableListOf<TaskResult>()
+        ui.setContent {
+            HermesTheme {
+                val captured = version
+                val review = RoomResultReview(room) { version == captured && captured > 0 }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    RoomResultTool(review, rows) { visits += it }
+                    ConversationTools(
+                        profile = null,
+                        review = ChatReview(session, { true }, { true }, { true }, { true }),
+                        editable = true,
+                        canUseQueue = false,
+                        openOverlay = { error("No private overlay") },
+                        openPage = { error("Unexpected route") },
+                    )
+                }
+            }
+        }
+        val action = ui.onNodeWithText("本群任务结果")
+        ui.onNodeWithText("回看对话").assertDoesNotExist()
+        action.performScrollTo().performClick()
+        ui.onNodeWithText("Private").assertDoesNotExist()
+        ui.onNodeWithText("Another room").assertDoesNotExist()
+        val item = ui.onNodeWithText("Visible").assertIsDisplayed()
+        val stale = checkNotNull(item.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.runOnIdle {
+            version = 2
+            assertTrue(stale())
+            assertTrue(visits.isEmpty())
+        }
+        item.assertDoesNotExist()
+        action.performScrollTo().performClick()
+        item.assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(shown), visits)
+            version = 0
+        }
+        action.assertDoesNotExist()
+        item.assertDoesNotExist()
     }
 }

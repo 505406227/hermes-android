@@ -26,6 +26,7 @@ internal data class UnreadSnapshot(
     val marks: Set<String> = emptySet(),
     val count: Int = results.size + notices.size + marks.size,
     val alerts: EntryNotices? = null,
+    val privateScope: PrivateReadScope? = null,
 )
 
 internal fun MessageFeedRow.unreadSnapshot(marked: Boolean): UnreadSnapshot =
@@ -186,6 +187,7 @@ internal class ConversationReads(
     private val markers: MessageReadState,
     private val onMarked: () -> Unit = {},
     private val authorize: (UnreadSnapshot, List<TaskResult>) -> DeliveryPermission? = { _, _ -> { true } },
+    private val identities: (() -> SessionIdentityIndex)? = null,
     private val active: () -> Boolean,
 ) {
     var total by mutableStateOf(UnreadSnapshot())
@@ -223,12 +225,11 @@ internal class ConversationReads(
                     .filter { canPresent(it.source) },
                 markers::marked,
                 markers::hasRead,
+                identities?.invoke() ?: SessionIdentityIndex.from(SessionDirectory(stored = listOfNotNull(directory))),
             )
-        if (session?.previewUnavailable == true || session?.hostedRoomKey != null) return visible
-        if (directory != null && session != null && directory.findLocal(listOf(session)) !== session) return visible
+        val scope = visible.privateScope ?: return visible
         val profile = session?.botProfile ?: directory?.sessionId?.sessionProfile() ?: return visible
-        val ids = session?.knownSessionKeys().orEmpty() + directory?.allKnownKeys().orEmpty()
-        return visible.withAlerts(profile, ids, null)
+        return visible.withAlerts(profile, scope.sessions, null)
     }
 
     fun snapshot(
@@ -242,7 +243,15 @@ internal class ConversationReads(
         val visible = row.unreadSnapshot(markers.marked(row.key))
         val profile = row.room?.profile ?: row.profile ?: return visible
         val ids = row.item.sessionIds.toSet() + row.local?.knownSessionKeys().orEmpty()
-        return visible.withAlerts(profile, ids, row.room?.key)
+        if (row.room != null) return visible.withAlerts(profile, emptySet(), row.room.key)
+        val index = identities?.invoke() ?: SessionIdentityIndex.from(SessionDirectory(stored = listOfNotNull(row.item.directoryEntry)))
+        if (row.local?.let(index::crossesForkBoundary) == true) return UnreadSnapshot()
+        val results =
+            store.state.value.entries
+                .filter { it.key in visible.results }
+        if (results.size != visible.results.size || results.any { !it.source.belongsToRead(ids, index) }) return UnreadSnapshot()
+        val scope = PrivateReadScope.capture(profile, ids, results, index) ?: return UnreadSnapshot()
+        return visible.copy(privateScope = scope).withAlerts(profile, scope.sessions, null)
     }
 
     private fun UnreadSnapshot.withAlerts(
@@ -262,8 +271,15 @@ internal class ConversationReads(
         snapshot: UnreadSnapshot,
     ) = entering(Entry(session, snapshot))
 
+    private fun Entry.current(session: SessionState): Boolean {
+        if (!matches(session)) return false
+        val scope = snapshot.privateScope ?: return true
+        val index = identities?.invoke() ?: return !session.forkQuarantined
+        return scope.retains(session, index)
+    }
+
     fun entering(captured: Entry) {
-        if (active() && captured.matches(captured.target)) entry = captured
+        entry = captured.takeIf { active() && it.current(it.target) }
     }
 
     @Composable
@@ -274,11 +290,11 @@ internal class ConversationReads(
         roomPermission: DeliveryPermission? = null,
     ) {
         val captured = entry ?: return
-        if (!allowed || !captured.matches(session)) {
+        if (!allowed || !captured.current(session)) {
             SideEffect { if (entry === captured) entry = null }
         } else if (visible) {
             WhileReaderFocused(session, captured) {
-                if (entry === captured && active() && captured.matches(session) && roomPermission?.invoke() != false) {
+                if (entry === captured && active() && captured.current(session) && roomPermission?.invoke() != false) {
                     entry = null
                     captured.snapshot.alerts?.let { store.dismissEntryNotices(session, it) }
                     store.readOnEntry(captured.snapshot.results)

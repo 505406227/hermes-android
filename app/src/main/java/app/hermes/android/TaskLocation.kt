@@ -219,22 +219,8 @@ internal class TaskAccess(
         }
     }
 
-    private fun crossesForkBoundary(session: SessionState): Boolean {
-        if (session.placeholderSid) return false
-        if (session.forkQuarantined) return true
-        val keys =
-            buildSet {
-                addAll(session.knownSessionKeys())
-                session.historySessionId?.takeIf(String::isNotBlank)?.let {
-                    add(if (it.sessionProfile() != null) it else profileSessionKey(session.botProfile, it))
-                }
-            }
-        if (keys.size <= 1) return false
-        val combined = state.directory.sessions() + sprint.archivedEntries.values.flatten()
-        val forkChildKeys = sessionForkChildKeys(combined.asSequence(), state.knownForkLinks)
-        val forkParents = sessionForkParentMap(combined.asSequence(), state.knownForkLinks)
-        return session.crossesForkBoundary(forkChildKeys, combined, forkParents)
-    }
+    private fun crossesForkBoundary(session: SessionState): Boolean =
+        session.crossesForkBoundary(state) { sprint.archivedEntries.values.flatten() }
 
     fun session(key: String): SessionState? = state.sessions[key] ?: state.composer.takeIf { it.key == key }
 

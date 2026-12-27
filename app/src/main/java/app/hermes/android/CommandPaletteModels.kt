@@ -100,6 +100,11 @@ internal enum class CommandPaletteSettingRoute(
 
 /** The feature directory and command palette should resolve the same words to the same destinations. */
 internal object InterfaceSearchTerms {
+    private fun labels(vararg keys: AppStringKey): List<String> =
+        listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)
+            .flatMap { locale -> keys.map { AppStrings.resolve(locale, it) } }
+            .distinct()
+
     val preset =
         listOf(
             "菜单布局",
@@ -116,7 +121,7 @@ internal object InterfaceSearchTerms {
             "interface preset",
             "preset",
             "kjsz",
-        )
+        ) + labels(AppStringKey.PRESET_QUICK, AppStringKey.PRESET_LAYOUT)
     val presetKeywords =
         listOf(
             "新手",
@@ -130,7 +135,7 @@ internal object InterfaceSearchTerms {
             "beginner",
             "advanced",
             "full",
-        )
+        ) + labels(AppStringKey.PRESET_SIMPLE, AppStringKey.PRESET_ADVANCED, AppStringKey.PRESET_FULL)
     val guide =
         listOf(
             "新手教程",
@@ -153,7 +158,7 @@ internal object InterfaceSearchTerms {
             "getting started",
             "tutorial",
             "user guide",
-        )
+        ) + labels(AppStringKey.START_GUIDE, AppStringKey.START_REVIEW_TIPS, AppStringKey.START_INTRO)
 }
 
 internal enum class CommandPaletteSystemAction(
@@ -631,4 +636,5 @@ internal data class CommandPaletteDataSourceSnapshot(
     val activeRun: CommandPaletteActiveRunSnapshot = CommandPaletteActiveRunSnapshot(),
     val slashCapabilities: SlashCommandCapabilities = SlashCommandCapabilities(sessionAuthority = true),
     val commandIssue: String? = null,
+    val locale: HermesLocale = HermesLocale.ZH_CN,
 )

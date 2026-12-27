@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -205,5 +206,94 @@ class ConnectionGuideDeviceTest {
         closeGuide()
         model.performScrollTo().assertTextContains("fixture-model")
         ui.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun changingLanguageInsideTheRemoteGuideKeepsTheAddressAndWaitsForConnect() {
+        var language by mutableStateOf(HermesLocale.EN)
+        val discoveries = mutableListOf<String>()
+        ui.setContent {
+            ProvideHermesLocaleLayoutDirection(language) {
+                HermesTheme {
+                    NousLoginScreen(
+                        sharedCount = 0,
+                        initialError = null,
+                        activeServer = null,
+                        servers = emptyList(),
+                        onSelectServer = { error("No saved server") },
+                        onRemoveServer = { error("No saved server") },
+                        onDevice = { error("Unexpected switch") },
+                        signIn = { error("Unexpected external sign-in") },
+                        onCancel = { error("Unexpected cancellation") },
+                        onSignedIn = { error("Unexpected sign-in") },
+                        discoverProviders = { server ->
+                            discoveries += server.originKey
+                            listOf(DashboardAuthProviderOption("password", "Password", true))
+                        },
+                        signInWithPassword = { _, _, _, _ -> error("Unexpected sign-in") },
+                    )
+                }
+            }
+        }
+        val address = ui.onNodeWithTag("login-address")
+        val toggle = ui.onNodeWithTag("connection-guide")
+        val hint = ui.onNodeWithTag("connection-guide-remote")
+        assertEquals("Collapsed", toggle.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        address.performScrollTo().performTextReplacement("https://guide.invalid")
+        toggle.performScrollTo().performClick()
+        hint.performScrollTo().assertTextContains("Tap Connect", substring = true)
+        ui.runOnIdle { language = HermesLocale.AR }
+        assertEquals("موسع", toggle.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        hint.performScrollTo().assertTextContains("أدخل عنوان خادم Hermes", substring = true)
+        ui.onNodeWithText("اختر طريقة الاتصال").performScrollTo().assertIsDisplayed()
+        address.performScrollTo().assertTextContains("https://guide.invalid")
+        ui.runOnIdle { assertTrue(discoveries.isEmpty()) }
+        toggle.performScrollTo().performClick()
+        hint.assertDoesNotExist()
+        ui
+            .onNodeWithTag("login-continue")
+            .performScrollTo()
+            .assertTextContains("اتصال")
+            .performClick()
+        ui.onNodeWithTag("login-username").performScrollTo().performTextReplacement("fixture")
+        ui.onNodeWithTag("login-password").performScrollTo().performTextReplacement("synthetic")
+        ui.onNodeWithText("إظهار").performScrollTo().performClick()
+        ui.onNodeWithText("إخفاء").assertExists()
+        toggle.performScrollTo().performClick()
+        ui.onNodeWithText("إظهار").assertExists()
+        ui.runOnIdle { language = HermesLocale.EN }
+        ui.onNodeWithText("Show").assertExists()
+        ui.onNodeWithText("Hide").assertDoesNotExist()
+        ui.onNodeWithTag("login-username").performScrollTo().assertTextContains("fixture")
+        ui.runOnIdle { assertEquals(listOf("https://guide.invalid/"), discoveries) }
+    }
+
+    @Test
+    fun theLocalGuideFollowsTheLanguageWithoutChangingTheModelOrTheSelectedConnection() {
+        var language by mutableStateOf(HermesLocale.AR)
+        var model by mutableStateOf("")
+        ui.setContent {
+            ProvideHermesLocaleLayoutDirection(language) {
+                HermesTheme {
+                    PhoneEntrySurface(standalone = true, showAbout = true, leave = { error("Unexpected exit") }) { about ->
+                        ConnectionHeader(local = true, enabled = true, onAbout = about) { error("Unexpected switch") }
+                        LocalModelChoice(model, emptyList(), false) { model = it }
+                    }
+                }
+            }
+        }
+        val field = ui.onNodeWithTag("local-model")
+        field.performScrollTo().performTextReplacement("fixture-model")
+        val toggle = ui.onNodeWithTag("connection-guide")
+        toggle.performScrollTo().assertTextContains("دليل البدء").performClick()
+        ui.onNodeWithTag("connection-guide-local").performScrollTo().assertTextContains("اختر مزوّد النموذج", substring = true)
+        ui.runOnIdle { language = HermesLocale.EN }
+        ui.onNodeWithTag("connection-guide-remote").assertDoesNotExist()
+        ui.onNodeWithTag("connection-guide-local").performScrollTo().assertTextContains("Choose a model provider", substring = true)
+        ui.onNodeWithText("Local").assertExists()
+        ui.onNodeWithText("Server").assertExists()
+        toggle.performScrollTo().assertTextContains("Hide quick start").performClick()
+        field.performScrollTo().assertTextContains("fixture-model")
+        ui.runOnIdle { assertEquals("fixture-model", model) }
     }
 }

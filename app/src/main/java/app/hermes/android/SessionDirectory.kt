@@ -386,6 +386,10 @@ private fun DirectorySession.mergeDuplicate(
             } else {
                 newest.source.ifBlank { secondary.source }
             }
+    if (isFork && storedSessionId == other.storedSessionId) {
+        // Keep a proven alias and its fork evidence even when the newer page omitted them.
+        return mergeDuplicateStoredEntry(this, other, forkChildKeys).copy(source = mergedSource)
+    }
     val mergedAliases =
         if (isFork) {
             setOf(newest.sessionId, newest.storedSessionId).filterTo(linkedSetOf()) { it.isNotBlank() }

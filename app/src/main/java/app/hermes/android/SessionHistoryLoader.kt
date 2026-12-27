@@ -376,11 +376,7 @@ internal class SessionHistoryLoader(
 
     internal fun crossesForkBoundary(s: SessionState): Boolean =
         withReadSnapshot {
-            s.crossesForkBoundary(
-                currentForkChildKeys(),
-                state.directory.sessions() + archivedEntries(),
-                currentForkParentMap(),
-            )
+            s.crossesForkBoundary(state, archivedEntries)
         }
 
     private fun currentForkChildKeys(): Set<String> =

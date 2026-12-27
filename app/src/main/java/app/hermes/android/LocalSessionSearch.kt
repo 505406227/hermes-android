@@ -119,7 +119,10 @@ internal class SessionSearchInvalidationEpochs {
 internal interface LocalSessionSearchSource {
     val revision: StateFlow<Long>
 
-    suspend fun search(query: String): List<LocalSessionSearchHit>
+    suspend fun search(
+        query: String,
+        forkChildKeys: Set<String> = emptySet(),
+    ): List<LocalSessionSearchHit>
 }
 
 internal interface SearchDbBackend {
@@ -504,12 +507,15 @@ internal class LocalSessionSearch private constructor(
         return changed
     }
 
-    override suspend fun search(query: String): List<LocalSessionSearchHit> {
+    override suspend fun search(
+        query: String,
+        forkChildKeys: Set<String>,
+    ): List<LocalSessionSearchHit> {
         val terms = sessionSearchTerms(query)
         if (terms.isEmpty()) return emptyList()
         val backing = backend ?: return emptyList()
         val caller = currentCoroutineContext()
-        return backing.use(emptyList()) { db -> db.findSessionHits(ownerId, terms) { caller.ensureActive() } }
+        return backing.use(emptyList()) { db -> db.findSessionHits(ownerId, terms, forkChildKeys) { caller.ensureActive() } }
     }
 
     suspend fun cachedMessage(hit: LocalSessionSearchHit): ChatMsg? {

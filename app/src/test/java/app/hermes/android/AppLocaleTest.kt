@@ -1,6 +1,9 @@
 package app.hermes.android
 
 import androidx.compose.ui.unit.LayoutDirection
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,6 +43,65 @@ class AppLocaleTest {
     }
 
     @Test
+    fun toolSheetKeepsDistinctActionsAndResolvesLabelsWhenTheLanguageChanges() {
+        val expected =
+            listOf(
+                "Search this chat",
+                "Share",
+                "Reference a chat",
+                "Related branches",
+                "Invite a bot to the group",
+                "Independent review",
+                "Delegate a task",
+                "View group members",
+                "Rename group",
+                "Stop all work in this group",
+                "Disband group",
+                "Context usage",
+            )
+        val ids = ConversationActionId.entries
+        assertEquals(expected, ids.map { AppStrings.resolve(HermesLocale.EN, it.labelKey) })
+        assertEquals(ConversationActionSection.Tools, defaultConversationActionSection(ConversationActionId.ContextUsage))
+        assertEquals(R.drawable.ic_info, defaultConversationActionIcon(ConversationActionId.ContextUsage))
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            val keys =
+                ids.map { it.labelKey } +
+                    ids.mapNotNull { it.subtitleKey } +
+                    ConversationActionSection.entries.map { it.titleKey } +
+                    TranscriptDisplayMode.entries.map { it.labelKey }
+            for (key in keys) {
+                val label = AppStrings.resolve(locale, key)
+                assertTrue(label.isNotBlank())
+                assertFalse(label.any { it in '一'..'龥' })
+            }
+            assertEquals(ids.size, ids.map { AppStrings.resolve(locale, it.labelKey) }.distinct().size)
+        }
+        assertEquals("high", reasoningEffortLabel(" HIGH ", HermesLocale.EN))
+        assertEquals("极高", reasoningEffortLabel("xhigh"))
+        assertEquals("مرتفع جدا", reasoningEffortLabel("xhigh", HermesLocale.AR))
+        assertEquals("new-level", reasoningEffortLabel(" new-level ", HermesLocale.EN))
+        assertEquals("\u2068new-level\u2069", reasoningEffortLabel("new-level", HermesLocale.AR))
+    }
+
+    @Test
+    fun toolSheetNeverReportsUnknownOrEstimatedContextUseAsAnExactZero() {
+        val measured = SessionContextSummary(250L, 1000L, percent = 0)
+        val unknown = measured.copy(usageKnown = false)
+        val en = HermesLocale.EN
+        assertEquals("25% used · 250 / 1,000", measured.toolsUsageLabel(en))
+        assertEquals("0% used · 0 / 1,000", measured.copy(usedTokens = 0L).toolsUsageLabel(en))
+        assertEquals("About 25% used · 250 / 1,000", measured.copy(estimated = true).toolsUsageLabel(en))
+        assertEquals("Usage unknown · Capacity 1,000", unknown.toolsUsageLabel(en))
+        assertEquals("Usage unknown", unknown.copy(maxTokens = 0L).toolsUsageLabel(en))
+        assertEquals("250 tokens used", measured.copy(maxTokens = 0L).toolsUsageLabel(en))
+        assertEquals("About 250 tokens used", measured.copy(estimated = true, maxTokens = -1L).toolsUsageLabel(en))
+        assertEquals("Usage unknown · Capacity 1,000", measured.copy(usedTokens = -1L).toolsUsageLabel(en))
+        assertEquals("已用约 25% · 250 / 1,000", measured.copy(estimated = true).toolsUsageLabel(HermesLocale.ZH_CN))
+        assertEquals("المستخدم \u206625%\u2069 · \u2066250 / 1,000\u2069", measured.toolsUsageLabel(HermesLocale.AR))
+        assertFalse(unknown.toolsUsageLabel(HermesLocale.AR).contains("250"))
+    }
+
+    @Test
     fun resolveHermesLocaleMapsOfficialTagsVariantsAndSystem() {
         assertEquals(HermesLocale.SYSTEM, resolveHermesLocale(null))
         assertEquals(HermesLocale.SYSTEM, resolveHermesLocale(""))
@@ -57,6 +119,41 @@ class AppLocaleTest {
         assertEquals(HermesLocale.AR, resolveHermesLocale("ar-EG"))
         // Unknown languages fall back deterministically to English.
         assertEquals(HermesLocale.EN, resolveHermesLocale("sw-KE"))
+    }
+
+    @Test
+    fun firstUseDisclosureSharedCountAndServerRemovalKeepTheirMeaning() {
+        val site = "https://fixture.invalid/a%20b"
+        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            for (key in listOf(AppStringKey.START_UNOFFICIAL, AppStringKey.START_UNOFFICIAL_SHORT)) {
+                val label = AppStrings.resolve(locale, key)
+                assertTrue(label, label.contains("Hermes Agent"))
+                val independent =
+                    when (locale) {
+                        HermesLocale.ZH_CN -> "非官方"
+                        HermesLocale.AR -> "غير رسمي"
+                        else -> "unofficial"
+                    }
+                assertTrue(label, label.contains(independent))
+            }
+            val shared = AppStrings.resolve(locale, AppStringKey.START_SHARED_COUNT, 12)
+            assertTrue(shared, shared.contains("12") || shared.contains("١٢"))
+            val impact = serverRemovalExplanation(site, locale)
+            assertTrue(impact, site in impact)
+            assertFalse(impact, "%1\$s" in impact)
+        }
+        val en = serverRemovalExplanation(site, HermesLocale.EN)
+        for (part in listOf("phone", "background", "folder", "drafts", "chats", "device registration")) {
+            assertTrue(en, en.contains(part, ignoreCase = true))
+        }
+        val ar = serverRemovalExplanation(site, HermesLocale.AR)
+        for (part in listOf("الهاتف", "الخلفية", "المجلدات", "المسودات", "المحادثات", "تسجيل الجهاز")) {
+            assertTrue(ar, ar.contains(part))
+        }
+        assertEquals(
+            "移除「$site」的地址和登录，并停用此账号的手机、后台和文件夹授权。保留草稿和会话。远端设备登记仍需在原站撤销。",
+            serverRemovalExplanation(site, HermesLocale.ZH_CN),
+        )
     }
 
     @Test
@@ -239,8 +336,7 @@ class AppLocaleTest {
             ?: error("Could not locate app/src/main/res from ${File(".").absolutePath}")
     }
 
-    private fun parseXml(file: File) =
-        DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+    private fun parseXml(file: File) = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
 
     private fun parseStringResources(file: File): Map<String, String> {
         assertTrue("Missing XML resource file: ${file.path}", file.isFile)
@@ -269,5 +365,236 @@ class AppLocaleTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun quickSettingsAndFirstUseHaveTheSameLabelsInTheCatalogAndInResources() {
+        val base = locateResDir()
+        val catalog =
+            mapOf(
+                HermesLocale.ZH_CN to "values",
+                HermesLocale.EN to "values-en",
+                HermesLocale.AR to "values-ar",
+            )
+        val prefixes =
+            listOf(
+                "PRESET_",
+                "MENU_",
+                "START_",
+                "GUIDE_",
+                "SETUP_",
+                "TOOLS_",
+                "EFFORT_",
+                "TOP_",
+                "FIND_",
+                "SITE_",
+                "CONTROL_",
+                "SHARE_",
+                "DELETE_",
+            )
+        val placeholderRegex = Regex("%\\d+\\$[sd]")
+        for ((locale, folder) in catalog) {
+            val resources = parseStringResources(File(base, "$folder/strings_parity.xml"))
+            val labels = AppStringKey.entries.filter { entry -> prefixes.any(entry.name::startsWith) }
+            val names = labels.map { it.name }
+            for (key in listOf("PRESET_LAYOUT_VALUE", "PRESET_SIMPLE", "START_CONNECT", "MENU_MORE", "SETUP_GENERAL")) {
+                assertTrue("Missing $key for $locale", key in names)
+            }
+            for (key in labels) {
+                val value = AppStrings.resolve(locale, key)
+                assertEquals("$locale $key", resources[key.resourceName], value)
+                assertTrue("$locale $key", value.isNotBlank())
+                if (locale != HermesLocale.ZH_CN) assertFalse("$locale $key", value.any { it in '一'..'龥' })
+                if (locale != HermesLocale.ZH_CN) {
+                    val expectedTokens =
+                        placeholderRegex
+                            .findAll(AppStrings.resolve(HermesLocale.ZH_CN, key))
+                            .map { it.value }
+                            .sorted()
+                            .toList()
+                    val actualTokens =
+                        placeholderRegex
+                            .findAll(value)
+                            .map { it.value }
+                            .sorted()
+                            .toList()
+                    assertEquals("$locale $key placeholders", expectedTokens, actualTokens)
+                }
+            }
+        }
+        assertTrue(
+            "Arabic CONTROL_SCOPE must state conditional activation",
+            AppStrings.resolve(HermesLocale.AR, AppStringKey.CONTROL_SCOPE).startsWith("عند التفعيل"),
+        )
+        val blocked =
+            SessionSidebarItem(
+                key = "session:a:1",
+                title = "Main",
+                status = null,
+                selected = false,
+                lastActiveAt = 1L,
+                onSelect = {},
+                sessionIds = setOf("a:1"),
+                reviewAliases = setOf("a:2"),
+            ).withActivityGuards(emptySet(), running = setOf("a:2"), locale = HermesLocale.EN)
+        assertEquals(
+            AppStrings.resolve(HermesLocale.EN, AppStringKey.DELETE_BLOCKED_RELATED),
+            blocked.deletionBlockedReason,
+        )
+        assertFalse(blocked.deletionBlockedReason.orEmpty().any { it in '一'..'龥' })
+        val localFallback =
+            resolveEffectiveSidebarServers(
+                savedServers = emptyList(),
+                serverName = "Local",
+                serverHealth = null,
+                currentServerOriginKey = phoneOrigin.toString(),
+            ).single()
+        assertTrue(localFallback.isLocal)
+        val unverifiedLocalFallback =
+            resolveEffectiveSidebarServers(
+                savedServers = emptyList(),
+                serverName = phoneOrigin.toString(),
+                serverHealth = ServerHealthSnapshot(phoneOrigin.toString(), ServerHealthState.HEALTHY, checkedAt = 1L),
+                currentServerOriginKey = null,
+            ).single()
+        assertFalse(unverifiedLocalFallback.isLocal)
+        assertEquals(null, unverifiedLocalFallback.health)
+    }
+
+    @Test
+    fun allThreeLayoutsAreFindableAfterALanguageChangeWithoutLosingOldSearchTerms() {
+        val modes = listOf("简洁", "进阶", "完整", "新手", "会话菜单")
+        for (
+        (locale, terms) in
+        listOf(
+            HermesLocale.EN to listOf("Quick settings", "Menu layout", "Simple", "Full"),
+            HermesLocale.AR to listOf("الإعدادات السريعة", "تخطيط القائمة", "مبسط", "متقدم", "كامل"),
+        )
+        ) {
+            for (term in terms + modes) {
+                val item = filterLocalSettingsEntries(term, locale).single { it.localPage == "preset" }
+                assertEquals(terms.first(), item.title)
+                assertEquals(AppStrings.resolve(locale, AppStringKey.SETUP_GENERAL), item.groupLabel)
+            }
+            val advanced = AppStrings.resolve(locale, AppStringKey.SETUP_ADVANCED)
+            assertEquals("advanced", filterLocalSettingsEntries(advanced, locale).first().localPage)
+        }
+    }
+
+    @Test
+    fun starterMessagesKeepTheirIdentityAndNeverRequestImmediateScheduling() {
+        val original = OnboardingDefaults.starterIdeas
+        val english = OnboardingDefaults.starterIdeas(HermesLocale.EN)
+        val arabic = OnboardingDefaults.starterIdeas(HermesLocale.AR)
+        val fallback = OnboardingDefaults.starterIdeas(HermesLocale.JA)
+        assertEquals(listOf("plan_day", "explain_code", "summarize_doc", "automate_routine"), original.map { it.id })
+        for (list in listOf(english, arabic, fallback)) {
+            assertEquals(original.map { it.id }, list.map { it.id })
+            assertEquals(4, list.map { it.prompt }.distinct().size)
+            assertTrue(list.all { it.title.isNotBlank() && it.prompt.isNotBlank() })
+        }
+        assertEquals(english, fallback)
+        assertTrue(original.last().prompt.endsWith("暂不创建任务。"))
+        assertTrue(english.last().prompt.endsWith("Do not create a task yet."))
+        assertTrue(arabic.last().prompt.endsWith("ولا تنشئ مهمة الآن."))
+        assertEquals("تخطيط القائمة · متقدم", AppStrings.resolve(HermesLocale.AR, AppStringKey.PRESET_LAYOUT_VALUE, "متقدم"))
+    }
+
+    @Test
+    fun deleteImpactPreservesTheLiteralTitleAndAllWarningsAcrossLocales() {
+        val title = "Plan %1\$s · 75%"
+        val item =
+            SessionSidebarItem(
+                key = "session:alpha:doc",
+                title = title,
+                status = null,
+                selected = true,
+                lastActiveAt = 3L,
+                onSelect = {},
+                sessionIds = setOf(profileSessionKey("alpha", "doc")),
+                profileName = "alpha",
+                sourceChannel = "gateway",
+            )
+        val review = assessSessionDelete(item, null)
+        assertTrue(review.canDelete)
+        assertTrue(review.warningText.contains("永久删除「$title」"))
+        assertTrue(review.warningText(HermesLocale.EN).contains("permanently deletes “$title”"))
+        assertTrue(review.warningText(HermesLocale.AR).contains("\u2068${title}\u2069"))
+        val blocked = assessSessionDelete(item.copy(hasLocalDraft = true), null)
+        assertFalse(blocked.canDelete)
+        assertTrue(blocked.warningText.endsWith("请先处理尚未发送的草稿。"))
+        assertTrue(blocked.warningText(HermesLocale.EN).endsWith("Review your unsent draft first."))
+        assertTrue(blocked.warningText(HermesLocale.AR).endsWith("راجع المسودة غير المرسلة أولا."))
+    }
+
+    @Test
+    fun directoryFindsEveryDisplayedModuleNameAndPreservesItsGroupAndTarget() {
+        val entries = filterParityRouteCatalog("")
+        assertTrue(entries.any { it.route == ParityRoute.OnboardingReplay })
+        assertTrue(entries.any { it.route == ParityRoute.SkillCurator })
+        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            for (entry in entries) {
+                val placement = entry.route.placement()
+                val name = placement.localizedTitle(locale)
+                assertTrue(name.isNotBlank())
+                if (locale != HermesLocale.ZH_CN) assertFalse(name, name.any { it in '一'..'龥' })
+                assertTrue(name, entry in filterParityRouteCatalog("  $name  ", entry.group, locale))
+                assertTrue(name, entry in filterParityRouteCatalog(placement.title, locale = locale))
+                val other = ParityRouteGroup.entries.first { it != entry.group }
+                assertFalse(name, entry in filterParityRouteCatalog(name, other, locale))
+            }
+        }
+        val results = filterParityRouteCatalog("تثبيت المهارات وإدارتها", locale = HermesLocale.AR)
+        assertEquals(ParityRoute.SkillCurator, results.single().route)
+        val group = filterParityRouteCatalog("Memory and skills", locale = HermesLocale.EN)
+        assertTrue(group.any { it.route == ParityRoute.SkillCurator })
+        assertTrue(group.any { it.route == ParityRoute.MemoryEditor })
+    }
+
+    @Test
+    fun guideProblemsKeepTheExactCauseAndRenderInTheCurrentLanguage() {
+        assertEquals(null, guidanceReadKey(null))
+        val keys = ServiceIssue.entries.map { requireNotNull(guidanceReadKey(it)) }
+        assertEquals(ServiceIssue.entries.size, keys.toSet().size)
+        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            assertEquals(keys.size, keys.map { AppStrings.resolve(locale, it) }.toSet().size)
+        }
+        assertEquals(AppStringKey.GUIDE_OFFLINE, guidanceReadKey(ServiceIssue.OFFLINE))
+        assertEquals(AppStringKey.GUIDE_APP_RESTRICTED, guidanceReadKey(ServiceIssue.APP_RESTRICTED))
+        assertEquals(AppStringKey.GUIDE_PERMISSION, guidanceReadKey(ServiceIssue.PERMISSION))
+        assertEquals(AppStringKey.GUIDE_AUTHENTICATION, guidanceReadKey(ServiceIssue.AUTHENTICATION))
+        val session = SessionState("guide").apply { botProfile = "test" }
+        val target = ExampleDestination(session, 1, "test", 9L)
+        assertEquals(null, target.rejection(session, 1, "test", 9L, true))
+        session.input = "keep"
+        assertEquals(AppStringKey.GUIDE_DEST_DRAFT, target.rejection(session, 1, "test", 9L, true))
+        assertEquals(AppStringKey.GUIDE_DEST_CHANGED, target.rejection(session, 1, "test", 10L, true))
+        assertEquals("keep", session.input)
+        session.input = ""
+        session.forkQuarantined = true
+        assertEquals(AppStringKey.GUIDE_DEST_READ_ONLY, target.rejection(session, 1, "test", 9L, true))
+        assertTrue(session.input.isEmpty())
+    }
+
+    @Test
+    fun menuUsesTheActiveLanguageForBuiltInThemesAndKeepsImportedNamesLiteral() {
+        val theme = HermesThemePackSpec()
+        val names = setOf("Window Light", "Hermes Warm Paper", "Forest", "Wallpaper colors")
+        val modes = setOf("System default", "Light", "Dark")
+        val all =
+            HermesThemePack.entries.flatMap { palette ->
+                HermesThemeMode.entries.map { mode -> theme.copy(themePack = palette, themeMode = mode) }
+            }
+        val expected = names.flatMap { name -> modes.map { "$name · $it" } }.toSet()
+        assertEquals(expected, all.map { it.settingsAppearance(HermesLocale.EN) }.toSet())
+        assertEquals(all.size, all.map { it.settingsAppearance(HermesLocale.AR) }.toSet().size)
+        for (spec in all) {
+            assertEquals("${spec.themePack.label} · ${spec.themeMode.label}", spec.settingsAppearance(HermesLocale.ZH_CN))
+            assertFalse(spec.settingsAppearance(HermesLocale.AR).any { it in '一'..'龥' })
+        }
+        val custom = theme.copy(name = "Text size · 100% · 窗光", themeMode = HermesThemeMode.Dark)
+        assertEquals("Text size · 100% · 窗光 · Dark", custom.settingsAppearance(HermesLocale.EN))
+        assertEquals("\u2068Text size · 100% · 窗光\u2069 · داكن", custom.settingsAppearance(HermesLocale.AR))
+        assertEquals("Text size · 100% · 窗光", custom.name)
     }
 }

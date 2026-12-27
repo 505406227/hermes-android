@@ -35,11 +35,40 @@ private class BodyMatch(
     val termPositions: MutableMap<String, Int> = linkedMapOf(),
 )
 
-private fun lineageSearchKey(entry: DirectorySession): String = "${entry.sessionId.sessionProfile().orEmpty()}\u0000${entry.lineageRootId}"
+/** Compressed history can share terms and titles. Independently linked branches cannot. */
+internal fun DirectorySession.searchAnchor(children: Set<String>): String {
+    val owner = storedSessionId.sessionProfile() ?: sessionId.sessionProfile()
+    val root = if (lineageRootId.sessionProfile() == null) profileSessionKey(owner, lineageRootId) else lineageRootId
+    return if (isRealFork(children) || root in children || lineageRootId.isBlank()) storedSessionId else root
+}
+
+internal fun DirectorySession.searchLineage(children: Set<String>): String =
+    "${sessionId.sessionProfile().orEmpty()}\u0000${searchAnchor(children)}"
+
+internal fun RemoteSessionSearchHit.searchAnchor(children: Set<String>): String {
+    val physical = profileSessionKey(profile, sessionId)
+    val root = profileSessionKey(profile, lineageRootId.ifBlank { sessionId })
+    return if (physical in children || root in children) physical else root
+}
+
+internal fun LocalSessionSearchHit.canReadPhysicalHit(
+    index: SessionIdentityIndex?,
+    allowed: (String) -> Boolean,
+): Boolean {
+    val profile = entry.sessionId.sessionProfile() ?: return false
+    if (source != null && source.storedId != entry.storedSessionId) return false
+    if (entry.storedSessionId.isBlank()) return false
+    val routed = index?.normalizedForRouting(entry) ?: entry
+    return entry.branchAccessKeys(routed, index?.forkChildKeys.orEmpty(), index?.forkParentsByChild.orEmpty()).all { key ->
+        (key.sessionProfile() == null || key.sessionProfile() == profile) &&
+            key.rawSessionId().let { it.isNotBlank() && it.sessionProfile() == null && allowed(it) }
+    }
+}
 
 internal fun SessionSearchDb.findSessionHits(
     owner: String,
     terms: List<String>,
+    forkChildKeys: Set<String> = emptySet(),
     checkActive: () -> Unit,
 ): List<LocalSessionSearchHit> {
     if (terms.isEmpty()) return emptyList()
@@ -91,7 +120,7 @@ internal fun SessionSearchDb.findSessionHits(
         }
     }
     val bodyHitsByStoredId = bodyHitsBySource.values.groupBy { it.entry.storedSessionId }
-    val lineages = entries.groupBy(::lineageSearchKey)
+    val lineages = entries.groupBy { it.searchLineage(forkChildKeys) }
 
     data class MatchedLineage(
         val key: String,

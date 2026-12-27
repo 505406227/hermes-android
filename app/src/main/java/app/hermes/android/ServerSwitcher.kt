@@ -21,11 +21,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesStateTone
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -41,6 +44,83 @@ internal class SavedServerSwitch(
         return signedIn.takeIf { stillCurrent() }
     }
 }
+
+/** A previous observation is not a successful check on this attempt. */
+internal data class ServerConnectionStatus(
+    val text: String,
+    val tone: HermesStateTone,
+) {
+    @Composable
+    fun dotColor(): Color {
+        val colors = LocalHermesSemanticColors.current
+        return when (tone) {
+            HermesStateTone.Ok, HermesStateTone.Live -> colors.success
+            HermesStateTone.Warn -> colors.warning
+            HermesStateTone.Error -> colors.danger
+            HermesStateTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    }
+}
+
+internal fun serverConnectionStatus(
+    locale: HermesLocale,
+    origin: String,
+    sample: ServerHealthSnapshot?,
+    check: ServerCheck,
+    local: Boolean,
+    current: Boolean,
+): ServerConnectionStatus {
+    fun text(key: AppStringKey) = AppStrings.resolve(locale, key)
+    if (local) {
+        return if (current) {
+            ServerConnectionStatus(text(AppStringKey.SITE_LOCAL_RUNNING), HermesStateTone.Live)
+        } else {
+            ServerConnectionStatus(text(AppStringKey.TOP_RUN_PHONE), HermesStateTone.Neutral)
+        }
+    }
+    val health = sample?.takeIf { it.originKey == origin }
+    val key =
+        when (health?.state) {
+            ServerHealthState.HEALTHY -> AppStringKey.SITE_ONLINE
+            ServerHealthState.GATEWAY_STOPPED -> AppStringKey.SITE_STOPPED
+            ServerHealthState.DEGRADED -> AppStringKey.SITE_DEGRADED
+            ServerHealthState.UNREACHABLE -> AppStringKey.SITE_UNREACHABLE
+            ServerHealthState.UNKNOWN -> AppStringKey.SITE_UNKNOWN
+            ServerHealthState.CHECKING -> AppStringKey.SITE_CHECKING
+            null -> AppStringKey.SITE_NONE
+        }
+    if (check.checking || check.issue != null) {
+        val status = text(if (check.checking) AppStringKey.SITE_CHECKING else AppStringKey.SITE_FAILED)
+        val detail =
+            if (health?.checkedAt != null && health.state != ServerHealthState.CHECKING) {
+                AppStrings.resolve(locale, AppStringKey.SITE_PRIOR, status, text(key))
+            } else {
+                status
+            }
+        return ServerConnectionStatus(detail, if (check.checking) HermesStateTone.Neutral else HermesStateTone.Warn)
+    }
+    val tone =
+        when (health?.state) {
+            ServerHealthState.HEALTHY -> HermesStateTone.Ok
+            ServerHealthState.GATEWAY_STOPPED, ServerHealthState.DEGRADED -> HermesStateTone.Warn
+            ServerHealthState.UNREACHABLE -> HermesStateTone.Error
+            ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, null -> HermesStateTone.Neutral
+        }
+    val latency = health?.latencyMs
+    val label =
+        if (tone == HermesStateTone.Ok && latency != null && latency >= 0L) {
+            AppStrings.resolve(locale, AppStringKey.SITE_LATENCY, latency)
+        } else {
+            text(key)
+        }
+    return ServerConnectionStatus(label, tone)
+}
+
+internal fun SidebarServerQuickOption.connectionStatus(locale: HermesLocale) =
+    serverConnectionStatus(locale, originKey, health, healthCheck, isLocal, isCurrent)
+
+internal fun SettingsServerEntry.connectionStatus(locale: HermesLocale) =
+    serverConnectionStatus(locale, originKey, health, healthCheck, isLocal, isCurrent)
 
 internal class ServerSwitcher(
     val servers: List<SidebarServerQuickOption>,
@@ -68,14 +148,14 @@ internal fun MessageHeading(
                 .clip(RoundedCornerShape(14.dp))
                 .combinedClickable(
                     role = Role.Button,
-                    onClickLabel = "切换服务器",
+                    onClickLabel = hermesString(AppStringKey.SITE_SWITCH),
                     onClick = open,
                     onLongClick = open,
                 ).padding(end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "对话",
+                hermesString(AppStringKey.NAV_CHATS),
                 color = colors.onSurface,
                 style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,

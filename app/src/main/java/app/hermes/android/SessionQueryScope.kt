@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 
 /** Deliver an acknowledged title only to search results open under the same account and Bot grants. */
@@ -34,6 +36,7 @@ internal class SearchResultTitles {
 }
 
 internal interface SessionLookup {
+    val searchIndex: SessionIdentityIndex? get() = null
     val titleUpdates: SearchTitleUpdates? get() = null
     val participants: Set<String>
     val remoteAvailable get() = participants.isNotEmpty()
@@ -57,7 +60,9 @@ internal class SessionQueryScope(
     owners: List<TaskOwner>,
     verified: List<String>,
     private val unauthorized: (Int) -> Unit,
+    currentIndex: () -> SessionIdentityIndex,
 ) : SessionLookup {
+    override val searchIndex by derivedStateOf(currentIndex)
     override val titleUpdates = SearchTitleUpdates()
     private val readers = owners.associateBy { it.profile }
     private val targets = verified.mapNotNull(readers::get)
@@ -66,10 +71,7 @@ internal class SessionQueryScope(
     override fun canRead(hit: LocalSessionSearchHit): Boolean {
         val entry = hit.entry
         val owner = readers[entry.sessionId.sessionProfile() ?: return false] ?: return false
-        return entry.allKnownKeys().all { key ->
-            (key.sessionProfile() == null || key.sessionProfile() == owner.profile) &&
-                tasks.retains(owner, key.rawSessionId())
-        }
+        return hit.canReadPhysicalHit(searchIndex) { id -> tasks.retains(owner, id) }
     }
 
     override fun canRead(hit: RemoteSessionSearchHit) = hit.owner != null && hit.owner in targets && hit.current(tasks)

@@ -3,11 +3,25 @@ package app.hermes.android
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -78,8 +92,10 @@ class MenuSearchRoutingDeviceTest {
         )
     }
 
-    @Test
-    fun ownerlessOfflineGuideAndPresetNavigateWhileProviderSettingsAreRejected() {
+    private fun withRoot(
+        content: @Composable (ParityRootState) -> Unit = {},
+        verify: (ParityRootState, MobileNavigation, CommandPaletteScope) -> Unit,
+    ) {
         val storage = Storage()
         val origin = "https://127.0.0.1/".toHttpUrl()
         val http = OkHttpClient.Builder().addInterceptor { error("Unexpected HTTP") }.build()
@@ -92,21 +108,37 @@ class MenuSearchRoutingDeviceTest {
         val api = Api(origin, http, HermesNativeAuth(origin, http, credentials))
         val navigation = MobileNavigation(HomePage.Chat, storage.key)
         var mounted by mutableStateOf(true)
-        val pages = mutableListOf<String>()
         lateinit var root: ParityRootState
         try {
             ui.setContent {
                 if (mounted) {
                     val host = rememberParityRootState(storage, api, storage.key, navigation)
                     SideEffect { root = host }
+                    content(host)
                 }
             }
+            ui.waitForIdle()
+            val scope = CommandPaletteScope(origin.toString(), storage.key, audience = PaletteAudience(1, 2, emptyMap(), null, 1))
+            verify(root, navigation, scope)
+        } finally {
+            ui.runOnIdle { mounted = false }
+            ui.waitForIdle()
+            api.deactivate()
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+            storage.close()
+        }
+    }
+
+    @Test
+    fun ownerlessOfflineGuideAndPresetNavigateWhileProviderSettingsAreRejected() {
+        withRoot { root, navigation, scope ->
+            val pages = mutableListOf<String>()
             ui.runOnIdle {
                 root.defaultPage = { route -> route.boundPage("default", true) { error("Unexpected Bot binding") } }
                 root.ownerForBot = { error("Unexpected Bot lookup") }
                 root.onCommandPaletteTarget = { _, item -> dispatch(root, item, pages) }
                 val palette = root.commandPaletteController
-                val scope = CommandPaletteScope(origin.toString(), storage.key, audience = PaletteAudience(1, 2, emptyMap(), null, 1))
                 val snapshot = CommandPaletteDataSourceSnapshot(scope = scope, connected = false)
                 palette.updateSnapshot(snapshot)
                 palette.open("新手教程")
@@ -141,13 +173,70 @@ class MenuSearchRoutingDeviceTest {
                 assertNull(navigation.overlay)
                 assertEquals(listOf("preset"), pages)
             }
-        } finally {
-            ui.runOnIdle { mounted = false }
-            ui.waitForIdle()
-            api.deactivate()
-            http.dispatcher.executorService.shutdown()
-            http.connectionPool.evictAll()
-            storage.close()
+        }
+    }
+
+    @Test
+    fun findChordUsesTheOpenGroupTranscriptWithoutOpeningAPrivateTimeline() {
+        val focus = FocusRequester()
+        val session = SessionState("group").apply { hostedRoomKey = "group:5:alpha:one" }
+        var readable = true
+        var opened: TranscriptRequest? = null
+        val target = ConversationTranscriptTarget(session, session.hostedRoomKey) { readable }
+        val handled = mutableListOf<Boolean>()
+        withRoot(
+            content = { root ->
+                Box(
+                    Modifier
+                        .size(64.dp)
+                        .testTag("shortcut-target")
+                        .hermesExternalKeyboardShortcuts { action ->
+                            handleParityExternalShortcut(
+                                action = action,
+                                parity = root,
+                                onRequestStop = { error("Unexpected stop") },
+                                authorizedBots = emptyList(),
+                                onNewChat = { error("Unexpected chat") },
+                                onOpenSettings = { error("Unexpected settings") },
+                                onToggleSidebar = { error("Unexpected sidebar") },
+                                onSelectBot = { error("Unexpected recipient") },
+                                onTranscriptTool = { tool -> target.open(session, opened, tool) { opened = it } },
+                                onAdjacent = { error("Unexpected navigation") },
+                            ).also { handled += it }
+                        }.focusRequester(focus)
+                        .focusable(),
+                )
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            },
+        ) { root, navigation, _ ->
+            fun find(modifier: Key) {
+                ui.onNodeWithTag("shortcut-target").assertIsFocused().performKeyInput {
+                    keyDown(modifier)
+                    keyDown(Key.F)
+                    keyUp(Key.F)
+                    keyUp(modifier)
+                }
+            }
+            find(Key.CtrlLeft)
+            ui.runOnIdle {
+                assertEquals(TranscriptRequest(TranscriptTool.Search), opened)
+                assertNull(root.activeChatOverlay)
+                assertNull(navigation.overlay)
+                opened = null
+                readable = false
+            }
+            find(Key.CtrlLeft)
+            ui.runOnIdle {
+                assertNull(opened)
+                readable = true
+            }
+            find(Key.MetaLeft)
+            ui.runOnIdle {
+                assertEquals(listOf(true, false, true), handled)
+                assertEquals(TranscriptRequest(TranscriptTool.Search), opened)
+                assertNull(root.activeChatOverlay)
+                assertNull(navigation.overlay)
+            }
         }
     }
 }

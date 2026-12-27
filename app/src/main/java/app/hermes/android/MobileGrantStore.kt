@@ -3,11 +3,20 @@ package app.hermes.android
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private const val GRANT_STORE_SCHEMA_VERSION = 2
 private const val GRANT_STORE_PREF_FEATURE = "mobile_grant_policy_v2"
 private const val GRANT_STORE_PAYLOAD_KEY = "payload"
+private const val GRANT_STORE_META_NAMESPACE = "__meta_global_revocation__"
+private const val GRANT_STORE_GLOBAL_REVOKE_KEY = "revoke_all_generation"
+private const val GRANT_STORE_GLOBAL_NONCE_KEY = "revoke_all_nonce"
+
+private data class GlobalRevocationState(
+    val generation: Long,
+    val nonce: String,
+)
 
 internal interface MobileGrantStorage {
     fun read(namespace: String): String?
@@ -40,7 +49,7 @@ internal class InMemoryMobileGrantStorage : MobileGrantStorage {
         return true
     }
 
-    override fun namespaces(): Set<String> = map.keys.toSet()
+    override fun namespaces(): Set<String> = map.keys.filterNot { it == GRANT_STORE_META_NAMESPACE }.toSet()
 }
 
 internal class SharedPreferencesMobileGrantStorage(
@@ -58,7 +67,12 @@ internal class SharedPreferencesMobileGrantStorage(
     ): Boolean {
         val prefs = app.accountPreferences(GRANT_STORE_PREF_FEATURE, namespace)
         // Publish the index first. A failed record write may leave an empty key, never an undiscoverable grant.
-        if (!indexPrefs.contains(namespace) && !indexPrefs.commitOrRestore(mapOf(namespace to true))) return false
+        if (namespace != GRANT_STORE_META_NAMESPACE &&
+            !indexPrefs.contains(namespace) &&
+            !indexPrefs.commitOrRestore(mapOf(namespace to true))
+        ) {
+            return false
+        }
         return prefs.commitOrRestore(mapOf(GRANT_STORE_PAYLOAD_KEY to payload))
     }
 
@@ -69,7 +83,10 @@ internal class SharedPreferencesMobileGrantStorage(
         return cleared
     }
 
-    override fun namespaces(): Set<String> = indexPrefs.all.keys.toSet()
+    override fun namespaces(): Set<String> =
+        indexPrefs.all.keys
+            .filterNot { it == GRANT_STORE_META_NAMESPACE }
+            .toSet()
 }
 
 /** Represents legacy v1 5-minute window / calendar_registration / folder state for one-way migration. */
@@ -126,6 +143,79 @@ internal class MobileGrantStore(
     private fun notifyChanged(subject: MobileGrantSubject?) {
         listeners.forEach { runCatching { it(subject) } }
     }
+
+    private fun loadGlobalRevocationState(): GlobalRevocationState? {
+        val raw = storage.read(GRANT_STORE_META_NAMESPACE) ?: return GlobalRevocationState(0L, "")
+        return runCatching {
+            val parsed = JSONObject(raw)
+            val genValue = parsed.opt(GRANT_STORE_GLOBAL_REVOKE_KEY)
+            val gen =
+                when (genValue) {
+                    is Long -> genValue
+                    is Int -> genValue.toLong()
+                    else -> return@runCatching null
+                }
+            val nonceRaw = if (parsed.has(GRANT_STORE_GLOBAL_NONCE_KEY)) parsed.opt(GRANT_STORE_GLOBAL_NONCE_KEY) else ""
+            val nonce = nonceRaw as? String ?: return@runCatching null
+            if (gen < 0L || (gen > 0L && nonce.isBlank())) null else GlobalRevocationState(gen, nonce)
+        }.getOrNull()
+    }
+
+    private fun bumpGlobalRevokeAllGeneration(): Long {
+        val next = (loadGlobalRevocationState()?.generation ?: 0L) + 1L
+        val nonce = UUID.randomUUID().toString()
+        val encoded =
+            JSONObject()
+                .put(GRANT_STORE_GLOBAL_REVOKE_KEY, next)
+                .put(GRANT_STORE_GLOBAL_NONCE_KEY, nonce)
+                .toString()
+        check(storage.write(GRANT_STORE_META_NAMESPACE, encoded))
+        return next
+    }
+
+    /**
+     * Identify what the phone-control switch would replace across a paired and a local device.
+     * Rechecking only the login misses revocation in another window, including revoke-all on an empty row.
+     */
+    internal fun phoneControlReviewKey(
+        primary: MobileGrantSubject,
+        devices: List<MobileGrantSubject>,
+        stopped: (MobileCapabilityGrant) -> Boolean = { false },
+    ): String? =
+        synchronized(lock) {
+            if (devices.firstOrNull()?.matches(primary) != true) return@synchronized null
+            val globalRevocation = loadGlobalRevocationState() ?: return@synchronized null
+            val state =
+                JSONArray()
+                    .put(primary.storageKey())
+                    .put(globalRevocation.generation)
+                    .put(globalRevocation.nonce)
+            val capability = MobileCapability.DEVICE_EXECUTION
+            val now = clockWallMs()
+            for ((key, device) in devices.associateBy { it.storageKey() }.toSortedMap()) {
+                if (device.normalizedOrigin != primary.normalizedOrigin ||
+                    device.accountIdentity != primary.accountIdentity ||
+                    device.botProfile != primary.botProfile
+                ) {
+                    return@synchronized null
+                }
+                val record = loadRecord(device)
+                val retired = record.retired || key in runtime.blocked
+                if (retired && device.matches(primary)) return@synchronized null
+                val active =
+                    record.grants
+                        .filter { it.capability == capability && it.isActiveAt(now) }
+                        .sortedBy { it.grantId }
+                        .map { JSONArray().put(it.grantId).put(stopped(it)) }
+                state
+                    .put(key)
+                    .put(retired)
+                    .put(record.subjectGeneration)
+                    .put(record.capabilityGenerations[capability] ?: 0L)
+                    .put(JSONArray(active))
+            }
+            phoneTextDigest(state.toString())
+        }
 
     fun subjectGenerationFor(subject: MobileGrantSubject): Long =
         synchronized(lock) {
@@ -513,23 +603,31 @@ internal class MobileGrantStore(
     }
 
     fun revokeAll(nowWallMs: Long = clockWallMs()) {
-        synchronized(lock) {
-            for (namespace in storage.namespaces()) {
-                val record = decodeRecord(storage.read(namespace))
-                val nextGen = record.subjectGeneration + 1L
-                val updated =
-                    record.grants.map { grant ->
-                        if (!grant.isRevoked) {
-                            grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
-                        } else {
-                            grant
-                        }
-                    }
-                val encoded = encodeRecord(record.copy(subjectGeneration = nextGen, grants = updated))
-                check(storage.write(namespace, encoded))
+        var firstFailure: Throwable? = null
+        try {
+            synchronized(lock) {
+                runCatching { bumpGlobalRevokeAllGeneration() }.onFailure { if (firstFailure == null) firstFailure = it }
+                for (namespace in storage.namespaces()) {
+                    runCatching {
+                        val record = decodeRecord(storage.read(namespace))
+                        val nextGen = record.subjectGeneration + 1L
+                        val updated =
+                            record.grants.map { grant ->
+                                if (!grant.isRevoked) {
+                                    grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
+                                } else {
+                                    grant
+                                }
+                            }
+                        val encoded = encodeRecord(record.copy(subjectGeneration = nextGen, grants = updated))
+                        check(storage.write(namespace, encoded))
+                    }.onFailure { if (firstFailure == null) firstFailure = it }
+                }
             }
+        } finally {
+            notifyChanged(null)
         }
-        notifyChanged(null)
+        firstFailure?.let { throw it }
     }
 
     fun pruneInactive(

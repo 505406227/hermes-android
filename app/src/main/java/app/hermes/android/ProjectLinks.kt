@@ -190,9 +190,9 @@ internal fun OfficialMobileLink(
     val state = rememberOfficialPlayState(links.services, visible && canOpen, reads)
     val label =
         if (handlers != null && !handlers.playStore && handlers.browsers.isNotEmpty()) {
-            "在浏览器查看 Google Play 页面"
+            hermesString(AppStringKey.START_PLAY_WEB)
         } else {
-            "在 Google Play 查看官方应用"
+            hermesString(AppStringKey.START_PLAY_OPEN)
         }
     Column(Modifier.fillMaxWidth().onVisibilityChanged(minFractionVisible = 0.01f) { visible = it }) {
         PublicPageLink(label, OfficialHermesPlay.URL, links, state, Modifier.testTag("official-mobile"), reads)
@@ -212,7 +212,7 @@ internal fun PublicPageLink(
     val services = links.services
     val handlers = links.handlers
     val play = url == OfficialHermesPlay.URL
-    val destination = if (play) "Google Play 上的官方应用" else title
+    val destination = if (play) hermesString(AppStringKey.START_PLAY_DEST) else title
     var failed by remember(url, handlers) { mutableStateOf(false) }
     val checking = reads?.checking == true
     val noHandler = handlers != null && handlers.browsers.isEmpty() && !(play && handlers.playStore)
@@ -222,23 +222,23 @@ internal fun PublicPageLink(
     val unavailable = state.status == ServiceStatus.UNAVAILABLE
     val interruption =
         when {
-            offline -> "手机已离线。"
-            failed || noHandler -> "没有可打开此链接的应用。"
+            offline -> hermesString(AppStringKey.START_LINK_OFFLINE)
+            failed || noHandler -> hermesString(AppStringKey.START_LINK_HANDLER)
             route.blocked -> null
-            state.issue == ServiceIssue.CAPTIVE_PORTAL -> "先完成网络登录。"
-            state.issue == ServiceIssue.RATE_LIMITED -> "访问次数过多。请稍后重试。"
-            state.issue == ServiceIssue.TIMEOUT -> "连接超时。请检查网络。"
-            state.issue == ServiceIssue.DNS -> "找不到网站地址。请检查网络。"
-            state.issue == ServiceIssue.TLS -> "无法验证网站证书。请检查网络。"
-            state.issue == ServiceIssue.SERVER -> "网站暂时无法响应。请稍后重试。"
-            unavailable && play -> "暂时无法打开 Google Play 页面。"
-            unavailable -> "暂时无法打开此页面。"
+            state.issue == ServiceIssue.CAPTIVE_PORTAL -> hermesString(AppStringKey.START_LINK_PORTAL)
+            state.issue == ServiceIssue.RATE_LIMITED -> hermesString(AppStringKey.START_LINK_LIMIT)
+            state.issue == ServiceIssue.TIMEOUT -> hermesString(AppStringKey.START_LINK_TIMEOUT)
+            state.issue == ServiceIssue.DNS -> hermesString(AppStringKey.START_LINK_DNS)
+            state.issue == ServiceIssue.TLS -> hermesString(AppStringKey.START_LINK_TLS)
+            state.issue == ServiceIssue.SERVER -> hermesString(AppStringKey.START_LINK_SERVER)
+            unavailable && play -> hermesString(AppStringKey.START_LINK_PLAY)
+            unavailable -> hermesString(AppStringKey.START_LINK_PAGE)
             else -> null
         }
     if (interruption == null) {
         if (route.blocked && play) {
             Text(
-                "本应用联网受限。仍可用外部应用查看。",
+                hermesString(AppStringKey.START_LINK_BLOCKED),
                 style = HermesDesign.typography.bodyMedium,
                 color = HermesDesign.colors.onSurfaceVariant,
             )
@@ -250,7 +250,7 @@ internal fun PublicPageLink(
         }
         return
     }
-    val copy = if (play) "复制官方应用链接" else "复制链接"
+    val copy = hermesString(if (play) AppStringKey.START_COPY_PLAY else AppStringKey.START_COPY_LINK)
     Column(modifier.fillMaxWidth()) {
         Text(
             if (play) "Google Play · $interruption" else "$title · $interruption",
@@ -267,16 +267,16 @@ internal fun PublicPageLink(
                     )
             val retryLabel =
                 when {
-                    checking -> "正在检查「$destination」"
-                    !canCheck -> "请稍后重试「$destination」"
-                    failed || !play -> "重新打开「$destination」"
-                    else -> "重新检查「$destination」"
+                    checking -> hermesString(AppStringKey.START_CHECK_DEST, destination)
+                    !canCheck -> hermesString(AppStringKey.START_WAIT_DEST, destination)
+                    failed || !play -> hermesString(AppStringKey.START_OPEN_DEST, destination)
+                    else -> hermesString(AppStringKey.START_RECHECK_DEST, destination)
                 }
             ProjectAction(
                 when {
-                    checking -> "正在检查"
-                    !canCheck -> "请稍后重试"
-                    else -> "重试"
+                    checking -> hermesString(AppStringKey.START_CHECKING)
+                    !canCheck -> hermesString(AppStringKey.START_WAIT_LINK)
+                    else -> hermesString(AppStringKey.ACTION_RETRY)
                 },
                 HermesIcon.Refresh,
                 modifier = Modifier.semantics { contentDescription = retryLabel },
@@ -295,12 +295,13 @@ internal fun PublicPageLink(
                 }
             }
         }
-        val copyLabel = "复制「$destination」链接"
+        val linkLabel = hermesString(AppStringKey.START_LINK)
+        val copyLabel = hermesString(AppStringKey.START_COPY_DEST, destination)
         ProjectAction(
             copy,
             HermesIcon.Copy,
             modifier = Modifier.semantics { contentDescription = copyLabel },
             actionLabel = copyLabel,
-        ) { context.copyForUser("链接", url) }
+        ) { context.copyForUser(linkLabel, url) }
     }
 }

@@ -114,7 +114,7 @@ internal class ProjectSessionAccess(
                 !allowed ||
                 source == null ||
                 source.projectSessionId(owner) != sessionId ||
-                source.item.sessionIds.any { sprint.isPhysicalSessionDenied(owner, it) } ||
+                !source.item.allowsSessionAccess(owner, sprint::isPhysicalSessionDenied) ||
                 (liveKey != null && (source.local?.key != liveKey || !sprint.isSessionEpochCurrent(liveKey, requireNotNull(stamp))))
             ) {
                 throw ApiException("会话或 Bot 的状态已变化，请返回重新选择", 403)

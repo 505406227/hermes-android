@@ -45,7 +45,10 @@ private fun publicFileNames(names: List<String>): List<String> =
 internal fun transcriptBody(
     body: String,
     files: List<String>,
-): String = (listOf(body).filter(String::isNotBlank) + files.map { "附件 · $it" }).joinToString("\n\n")
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String =
+    (listOf(body).filter(String::isNotBlank) + files.map { AppStrings.resolve(locale, AppStringKey.SHARE_ATTACHMENT, it) })
+        .joinToString("\n\n")
 
 internal fun SubagentTimelineMessage.readingRow(): ReadingRow {
     val local = message.takeIf { it.serverId == null }
@@ -151,22 +154,93 @@ internal fun transcriptTextRanges(text: String): List<IntRange> =
         }
     }
 
+/** Only the two-line context above a result is abbreviated. Search and reading use the full message. */
+internal fun transcriptQuestionPreview(text: String): String {
+    if (text.length <= 2_048) return text
+    val end = if (text[2_047].isHighSurrogate() && text[2_048].isLowSurrogate()) 2_047 else 2_048
+    return text.substring(0, end) + "…"
+}
+
+/** Keep offsets as primitive integers. Only the currently displayed occurrence needs a match object. */
+private class TranscriptOffsets(
+    val key: String,
+    val first: Int,
+) {
+    private var values = IntArray(4)
+    private var count = 0
+
+    fun add(offset: Int) {
+        if (count == values.size) values = values.copyOf(count * 2)
+        values[count++] = offset
+    }
+
+    fun get(index: Int): Int = values[index - first]
+
+    fun indexOf(start: Int): Int {
+        val position = values.binarySearch(start, toIndex = count)
+        return if (position < 0) -1 else first + position
+    }
+}
+
+private class TranscriptMatches(
+    private val rows: List<TranscriptOffsets>,
+    private val width: Int,
+    override val size: Int,
+) : AbstractList<TranscriptMatch>() {
+    override fun get(index: Int): TranscriptMatch {
+        if (index !in indices) throw IndexOutOfBoundsException(index.toString())
+        val found = rows.binarySearchBy(index) { it.first }
+        val row = rows[if (found >= 0) found else -found - 2]
+        val start = row.get(index)
+        return TranscriptMatch(row.key, start, start + width)
+    }
+
+    override fun indexOf(element: TranscriptMatch): Int {
+        if (element.end - element.start != width) return -1
+        for (row in rows) {
+            if (row.key != element.entryKey) continue
+            val index = row.indexOf(element.start)
+            if (index >= 0) return index
+        }
+        return -1
+    }
+}
+
 internal fun findTranscriptMatches(
     entries: List<TranscriptEntry>,
     query: String,
+    checkActive: () -> Unit = {},
 ): List<TranscriptMatch> {
     if (query.isBlank()) return emptyList()
-    return buildList {
-        for (entry in entries) {
-            var from = 0
-            while (from < entry.text.length) {
-                val start = entry.text.indexOf(query, from, ignoreCase = true)
-                if (start < 0) break
-                from = start + query.length
-                add(TranscriptMatch(entry.key, start, from))
+    val rows = mutableListOf<TranscriptOffsets>()
+    var count = 0
+    for (entry in entries) {
+        checkActive()
+        val text = entry.text
+        var offsets: TranscriptOffsets? = null
+        var start = 0
+        // Bound work between cancellation checks even when no candidate matches.
+        var budget = 16_384
+        while (start <= text.length - query.length) {
+            if (budget <= 0) {
+                checkActive()
+                budget = 16_384
+            }
+            budget -= query.length
+            if (text.regionMatches(start, query, 0, query.length, ignoreCase = true)) {
+                if (offsets == null) {
+                    offsets = TranscriptOffsets(entry.key, count)
+                    rows.add(offsets)
+                }
+                offsets.add(start)
+                count++
+                start += query.length
+            } else {
+                start++
             }
         }
     }
+    return TranscriptMatches(rows, query.length, count)
 }
 
 internal data class TranscriptRound(

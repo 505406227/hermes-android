@@ -15,6 +15,499 @@ import org.junit.Test
 
 class SessionQueryScopeTest {
     @Test
+    fun aSearchCannotSatisfySeparateTermsFromParentAndChildOrCollapseTheirEqualTitles() =
+        runBlocking {
+            val root = profileSessionKey("alpha", "root")
+            val tip = profileSessionKey("alpha", "tip")
+            val parent = DirectorySession(root, setOf(root, tip), "shared", 10L, false)
+            val child = parent.copy(storedSessionId = tip, lastActiveAt = 30L)
+            val db = FakeSessionSearchDb()
+            db.addSession(parent)
+            db.addSession(child)
+            db.addBody(root, "server:1", 1L, "user", 11L, "morning")
+            db.addBody(tip, "server:2", 2L, "assistant", 22L, "evening")
+            val local = LocalSessionSearch.forTestingDatabase(db, owner = "acct-1")
+            val linked = setOf(tip)
+            assertEquals(2, local.search("morning evening").size)
+            assertTrue(local.search("morning evening", linked).isEmpty())
+            assertEquals(1, local.search("shared").size)
+            assertEquals(setOf(root, tip), local.search("shared", linked).map { it.entry.storedSessionId }.toSet())
+            assertEquals(2L, local.search("evening", linked).single().messageId)
+            assertEquals(2, local.search("morning evening", setOf(profileSessionKey("beta", "tip"))).size)
+        }
+
+    @Test
+    fun aLocalMessageNeedsItsPhysicalSourceAndEveryUnresolvedAliasOnItsBranch() {
+        val root = profileSessionKey("alpha", "root")
+        val tip = profileSessionKey("alpha", "tip")
+        val older = profileSessionKey("alpha", "older")
+        val foreign = profileSessionKey("beta", "tip")
+        val raw = DirectorySession(root, setOf(root, tip, older), "shared", 10L, false, storedSessionId = tip)
+        val index = SessionIdentityIndex.from(SessionDirectory(), forkLinks = listOf(SessionForkLink(root, tip, "Old", "Branch")))
+        val source = SessionSearchSourceRow("account", tip, "server:7")
+        val hit = LocalSessionSearchHit(raw, "match", 7L, source)
+        assertTrue(hit.canReadPhysicalHit(index) { it != "root" })
+        assertFalse(hit.canReadPhysicalHit(index) { it != "tip" })
+        assertFalse(hit.canReadPhysicalHit(index) { it != "older" })
+        assertFalse(hit.canReadPhysicalHit(null) { it != "root" })
+        assertFalse(hit.copy(source = source.copy(storedId = root)).canReadPhysicalHit(index) { true })
+        assertFalse(hit.copy(entry = raw.copy(aliases = raw.aliases + foreign)).canReadPhysicalHit(index) { true })
+    }
+
+    @Test
+    fun messageSearchSeparatesConfirmedForksWithoutRelaxingChecksOnServerSnippets() {
+        val root = profileSessionKey("alpha", "root")
+        val tip = profileSessionKey("alpha", "tip")
+        val raw = DirectorySession(root, setOf(root, tip), "shared", 10L, false)
+        val link = SessionForkLink(root, tip, "Parent", "Branch")
+        val lookup =
+            object : SessionLookup {
+                override val participants = setOf("alpha")
+                override var searchIndex = SessionIdentityIndex.from(SessionDirectory(), forkLinks = listOf(link))
+
+                override fun canRead(hit: LocalSessionSearchHit) = true
+
+                override fun canRead(hit: RemoteSessionSearchHit) = true
+
+                override suspend fun search(
+                    query: String,
+                    profile: String?,
+                    external: Boolean,
+                    manual: Boolean,
+                ) = Result.success(RemoteSessionResults(emptyList()))
+            }
+        val parent = LocalSessionSearchHit(raw, null, null)
+        val child = LocalSessionSearchHit(raw.copy(storedSessionId = tip), null, null)
+        val cloud = RemoteSessionSearchHit("tip", "root", "alpha", "shared", "snippet", "cli")
+        val opened = mutableListOf<String>()
+        val denied = mutableSetOf<String>()
+
+        fun rows(
+            local: List<LocalSessionSearchHit>,
+            remote: List<RemoteSessionSearchHit>,
+        ) = buildMessageSearchSections(
+            term = "shared",
+            roster = listOf("alpha"),
+            accessible = listOf("alpha"),
+            verified = listOf("alpha"),
+            botLabels = emptyMap(),
+            rows = emptyList(),
+            cached = local,
+            matches = remote,
+            artifacts = emptyList(),
+            jobs = emptyList(),
+            search = lookup,
+            denied = { _, id -> id != null && id in denied },
+            onConversation = {},
+            onLocal = { opened += it.entry.storedSessionId },
+            onRemote = { opened += it.sessionId },
+            onBot = {},
+            onAttachment = {},
+            onScheduled = { _, _ -> },
+        )["会话"].orEmpty()
+        val local = listOf(parent, child)
+        val remote = listOf(cloud.copy(sessionId = "root"), cloud)
+        for (pair in listOf(local, local.reversed())) {
+            val matches = rows(pair, emptyList())
+            assertEquals(2, matches.size)
+            matches.forEach { it.open() }
+            assertEquals(pair.map { it.entry.storedSessionId }, opened)
+            opened.clear()
+        }
+        assertEquals(2, rows(listOf(parent), listOf(cloud)).size)
+        assertEquals(2, rows(emptyList(), remote).size)
+        denied += "root"
+        val allowed = rows(local, remote).single()
+        allowed.open()
+        assertEquals(listOf(tip), opened)
+        assertTrue(rows(emptyList(), remote).isEmpty())
+        denied += "tip"
+        allowed.open()
+        assertEquals(listOf(tip), opened)
+        assertTrue(rows(local, remote).isEmpty())
+        denied.clear()
+        lookup.searchIndex = SessionIdentityIndex.from(SessionDirectory())
+        assertEquals(1, rows(local, emptyList()).size)
+        assertEquals(1, rows(emptyList(), remote).size)
+    }
+
+    @Test
+    fun sidebarSearchUsesTheSameBotQualifiedRootForLocalAndCloudResults() {
+        val root = profileSessionKey("alpha", "root")
+        val tip = profileSessionKey("alpha", "tip")
+        val local = DirectorySession(tip, setOf(tip), "shared", 10L, false, lineageRootId = "root", source = "cli")
+        val body = LocalSessionSearchHit(local, "line 9", 9L)
+        val cloud = RemoteSessionSearchHit("tip", "root", "alpha", "shared", "snippet", "cli")
+        val opened = mutableListOf<String>()
+        val merged =
+            mergeSidebarSearchResults(
+                emptyList(),
+                listOf(body),
+                listOf(cloud, cloud.copy(profile = "beta")),
+                listOf("shared"),
+                onLocalHit = { opened += it.entry.storedSessionId },
+                onRemoteHit = { opened += it.profile },
+            )
+        assertEquals(2, merged.size)
+        merged.single { !it.fromCloud }.item.onSelect()
+        merged.single { it.fromCloud }.item.onSelect()
+        assertEquals(listOf(tip, "beta"), opened)
+
+        val child = LocalSessionSearchHit(local.copy(sessionId = root, storedSessionId = root, aliases = setOf(root)), null, null)
+        val staleRoot = body.copy(entry = local.copy(lineageRootId = root))
+        for (hits in listOf(listOf(staleRoot, child), listOf(child, staleRoot))) {
+            val separate =
+                mergeSidebarSearchResults(
+                    emptyList(),
+                    hits,
+                    emptyList(),
+                    listOf("shared"),
+                    forkChildKeys = setOf(root),
+                )
+            assertEquals(2, separate.size)
+            assertEquals(setOf("session:$root", "session:$tip"), separate.map { it.item.key }.toSet())
+        }
+    }
+
+    @Test
+    fun branchAccessKeysKeepUnprovenSessionIdAndLineageRootInReview() {
+        val older = profileSessionKey("alpha", "older")
+        val parent = profileSessionKey("alpha", "parent")
+        val tip = profileSessionKey("alpha", "tip")
+        val unproven =
+            DirectorySession(
+                sessionId = older,
+                aliases = setOf(older, tip),
+                title = "Fork",
+                startedAt = 10L,
+                running = false,
+                storedSessionId = tip,
+                lineageRootId = older,
+                forkAfterRowId = 9L,
+                branchedFrom = null,
+            )
+        val keys1 = unproven.branchAccessKeys(unproven.normalizedForForks(setOf(tip)), setOf(tip))
+        assertTrue("Unproven sessionId/lineageRoot must stay in review: $keys1", older in keys1)
+        val withParent = unproven.copy(branchedFrom = "parent", aliases = setOf(older, parent, tip))
+        val parents = mapOf(tip to setOf(parent))
+        val keys2 = withParent.branchAccessKeys(withParent.normalizedForForks(setOf(tip), parents), setOf(tip), parents)
+        assertTrue("Unproven sessionId must stay in review even with branchedFrom: $keys2", older in keys2)
+        assertFalse("Verified parent may be excluded from child review: $keys2", parent in keys2)
+        val deniedRoot = profileSessionKey("alpha", "denied")
+        val staleRow =
+            DirectorySession(
+                sessionId = profileSessionKey("alpha", "a"),
+                aliases = setOf(profileSessionKey("alpha", "a"), tip),
+                title = "Stale",
+                startedAt = 10L,
+                running = false,
+                storedSessionId = tip,
+                lineageRootId = deniedRoot,
+                forkAfterRowId = null,
+                branchedFrom = null,
+            )
+        val keys3 = staleRow.branchAccessKeys(staleRow.normalizedForForks(setOf(tip)), setOf(tip))
+        assertTrue("Stale unproven lineageRootId must stay in review: $keys3", deniedRoot in keys3)
+    }
+
+    @Test
+    fun unnormalizedForkRowCannotPoisonChildrenOrBindLocalForkHitToParent() {
+        val root = profileSessionKey("alpha", "root")
+        val tip = profileSessionKey("alpha", "tip")
+        val parentEntry = DirectorySession(root, setOf(root, tip), "Parent", 10L, false, storedSessionId = root, source = "cli")
+        val childEntry = DirectorySession(root, setOf(root, tip), "Branch", 20L, false, storedSessionId = tip, source = "cli")
+        val unnormalizedFork =
+            SessionSidebarItem(
+                key = "session:$tip",
+                title = "Branch",
+                status = null,
+                selected = false,
+                lastActiveAt = 20L,
+                onSelect = {},
+                directoryEntry = childEntry,
+                sessionIds = setOf(root, tip),
+                isFork = true,
+                profileName = "alpha",
+                sourceChannel = "cli",
+            )
+        val parentRow =
+            SessionSidebarItem(
+                key = "session:$root",
+                title = "Parent",
+                status = null,
+                selected = false,
+                lastActiveAt = 10L,
+                onSelect = {},
+                directoryEntry = parentEntry,
+                sessionIds = setOf(root),
+                isFork = false,
+                profileName = "alpha",
+                sourceChannel = "cli",
+            )
+        for (order in listOf(listOf(parentRow, unnormalizedFork), listOf(unnormalizedFork, parentRow))) {
+            val merged =
+                mergeSidebarSearchResults(
+                    visible = order,
+                    localHits = listOf(LocalSessionSearchHit(parentEntry, "parent hit", 1L)),
+                    remoteHits = emptyList(),
+                    terms = listOf("parent"),
+                ).single()
+            assertFalse("Parent hit must not be reclassified as fork", merged.item.isFork)
+            assertEquals("session:$root", merged.item.key)
+
+            val remoteMerged =
+                mergeSidebarSearchResults(
+                    visible = order,
+                    localHits = emptyList(),
+                    remoteHits = listOf(RemoteSessionSearchHit("root", "root", "alpha", "Parent", "snippet", "cli")),
+                    terms = listOf("parent"),
+                ).single()
+            assertFalse("Remote parent hit must not be reclassified as fork", remoteMerged.item.isFork)
+            assertEquals("session:$root", remoteMerged.item.key)
+        }
+
+        // Link-only local fork hit must not bind to visible parent row or leak parent id into sessionIds.
+        val linkOnlyMerge =
+            mergeSidebarSearchResults(
+                visible = listOf(parentRow),
+                localHits = listOf(LocalSessionSearchHit(childEntry, "branch hit", 2L)),
+                remoteHits = emptyList(),
+                terms = listOf("branch"),
+                forkChildKeys = setOf(tip),
+            ).single()
+        assertEquals("session:$tip", linkOnlyMerge.item.key)
+        assertTrue(linkOnlyMerge.item.isFork)
+        assertEquals(setOf(tip), linkOnlyMerge.item.sessionIds)
+
+        // Merged forkParentsByChild must exclude verified parent even when forkIndex lacks it.
+        val verifiedMerged =
+            mergeSidebarSearchResults(
+                visible = listOf(parentRow),
+                localHits = listOf(LocalSessionSearchHit(childEntry, "branch hit", 2L)),
+                remoteHits = emptyList(),
+                terms = listOf("branch"),
+                forkChildKeys = setOf(tip),
+                forkParentsByChild = mapOf(tip to setOf(root)),
+            ).single()
+        assertFalse("Verified parent must not stay in child reviewAliases", root in verifiedMerged.item.reviewAliases)
+
+        // Unflagged fork row placed before parent must not hijack non-fork parent hits (local or remote).
+        val unflaggedOrder = listOf(unnormalizedFork.copy(isFork = false), parentRow)
+        val localUnflagged =
+            mergeSidebarSearchResults(
+                visible = unflaggedOrder,
+                localHits = listOf(LocalSessionSearchHit(parentEntry, "parent hit", 1L)),
+                remoteHits = emptyList(),
+                terms = listOf("parent"),
+                forkChildKeys = setOf(tip),
+            ).single()
+        assertFalse(localUnflagged.item.isFork)
+        assertEquals("session:$root", localUnflagged.item.key)
+        val remoteUnflagged =
+            mergeSidebarSearchResults(
+                visible = unflaggedOrder,
+                localHits = emptyList(),
+                remoteHits = listOf(RemoteSessionSearchHit("root", "root", "alpha", "Parent", "snippet", "cli")),
+                terms = listOf("parent"),
+                forkChildKeys = setOf(tip),
+            ).single()
+        assertFalse(remoteUnflagged.item.isFork)
+        assertEquals("session:$root", remoteUnflagged.item.key)
+
+        // Unflagged directory-level fork adds storedSessionId to children and synthesized fork strips unproven sessionId.
+        val older = profileSessionKey("alpha", "older")
+        val dirFork =
+            DirectorySession(
+                sessionId = older,
+                aliases = setOf(older, root, tip),
+                title = "DirFork",
+                startedAt = 25L,
+                running = false,
+                storedSessionId = tip,
+                branchedFrom = "root",
+                source = "cli",
+            )
+        val unflaggedDirRow =
+            SessionSidebarItem(
+                key = "session:$tip",
+                title = "DirFork",
+                status = null,
+                selected = false,
+                lastActiveAt = 25L,
+                onSelect = {},
+                directoryEntry = dirFork,
+                sessionIds = setOf(root, tip),
+                isFork = false,
+                profileName = "alpha",
+                sourceChannel = "cli",
+            )
+        val dirRemote =
+            mergeSidebarSearchResults(
+                visible = listOf(unflaggedDirRow, parentRow),
+                localHits = emptyList(),
+                remoteHits = listOf(RemoteSessionSearchHit("tip", "root", "alpha", "DirFork", "snippet", "cli")),
+                terms = listOf("dirfork"),
+            ).single()
+        assertEquals("session:$tip", dirRemote.item.key)
+        assertTrue(dirRemote.item.isFork)
+        assertEquals(setOf(tip), dirRemote.item.sessionIds)
+        assertTrue(older in dirRemote.item.accessReviewKeys())
+        assertFalse(root in dirRemote.item.accessReviewKeys())
+        val parentOnUnflaggedDir =
+            mergeSidebarSearchResults(
+                visible = listOf(unflaggedDirRow, parentRow),
+                localHits = listOf(LocalSessionSearchHit(parentEntry, "parent hit", 4L)),
+                remoteHits = emptyList(),
+                terms = listOf("parent"),
+            ).single()
+        assertFalse(parentOnUnflaggedDir.item.isFork)
+        assertEquals("session:$root", parentOnUnflaggedDir.item.key)
+        val synthFork =
+            mergeSidebarSearchResults(
+                visible = emptyList(),
+                localHits = listOf(LocalSessionSearchHit(dirFork, "hit", 3L)),
+                remoteHits = emptyList(),
+                terms = listOf("dirfork"),
+                forkChildKeys = setOf(tip),
+                forkParentsByChild = mapOf(tip to setOf(root)),
+            ).single()
+        assertEquals(setOf(tip), synthFork.item.sessionIds)
+        assertTrue("Unproven sessionId must stay in reviewAliases", older in synthFork.item.reviewAliases)
+
+        // Known fork row without directoryEntry retains unproven aliases across both local and remote hits.
+        val knownNoDirExtra =
+            SessionSidebarItem(
+                key = "session:$tip",
+                title = "ForkNoDir",
+                status = null,
+                selected = false,
+                lastActiveAt = 30L,
+                onSelect = {},
+                directoryEntry = null,
+                localHistoryKey = tip,
+                sessionIds = setOf(tip, older),
+                isFork = true,
+                profileName = "alpha",
+                sourceChannel = "cli",
+            )
+        val minimalTip =
+            DirectorySession(
+                sessionId = tip,
+                aliases = setOf(tip),
+                title = "ForkNoDir",
+                startedAt = 30L,
+                running = false,
+                storedSessionId = tip,
+                source = "cli",
+            )
+        val localNoDir =
+            mergeSidebarSearchResults(
+                visible = listOf(knownNoDirExtra),
+                localHits = listOf(LocalSessionSearchHit(minimalTip, "tip hit", 5L)),
+                remoteHits = emptyList(),
+                terms = listOf("tip"),
+                forkChildKeys = setOf(tip),
+            ).single()
+        assertEquals(setOf(tip), localNoDir.item.sessionIds)
+        assertTrue(older in localNoDir.item.accessReviewKeys())
+        val remoteNoDir =
+            mergeSidebarSearchResults(
+                visible = listOf(knownNoDirExtra),
+                localHits = emptyList(),
+                remoteHits = listOf(RemoteSessionSearchHit("tip", "root", "alpha", "ForkNoDir", "snippet", "cli")),
+                terms = listOf("tip"),
+                forkChildKeys = setOf(tip),
+                forkParentsByChild = mapOf(tip to setOf(root)),
+            ).single()
+        assertEquals(setOf(tip), remoteNoDir.item.sessionIds)
+        assertTrue(older in remoteNoDir.item.accessReviewKeys())
+        assertFalse(root in remoteNoDir.item.accessReviewKeys())
+
+        // Known fork row without directoryEntry adopts unproven older alias from local hit while excluding parent.
+        val knownNoDirMinimal = knownNoDirExtra.copy(sessionIds = setOf(tip))
+        val localNoDirFromDirFork =
+            mergeSidebarSearchResults(
+                visible = listOf(knownNoDirMinimal),
+                localHits = listOf(LocalSessionSearchHit(dirFork, "dir hit", 6L)),
+                remoteHits = emptyList(),
+                terms = listOf("dir"),
+                forkChildKeys = setOf(tip),
+                forkParentsByChild = mapOf(tip to setOf(root)),
+            ).single()
+        assertEquals(setOf(tip), localNoDirFromDirFork.item.sessionIds)
+        assertTrue(older in localNoDirFromDirFork.item.accessReviewKeys())
+        assertFalse(root in localNoDirFromDirFork.item.accessReviewKeys())
+
+        // Alias-only forkChildKeys promotes unflagged row to fork and keeps own sessionId while dropping parent.
+        val childAlias = profileSessionKey("alpha", "child-alias")
+        val aliasOnlyEntry =
+            DirectorySession(
+                sessionId = childAlias,
+                aliases = setOf(childAlias, root, tip),
+                title = "AliasFork",
+                startedAt = 35L,
+                running = false,
+                storedSessionId = tip,
+                source = "cli",
+            )
+        val aliasOnlyRow =
+            SessionSidebarItem(
+                key = "session:$tip",
+                title = "AliasFork",
+                status = null,
+                selected = false,
+                lastActiveAt = 35L,
+                onSelect = {},
+                directoryEntry = aliasOnlyEntry,
+                sessionIds = setOf(childAlias, root, tip),
+                isFork = false,
+                profileName = "alpha",
+                sourceChannel = "cli",
+            )
+        val aliasOnlyRemote =
+            mergeSidebarSearchResults(
+                visible = listOf(aliasOnlyRow),
+                localHits = emptyList(),
+                remoteHits = listOf(RemoteSessionSearchHit("tip", "root", "alpha", "AliasFork", "snippet", "cli")),
+                terms = listOf("alias"),
+                forkChildKeys = setOf(childAlias),
+                forkParentsByChild = mapOf(tip to setOf(root)),
+            ).single()
+        assertTrue(aliasOnlyRemote.item.isFork)
+        assertEquals(setOf(tip), aliasOnlyRemote.item.sessionIds)
+        assertTrue(childAlias in aliasOnlyRemote.item.accessReviewKeys())
+        assertFalse(root in aliasOnlyRemote.item.accessReviewKeys())
+
+        // Synthesized remote fork isolates lineageRootId/aliases and routes root by verification state.
+        val synthRemoteUnverified =
+            mergeSidebarSearchResults(
+                visible = emptyList(),
+                localHits = emptyList(),
+                remoteHits = listOf(RemoteSessionSearchHit("tip", "root", "alpha", "SynthFork", "snippet", "cli")),
+                terms = listOf("synth"),
+                forkChildKeys = setOf(tip),
+            ).single()
+        assertEquals(tip, synthRemoteUnverified.item.directoryEntry?.lineageRootId)
+        assertEquals(setOf(tip), synthRemoteUnverified.item.directoryEntry?.aliases)
+        assertEquals(setOf(tip), synthRemoteUnverified.item.sessionIds)
+        assertTrue(root in synthRemoteUnverified.item.accessReviewKeys())
+        val synthRemoteVerified =
+            mergeSidebarSearchResults(
+                visible = emptyList(),
+                localHits = emptyList(),
+                remoteHits = listOf(RemoteSessionSearchHit("tip", "root", "alpha", "SynthFork", "snippet", "cli")),
+                terms = listOf("synth"),
+                forkChildKeys = setOf(tip),
+                forkParentsByChild = mapOf(tip to setOf(root)),
+            ).single()
+        assertEquals(tip, synthRemoteVerified.item.directoryEntry?.lineageRootId)
+        assertEquals(setOf(tip), synthRemoteVerified.item.directoryEntry?.aliases)
+        assertEquals(setOf(tip), synthRemoteVerified.item.sessionIds)
+        assertFalse(root in synthRemoteVerified.item.accessReviewKeys())
+        assertTrue(root in synthRemoteVerified.item.deletionAliases)
+    }
+
+    @Test
     fun limitsByCodePointAndRejectsUnqualifiedSessionsOrWrongOwner() =
         runBlocking {
             assertTrue("😀".repeat(200).fitsRemoteSessionSearch())

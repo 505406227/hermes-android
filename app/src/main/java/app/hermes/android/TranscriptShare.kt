@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,10 +39,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.text
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -71,6 +70,13 @@ internal class TranscriptShareState {
     var hideNames by mutableStateOf(false)
     var selected by mutableStateOf(emptyMap<String, TranscriptEntry>())
     var changed by mutableStateOf(false)
+
+    // A tap can arrive after privacy or format changes and before the old preview leaves composition.
+    fun outputFor(selection: ExcerptSelection): () -> Boolean {
+        val displayedFormat = format
+        val hidden = hideNames
+        return { format == displayedFormat && hideNames == hidden && matches(selection) }
+    }
 
     fun back() {
         preview = null
@@ -161,7 +167,7 @@ internal fun ShareMessageList(
     val rows = pick.entries.asReversed()
     if (rows.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            Text("还没有可分享的消息", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(hermesString(AppStringKey.SHARE_EMPTY), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
@@ -218,12 +224,20 @@ internal fun ShareMessage(
     val checked = pick.flow.selected[entry.key] == entry
     val shape = MaterialTheme.shapes.large
     val interactive = pick.flow.preview == null && pick.allowed()
+    val locale = LocalHermesLocale.current
+    val speaker = entry.shareSpeaker(locale)
+    val text =
+        remember(entry, locale) {
+            if (entry.files.isEmpty()) entry.text else transcriptBody(entry.body, entry.files, locale)
+        }
+    val first = remember(text) { transcriptTextRanges(text).firstOrNull() }
+    val more = first != null && first.last < text.lastIndex
+    var reading by remember(pick.flow, entry, interactive) { mutableStateOf(false) }
     val action =
         if (interactive) {
             Modifier
                 .testTag("share-message")
                 .toggleable(checked, role = Role.Checkbox) { pick.toggle(entry) }
-                .semantics { text = AnnotatedString(entry.text.take(512)) }
         } else {
             Modifier.clearAndSetSemantics {}
         }
@@ -238,16 +252,38 @@ internal fun ShareMessage(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         ShareCheck(checked)
-        Column(Modifier.weight(1f).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                entry.speaker,
+                speaker,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = if (entry.mine) scheme.primary else scheme.tertiary,
             )
-            val ranges = remember(entry.text) { transcriptTextRanges(entry.text) }
-            for (range in ranges) {
-                Text(entry.text.substring(range), color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+            if (first != null) {
+                Text(
+                    text.substring(first),
+                    color = scheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = if (more) 6 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (more && interactive) {
+                Text(hermesString(AppStringKey.SHARE_COMPLETE), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    if (pick.allowed() && pick.flow.preview == null) reading = true
+                }) { Text(hermesString(AppStringKey.SHARE_READ_ALL)) }
+            }
+        }
+    }
+    if (reading && interactive && more) {
+        Dialog(onDismissRequest = { reading = false }) {
+            Surface(shape = shape) {
+                Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).padding(16.dp)) {
+                    Text(speaker, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TranscriptTextReader(text, Modifier.weight(1f).fillMaxWidth().testTag("share-reader"))
+                    TextButton(onClick = { reading = false }) { Text(hermesString(AppStringKey.ACTION_CLOSE)) }
+                }
             }
         }
     }
@@ -263,7 +299,8 @@ internal fun ShareSelectionBar(
     onCancel: () -> Unit,
 ) {
     val flow = pick.flow
-    val chosen = remember(pick.entries, title, flow.selected, partial) { selectedExcerpt(title, pick.entries, flow.selected, partial) }
+    val selected = flow.selected
+    val chosen = remember(pick.entries, title, selected, partial) { selectedExcerpt(title, pick.entries, selected, partial) }
     val count = chosen.rounds.sumOf { it.messages.size }
     val valid = pick.allowed()
     val shown = flow.preview
@@ -283,28 +320,39 @@ internal fun ShareSelectionBar(
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
         if (!valid) {
-            Text("当前会话已不可用", color = scheme.onSurfaceVariant)
+            Text(hermesString(AppStringKey.SHARE_NOT_AVAILABLE), color = scheme.onSurfaceVariant)
             return@Column
         }
         if (shown != null) {
             Box(Modifier.heightIn(min = 48.dp))
             return@Column
         }
-        if (partial) Text("仅列出已载入的消息", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        if (flow.changed) Text("会话内容有更新，请重新预览", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        if (partial) {
+            Text(
+                hermesString(AppStringKey.SHARE_LOADED_ONLY),
+                color = scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        if (flow.changed) {
+            Text(hermesString(AppStringKey.SHARE_CHANGED), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        }
         FlowRow(
             Modifier.fillMaxWidth().testTag("share-selection"),
             itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            TextButton(onClick = onCancel) { Text("取消") }
-            Text(if (count == 0) "选择消息" else "已选 $count 条", style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = onCancel) { Text(hermesString(AppStringKey.ACTION_CANCEL)) }
+            Text(
+                if (count == 0) hermesString(AppStringKey.SHARE_CHOOSE) else hermesString(AppStringKey.SHARE_COUNT, count),
+                style = MaterialTheme.typography.titleSmall,
+            )
             HermesButton(
-                text = "预览",
+                text = hermesString(AppStringKey.SHARE_PREVIEW),
                 modifier = Modifier.testTag("share-submit"),
                 enabled = count > 0 && count == flow.selected.size,
                 onClick = {
-                    if (pick.allowed()) {
+                    if (pick.allowed() && flow.preview == null && flow.selected == selected && count > 0 && count == selected.size) {
                         flow.changed = false
                         flow.review(chosen) { pick.allowed() && pick.sources(chosen) }
                     }
@@ -332,7 +380,8 @@ internal fun ShareSelectionBar(
                             .RoundedCornerShape(28.dp),
                     ).padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                TranscriptPreview(shown, flow, photos) { pick.allowed() && flow.matches(shown) }
+                val approved = flow.outputFor(shown)
+                TranscriptPreview(shown, flow, photos) { pick.allowed() && approved() }
             }
         }
     }

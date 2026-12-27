@@ -32,6 +32,7 @@ private const val LINE_GAP = 32
 private class PrintedMessage(
     val entry: ExcerptMessage?,
     val pieces: List<TranscriptPiece>,
+    private val locale: HermesLocale = HermesLocale.ZH_CN,
 ) {
     val measurement =
         TranscriptMeasure(
@@ -52,8 +53,9 @@ private class PrintedMessage(
         val x = if (mine) MARGIN + 136 else MARGIN
         if (entry != null) {
             val label = font(34, if (mine) secondary else accent, true)
-            val speaker = TextUtils.ellipsize(entry.speaker, label, INNER - 96f, TextUtils.TruncateAt.END)
-            val name = if (slice.parts.first == 0) speaker.toString() else "$speaker · 续"
+            val speaker =
+                if (slice.parts.first == 0) entry.speaker else AppStrings.resolve(locale, AppStringKey.SHARE_CONTINUED, entry.speaker)
+            val name = TextUtils.ellipsize(speaker, label, INNER - 96f, TextUtils.TruncateAt.END).toString()
             val xName = if (mine) SHEET_WIDTH - MARGIN - label.measureText(name) else x + 28f
             if (!mine) drawRoundRect(x.toFloat(), y + 9f, x + 9f, y + 47f, 5f, 5f, pen(accent))
             drawText(name, xName, y + 40f, label)
@@ -110,6 +112,7 @@ private fun photoPiece(
 private fun ExcerptMessage.toPrint(
     context: Context,
     selected: Map<TranscriptSlot, File>,
+    locale: HermesLocale,
 ): PrintedMessage {
     val width = if (mine) INNER - 174 else INNER
     val parts =
@@ -122,11 +125,11 @@ private fun ExcerptMessage.toPrint(
                 if (image != null) {
                     add(photoPiece(context, image, width))
                 } else {
-                    addAll(text("附件 · $file", width, font(36, secondary)))
+                    addAll(text(AppStrings.resolve(locale, AppStringKey.SHARE_ATTACHMENT, file), width, font(36, secondary)))
                 }
             }
         }
-    return PrintedMessage(this, parts)
+    return PrintedMessage(this, parts, locale)
 }
 
 internal suspend fun renderTranscript(
@@ -140,7 +143,7 @@ internal suspend fun renderTranscript(
             excerpt.title?.let { add(PrintedMessage(null, text(it, INNER, font(57, weight = true), gap = 12))) }
             for (message in excerpt.messages) {
                 coroutineContext.ensureActive()
-                add(message.toPrint(context, selected))
+                add(message.toPrint(context, selected, excerpt.locale))
             }
         }
     val pages = transcriptPages(messages.map { it.measurement }, CONTENT_HEIGHT, LINE_GAP)

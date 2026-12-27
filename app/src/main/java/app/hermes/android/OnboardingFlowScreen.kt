@@ -26,12 +26,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesDesign
 import kotlinx.coroutines.CancellationException
@@ -43,14 +45,14 @@ internal fun OnboardingFlowScreen(
     store: OnboardingStore,
     activeBot: String?,
     availableBots: List<Pair<String, String>>,
-    exampleIssue: String?,
-    onUseExample: (String) -> String?,
+    exampleIssue: AppStringKey?,
+    onUseExample: (String) -> AppStringKey?,
     onSelectBot: (String) -> Boolean,
     onManageBot: () -> String?,
     onOpen: (ParityRoute) -> Unit,
     onSwitchServer: () -> Unit,
     onRefreshBots: suspend () -> Unit,
-    onReadProgress: (suspend () -> String)?,
+    onReadProgress: (suspend () -> AppStringKey)?,
     onClose: () -> Unit,
     services: ServiceAvailability? = null,
     exampleDestination: ExampleDestination? = null,
@@ -59,37 +61,39 @@ internal fun OnboardingFlowScreen(
     var showTips by rememberSaveable { mutableStateOf(false) }
     var showNotes by rememberSaveable { mutableStateOf(false) }
     var showBots by rememberSaveable { mutableStateOf(false) }
-    var problem by remember(activeBot, availableBots) { mutableStateOf<String?>(null) }
+    var problem by remember(activeBot, availableBots) { mutableStateOf<AppStringKey?>(null) }
     var managementIssue by remember(exampleDestination) { mutableStateOf<String?>(null) }
     val dims = HermesDesign.dimens
-    ProfileSettingsLayout(title = "使用指南", onBack = onClose) {
+    ProfileSettingsLayout(title = hermesString(AppStringKey.START_GUIDE), onBack = onClose) {
         Column(
             Modifier.fillMaxWidth().testTag("usage-help"),
             verticalArrangement = Arrangement.spacedBy(dims.spacing.sm),
         ) {
             GuideTopic(
-                "开始第一次对话",
-                "选好助手，写下想做的事。也可以先试用示例，检查草稿后再发送。",
+                hermesString(AppStringKey.START_FIRST),
+                hermesString(AppStringKey.START_FIRST_HINT),
             )
             InterfacePresetRow()
             if (activeBot == null || problem != null) {
                 GuideReadAction(
                     services = services,
                     targets = services?.let { listOf(it.rest("/api/profiles"), it.rest("/api/profiles/active")) }.orEmpty(),
-                    label = "刷新助手列表",
-                    waiting = "正在刷新",
-                    failure = "无法读取助手列表。请检查服务器连接。",
-                    initial = if (activeBot == null) "尚未确认可用的助手。可以先查看操作提示。" else null,
+                    label = hermesString(AppStringKey.START_REFRESH),
+                    waiting = hermesString(AppStringKey.START_REFRESHING),
+                    failure = AppStringKey.START_REFRESH_FAILED,
+                    initial = if (activeBot == null) AppStringKey.START_WAIT else null,
                 ) {
                     onRefreshBots()
                     problem = null
-                    "已刷新。若没有可用的助手，请检查账号权限。"
+                    AppStringKey.START_REFRESHED
                 }
             }
             if (availableBots.isNotEmpty()) {
                 ProfileSettingsRow(
-                    title = if (showBots) "收起助手列表" else "选择助手开始对话",
-                    supportingContent = { activeBot?.let { GuideBotDetail("当前为 $it") } },
+                    title = hermesString(if (showBots) AppStringKey.START_HIDE_BOTS else AppStringKey.START_CHOOSE_BOT),
+                    supportingContent = {
+                        activeBot?.let { GuideBotDetail(hermesString(AppStringKey.START_ACTIVE, guideName(it))) }
+                    },
                     showChevron = false,
                     onClick = { showBots = !showBots },
                 )
@@ -102,33 +106,33 @@ internal fun OnboardingFlowScreen(
                                 index = index,
                                 count = availableBots.size,
                                 onClick = {
-                                    if (!onSelectBot(profile)) problem = "该助手不可用。请刷新列表。"
+                                    if (!onSelectBot(profile)) problem = AppStringKey.START_UNAVAILABLE
                                 },
                             )
                         }
                     }
                 }
             }
-            problem?.let { ContextualHelp(it, onDismiss = { problem = null }) }
+            problem?.let { ContextualHelp(hermesString(it), onDismiss = { problem = null }) }
             if (activeBot != null) {
                 if (availableBots.isEmpty()) {
-                    ContextualHelp("当前没有可对话的助手。请检查模型配置或账号权限。")
+                    ContextualHelp(hermesString(AppStringKey.START_NO_BOTS))
                 } else {
                     GuideExamples(activeBot, exampleDestination, exampleIssue, onUseExample)
                 }
-                SettingsSectionHeader("连接和权限")
+                SettingsSectionHeader(hermesString(AppStringKey.START_CONNECTION))
                 SettingsSegmentedGroup {
-                    ProfileSettingsRow("配置 AI 服务商与密钥", index = 0, count = 3) { onOpen(ParityRoute.Providers) }
-                    ProfileSettingsRow("管理助手和默认模型", index = 1, count = 3) {
+                    ProfileSettingsRow(hermesString(AppStringKey.START_PROVIDERS), index = 0, count = 3) { onOpen(ParityRoute.Providers) }
+                    ProfileSettingsRow(hermesString(AppStringKey.START_MANAGE), index = 1, count = 3) {
                         managementIssue = onManageBot()
                     }
-                    ProfileSettingsRow("手机数据权限", index = 2, count = 3) { onOpen(ParityRoute.MobileGrants) }
+                    ProfileSettingsRow(hermesString(AppStringKey.SETUP_GRANTS), index = 2, count = 3) { onOpen(ParityRoute.MobileGrants) }
                 }
             }
             managementIssue?.let { issue ->
                 val notice = remember { BringIntoViewRequester() }
                 ContextualHelp(
-                    issue,
+                    if (issue == CHANGED_ROUTE_OWNER) hermesString(AppStringKey.GUIDE_ACCESS_CHANGED) else issue,
                     modifier = Modifier.bringIntoViewRequester(notice),
                     textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     onDismiss = { managementIssue = null },
@@ -138,11 +142,11 @@ internal fun OnboardingFlowScreen(
                     notice.bringIntoView()
                 }
             }
-            ProfileSettingsRow("切换运行方式或服务器", onClick = onSwitchServer)
-            ProfileSettingsRow("选择主题", onClick = { onOpen(ParityRoute.ThemeGallery) })
+            ProfileSettingsRow(hermesString(AppStringKey.START_SWITCH), onClick = onSwitchServer)
+            ProfileSettingsRow(hermesString(AppStringKey.START_THEME), onClick = { onOpen(ParityRoute.ThemeGallery) })
         }
 
-        SettingsControlSection("操作提示") {
+        SettingsControlSection(hermesString(AppStringKey.START_TIPS)) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -151,28 +155,36 @@ internal fun OnboardingFlowScreen(
                     .toggleable(value = settings.hintsEnabled, role = Role.Switch, onValueChange = store::setHintsEnabled),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("连续尝试手势未完成时提示", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text(hermesString(AppStringKey.START_GESTURES), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(
                     checked = settings.hintsEnabled,
                     onCheckedChange = null,
                     colors = hermesSwitchColors(LocalPalette.current),
                 )
             }
-            TextButton(onClick = { showTips = !showTips }) { Text(if (showTips) "收起操作提示" else "重看操作提示") }
+            TextButton(onClick = { showTips = !showTips }) {
+                Text(hermesString(if (showTips) AppStringKey.START_HIDE_TIPS else AppStringKey.START_REVIEW_TIPS))
+            }
             if (showTips) {
                 QuickStartGuide()
-                GuideTopic("标为已读", "拖动未读标记，出现对勾后松手。拖动总数会将全部标为已读。")
-                GuideTopic("会话活动", "在支持侧栏的对话中向左滑过一半。可查看当前会话的任务或资料。")
-                GuideTopic("发送前检查", "点附件按钮添加文件。发送前可移除附件，或修改草稿。")
-                GuideTopic("执行审批", "先核对操作、设备和权限范围。若与预期不符，请拒绝。")
-                GuideTopic("排队和编辑", "回复期间可以排队。发送前可以编辑或移除待发消息。")
-                GuideTopic("群聊", "输入 @，再选择群聊中的助手。")
-                GuideTopic("命令", "在输入框输入 /，查看当前会话支持的命令。")
+                GuideTopic(hermesString(AppStringKey.START_READ), hermesString(AppStringKey.START_READ_HINT))
+                val sideHint =
+                    if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                        AppStringKey.START_ACTIVITY_RTL
+                    } else {
+                        AppStringKey.START_ACTIVITY_HINT
+                    }
+                GuideTopic(hermesString(AppStringKey.START_ACTIVITY), hermesString(sideHint))
+                GuideTopic(hermesString(AppStringKey.START_REVIEW), hermesString(AppStringKey.START_REVIEW_HINT))
+                GuideTopic(hermesString(AppStringKey.START_APPROVAL), hermesString(AppStringKey.START_APPROVAL_HINT))
+                GuideTopic(hermesString(AppStringKey.START_QUEUE), hermesString(AppStringKey.START_QUEUE_HINT))
+                GuideTopic(hermesString(AppStringKey.START_GROUP), hermesString(AppStringKey.START_GROUP_HINT))
+                GuideTopic(hermesString(AppStringKey.START_COMMANDS), hermesString(AppStringKey.START_COMMANDS_HINT))
             }
         }
 
         ProfileSettingsRow(
-            title = if (showNotes) "收起版本说明" else "查看版本说明",
+            title = hermesString(if (showNotes) AppStringKey.START_HIDE_NOTES else AppStringKey.START_SHOW_NOTES),
             value = "Hermes Android ${BuildConfig.VERSION_NAME}",
             showChevron = false,
             onClick = {
@@ -181,16 +193,16 @@ internal fun OnboardingFlowScreen(
             },
         )
         if (showNotes) {
-            GuideTopic("直接进入对话", "连接后可直接使用有权限的对话。操作提示可以随时关闭或重看。")
-            GuideTopic("外观", "可以选择主题，单独调整明暗模式和阅读设置。")
+            GuideTopic(hermesString(AppStringKey.START_DIRECT), hermesString(AppStringKey.START_DIRECT_HINT))
+            GuideTopic(hermesString(AppStringKey.START_LOOK), hermesString(AppStringKey.START_LOOK_HINT))
         }
         if (onReadProgress != null) {
             GuideReadAction(
                 services = services,
                 targets = services?.let { listOf(it.socket("default"), it.rpc("onboarding.state", "default")) }.orEmpty(),
-                label = "查看桌面端引导状态",
-                waiting = "正在读取",
-                failure = "无法读取桌面端引导状态。手机仍可使用。",
+                label = hermesString(AppStringKey.START_PROGRESS),
+                waiting = hermesString(AppStringKey.START_READING),
+                failure = AppStringKey.START_READ_FAILED,
                 read = onReadProgress,
             )
         }
@@ -199,8 +211,18 @@ internal fun OnboardingFlowScreen(
 
 private class ExampleFailure(
     val idea: String,
-    val message: String,
+    val message: AppStringKey,
 )
+
+@Composable
+private fun guideName(name: String): String =
+    if (LocalHermesLocale.current.isRtl) {
+        android.text.BidiFormatter
+            .getInstance(true)
+            .unicodeWrap(name)
+    } else {
+        name
+    }
 
 @Composable
 private fun GuideBotDetail(text: String) {
@@ -216,25 +238,29 @@ private fun GuideBotDetail(text: String) {
 private fun GuideExamples(
     bot: String,
     destination: ExampleDestination?,
-    issue: String?,
-    onUseExample: (String) -> String?,
+    issue: AppStringKey?,
+    onUseExample: (String) -> AppStringKey?,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     // A renamed Bot still owns the same draft. Two unrelated destinations can share a label.
+    val name = guideName(bot)
     val owner = destination ?: bot
     var failure by remember(owner, issue) { mutableStateOf<ExampleFailure?>(null) }
     var applied by remember(owner) { mutableStateOf(false) }
     ProfileSettingsRow(
-        title = if (expanded) "收起示例" else "试用对话示例",
-        supportingContent = { GuideBotDetail("先加入 $bot 的当前草稿，由你发送。") },
+        title = hermesString(if (expanded) AppStringKey.START_HIDE_EXAMPLE else AppStringKey.START_EXAMPLE),
+        supportingContent = { GuideBotDetail(hermesString(AppStringKey.START_EXAMPLE_HINT, name)) },
         showChevron = false,
         onClick = { expanded = !expanded },
     )
     if (expanded) {
         if (issue != null) {
-            ContextualHelp(issue)
+            ContextualHelp(hermesString(issue))
         } else {
-            OnboardingDefaults.starterIdeas.forEach { example ->
+            val locale = LocalHermesLocale.current
+            val ideas = remember(locale) { OnboardingDefaults.starterIdeas(locale) }
+            ideas.forEach { example ->
+                val addDescription = hermesString(AppStringKey.START_ADD_DRAFT, example.title, name)
                 SettingsControlSection(example.title) {
                     Text(example.prompt, style = MaterialTheme.typography.bodyMedium)
                     val actions = remember { BringIntoViewRequester() }
@@ -247,7 +273,7 @@ private fun GuideExamples(
                             // An identical error from an explicit retry is a new status for TalkBack.
                             key(problem) {
                                 ContextualHelp(
-                                    problem.message,
+                                    hermesString(problem.message),
                                     textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                     onDismiss = { failure = null },
                                 )
@@ -258,10 +284,10 @@ private fun GuideExamples(
                             }
                         }
                         HermesButton(
-                            text = "加入草稿",
+                            text = hermesString(AppStringKey.START_DRAFT),
                             modifier =
                                 Modifier.testTag("use-example-${example.id}").semantics {
-                                    contentDescription = "将「${example.title}」加入${bot}的草稿"
+                                    contentDescription = addDescription
                                 },
                             style = HermesButtonStyle.Tonal,
                             enabled = !applied,
@@ -297,9 +323,9 @@ private fun GuideReadAction(
     targets: List<ServiceTarget>,
     label: String,
     waiting: String,
-    failure: String,
-    initial: String? = null,
-    read: suspend () -> String,
+    failure: AppStringKey,
+    initial: AppStringKey? = null,
+    read: suspend () -> AppStringKey,
 ) {
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
@@ -308,8 +334,8 @@ private fun GuideReadAction(
     val issue = states.firstNotNullOfOrNull { it.issue }
     val canRead = services == null || targets.all { services.shouldCheck(it, manual = true) }
     Column {
-        val message = guidanceReadProblem(issue) ?: feedback
-        message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        val message = guidanceReadKey(issue) ?: feedback
+        message?.let { Text(hermesString(it), style = MaterialTheme.typography.bodyMedium) }
         TextButton(
             enabled = !loading && canRead,
             onClick = {
@@ -332,23 +358,25 @@ private fun GuideReadAction(
     }
 }
 
-internal fun guidanceReadProblem(issue: ServiceIssue?): String? =
+internal fun guidanceReadProblem(issue: ServiceIssue?): String? = guidanceReadKey(issue)?.let { AppStrings.resolve(HermesLocale.ZH_CN, it) }
+
+internal fun guidanceReadKey(issue: ServiceIssue?): AppStringKey? =
     when (issue) {
         null -> null
-        ServiceIssue.OFFLINE -> "手机已离线。联网后可重新读取。"
-        ServiceIssue.APP_RESTRICTED -> "此应用的网络访问受限。请检查系统联网设置。"
-        ServiceIssue.CAPTIVE_PORTAL -> "请先完成网络登录。"
-        ServiceIssue.DNS -> "找不到服务器。请检查地址或切换网络。"
-        ServiceIssue.CONNECTION -> "无法连接。请检查服务器地址。"
-        ServiceIssue.TLS -> "无法验证服务器证书。请联系管理员。"
-        ServiceIssue.TIMEOUT -> "连接超时。请稍后重试。"
-        ServiceIssue.INTERRUPTED -> "连接已中断。请重新读取。"
-        ServiceIssue.AUTHENTICATION -> "登录已过期。请重新登录。"
-        ServiceIssue.PERMISSION -> "当前账号无权查看。请联系管理员。"
-        ServiceIssue.RATE_LIMITED -> "请求过多。请稍后重试。"
-        ServiceIssue.GATEWAY_STOPPED -> "网关已停止。请先启动网关。"
-        ServiceIssue.SERVER -> "服务器暂时无法响应。请稍后重试。"
-        ServiceIssue.UNSUPPORTED -> "当前服务器不支持此项。请检查服务器版本。"
-        ServiceIssue.REJECTED -> "服务器拒绝了请求。请检查当前账号。"
-        ServiceIssue.INVALID_RESPONSE -> "无法读取服务器回复。请检查服务器版本。"
+        ServiceIssue.OFFLINE -> AppStringKey.GUIDE_OFFLINE
+        ServiceIssue.APP_RESTRICTED -> AppStringKey.GUIDE_APP_RESTRICTED
+        ServiceIssue.CAPTIVE_PORTAL -> AppStringKey.GUIDE_CAPTIVE_PORTAL
+        ServiceIssue.DNS -> AppStringKey.GUIDE_DNS
+        ServiceIssue.CONNECTION -> AppStringKey.GUIDE_CONNECTION
+        ServiceIssue.TLS -> AppStringKey.GUIDE_TLS
+        ServiceIssue.TIMEOUT -> AppStringKey.GUIDE_TIMEOUT
+        ServiceIssue.INTERRUPTED -> AppStringKey.GUIDE_INTERRUPTED
+        ServiceIssue.AUTHENTICATION -> AppStringKey.GUIDE_AUTHENTICATION
+        ServiceIssue.PERMISSION -> AppStringKey.GUIDE_PERMISSION
+        ServiceIssue.RATE_LIMITED -> AppStringKey.GUIDE_RATE_LIMITED
+        ServiceIssue.GATEWAY_STOPPED -> AppStringKey.GUIDE_GATEWAY_STOPPED
+        ServiceIssue.SERVER -> AppStringKey.GUIDE_SERVER
+        ServiceIssue.UNSUPPORTED -> AppStringKey.GUIDE_UNSUPPORTED
+        ServiceIssue.REJECTED -> AppStringKey.GUIDE_REJECTED
+        ServiceIssue.INVALID_RESPONSE -> AppStringKey.GUIDE_INVALID_RESPONSE
     }

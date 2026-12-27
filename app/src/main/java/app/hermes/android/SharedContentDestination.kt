@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,49 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+/** Keep draft destinations, archive checks and the final receipt on the same directory identities. */
+internal class ShareDirectorySnapshot(
+    state: ChatState,
+    archived: Collection<DirectorySession> = emptyList(),
+) {
+    private val entries = state.directory.sessions()
+    private val originals = entries.groupBy { it.storedSessionId }
+    private val sessions = state.sessions.values.toList()
+    val index = SessionIdentityIndex.from(state.directory, archived, state.knownForkLinks)
+    private val archivedKeys =
+        (entries.filter { it.archived } + archived).flatMapTo(mutableSetOf()) {
+            index.normalizedForRouting(it).routingKeys(index.forkChildKeys)
+        }
+
+    /** Keep the original row for equality. Only the selected branch can authorize access to an editor. */
+    fun originalFor(row: DirectorySession): DirectorySession? =
+        originals[row.storedSessionId]?.singleOrNull()?.takeIf { index.normalizedForRouting(it) == row }
+
+    fun accessKeys(entry: DirectorySession): Set<String> =
+        entry.branchAccessKeys(index.normalizedForRouting(entry), index.forkChildKeys, index.forkParentsByChild)
+
+    fun isOpen(session: SessionState): Boolean =
+        !session.archivedKnown &&
+            session.writePolicy != SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) &&
+            !index.crossesForkBoundary(session) &&
+            session.knownSessionKeys().none(archivedKeys::contains)
+
+    fun isOpen(entry: DirectorySession): Boolean =
+        !entry.archived && index.normalizedForRouting(entry).routingKeys(index.forkChildKeys).none(archivedKeys::contains)
+
+    fun matches(
+        entry: DirectorySession,
+        canonical: String?,
+        editor: SessionState?,
+        routed: DirectorySession = index.normalizedForRouting(entry),
+    ): Boolean =
+        originalFor(routed) == entry &&
+            isOpen(entry) &&
+            index.canonicalKey(entry) == canonical &&
+            index.findLocalSession(entry, sessions) === editor &&
+            (editor == null || isOpen(editor))
+}
+
 /** Selection is a receipt for one editor, room or directory entry, never just a visible title. */
 internal data class ShareRecipient(
     val key: String,
@@ -42,6 +86,9 @@ internal data class ShareRecipient(
     val editor: AttachmentOwner? = null,
     val slot: PrivateDraftRecipient? = null,
     val entry: DirectorySession? = null,
+    val canonical: String? = null,
+    val accessKeys: Set<String> = entry?.allKnownKeys().orEmpty(),
+    val routed: DirectorySession? = null,
     val group: HostedGroupRoom? = null,
     val binding: HostedGroups.AttachmentScope? = null,
 )
@@ -54,7 +101,8 @@ private class ShareChoice(
     val key: String get() = recipient.key
     val profile: String get() = recipient.owner.profile
     val subtitle: String get() {
-        val id = recipient.entry?.sessionId?.rawSessionId() ?: recipient.editor?.session?.sessionId ?: recipient.group?.id
+        val id =
+            recipient.entry?.storedSessionId?.rawSessionId() ?: recipient.editor?.session?.sessionId ?: recipient.group?.id
         return if (id.isNullOrBlank()) profile else "$profile · $id"
     }
 }
@@ -90,6 +138,7 @@ internal fun SharedContentDestination(
     cancelLibrary: () -> Unit = {},
     showFirstQuestion: Boolean = true,
     postponeFirstQuestion: () -> Unit = {},
+    currentDirectory: () -> ShareDirectorySnapshot = { ShareDirectorySnapshot(state) },
 ) {
     val batch = page?.batch ?: library?.batch ?: inbox?.reviewBatch(showFirstQuestion)
     val notice =
@@ -110,6 +159,7 @@ internal fun SharedContentDestination(
     }
     val current = state.current
     val currentId = "current:${current.botProfile}:${current.key}:${current.hostedRoomKey.orEmpty()}"
+    val directory = currentDirectory()
     val recent =
         sessionSidebarItems(
             state,
@@ -117,6 +167,7 @@ internal fun SharedContentDestination(
             onRemote = {},
             canDisplayProfile = canDisplayProfile,
             includeCached = true,
+            index = directory.index,
         )
     val choices =
         buildList {
@@ -138,10 +189,12 @@ internal fun SharedContentDestination(
                 if (row.isExternalChannelItem() || row.hasUnknownSourceChannel()) continue
                 val profile = row.resolvedProfileName() ?: continue
                 val owner = access.owner(profile) ?: continue
-                val entry = row.directoryEntry
+                val routed = row.directoryEntry
+                val entry = routed?.let(directory::originalFor)
+                if (routed != null && entry == null) continue
                 val local =
                     when {
-                        entry != null -> entry.findLocal(state.sessions.values)
+                        entry != null -> directory.index.findLocalSession(entry, state.sessions.values)
                         row.key.startsWith("local:") -> state.sessions[row.key.removePrefix("local:")]
                         else ->
                             state.sessions.values.singleOrNull {
@@ -152,10 +205,19 @@ internal fun SharedContentDestination(
                 val editor = local?.let(intake::dropOwner)
                 if (local != null && (editor == null || !canEdit(local) || local.botProfile != profile)) continue
                 if (entry == null && local == null) continue
-                if (entry != null && !canUseEntry(entry)) continue
+                if (entry != null && (!directory.isOpen(entry) || !canUseEntry(entry))) continue
                 if (!canDisplayProfile(profile) || row.sessionIds.any { it.sessionProfile() != profile }) continue
-                val address = "private:$profile:${entry?.sessionId ?: row.key}"
-                val id = ShareRecipient(address, owner, editor = editor, entry = entry)
+                val address = "private:$profile:${entry?.storedSessionId ?: row.key}"
+                val id =
+                    ShareRecipient(
+                        address,
+                        owner,
+                        editor = editor,
+                        entry = entry,
+                        routed = routed,
+                        canonical = entry?.let { directory.index.canonicalKey(it) },
+                        accessKeys = entry?.let(directory::accessKeys).orEmpty(),
+                    )
                 add(
                     ShareChoice(id, row.title) {
                         if (entry != null) {
@@ -191,7 +253,7 @@ internal fun SharedContentDestination(
             chosen?.let { receipt ->
                 val keys =
                     buildSet<String> {
-                        receipt.entry?.allKnownKeys()?.let { addAll(it) }
+                        addAll(receipt.accessKeys)
                         receipt.editor
                             ?.session
                             ?.historySessionId
@@ -200,7 +262,9 @@ internal fun SharedContentDestination(
                 access.captureDirectoryPermission(receipt.owner, keys)
             }
         }
-    val revoked = chosen != null && (permission?.invoke() != true || choices.none { it.recipient == chosen })
+    var stale by remember(inbox, batch, election) { mutableStateOf(false) }
+    val revoked = chosen != null && (stale || permission?.invoke() != true || choices.none { it.recipient == chosen })
+    if (revoked && !stale) SideEffect { stale = true }
     val selected = if (revoked) null else matches.singleOrNull { it.recipient == chosen }
     val existing = selected?.recipient?.let { target -> (target.editor?.session ?: target.slot?.editor)?.draftAttachments }
     val versionNotice =
@@ -217,12 +281,15 @@ internal fun SharedContentDestination(
                 access.retains(receipt.owner) &&
                 receipt.editor?.let(intake::owns) != false &&
                 receipt.binding?.let { groupScope(it.slot) == it } != false &&
-                receipt.entry?.let {
-                    state.directory.sessions().singleOrNull { row -> row.sessionId == it.sessionId } == it &&
-                        it.findLocal(state.sessions.values) === receipt.editor?.session &&
-                        canUseEntry(it)
+                receipt.entry?.let { entry ->
+                    val routed = receipt.routed
+                    val snapshot = currentDirectory()
+                    routed != null &&
+                        snapshot.matches(entry, receipt.canonical, receipt.editor?.session, routed) &&
+                        access.captureDirectoryPermission(receipt.owner, snapshot.accessKeys(entry))() &&
+                        canUseEntry(entry)
                 } != false
-        if (currentSelection) choice.select() else chosen = null
+        if (currentSelection) choice.select() else stale = true
     }
     val dismiss: () -> Unit =
         when {

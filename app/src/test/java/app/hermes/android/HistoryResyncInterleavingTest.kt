@@ -829,6 +829,7 @@ class HistoryResyncInterleavingTest {
                     archived = true,
                     source = "gateway",
                 )
+            var archived = listOf(archivedTip)
             state.directory = SessionDirectory(stored = listOf(activeRoot))
             withDashboardTestApi { _, api ->
                 val loader =
@@ -841,9 +842,14 @@ class HistoryResyncInterleavingTest {
                         { allowed },
                         { error("unexpected authentication change") },
                         readGrant = { grant },
-                        archivedEntries = { listOf(archivedTip) },
+                        archivedEntries = { archived },
                     )
                 assertEquals(tipKey, loader.fingerprint(tipKey).transcriptId)
+                val previous = profileSessionKey("alpha", "previous")
+                archived = listOf(archivedTip.copy(lineageRootId = rootKey, aliases = setOf(tipKey, previous)))
+                assertEquals(rootKey, loader.fingerprint(rootKey).transcriptId)
+                assertEquals(tipKey, loader.fingerprint(tipKey).transcriptId)
+                assertEquals(tipKey, loader.fingerprint(previous).transcriptId)
             }
         }
 
@@ -953,5 +959,66 @@ class HistoryResyncInterleavingTest {
             assertEquals("draft", session.input)
             assertEquals(paused, session.queue)
             assertNull(session.live)
+        }
+
+    @Test fun forkChecksSkipSingleIdentityAndReadLiveArchiveOncePerDecision() =
+        runBlocking {
+            val child = profileSessionKey("alpha", "child")
+            val alias = profileSessionKey("alpha", "branch")
+            val branch =
+                DirectorySession(
+                    alias,
+                    setOf(alias, child),
+                    "Branch",
+                    1L,
+                    false,
+                    archived = true,
+                    storedSessionId = child,
+                    branchedFrom = "chat",
+                )
+            var reads = 0
+            var archive = listOf(branch)
+            withDashboardTestApi { server, api ->
+                val loader =
+                    SessionHistoryLoader(
+                        api,
+                        state,
+                        this,
+                        state.authGeneration,
+                        search,
+                        { allowed },
+                        { error("unexpected authentication change") },
+                        archivedEntries = {
+                            reads++
+                            archive
+                        },
+                    )
+                session.storedSessionId = "chat"
+                assertFalse(loader.crossesForkBoundary(session))
+                session.forkQuarantined = true
+                assertTrue(loader.crossesForkBoundary(session))
+                session.placeholderSid = true
+                assertFalse(loader.crossesForkBoundary(session))
+                assertEquals(0, reads)
+
+                session.placeholderSid = false
+                session.forkQuarantined = false
+                session.storedSessionId = "child"
+                assertTrue(loader.crossesForkBoundary(session))
+                assertEquals(1, reads)
+                archive = emptyList()
+                assertFalse(loader.crossesForkBoundary(session))
+                assertEquals(2, reads)
+                archive = listOf(branch)
+                session.sessionId = "branch"
+                assertFalse(loader.crossesForkBoundary(session))
+                assertEquals(3, reads)
+                session.confirmedRealSid = "chat"
+                assertTrue(loader.crossesForkBoundary(session))
+                assertEquals(4, reads)
+                assertEquals(0, server.requestCount)
+            }
+            assertEquals(paused, session.queue)
+            assertEquals("draft", session.input)
         }
 }

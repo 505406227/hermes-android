@@ -186,7 +186,7 @@ internal fun TopBar(
                                     if (onRenameTitle != null && shown.retained()) {
                                         onRenameTitle(newTitle)
                                     } else {
-                                        Result.failure(IllegalStateException("会话或访问权限已变化，请重新打开。"))
+                                        Result.failure(ChatTitleProblem(AppStringKey.TOP_ACCESS))
                                     }
                                 },
                                 onSavingChange = { if (editor === shown) renameSaving = it },
@@ -205,12 +205,13 @@ internal fun TopBar(
                             title = title,
                             compactHeight = compactHeight,
                             navigation = {
-                                val attentionSuffix = if (otherSessionsAttention) "，有其他对话待处理" else ""
+                                val attentionSuffix =
+                                    if (otherSessionsAttention) hermesString(AppStringKey.TOP_ATTENTION) else ""
                                 if (onBackToMessages != null) {
                                     Box {
                                         HermesIconButton(
                                             AppIconName.Back,
-                                            "返回上一页" + if (!showSidebar) attentionSuffix else "",
+                                            hermesString(AppStringKey.TOP_BACK) + if (!showSidebar) attentionSuffix else "",
                                             onBackToMessages,
                                         )
                                         if (!showSidebar && otherSessionsAttention) {
@@ -228,7 +229,8 @@ internal fun TopBar(
                                     Box {
                                         HermesIconButton(
                                             AppIconName.Menu,
-                                            (if (minimal) "历史对话" else "最近对话和栏目") + attentionSuffix,
+                                            hermesString(if (minimal) AppStringKey.TOP_HISTORY else AppStringKey.MENU_RECENTS) +
+                                                attentionSuffix,
                                             onOpenSidebar,
                                         )
                                         if (otherSessionsAttention) {
@@ -245,6 +247,7 @@ internal fun TopBar(
                                 if (canShowAvatar) botIdentity?.invoke()
                             },
                             titleContent = {
+                                val renameLabel = hermesString(AppStringKey.TOP_RENAME)
                                 val titleModifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -253,7 +256,7 @@ internal fun TopBar(
                                             if (onRenameTitle != null) {
                                                 Modifier
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .clickable(role = Role.Button, onClickLabel = "重命名当前对话") {
+                                                    .clickable(role = Role.Button, onClickLabel = renameLabel) {
                                                         if (editor == null) editor = TitleEdit(retainRename())
                                                     }
                                             } else {
@@ -274,14 +277,15 @@ internal fun TopBar(
                                 if (showSplit && onToggleSplit != null) {
                                     HermesIconButton(
                                         icon = AppIconName.SplitV,
-                                        contentDescription = if (splitOpen) "关闭分屏" else "打开分屏",
+                                        contentDescription =
+                                            hermesString(if (splitOpen) AppStringKey.MENU_CLOSE_SPLIT else AppStringKey.TOP_OPEN_SPLIT),
                                         selected = splitOpen,
                                         onClick = onToggleSplit,
                                     )
                                 }
                                 HermesIconButton(
                                     AppIconName.Search,
-                                    "搜索对话和功能",
+                                    hermesString(AppStringKey.TOP_SEARCH),
                                     onSearch,
                                     modifier = Modifier.testTag("chat-search"),
                                 )
@@ -321,7 +325,15 @@ private fun TopBarInlineRenameBar(
         mutableStateOf(TextFieldValue(text = currentTitle, selection = TextRange(currentTitle.length)))
     }
     var saving by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var failure by remember { mutableStateOf<Throwable?>(null) }
+    val errorMessage =
+        failure?.let { error ->
+            if (error is ChatTitleProblem) {
+                hermesString(error.key)
+            } else {
+                error.message?.takeIf(String::isNotBlank) ?: hermesString(AppStringKey.TOP_FAILED)
+            }
+        }
 
     LaunchedEffect(focusRequester) {
         focusRequester.requestFocus()
@@ -344,7 +356,7 @@ private fun TopBarInlineRenameBar(
         }
         saving = true
         onSavingChange(true)
-        errorMessage = null
+        failure = null
         scope.launch {
             val result =
                 try {
@@ -365,7 +377,7 @@ private fun TopBarInlineRenameBar(
                     keyboard?.hide()
                     onFinished()
                 }.onFailure { err ->
-                    errorMessage = err.message?.takeIf(String::isNotBlank) ?: "重命名失败，请重试"
+                    failure = err
                 }
         }
     }
@@ -402,7 +414,7 @@ private fun TopBarInlineRenameBar(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (draft.text.isEmpty()) {
                     Text(
-                        text = "输入对话标题",
+                        text = hermesString(AppStringKey.TOP_PROMPT),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
@@ -414,7 +426,7 @@ private fun TopBarInlineRenameBar(
                     onValueChange = {
                         if (!saving) {
                             draft = it
-                            if (errorMessage != null) errorMessage = null
+                            if (failure != null) failure = null
                         }
                     },
                     enabled = !saving,
@@ -439,7 +451,7 @@ private fun TopBarInlineRenameBar(
                     name = AppIconName.Check,
                     size = 18.dp,
                     tint = if (canConfirm) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    contentDescription = "确认重命名",
+                    contentDescription = hermesString(AppStringKey.TOP_CONFIRM),
                 )
             }
             IconButton(
@@ -451,13 +463,13 @@ private fun TopBarInlineRenameBar(
                     name = AppIconName.Close,
                     size = 18.dp,
                     tint = if (!saving) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    contentDescription = "取消重命名",
+                    contentDescription = hermesString(AppStringKey.TOP_CANCEL),
                 )
             }
         }
         if (currentTitle != initialTitle && active()) {
             Text(
-                text = "标题已更新，保存会覆盖「$currentTitle」。",
+                text = hermesString(AppStringKey.TOP_OVERWRITE, LocalHermesLocale.current.isolateTitle(currentTitle)),
                 color = scheme.onSurface,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 2,
@@ -469,12 +481,12 @@ private fun TopBarInlineRenameBar(
                         .testTag("topbar-rename-conflict"),
             )
         }
-        (paused?.reason ?: errorMessage)?.let { msg ->
+        (paused.renamePauseKey()?.let { hermesString(it) } ?: errorMessage)?.let { msg ->
             Text(
                 text = msg,
                 color = scheme.error,
                 style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 14.dp).testTag("topbar-rename-error"),
             )

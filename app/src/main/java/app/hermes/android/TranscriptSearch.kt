@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -16,63 +20,104 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TranscriptSearch(
     entries: List<TranscriptEntry>,
     onReveal: (TranscriptEntry) -> Unit,
     initialQuery: String = "",
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
-    val hits = remember(entries, query) { findTranscriptMatches(entries, query) }
-    var chosen by remember(query) { mutableStateOf(hits.firstOrNull()) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        label = { Text(hermesString(AppStringKey.FIND_TEXT)) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+        modifier = Modifier.fillMaxWidth().testTag("transcript-query"),
+    )
+    val term = query
+    if (term.isBlank()) return
+
+    // A new query or a different history page retires the old list before it can be tapped.
+    val results =
+        remember(entries, term, dispatcher) {
+            mutableStateOf<List<TranscriptMatch>?>(null, referentialEqualityPolicy())
+        }
+    var chosen by remember(term) { mutableStateOf<TranscriptMatch?>(null) }
+    LaunchedEffect(results) {
+        results.value =
+            withContext(dispatcher) {
+                findTranscriptMatches(entries, term) { ensureActive() }
+            }
+    }
+    val hits = results.value
+    if (hits.isNullOrEmpty()) {
+        val message = if (hits == null) AppStringKey.FIND_BUSY else AppStringKey.FIND_EMPTY
+        Text(
+            hermesString(message),
+            Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            color = LocalPalette.current.ink2,
+        )
+        return
+    }
     val index = chosen?.let(hits::indexOf)?.takeIf { it >= 0 } ?: 0
-    val hit = hits.getOrNull(index)
+    val hit = hits[index]
     if (chosen != hit) {
         val previous = chosen
         SideEffect { if (chosen == previous) chosen = hit }
     }
 
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        label = { Text("查找文字") },
-        singleLine = true,
+    val entry = remember(entries, hit.entryKey) { entries.first { it.key == hit.entryKey } }
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-    )
-    if (query.isBlank()) return
-    if (hit == null) {
-        Text("已加载的消息中没有匹配文字", Modifier.padding(vertical = 12.dp), color = LocalPalette.current.ink2)
-        return
-    }
-    val entry = entries.first { it.key == hit.entryKey }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
         Text(
-            "第 ${index + 1} / ${hits.size} 处",
-            Modifier.testTag("transcript-match-count"),
+            hermesString(AppStringKey.FIND_COUNT, index + 1, hits.size),
+            Modifier
+                .align(Alignment.CenterVertically)
+                .testTag("transcript-match-count")
+                .semantics { liveRegion = LiveRegionMode.Polite },
             color = LocalPalette.current.ink,
             fontWeight = FontWeight.Medium,
         )
-        Row {
-            TextButton(onClick = { chosen = hits[index - 1] }, enabled = index > 0) { Text("上一处") }
-            TextButton(onClick = { chosen = hits[index + 1] }, enabled = index < hits.lastIndex) { Text("下一处") }
+        TextButton(onClick = { chosen = hits[index - 1] }, enabled = index > 0) {
+            Text(hermesString(AppStringKey.FIND_PREVIOUS))
+        }
+        TextButton(onClick = { chosen = hits[index + 1] }, enabled = index < hits.lastIndex) {
+            Text(hermesString(AppStringKey.FIND_NEXT))
         }
     }
     val rounds = remember(entries) { transcriptRounds(entries) }
@@ -81,12 +126,28 @@ internal fun TranscriptSearch(
             rounds.first { round -> round.messages.any { it.key == entry.key } }.messages.firstOrNull { it.mine }
         }
     if (question != null && question.key != entry.key) {
-        Text("提问 · ${question.text}", maxLines = 2, overflow = TextOverflow.Ellipsis, color = LocalPalette.current.ink2, fontSize = 13.sp)
+        val preview = remember(question.text) { transcriptQuestionPreview(question.text) }
+        Text(
+            hermesString(AppStringKey.FIND_QUESTION, preview),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            color = LocalPalette.current.ink2,
+            fontSize = 13.sp,
+        )
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(entry.speaker, Modifier.weight(1f), color = LocalPalette.current.ink, fontWeight = FontWeight.Medium)
+        Text(
+            if (entry.mine) hermesString(AppStringKey.FIND_YOU) else entry.speaker,
+            Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            color = LocalPalette.current.ink,
+            fontWeight = FontWeight.Medium,
+        )
         if (entry.row != null || entry.groupEvent != null) {
-            TextButton(onClick = { onReveal(entry) }) { Text("查看原消息") }
+            TextButton(onClick = { if (query == term) onReveal(entry) }) {
+                Text(hermesString(AppStringKey.FIND_ORIGINAL))
+            }
         }
     }
     TranscriptTextReader(entry.text, Modifier.fillMaxSize(), hit)

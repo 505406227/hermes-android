@@ -61,10 +61,15 @@ class TopBarRenameRaceDeviceTest {
             },
         )
 
+    private var displayLocale by mutableStateOf(HermesLocale.ZH_CN)
+
     private fun mountEditor() {
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalSoftwareKeyboardController provides null) {
+                CompositionLocalProvider(
+                    LocalSoftwareKeyboardController provides null,
+                    LocalHermesLocale provides displayLocale,
+                ) {
                     val shown = row
                     TopBar(
                         title = shown.title,
@@ -295,5 +300,35 @@ class TopBarRenameRaceDeviceTest {
             dispatcher.onBackPressed()
             assertEquals(1, exits)
         }
+    }
+
+    @Test
+    fun languageChangesPreserveInlineRenameAndRelabelEvenAnExistingFailure() {
+        displayLocale = HermesLocale.EN
+        mountEditor()
+        ui.runOnIdle {
+            row = row.copy(title = "Release 20%")
+            issue = ControlIssue.Offline
+        }
+        val error = ui.onNodeWithTag("topbar-rename-error")
+        val conflict = ui.onNodeWithTag("topbar-rename-conflict")
+        error.assertTextEquals("Connection lost. Reconnect and try again.")
+        conflict.assertTextEquals("The title changed. Saving will replace “Release 20%”.")
+        val save = ui.onNodeWithTag("topbar-rename-confirm")
+        save.assertIsNotEnabled()
+        ui.runOnIdle { displayLocale = HermesLocale.AR }
+        error.assertTextEquals("انقطع الاتصال. أعد الاتصال ثم حاول مجددا.")
+        conflict.assertTextEquals("تغير العنوان. سيحل العنوان الجديد محل «\u2068Release 20%\u2069» عند الحفظ.")
+        ui.onNodeWithTag("topbar-inline-rename").assertTextEquals("保留输入")
+        ui.runOnIdle {
+            issue = null
+            grant++
+        }
+        save.assertIsEnabled().performClick()
+        error.assertTextEquals("تغيرت المحادثة أو صلاحية الوصول. افتح المحادثة مجددا.")
+        ui.runOnIdle { displayLocale = HermesLocale.EN }
+        error.assertTextEquals("Chat or access changed. Reopen the chat.")
+        ui.onNodeWithTag("topbar-inline-rename").assertTextEquals("保留输入")
+        ui.runOnIdle { assertTrue(writes.isEmpty()) }
     }
 }

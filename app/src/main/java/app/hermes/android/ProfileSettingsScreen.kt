@@ -64,7 +64,6 @@ import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.designsystem.HermesShimmerCard
 import app.hermes.android.designsystem.HermesShimmerList
-import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesChevron
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -611,23 +610,27 @@ internal fun ProfileSettingsScreen(
                 )
             }
         "preset" ->
-            ProfileSettingsLayout("快捷设置", { page = "" }) {
+            ProfileSettingsLayout(hermesString(AppStringKey.PRESET_QUICK), { page = "" }) {
                 InterfacePresetOptions { page = "" }
             }
         "mode" ->
-            ProfileSettingsLayout("使用模式", { page = "" }) {
+            ProfileSettingsLayout(hermesString(AppStringKey.SETUP_MODE), { page = "" }) {
                 SettingsSegmentedGroup {
                     UsageMode.entries.forEachIndexed { index, mode ->
                         ProfileSettingsRow(
-                            title = mode.label,
+                            title = mode.localizedTitle(),
                             trailing = {
                                 if (mode ==
                                     usageMode
                                 ) {
-                                    AppIcon(AppIconName.Check, tint = MaterialTheme.colorScheme.primary, contentDescription = "当前模式")
+                                    AppIcon(
+                                        AppIconName.Check,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        contentDescription = hermesString(AppStringKey.SETUP_MODE_SELECTED),
+                                    )
                                 }
                             },
-                            value = if (mode == UsageMode.Minimal) "直接进入私聊" else "",
+                            value = if (mode == UsageMode.Minimal) hermesString(AppStringKey.SETUP_MINIMAL_HINT) else "",
                             index = index,
                             count = UsageMode.entries.size,
                             showChevron = false,
@@ -1142,7 +1145,7 @@ internal fun ProfileSettingsScreen(
             val activeTheme = themePreferences?.config ?: LocalHermesAppearance.current
             ManagementOverview(
                 position = overview,
-                server = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
+                server = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: hermesString(AppStringKey.SETUP_ACCOUNTS),
                 profile = activeProfileLabel,
                 mode = usageMode,
                 scroll = homeScroll,
@@ -1160,7 +1163,7 @@ internal fun ProfileSettingsScreen(
                 onSearch = onSearch,
                 onOpenModule = onOpenModule,
                 modelSummary = currentModel,
-                appearanceSummary = "${activeTheme.displayName} · ${activeTheme.themeMode.label}",
+                appearanceSummary = activeTheme.settingsAppearance(LocalHermesLocale.current),
                 phoneControlProfile = phoneControlProfile ?: activeProfile,
                 phoneControlSlot = phoneControlSlot,
             )
@@ -1170,40 +1173,14 @@ internal fun ProfileSettingsScreen(
 
 internal fun SettingsServerEntry.shortName(): String = nickname ?: address.removePrefix("https://").trimEnd('/').ifBlank { name }
 
-internal fun serverConnectionText(health: ServerHealthSnapshot?): String =
-    when (health?.state) {
-        ServerHealthState.HEALTHY -> "在线"
-        ServerHealthState.GATEWAY_STOPPED -> ServerHealthState.GATEWAY_STOPPED.label
-        ServerHealthState.DEGRADED -> "服务受限"
-        ServerHealthState.UNREACHABLE -> "无法连接"
-        ServerHealthState.UNKNOWN -> "暂未确认"
-        ServerHealthState.CHECKING -> "检查中"
-        null -> "未检测"
-    }
-
-internal fun SettingsServerEntry.connectionLabel(): String {
-    if (isLocal) return if (isCurrent) "本机运行中" else "本机"
-    val last = health?.takeIf { it.checkedAt != null }?.let { " · 上次" + serverConnectionText(it) }.orEmpty()
-    return when {
-        healthCheck.checking -> "检查中$last"
-        healthCheck.issue != null -> "检查失败$last"
-        else -> serverConnectionText(health)
-    }
-}
-
 @Composable
-private fun ServerConnection(entry: SettingsServerEntry?) {
-    val colors = LocalHermesSemanticColors.current
-    val tint =
-        when (entry?.health?.state?.takeIf { entry.healthCheck.issue == null && !entry.healthCheck.checking }) {
-            ServerHealthState.HEALTHY -> colors.success
-            ServerHealthState.UNREACHABLE -> colors.danger
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
+internal fun ServerConnection(entry: SettingsServerEntry?) {
+    val status = entry?.connectionStatus(LocalHermesLocale.current)
+    val tint = status?.dotColor() ?: MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
         Text(
-            entry?.connectionLabel() ?: "未检测",
+            status?.text ?: hermesString(AppStringKey.SITE_NONE),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -1231,7 +1208,7 @@ internal fun SettingsServerExpandableCard(
     onRequestRemove: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val semantic = LocalHermesSemanticColors.current
+    val locale = LocalHermesLocale.current
     val scope = rememberCoroutineScope()
     val stillChoosing by rememberUpdatedState(expanded && useAfterLogin)
     val reducedMotion = rememberReducedMotion()
@@ -1264,22 +1241,8 @@ internal fun SettingsServerExpandableCard(
             authError = null
         }
     }
-    val statusDotColor =
-        when {
-            entry.healthCheck.checking -> scheme.onSurfaceVariant
-            entry.healthCheck.issue != null -> semantic.warning
-            else ->
-                when (entry.health?.state) {
-                    ServerHealthState.HEALTHY -> semantic.success
-                    ServerHealthState.CHECKING -> scheme.onSurfaceVariant
-                    ServerHealthState.UNKNOWN,
-                    ServerHealthState.GATEWAY_STOPPED,
-                    ServerHealthState.DEGRADED,
-                    -> semantic.warning
-                    ServerHealthState.UNREACHABLE -> semantic.danger
-                    null -> scheme.onSurfaceVariant
-                }
-        }
+    val status = entry.connectionStatus(locale)
+    val statusDotColor = status.dotColor()
     Column(
         modifier =
             Modifier
@@ -1292,10 +1255,10 @@ internal fun SettingsServerExpandableCard(
             modifier = Modifier.serverOptions(entry, onToggleExpand),
             subtitle =
                 when {
-                    cleartext -> "内网 HTTP · " + entry.connectionLabel()
-                    entry.checkingLogin -> "检查本机登录"
-                    !entry.signedIn -> "需登录 · " + entry.connectionLabel()
-                    else -> entry.connectionLabel()
+                    cleartext -> hermesString(AppStringKey.SITE_PLAINTEXT, status.text)
+                    entry.checkingLogin -> hermesString(AppStringKey.SITE_LOGIN_CHECK)
+                    !entry.signedIn -> hermesString(AppStringKey.SITE_SIGN_IN, status.text)
+                    else -> status.text
                 },
             selected = entry.isCurrent && !expanded,
             leadingContent = {

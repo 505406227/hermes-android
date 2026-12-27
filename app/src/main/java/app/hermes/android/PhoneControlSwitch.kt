@@ -19,9 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,8 +30,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
@@ -61,6 +60,7 @@ internal fun computePhoneControlSwitchState(
     grantHealth: PhoneControlGrantHealth =
         if (grantActive) PhoneControlGrantHealth.FullActive else PhoneControlGrantHealth.Inactive,
     activeScopedHint: Boolean = false,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): PhoneControlSwitchState =
     when {
         !accessibilityEnabled &&
@@ -71,7 +71,15 @@ internal fun computePhoneControlSwitchState(
             ) ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "需要开启系统无障碍",
+                subtitle =
+                    AppStrings.resolve(
+                        locale,
+                        if (grantHealth == PhoneControlGrantHealth.LegacyRestricted) {
+                            AppStringKey.CONTROL_NEED_LIMITED
+                        } else {
+                            AppStringKey.CONTROL_NEED_ACCESS
+                        },
+                    ),
                 grantActive = grantHealth == PhoneControlGrantHealth.FullActive,
                 accessibilityEnabled = false,
                 grantHealth = grantHealth,
@@ -79,7 +87,7 @@ internal fun computePhoneControlSwitchState(
         grantHealth == PhoneControlGrantHealth.FullActive && accessibilityEnabled ->
             PhoneControlSwitchState(
                 checked = true,
-                subtitle = "已开启 · 可帮你点击和滑动屏幕",
+                subtitle = AppStrings.resolve(locale, AppStringKey.CONTROL_ACTIVE),
                 grantActive = true,
                 accessibilityEnabled = true,
                 grantHealth = PhoneControlGrantHealth.FullActive,
@@ -89,9 +97,9 @@ internal fun computePhoneControlSwitchState(
                 checked = false,
                 subtitle =
                     if (activeScopedHint) {
-                        "限时或指定范围授权生效中 · 重新开启可切换为完整范围"
+                        AppStrings.resolve(locale, AppStringKey.CONTROL_LIMITED)
                     } else {
-                        "旧版受限授权 · 重新开启以应用完整范围"
+                        AppStrings.resolve(locale, AppStringKey.CONTROL_LEGACY)
                     },
                 grantActive = false,
                 accessibilityEnabled = accessibilityEnabled,
@@ -100,7 +108,7 @@ internal fun computePhoneControlSwitchState(
         grantHealth == PhoneControlGrantHealth.StoppedByUser ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "已暂停 · 点击重新开启",
+                subtitle = AppStrings.resolve(locale, AppStringKey.CONTROL_PAUSED),
                 grantActive = false,
                 accessibilityEnabled = accessibilityEnabled,
                 grantHealth = PhoneControlGrantHealth.StoppedByUser,
@@ -108,7 +116,7 @@ internal fun computePhoneControlSwitchState(
         else ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "关闭 · 不会自动操作屏幕",
+                subtitle = AppStrings.resolve(locale, AppStringKey.CONTROL_OFF),
                 grantActive = false,
                 accessibilityEnabled = accessibilityEnabled,
                 grantHealth = PhoneControlGrantHealth.Inactive,
@@ -129,9 +137,15 @@ internal fun resolvePhoneControlResume(
         )
     }
     val expired =
-        awaitingStartedAtWallMs > 0L &&
-            nowWallMs > 0L &&
-            nowWallMs - awaitingStartedAtWallMs > AWAITING_ACCESSIBILITY_TTL_MS
+        awaitingStartedAtWallMs < 0L ||
+            (
+                awaitingStartedAtWallMs > 0L &&
+                    (
+                        nowWallMs <= 0L ||
+                            nowWallMs < awaitingStartedAtWallMs ||
+                            nowWallMs - awaitingStartedAtWallMs > AWAITING_ACCESSIBILITY_TTL_MS
+                    )
+            )
     return when {
         expired ->
             PhoneControlResumeAction(
@@ -227,8 +241,8 @@ internal fun disableUnifiedPhoneControl(
     for (subject in distinctSubjects) {
         coordinator.revokeCapability(subject, MobileCapability.DEVICE_EXECUTION, nowWallMs)
     }
-    onClearAutonomous()
     onFinishService()
+    onClearAutonomous()
 }
 
 /**
@@ -260,7 +274,6 @@ internal fun InlinePhoneControlSwitchRow(
     SelfAppControlGuard.ProtectScreen()
 
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
     val account = DashboardSessions.get(context).account
     val effectiveProfile =
         profile?.trim()?.takeIf(String::isNotEmpty)
@@ -277,37 +290,62 @@ internal fun InlinePhoneControlSwitchRow(
     val regRevision by MobileRegistration.revision.collectAsState()
     var grantRevision by remember(effectiveStore) { mutableIntStateOf(0) }
 
-    val accountIdentity = account?.storage?.identity.orEmpty()
-    val saveKey = "$accountIdentity:${effectiveProfile.orEmpty()}"
-    var awaitingAccessibility by rememberSaveable(saveKey) { mutableStateOf(false) }
-    var awaitingAccessibilityAtMs by rememberSaveable(saveKey) { mutableStateOf(0L) }
-    var returnedWithoutAccessibility by rememberSaveable(saveKey) { mutableStateOf(false) }
-
+    val dashboard = DashboardSessions.get(context)
+    val credentialRevision = dashboard.credentialRevision
     val canUseAccount =
         account != null &&
             effectiveProfile != null &&
             account.api.hasSession()
-    val canControl = canUseAccount || primarySubjectOverride != null
-
     val primarySubject =
-        remember(context, account, effectiveProfile, regRevision, primarySubjectOverride) {
+        remember(context, account, effectiveProfile, regRevision, primarySubjectOverride, canUseAccount, resume) {
             primarySubjectOverride
-                ?: if (account != null && effectiveProfile != null) {
+                ?: if (account != null && effectiveProfile != null && canUseAccount) {
                     resolveScreenControlGrantSubject(context, account.api, account, effectiveProfile)
                 } else {
                     null
                 }
         }
+    val previewOnly = accessibilityEnabledOverride != null
+
+    fun liveDevices(): List<MobileGrantSubject> {
+        if (previewOnly || primarySubject == null || dashboard.credentialRevision != credentialRevision) return emptyList()
+        val current = dashboard.account ?: return emptyList()
+        if (current !== account || !current.api.hasSession()) return emptyList()
+        val bot =
+            profile?.trim()?.takeIf(String::isNotEmpty) ?: current.api.nativeGateway.currentProfile
+                ?.trim()
+        if (bot != primarySubject.botProfile) return emptyList()
+        val devices = resolveAllScreenControlGrantSubjects(context, current.api, current, bot)
+        return if (devices.firstOrNull()?.matches(primarySubject) == true) devices else emptyList()
+    }
+
+    // A grant detail screen may still hold the previous account's subject. Only the live pair is writable.
     val allSubjects =
-        remember(context, account, effectiveProfile, regRevision, primarySubject, allSubjectsOverride) {
-            buildList {
-                if (allSubjectsOverride != null) addAll(allSubjectsOverride)
-                if (account != null && effectiveProfile != null) {
-                    addAll(resolveAllScreenControlGrantSubjects(context, account.api, account, effectiveProfile))
-                }
-                if (primarySubject != null) add(primarySubject)
-            }.distinctBy { it.storageKey() }
+        remember(account, primarySubject, regRevision, credentialRevision, resume, previewOnly, allSubjectsOverride, canUseAccount) {
+            if (previewOnly) allSubjectsOverride ?: listOfNotNull(primarySubject) else liveDevices()
         }
+    val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
+
+    fun review(devices: List<MobileGrantSubject>): String? {
+        if (previewOnly || primarySubject == null) return null
+        return effectiveStore.phoneControlReviewKey(primarySubject, devices) { grant ->
+            val guide = GuideGrant.fromMobileGrant(grant)
+            guide != null && isScreenControlGrantStopped(grant.subject.accountIdentity, grant.subject.botProfile, grant, guide)
+        }
+    }
+
+    val owner =
+        remember(effectiveStore, primarySubject, allSubjects, grantRevision, resume, previewOnly, stoppedRevision) {
+            review(allSubjects)
+        }
+    val canControl = owner != null || previewOnly && primarySubject != null
+    val settingsReturn = rememberPhoneControlReturn(owner, credentialRevision)
+
+    fun stillCurrent(): Boolean {
+        if (owner == null) return false
+        PhoneAssistService.initStoppedAutonomousStore(context)
+        return review(liveDevices()) == owner
+    }
 
     DisposableEffect(effectiveStore) {
         val handle =
@@ -320,7 +358,6 @@ internal fun InlinePhoneControlSwitchRow(
     val accessibilityEnabled =
         accessibilityEnabledOverride ?: remember(context, resume) { PhoneAssist.isEnabled(context) }
     val stopAccountId = account?.storage?.identity
-    val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
     val stoppedLoaded = PhoneAssistService.isStoppedAutonomousLoaded
     LaunchedEffect(context) {
         PhoneAssistService.initStoppedAutonomousStore(context)
@@ -381,7 +418,7 @@ internal fun InlinePhoneControlSwitchRow(
     ) {
         if (account != null && !stoppedLoaded) return@LaunchedEffect
         val targetPrimary = primarySubject ?: return@LaunchedEffect
-        if (!canControl) return@LaunchedEffect
+        if (!stillCurrent()) return@LaunchedEffect
         val targets = (allSubjects + targetPrimary).distinctBy { it.storageKey() }
         // Never reconcile without task context while a DURING_TASK screen grant is active.
         val hasActiveDuringTaskWithoutContext =
@@ -415,16 +452,9 @@ internal fun InlinePhoneControlSwitchRow(
     fun activatePhoneControl() {
         val targetAccount = account
         val targetProfile = effectiveProfile
-        val targetPrimary =
-            primarySubject
-                ?: if (targetAccount != null && targetProfile != null) {
-                    resolveScreenControlGrantSubject(context, targetAccount.api, targetAccount, targetProfile)
-                } else {
-                    null
-                }
-                ?: return
-        val targets =
-            (allSubjects + targetPrimary).distinctBy { it.storageKey() }
+        val targetPrimary = primarySubject ?: return
+        val targets = liveDevices()
+        if (targets.isEmpty()) return
         val source =
             if (targetAccount != null && targetProfile != null && targetAccount.api.hasSession()) {
                 val display = profileLabel?.trim()?.takeIf(String::isNotEmpty) ?: targetProfile
@@ -459,16 +489,15 @@ internal fun InlinePhoneControlSwitchRow(
     }
 
     fun deactivatePhoneControl() {
-        awaitingAccessibility = false
-        awaitingAccessibilityAtMs = 0L
-        returnedWithoutAccessibility = false
-        val targets =
-            buildList {
-                addAll(allSubjects)
-                if (account != null && effectiveProfile != null) {
-                    addAll(resolveAllScreenControlGrantSubjects(context, account.api, account, effectiveProfile))
-                }
-            }.distinctBy { it.storageKey() }
+        settingsReturn.clear()
+        val targets = liveDevices()
+        if (targets.isEmpty()) {
+            PhoneAssistService.active?.finishSession()
+            PhoneAssistService.clearAutonomousGuideGrant()
+            grantRevision++
+            onPolicyChanged()
+            return
+        }
         disableUnifiedPhoneControl(
             coordinator = effectiveCoordinator,
             allSubjects = targets,
@@ -479,28 +508,10 @@ internal fun InlinePhoneControlSwitchRow(
         onPolicyChanged()
     }
 
-    LaunchedEffect(resume) {
-        if (resume == 0) return@LaunchedEffect
-        val enabledOnResume = PhoneAssist.isEnabled(context)
-        val action =
-            resolvePhoneControlResume(
-                awaitingAccessibility = awaitingAccessibility,
-                accessibilityEnabled = enabledOnResume,
-                awaitingStartedAtWallMs = awaitingAccessibilityAtMs,
-                nowWallMs = System.currentTimeMillis(),
-            )
-        if (action.clearAwaiting) {
-            awaitingAccessibility = false
-            awaitingAccessibilityAtMs = 0L
-            returnedWithoutAccessibility = action.returnedWithoutAccessibility
-            if (action.autoEnableNow && canControl) {
-                activatePhoneControl()
-            }
-        } else if (enabledOnResume && returnedWithoutAccessibility) {
-            returnedWithoutAccessibility = false
-        }
+    ObservePhoneControlReturn(settingsReturn, enabled = { PhoneAssist.isEnabled(context) }) {
+        if (stillCurrent()) activatePhoneControl()
     }
-
+    val returnedWithoutAccessibility = settingsReturn.returnedWithoutAccessibility
     val switchState =
         computePhoneControlSwitchState(
             grantActive = grantHealth == PhoneControlGrantHealth.FullActive,
@@ -508,25 +519,22 @@ internal fun InlinePhoneControlSwitchRow(
             returnedWithoutAccessibility = returnedWithoutAccessibility,
             grantHealth = grantHealth,
             activeScopedHint = activeScopedHint,
+            locale = LocalHermesLocale.current,
         )
 
     fun onToggle(nextChecked: Boolean) {
-        if (!canControl) return
+        if (!canControl || previewOnly) return
         if (!nextChecked) {
             deactivatePhoneControl()
             return
         }
-        val enabledNow = PhoneAssist.isEnabled(context)
-        if (enabledNow) {
-            returnedWithoutAccessibility = false
-            awaitingAccessibility = false
-            awaitingAccessibilityAtMs = 0L
+        if (!stillCurrent()) return
+        if (PhoneAssist.isEnabled(context)) {
+            settingsReturn.clear()
             activatePhoneControl()
         } else {
-            awaitingAccessibility = true
-            awaitingAccessibilityAtMs = System.currentTimeMillis()
-            returnedWithoutAccessibility = false
-            PhoneAssist.openSettings(context)
+            settingsReturn.begin(System.currentTimeMillis())
+            if (!PhoneAssist.openSettings(context)) settingsReturn.clear()
         }
     }
 
@@ -537,18 +545,49 @@ internal fun InlinePhoneControlSwitchRow(
             else -> modifier.fillMaxWidth()
         }
 
+    PhoneControlSwitchBody(
+        switchState = switchState,
+        bot = primarySubject?.botProfile ?: effectiveProfile,
+        canControl = canControl,
+        modifier = containerModifier,
+        leadingIcon = leadingIcon,
+        compact = !wrappedInCard && shape == null && leadingIcon == null,
+        onToggle = ::onToggle,
+    )
+}
+
+@Composable
+internal fun PhoneControlSwitchBody(
+    switchState: PhoneControlSwitchState,
+    bot: String?,
+    canControl: Boolean,
+    modifier: Modifier = Modifier,
+    leadingIcon: HermesIcon? = null,
+    compact: Boolean = false,
+    onToggle: (Boolean) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val owner = bot?.trim()?.takeIf { it.isNotEmpty() && canControl }
+    val enabled = owner != null
+    val checked = enabled && switchState.checked
+    val limited = hermesString(AppStringKey.CONTROL_LIMITED_STATE)
     Row(
         modifier =
-            containerModifier
+            modifier
+                .fillMaxWidth()
                 .heightIn(min = 56.dp)
                 .testTag("inline-phone-control-switch")
-                .toggleable(
-                    value = switchState.checked,
-                    enabled = canControl,
+                .semantics {
+                    if (enabled && switchState.grantHealth == PhoneControlGrantHealth.LegacyRestricted) {
+                        stateDescription = limited
+                    }
+                }.toggleable(
+                    value = checked,
+                    enabled = enabled,
                     role = Role.Switch,
-                    onValueChange = ::onToggle,
+                    onValueChange = onToggle,
                 ).padding(
-                    horizontal = if (wrappedInCard || shape != null || leadingIcon != null) 16.dp else 2.dp,
+                    horizontal = if (compact) 2.dp else 16.dp,
                     vertical = 8.dp,
                 ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -563,7 +602,7 @@ internal fun InlinePhoneControlSwitchRow(
                     icon = leadingIcon,
                     contentDescription = null,
                     size = 21.dp,
-                    tint = if (canControl) scheme.primary else scheme.onSurfaceVariant,
+                    tint = if (enabled) scheme.primary else scheme.onSurfaceVariant,
                 )
             }
         }
@@ -572,32 +611,30 @@ internal fun InlinePhoneControlSwitchRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "允许操控手机",
-                color = if (canControl) scheme.onSurface else scheme.onSurfaceVariant,
+                text = hermesString(AppStringKey.CONTROL_TITLE),
+                color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
-            if (switchState.subtitle.isNotEmpty()) {
+            Text(
+                text = if (enabled) switchState.subtitle else hermesString(AppStringKey.CONTROL_CHOOSE),
+                modifier = Modifier.testTag("phone-control-status"),
+                color = if (checked) scheme.primary else scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (owner != null) {
                 Text(
-                    text = switchState.subtitle,
-                    color =
-                        if (switchState.checked) {
-                            scheme.primary
-                        } else {
-                            scheme.onSurfaceVariant
-                        },
+                    text = hermesString(AppStringKey.CONTROL_SCOPE, "\u2068$owner\u2069"),
+                    modifier = Modifier.testTag("phone-control-scope"),
+                    color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         Switch(
-            checked = switchState.checked,
-            onCheckedChange = ::onToggle,
-            enabled = canControl,
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
             modifier = Modifier.clearAndSetSemantics {},
             colors = hermesSwitchColors(LocalPalette.current),
         )
