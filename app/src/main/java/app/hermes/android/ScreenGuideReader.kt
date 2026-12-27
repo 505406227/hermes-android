@@ -76,9 +76,18 @@ internal fun guideBoxIoU(
  * 2. Same `(role, label)` with highest spatial overlap (`IoU >= 0.35`), tolerating path shifts
  *    caused by streaming text insertion above the target.
  * 3. Unique `(role, label)` in the window when `label` is non-blank.
- * Returns `null` on 0 matches or ambiguity (> 1 match).
+ * Resolves candidate ambiguity before checking `fullLabelDigest` so a mutated suffix never
+ * redirects to a sibling row with the old suffix. Returns `null` on 0 matches, ambiguity, or digest mismatch.
  */
 internal fun locateTargetElementIndex(
+    expected: PhoneElement,
+    elements: List<PhoneElement>,
+): Int? {
+    val match = locateTargetCandidate(expected, elements) ?: return null
+    return match.takeIf { elements[it].fullLabelDigest == expected.fullLabelDigest }
+}
+
+private fun locateTargetCandidate(
     expected: PhoneElement,
     elements: List<PhoneElement>,
 ): Int? {
@@ -97,7 +106,8 @@ internal fun locateTargetElementIndex(
     val sameRoleAndLabel =
         elements.indices.filter { i ->
             val candidate = elements[i]
-            candidate.role == expected.role && candidate.label == expected.label
+            candidate.role == expected.role &&
+                candidate.label == expected.label
         }
     if (expectedBox != null && sameRoleAndLabel.isNotEmpty()) {
         val overlapping =
@@ -311,8 +321,10 @@ internal class ScreenGuideReader(
         allowSameFrameRetry: Boolean = false,
         allowSameButtonRetry: Boolean = false,
         allowSomReverify: Boolean = false,
-    ): PhoneSubmission =
-        visitAttempt { root, current, nodes ->
+    ): PhoneSubmission {
+        // Construct once outside visitAttempt so reacquiring state survives across bounded retries (#838).
+        val target = if (allowSomReverify) null else GuideTargetRead(expected, element, step, allowSameFrameRetry, allowSameButtonRetry)
+        return visitAttempt { root, current, nodes ->
             if (allowSomReverify) {
                 if (!current.sameWindow(expected) || step !in element.steps) {
                     return@visitAttempt ReadAttemptResult.Done(PhoneSubmission.Stale)
@@ -333,12 +345,12 @@ internal class ScreenGuideReader(
                 }
                 ReadAttemptResult.Done(performOnValidatedNode(root, current, element, matched, node, step, text))
             } else {
-                val target = GuideTargetRead(expected, element, step, allowSameFrameRetry, allowSameButtonRetry)
-                target.attempt(current, { index -> nodes.getOrNull(index)?.refresh() == true }) { index ->
+                requireNotNull(target).attempt(current, { index -> nodes.getOrNull(index)?.refresh() == true }) { index ->
                     performOnValidatedNode(root, current, element, current.elements[index], nodes[index], step, text)
                 }
             }
         } ?: PhoneSubmission.Stale
+    }
 
     private fun performOnValidatedNode(
         root: Node,
@@ -390,6 +402,7 @@ internal class ScreenGuideReader(
             val liveLabel = currentLabel()
             val desc = normalize(node.contentDescription)
             val state = normalize(node.stateDescription)
+            if (matched.fullLabelDigest != null && liveLabel.isBlank()) return false
             if (liveLabel.isNotBlank()) {
                 if (liveLabel.take(180) != matched.label || !mayClickGuideLabel(liveLabel)) return false
                 if (matched.fullLabelDigest != null && phoneTextDigest(liveLabel) != matched.fullLabelDigest) return false

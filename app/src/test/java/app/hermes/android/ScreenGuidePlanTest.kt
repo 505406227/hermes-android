@@ -606,6 +606,46 @@ class ScreenGuidePlanTest {
         assertTrue(containsForbiddenGuideAction(suffixPast180))
         assertFalse(mayClickGuideLabel(suffixPast240))
         assertTrue(containsForbiddenGuideAction(suffixPast240))
+
+        // Mutated 181-240 suffix must fail locateTargetElementIndex even when 180-char prefix matches (#838).
+        val prefix = "a".repeat(180)
+        val elA = PhoneElement("0.1", PhoneRole.Button, prefix, "10 10 300 60", setOf(PhoneStep.Open), fullLabelDigest = "d1")
+        val elB = elA.copy(fullLabelDigest = "d2")
+        val elNull = elA.copy(fullLabelDigest = null)
+        val shiftedB = elB.copy(path = "0.5", bounds = "10 20 300 70")
+        assertEquals(0, locateTargetElementIndex(elA, listOf(elA)))
+        assertNull(locateTargetElementIndex(elA, listOf(elB)))
+        assertNull(locateTargetElementIndex(elA, listOf(elNull)))
+        assertNull(locateTargetElementIndex(elA, listOf(shiftedB)))
+        // Filtering by suffix before resolving candidates would silently redirect to a sibling row (#844).
+        val movedA = elA.copy(path = "0.9", bounds = "24 10 314 60")
+        assertEquals(0, locateTargetElementIndex(elA, listOf(movedA)))
+        assertNull(locateTargetElementIndex(elA, listOf(elB, movedA)))
+        assertNull(locateTargetElementIndex(elA, listOf(movedA, movedA.copy(path = "0.8", fullLabelDigest = "d2"))))
+
+        // Hoisted GuideTargetRead preserves reacquiring state across bounded retry loop (max 1 retry, rechecks frame).
+        val frameA = PhoneFrame(1, 0, 0, listOf(elA), packageName = "demo")
+        val frameMutated = PhoneFrame(1, 0, 0, listOf(elA.copy(bounds = "10 20 300 70")), packageName = "demo")
+        val hoistedSame = GuideTargetRead(frameA, elA, PhoneStep.Open, allowSameFrameRetry = true, allowSameButtonRetry = false)
+        var sameAttempts = 0
+        val sameOut =
+            runBoundedReadAttempts<PhoneSubmission>(maxAttempts = 3) {
+                sameAttempts++
+                hoistedSame.attempt(frameA, { false }) { error("must not submit") }
+            }
+        assertNull(sameOut)
+        assertEquals(2, sameAttempts)
+
+        val hoistedMutated = GuideTargetRead(frameA, elA, PhoneStep.Open, allowSameFrameRetry = true, allowSameButtonRetry = false)
+        var mutatedAttempts = 0
+        val mutatedOut =
+            runBoundedReadAttempts<PhoneSubmission>(maxAttempts = 3) {
+                mutatedAttempts++
+                val frame = if (mutatedAttempts == 1) frameA else frameMutated
+                hoistedMutated.attempt(frame, { mutatedAttempts >= 2 }) { error("must not submit") }
+            }
+        assertNull(mutatedOut)
+        assertEquals(2, mutatedAttempts)
     }
 
     @Test
