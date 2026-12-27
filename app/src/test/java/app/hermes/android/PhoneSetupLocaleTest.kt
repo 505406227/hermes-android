@@ -22,6 +22,46 @@ class PhoneSetupLocaleTest {
     }
 
     @Test
+    fun pickerUsesTheSelectedLanguageForItsControlsAndReadStates() {
+        val controls =
+            listOf(
+                AppStringKey.START_MODEL,
+                AppStringKey.START_CHOOSE_MODEL,
+                AppStringKey.START_FIND_MODEL,
+                AppStringKey.START_NO_MODEL,
+                AppStringKey.START_DEFAULT_MODEL,
+                AppStringKey.START_CANCEL_LIST,
+                AppStringKey.START_REFRESH_LIST,
+                AppStringKey.START_FETCH_LIST,
+                AppStringKey.START_INVALID_MODEL,
+            )
+        for (locale in HermesLocale.explicitLocales) {
+            for (key in controls) {
+                val text = AppStrings.resolve(locale, key)
+                assertTrue("$locale $key", text.isNotBlank())
+                if (locale !in listOf(HermesLocale.EN, HermesLocale.ZH_CN)) {
+                    assertFalse("$locale $key", text == AppStrings.resolve(HermesLocale.EN, key))
+                }
+            }
+
+            fun states(language: HermesLocale): List<String?> =
+                listOf(
+                    phoneModelPickerHint(true, null, true, "m", null, language),
+                    phoneModelPickerHint(false, ServiceIssue.OFFLINE, true, "m", null, language),
+                    phoneModelPickerHint(false, ServiceIssue.APP_RESTRICTED, false, "", null, language),
+                    catalogProblem(null, language),
+                ) + ServiceIssue.entries.map { catalogProblem(it, language) }
+            val selected = states(locale)
+            assertTrue(locale.name, selected.all { !it.isNullOrBlank() })
+            if (locale != HermesLocale.ZH_CN) {
+                val chinese = states(HermesLocale.ZH_CN)
+                for (index in selected.indices) assertFalse("$locale $index", selected[index] == chinese[index])
+            }
+            assertEquals("chosen", phoneModelPickerHint(false, null, true, "", "chosen", locale))
+        }
+    }
+
+    @Test
     fun englishAndArabicFirstLaunchStringsContainZeroChineseCharacters() {
         val ollama = "https://ollama.com/v1".toHttpUrl()
         val other = "https://api.example.com/v1".toHttpUrl()

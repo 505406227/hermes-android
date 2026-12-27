@@ -72,7 +72,6 @@ import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.HermesShimmerCard
 import app.hermes.android.gateway.AccountProvider
-import app.hermes.android.gateway.CatalogFailure
 import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -1078,8 +1077,10 @@ internal fun PhoneGatewaySheet(
 
                     // Card 2: 默认模型
                     if (authTab == 0 || account != null) {
-                        androidx.compose.runtime.key(binding, active, endpoint, mode, key, reuse) {
-                            LocalModelCard(
+                        androidx.compose.runtime.key(binding, active, endpoint, mode, key, reuse, authTab) {
+                            val displayed = form
+                            val displayedTab = authTab
+                            PhoneModelPicker(
                                 services = services,
                                 target = catalog,
                                 model = model,
@@ -1087,6 +1088,15 @@ internal fun PhoneGatewaySheet(
                                 onChange = {
                                     updateForm(form.editModel(it))
                                     problem = null
+                                },
+                                isCurrent = {
+                                    phase == null &&
+                                        authorizing == null &&
+                                        problem != "closed" &&
+                                        problem != "changed" &&
+                                        authTab == displayedTab &&
+                                        secret.text.toString().trim() == key &&
+                                        form.matchesCatalog(displayed, selected, settings)
                                 },
                                 discover = {
                                     binding.discover(phoneDiscoverProfileId(selected, endpoint, key, reuse), base, key, reuse, mode)
@@ -1114,12 +1124,13 @@ internal fun PhoneGatewaySheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LocalModelCard(
+internal fun PhoneModelPicker(
     services: ServiceAvailability,
     target: ServiceTarget,
     model: String,
     usable: Boolean,
     onChange: (String) -> Unit,
+    isCurrent: () -> Boolean = { true },
     discover: suspend () -> List<String>,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1129,17 +1140,19 @@ private fun LocalModelCard(
     val state = rememberServiceState(services, target)
     val retry = rememberServerRetryHint(state.retryAtMs)
     val admitted = services.shouldCheck(target, manual = true)
-    var request by remember { mutableStateOf<Job?>(null) }
-    var models by remember { mutableStateOf(emptyList<String>()) }
-    var result by remember { mutableStateOf<String?>(null) }
-
-    fun cancel() {
-        request?.cancel()
-        request = null
-        result = null
+    var request by remember(services, target) { mutableStateOf<Job?>(null) }
+    var models by remember(services, target) { mutableStateOf(emptyList<String>()) }
+    var result by remember(services, target) { mutableStateOf<PhoneCatalogResult?>(null) }
+    val displayedRequest = request
+    DisposableEffect(services, target) { onDispose { request?.cancel() } }
+    val denied = state.issue == ServiceIssue.AUTHENTICATION || state.issue == ServiceIssue.PERMISSION
+    val visibleChoices = if (denied) emptyList() else models
+    LaunchedEffect(services, target, state.issue) {
+        if (denied) {
+            models = emptyList()
+            result = null
+        }
     }
-
-    DisposableEffect(Unit) { onDispose { request?.cancel() } }
     val cardShape = RoundedCornerShape(16.dp)
     Column(
         modifier =
@@ -1167,74 +1180,27 @@ private fun LocalModelCard(
                     when {
                         request != null -> hermesString(AppStringKey.START_CANCEL_LIST)
                         !admitted && retry != null -> retry
-                        models.isNotEmpty() -> hermesString(AppStringKey.START_REFRESH_LIST)
+                        visibleChoices.isNotEmpty() -> hermesString(AppStringKey.START_REFRESH_LIST)
                         else -> hermesString(AppStringKey.START_FETCH_LIST)
                     },
-                onClick = {
+                onClick = read@{
+                    if (request !== displayedRequest) return@read
                     focus.clearFocus()
-                    if (request != null) {
-                        cancel()
-                    } else if (usable && services.shouldCheck(target, manual = true)) {
+                    if (displayedRequest != null) {
+                        displayedRequest.cancel()
+                        request = null
+                        result = null
+                    } else if (usable && isCurrent() && services.shouldCheck(target, manual = true)) {
+                        val route = services.routeEpoch
                         result = null
                         request =
                             scope.launch(start = CoroutineStart.LAZY) {
-                                val route = services.routeEpoch
-                                val attempt = services.begin(target)
                                 try {
-                                    val received = discover().distinct()
+                                    val outcome = readPhoneCatalog(services, target, route, isCurrent, discover) ?: return@launch
                                     ensureActive()
-                                    if (request !== coroutineContext.job) return@launch
-                                    if (route != services.routeEpoch) {
-                                        result =
-                                            when (locale) {
-                                                HermesLocale.EN -> "Network changed. Load the list again."
-                                                HermesLocale.AR -> "تغيّرت الشبكة. أعد تحميل القائمة."
-                                                else -> "网络已变化，请重新读取。"
-                                            }
-                                        return@launch
-                                    }
-                                    models = received
-                                    if (received.isEmpty()) {
-                                        attempt.partial(ServiceIssue.INVALID_RESPONSE)
-                                        result =
-                                            when (locale) {
-                                                HermesLocale.EN -> "The list is empty. Enter a model name manually."
-                                                HermesLocale.AR -> "القائمة فارغة. أدخل اسم نموذج يدويًا."
-                                                else -> "列表为空，请手动输入模型名。"
-                                            }
-                                    } else {
-                                        attempt.success()
-                                        result =
-                                            when (locale) {
-                                                HermesLocale.EN -> "${received.size} models available"
-                                                HermesLocale.AR -> "${received.size} نماذج متاحة"
-                                                else -> "已读取 ${received.size} 个可选模型"
-                                            }
-                                    }
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (failure: CatalogFailure) {
-                                    ensureActive()
-                                    attempt.failure(failure.issue, failure.retryAfterMs)
-                                    result =
-                                        if (route == services.routeEpoch) {
-                                            catalogProblem(failure.issue, locale)
-                                        } else {
-                                            when (locale) {
-                                                HermesLocale.EN -> "Network changed. Load the list again."
-                                                HermesLocale.AR -> "تغيّرت الشبكة. أعد تحميل القائمة."
-                                                else -> "网络已变化，请重新读取。"
-                                            }
-                                        }
-                                } catch (_: Exception) {
-                                    ensureActive()
-                                    attempt.unknown()
-                                    result =
-                                        when (locale) {
-                                            HermesLocale.EN -> "Could not load the list. Retry or enter a model name manually."
-                                            HermesLocale.AR -> "تعذّر تحميل القائمة. أعد المحاولة أو أدخل اسم نموذج يدويًا."
-                                            else -> "未能读取列表，请重试或手动输入。"
-                                        }
+                                    if (request !== coroutineContext.job || !isCurrent()) return@launch
+                                    models = outcome.choicesAfter(models)
+                                    result = outcome
                                 } finally {
                                     if (request === coroutineContext.job) request = null
                                 }
@@ -1247,7 +1213,9 @@ private fun LocalModelCard(
                 modifier = Modifier.testTag("local-discover"),
             )
         }
-        LocalModelChoice(model, models, request != null, onChange)
+        LocalModelChoice(model, visibleChoices, request != null) { next ->
+            if (isCurrent()) onChange(next)
+        }
         val invalidModel = model.isNotBlank() && !PhoneProtocol.modelId.matches(model.trim())
         val description =
             phoneModelPickerHint(
@@ -1255,7 +1223,7 @@ private fun LocalModelCard(
                 issue = state.issue,
                 usable = usable,
                 model = model,
-                result = result,
+                result = if (denied) catalogProblem(state.issue, locale) else result?.message(locale),
                 locale = locale,
             )
         when {
@@ -1706,7 +1674,7 @@ internal fun PhoneLocalSetupPreview(
                 }
             }
             if (authTab == 0 || account != null) {
-                LocalModelCard(
+                PhoneModelPicker(
                     services = services,
                     target = catalog,
                     model = form.model,
