@@ -23,6 +23,9 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -201,15 +204,19 @@ class GuideExampleDeviceTest {
 
     @Test
     fun aGuideChildCannotRebindExpandedExamplesToAnotherDraftOrGrant() {
-        var page by mutableStateOf(NavigationOverlay.Page(ParityRoute.OnboardingReplay))
-        var link by mutableStateOf<GuideVisit?>(null)
+        val navigation = MobileNavigation(HomePage.Chat)
+
+        fun openGuide() {
+            navigation.overlay = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
+        }
+        openGuide()
         var current by mutableStateOf(session)
         var permission by mutableStateOf(8L)
         ui.setContent {
             CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
                 HermesTheme {
-                    val shown = page
-                    val visit = shown.guideOpening(link)
+                    val shown = navigation.overlay as NavigationOverlay.Page
+                    val visit = navigation.guideAnchor
                     val original = rememberGuideDestination(visit, current, 3, "alpha", permission)
                     val state = key(visit) { rememberSaveableStateHolder() }
                     BoundRoutePage(
@@ -220,32 +227,35 @@ class GuideExampleDeviceTest {
                         { error("Unexpected dismissal") },
                         visitKey = if (shown.route == ParityRoute.OnboardingReplay && visit != null) visit else shown,
                     ) {
-                        if (shown.route == ParityRoute.OnboardingReplay) {
-                            state.SaveableStateProvider("usage-help") {
-                                val owner = requireNotNull(original)
-                                OnboardingFlowScreen(
-                                    store = guide,
-                                    activeBot = label,
-                                    availableBots = listOf("alpha" to label),
-                                    exampleDestination = owner,
-                                    exampleIssue = owner.rejection(current, 3, "alpha", permission, true),
-                                    onUseExample = { prompt ->
-                                        attempts += prompt
-                                        owner.rejection(current, 3, "alpha", permission, true).also { error ->
-                                            if (error == null) drafts += prompt
-                                        }
-                                    },
-                                    onSelectBot = { error("Unexpected switch") },
-                                    onManageBot = { error("Unexpected settings") },
-                                    onOpen = { next ->
-                                        page = NavigationOverlay.Page(next)
-                                        link = GuideVisit(page, requireNotNull(visit))
-                                    },
-                                    onSwitchServer = { error("Unexpected switch") },
-                                    onRefreshBots = { error("Unexpected refresh") },
-                                    onReadProgress = null,
-                                    onClose = { error("Unexpected dismissal") },
-                                )
+                        WorkspaceDialog(onClose = { error("Unexpected dismissal") }) {
+                            Box(Modifier.size(330.dp, 448.dp)) {
+                                if (shown.route == ParityRoute.OnboardingReplay) {
+                                    state.SaveableStateProvider("usage-help") {
+                                        val owner = requireNotNull(original)
+                                        OnboardingFlowScreen(
+                                            store = guide,
+                                            activeBot = label,
+                                            availableBots = listOf("alpha" to label),
+                                            exampleDestination = owner,
+                                            exampleIssue = owner.rejection(current, 3, "alpha", permission, true),
+                                            onUseExample = { prompt ->
+                                                attempts += prompt
+                                                owner.rejection(current, 3, "alpha", permission, true).also { error ->
+                                                    if (error == null) drafts += prompt
+                                                }
+                                            },
+                                            onSelectBot = { error("Unexpected switch") },
+                                            onManageBot = { error("Unexpected settings") },
+                                            onOpen = { next ->
+                                                navigation.navigateGuide(shown) { navigation.overlay = NavigationOverlay.Page(next) }
+                                            },
+                                            onSwitchServer = { error("Unexpected switch") },
+                                            onRefreshBots = { error("Unexpected refresh") },
+                                            onReadProgress = null,
+                                            onClose = { error("Unexpected dismissal") },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -253,34 +263,47 @@ class GuideExampleDeviceTest {
             }
         }
 
-        fun visitTheme(change: () -> Unit) {
-            ui.onNodeWithText("选择主题").performScrollTo().performClick()
-            ui.onNodeWithText("试用对话示例").assertDoesNotExist()
+        val scroll = ui.onNode(hasScrollAction() and hasAnyDescendant(hasTestTag("usage-help")))
+
+        fun offset(): Float {
+            val range = scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+            return ui.runOnIdle { range.value() }
+        }
+
+        fun visitTheme(change: (() -> Unit)? = null) {
+            val theme = ui.onNodeWithText("选择主题").performScrollTo()
+            val before = offset()
+            assertTrue(before > 0f)
+            theme.performClick()
+            ui.onNode(hasTestTag("usage-help")).assertDoesNotExist()
             ui.runOnIdle {
-                assertEquals(ParityRoute.ThemeGallery, page.route)
-                val parent = requireNotNull(page.guideOpening(link))
-                change()
-                page = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
-                link = GuideVisit(page, parent)
+                val child = navigation.overlay as NavigationOverlay.Page
+                assertEquals(ParityRoute.ThemeGallery, child.route)
+                change?.invoke()
+                navigation.navigateGuide(child, ::openGuide)
             }
             ui.onNodeWithText("收起示例").assertExists()
+            // If the grant or draft changed, the form shrinks and legitimately clamps the previous offset.
+            if (change == null) assertEquals(before, offset(), 1f)
         }
 
         val idea = OnboardingDefaults.starterIdeas.first()
         expand()
-        visitTheme {}
+        visitTheme()
         button(idea).assertIsEnabled()
         visitTheme { permission++ }
         ui.onNodeWithText("对话或权限已变更。请重新打开使用指南。").performScrollTo().assertIsDisplayed()
         button(idea).assertDoesNotExist()
-        ui.runOnIdle { page = NavigationOverlay.Page(ParityRoute.OnboardingReplay) }
+        ui.runOnIdle { openGuide() }
+        ui.onNodeWithText("收起示例").assertDoesNotExist()
+        assertEquals(0f, offset(), 1f)
         expand()
         visitTheme { current = SessionState("second").apply { botProfile = "alpha" } }
         button(idea).assertDoesNotExist()
         ui.runOnIdle {
             assertTrue(attempts.isEmpty())
             assertTrue(drafts.isEmpty())
-            page = NavigationOverlay.Page(ParityRoute.OnboardingReplay)
+            openGuide()
         }
         expand()
         button(idea).performScrollTo().performClick()

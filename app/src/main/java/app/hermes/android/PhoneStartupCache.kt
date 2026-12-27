@@ -270,7 +270,7 @@ internal fun prebindPhoneStartupDestination(
             )
         val target = (resolution as? PhoneStartupResolution.Ready)?.destination ?: return false
         val item = target.session ?: return false
-        if (item.nativePending != null ||
+        if (item.hasLiveCheckpoint() ||
             !item.pendingText.isNullOrBlank() ||
             !item.createKey.isNullOrBlank() ||
             !item.unmovedDraftSlot.isNullOrBlank()
@@ -281,36 +281,44 @@ internal fun prebindPhoneStartupDestination(
             val epoch = profilesCache.phonePreviewEpoch(target.bot) ?: return false
             if (chat.getString(phonePreviewOwnerKey(target.slot), "") != epoch) return false
         }
-        val session = state.trackSession(item.sid, item.botProfile, item.localArchive)
+        val session = state.trackSession(item.sid, item.botProfile, item.localArchive, exactSlotOnly = true)
         if (!item.title.isNullOrBlank()) session.title = item.title
         if (item.updatedAt > 0L) session.updatedAt = item.updatedAt
         if (session.confirmedRealSid == null) session.confirmedRealSid = item.confirmedSid
         if (session.storedSessionId == null) session.storedSessionId = item.historySid
         if (item.desktopUnconfirmed) session.desktopUnconfirmed = true
         if (item.directoryLegacy) session.directoryLegacy = true
-        if (!item.sourceChannel.isNullOrBlank()) session.sourceChannel = item.sourceChannel
-        if (item.legacyUnattachable) {
-            session.attachmentState = AttachmentState.Unattachable
-            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
-        } else if (item.localArchive) {
-            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
-        } else if (item.archived) {
-            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
-        } else if (item.botProfile.isNullOrBlank()) {
-            session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing)
-        } else if (isExternalChannelSource(item.sourceChannel)) {
-            session.writePolicy =
-                SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel, externalChannelDisplayLabel(item.sourceChannel))
-        } else if (item.sourceUnverified) {
-            session.writePolicy = SessionWritePolicy.PendingSourceVerification
-        } else if (isVerifiedDirectSource(item.sourceChannel)) {
-            session.writePolicy = SessionWritePolicy.Writable
-        } else {
-            session.writePolicy = SessionWritePolicy.PendingSourceVerification
+        if (item.forkQuarantined) session.forkQuarantined = true
+        if (item.archived) session.archivedKnown = true
+        val itemUnknownSource =
+            !isVerifiedDirectSource(item.sourceChannel) && !isExternalChannelSource(item.sourceChannel)
+        val deterministicExternal = pickDeterministicExternalSource(session.sourceChannel, item.sourceChannel)
+        if (deterministicExternal != null) {
+            session.sourceChannel = deterministicExternal
+        } else if (item.sourceUnverified || itemUnknownSource) {
+            session.sourceChannel = null
+        } else if (session.sourceChannel.isNullOrBlank()) {
+            session.sourceChannel = item.sourceChannel?.trim()
         }
+        if (item.legacyUnattachable) session.attachmentState = AttachmentState.Unattachable
+        session.writePolicy =
+            when {
+                session.placeholderSid -> SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
+                session.botProfile.isNullOrBlank() -> SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing)
+                session.attachmentState == AttachmentState.Unattachable -> SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
+                session.forkQuarantined -> SessionWritePolicy.PendingSourceVerification
+                session.archivedKnown -> SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+                isExternalChannelSource(session.sourceChannel) ->
+                    SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel, externalChannelDisplayLabel(session.sourceChannel))
+                item.localArchive || item.sourceUnverified -> SessionWritePolicy.PendingSourceVerification
+                isVerifiedDirectSource(session.sourceChannel) -> SessionWritePolicy.Writable
+                else -> SessionWritePolicy.PendingSourceVerification
+            }
         session.observedNative = item.observedNative
-        val readingStore = ChatReadingPositionStore(context.accountPreferences("readingPositions", key), key)
-        readingStore.peekAny(item.botProfile, item.historySid, item.sid)?.let { session.readingPosition = it }
+        if (!session.forkQuarantined) {
+            val readingStore = ChatReadingPositionStore(context.accountPreferences("readingPositions", key), key)
+            readingStore.peekAny(item.botProfile, item.historySid, item.sid)?.let { session.readingPosition = it }
+        }
         state.currentKey = session.key
         return true
     }
@@ -353,7 +361,9 @@ internal class PhoneResumeDestination(
     val session: SavedSession?,
     val editable: Boolean,
 ) {
-    val historyKey = session?.let { profileSessionKey(bot, it.historySid ?: it.sid) }
+    // Keep all aliases for permission checks even when neither transcript can be trusted.
+    val historySid = session?.takeUnless { it.forkQuarantined }?.let { it.historySid ?: it.sid }
+    val historyKey = historySid?.let { profileSessionKey(bot, it) }
     val aliases =
         listOfNotNull(session?.sid, session?.historySid, session?.confirmedSid)
             .map { profileSessionKey(bot, it.rawSessionId()) }
@@ -413,6 +423,7 @@ internal fun resolvePhoneStartupDestination(
     val writable =
         !session.legacyUnattachable &&
             !session.archived &&
+            !session.forkQuarantined &&
             !session.sourceUnverified &&
             !isExternalChannelSource(session.sourceChannel) &&
             isVerifiedDirectSource(session.sourceChannel) &&
@@ -466,6 +477,7 @@ internal fun applyPhoneStartupHandoff(
         sessionDenied(current) ||
         current.stale ||
         current.placeholderSid ||
+        current.forkQuarantined ||
         current.previewUnavailable
     ) {
         return false to false
@@ -691,7 +703,7 @@ internal class PhoneStartupCache(
 
     fun saveReadingPosition(position: ChatReadingPosition?): Boolean {
         val target = destination ?: return false
-        val sid = target.session?.let { (it.historySid ?: it.sid).takeIf(String::isNotBlank) } ?: return false
+        val sid = target.historySid?.takeIf(String::isNotBlank) ?: return false
         if (!allowed()) return false
         readingStore.save(target.bot, sid, position)
         return true
@@ -714,8 +726,8 @@ internal class PhoneStartupCache(
             sessionLocalSlot = target.session?.localSlot,
             draftText = text,
             selection = selection.takeIf { editable },
-            readingPosition = readingPosition,
-            readingPositionChanged = readingPositionChanged,
+            readingPosition = readingPosition.takeIf { target.historyKey != null },
+            readingPositionChanged = readingPositionChanged && target.historyKey != null,
             editing = editing && editable,
             previewEpoch = previewEpoch ?: return null,
         )

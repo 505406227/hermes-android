@@ -2,6 +2,8 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -19,6 +21,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class RpcGatePolicyTest {
     private val wifi = NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true)
@@ -189,6 +193,58 @@ class RpcGatePolicyTest {
             return true
         }
     }
+
+    @Test
+    fun successfulReplyResumesTheCallerWithoutHoldingTheSocketLock() = checkReplyLock(reject = false)
+
+    @Test
+    fun rejectedReplyResumesTheCallerWithoutHoldingTheSocketLock() = checkReplyLock(reject = true)
+
+    private fun checkReplyLock(reject: Boolean) =
+        runBlocking {
+            val services = ServiceAvailability(routes = MutableStateFlow(wifi))
+            val wire = ScriptedSocket(services = services)
+            val other = Executors.newSingleThreadExecutor()
+            wire.openReady()
+            val reader = wire.socket.acquire(receivePrompts = false)
+            try {
+                wire.stallMethod = "session.info"
+                // Deliver the reply only after the caller has suspended. An immediate fake reply
+                // would run inside send() and leave no waiter to resume.
+                val waiter =
+                    async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            val result = reader.call("session.info", JSONObject().put("session_id", "s1"))
+                            assertFalse(reject)
+                            assertEquals("s1", result.getString("session_id"))
+                        } catch (error: NativeGatewayRpcException) {
+                            assertTrue(reject)
+                            assertEquals(-32601, error.code)
+                        }
+                        // A second consumer must be able to take and release the same socket
+                        // before this continuation returns. Bound the former deadlock.
+                        val probe = other.submit { wire.socket.acquire(receivePrompts = false).close() }
+                        probe.get(2, TimeUnit.SECONDS)
+                        Unit
+                    }
+                assertFalse(waiter.isCompleted)
+                val request = wire.frames.single()
+                assertEquals("session.info", request.getString("method"))
+                val reply = JSONObject().put("jsonrpc", "2.0").put("id", request.get("id"))
+                if (reject) {
+                    reply.put("error", JSONObject().put("code", -32601).put("message", "unsupported"))
+                } else {
+                    reply.put("result", JSONObject().put("session_id", "s1"))
+                }
+                wire.socket.onMessage(wire, reply.toString())
+                waiter.await()
+                assertEquals(listOf("session.info"), wire.methods)
+            } finally {
+                reader.close()
+                other.shutdownNow()
+                services.retire()
+            }
+        }
 
     @Test
     fun exemptRecoveryReceiptsSafeStopsApprovalsAndDeliveredResultsAreNeverBlockedByOfflineOrBackoff() =

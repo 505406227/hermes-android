@@ -71,14 +71,372 @@ internal fun DirectorySession.isRealFork(forkChildKeys: Set<String> = emptySet()
         sessionId in forkChildKeys ||
         storedSessionId in forkChildKeys
 
+internal fun sessionForkChildKeys(
+    entries: Sequence<DirectorySession>,
+    links: Collection<SessionForkLink>,
+): Set<String> =
+    buildSet {
+        val entryList = entries.toList()
+        val linkChildIds = links.mapNotNullTo(linkedSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+        val forkParentsByChild = sessionForkParentMap(entryList.asSequence(), links)
+        val nonForkStoredIds =
+            entryList
+                .asSequence()
+                .filterNot { it.isRealFork(linkChildIds) }
+                .map { it.storedSessionId }
+                .filter(String::isNotBlank)
+                .toSet()
+        addAll(linkChildIds)
+        for (entry in entryList) {
+            if (!entry.isRealFork(linkChildIds)) continue
+            if (entry.storedSessionId.isNotBlank()) add(entry.storedSessionId)
+            val parents = entry.declaredForkParents(forkParentsByChild)
+            val sid = entry.sessionId
+            if (sid.isNotBlank() &&
+                sid !in parents &&
+                !(sid != entry.storedSessionId && sid in nonForkStoredIds) &&
+                (sid == entry.storedSessionId || parents.isNotEmpty())
+            ) {
+                add(sid)
+            }
+        }
+    }
+
+internal fun sessionForkParentMap(
+    entries: Sequence<DirectorySession>,
+    links: Collection<SessionForkLink>,
+): Map<String, Set<String>> {
+    val map = LinkedHashMap<String, MutableSet<String>>()
+    val entryList = entries.toList()
+    val otherStoredIds =
+        entryList
+            .asSequence()
+            .map { it.storedSessionId }
+            .filter(String::isNotBlank)
+            .toSet()
+
+    fun addParent(
+        child: String,
+        parent: String,
+    ) {
+        if (child.isBlank() || parent.isBlank() || child == parent) return
+        map.getOrPut(child) { linkedSetOf() }.add(parent)
+    }
+    for (link in links) {
+        addParent(link.childSessionId, link.parentSessionId)
+    }
+    for (entry in entryList) {
+        val rawParent = entry.branchedFrom?.takeIf(String::isNotBlank)
+        val child = entry.storedSessionId.takeIf(String::isNotBlank) ?: continue
+        if (rawParent != null) {
+            val qualifiedParent =
+                if (rawParent.sessionProfile() != null) rawParent else profileSessionKey(child.sessionProfile(), rawParent)
+            addParent(child, qualifiedParent)
+        } else if (entry.isRealFork() &&
+            entry.sessionId.isNotBlank() &&
+            entry.sessionId != child &&
+            entry.sessionId in otherStoredIds
+        ) {
+            addParent(child, entry.sessionId)
+        }
+    }
+    return map
+}
+
+internal fun DirectorySession.declaredForkParents(forkParentsByChild: Map<String, Set<String>> = emptyMap()): Set<String> =
+    buildSet {
+        forkParentsByChild[storedSessionId]?.let(::addAll)
+        branchedFrom?.takeIf(String::isNotBlank)?.let { raw ->
+            val qualified =
+                if (raw.sessionProfile() != null) raw else profileSessionKey(storedSessionId.sessionProfile(), raw)
+            if (qualified.isNotBlank() && qualified != storedSessionId) add(qualified)
+        }
+    }
+
+internal fun sessionCrossesForkBoundary(
+    qKeys: Collection<String>,
+    forkChildKeys: Set<String>,
+    entries: Iterable<DirectorySession>,
+    forkParentsByChild: Map<String, Set<String>> = emptyMap(),
+): Boolean {
+    val distinct = qKeys.filter(String::isNotBlank).distinct()
+    if (distinct.size <= 1) return false
+    if (distinct.none { it in forkChildKeys }) return false
+    val effectiveParents =
+        if (forkParentsByChild.isEmpty()) sessionForkParentMap(entries.asSequence(), emptyList()) else forkParentsByChild
+    val merged = LinkedHashMap<String, DirectorySession>()
+    val unkeyed = mutableListOf<DirectorySession>()
+    for (entry in entries) {
+        val normalized = entry.normalizedForForks(forkChildKeys, effectiveParents)
+        val key = normalized.storedSessionId
+        if (key.isBlank()) {
+            unkeyed += normalized
+        } else {
+            val prev = merged[key]
+            merged[key] =
+                if (prev == null) {
+                    normalized
+                } else {
+                    mergeDuplicateStoredEntry(prev, normalized, forkChildKeys, effectiveParents)
+                }
+        }
+    }
+    val sameForkRow =
+        (merged.values + unkeyed).any { entry ->
+            entry.isRealFork(forkChildKeys) &&
+                distinct.all { it == entry.sessionId || it == entry.storedSessionId }
+        }
+    return !sameForkRow
+}
+
+internal fun SessionState.crossesForkBoundary(
+    forkChildKeys: Set<String>,
+    entries: Iterable<DirectorySession>,
+    forkParentsByChild: Map<String, Set<String>> = emptyMap(),
+): Boolean {
+    if (placeholderSid) return false
+    if (forkQuarantined) return true
+    val qKeys =
+        buildSet {
+            addAll(knownSessionKeys())
+            historySessionId?.takeIf(String::isNotBlank)?.let {
+                add(if (it.sessionProfile() != null) it else profileSessionKey(botProfile, it))
+            }
+        }
+    return sessionCrossesForkBoundary(qKeys, forkChildKeys, entries, forkParentsByChild)
+}
+
+/** The keys that can identify this row. Deletion and revocation still review the full set of aliases. */
+internal fun DirectorySession.routingKeys(
+    forkChildKeys: Set<String>,
+    forkParentsByChild: Map<String, Set<String>> = emptyMap(),
+): Set<String> =
+    if (isRealFork(forkChildKeys)) {
+        normalizedForForks(forkChildKeys, forkParentsByChild).sidebarIds(forkChildKeys)
+    } else {
+        allKnownKeys() - forkChildKeys
+    }
+
+private fun sourceRestrictivenessRank(entry: DirectorySession): Int =
+    when {
+        entry.isExternalChannel -> 3
+        entry.isUnknownSource -> 2
+        else -> 1
+    }
+
+private fun compareDuplicateTie(
+    a: DirectorySession,
+    b: DirectorySession,
+    forkChildKeys: Set<String>,
+): Int {
+    val rankCmp = sourceRestrictivenessRank(b).compareTo(sourceRestrictivenessRank(a))
+    if (rankCmp != 0) return rankCmp
+    val forkCmp = b.isRealFork(forkChildKeys).compareTo(a.isRealFork(forkChildKeys))
+    if (forkCmp != 0) return forkCmp
+    val idCmp = a.sessionId.compareTo(b.sessionId)
+    if (idCmp != 0) return idCmp
+    val srcCmp = a.source.compareTo(b.source)
+    if (srcCmp != 0) return srcCmp
+    val titleA = a.title.ifBlank { "\uffff" }
+    val titleB = b.title.ifBlank { "\uffff" }
+    val titleCmp = titleA.compareTo(titleB)
+    if (titleCmp != 0) return titleCmp
+    val rootCmp = a.lineageRootId.compareTo(b.lineageRootId)
+    if (rootCmp != 0) return rootCmp
+    val brA = a.branchedFrom?.ifBlank { null } ?: "\uffff"
+    val brB = b.branchedFrom?.ifBlank { null } ?: "\uffff"
+    val brCmp = brA.compareTo(brB)
+    if (brCmp != 0) return brCmp
+    val projA = a.projectId?.ifBlank { null } ?: "\uffff"
+    val projB = b.projectId?.ifBlank { null } ?: "\uffff"
+    val projCmp = projA.compareTo(projB)
+    if (projCmp != 0) return projCmp
+    val unreadCmp = compareValues(b.unread, a.unread)
+    if (unreadCmp != 0) return unreadCmp
+    val forkRowCmp = compareValues(b.forkAfterRowId, a.forkAfterRowId)
+    if (forkRowCmp != 0) return forkRowCmp
+    val resetA = a.resetFrom?.ifBlank { null } ?: "\uffff"
+    val resetB = b.resetFrom?.ifBlank { null } ?: "\uffff"
+    val resetCmp = resetA.compareTo(resetB)
+    if (resetCmp != 0) return resetCmp
+    val msgA = a.firstBranchMessage?.ifBlank { null } ?: "\uffff"
+    val msgB = b.firstBranchMessage?.ifBlank { null } ?: "\uffff"
+    val msgCmp = msgA.compareTo(msgB)
+    if (msgCmp != 0) return msgCmp
+    return b.messageCount.compareTo(a.messageCount)
+}
+
+internal fun mergeDuplicateStoredEntry(
+    existing: DirectorySession,
+    incoming: DirectorySession,
+    forkChildKeys: Set<String>,
+    forkParentsByChild: Map<String, Set<String>> = emptyMap(),
+): DirectorySession {
+    val cmp = mostRecentDirectorySession.compare(incoming, existing)
+    val primary =
+        when {
+            cmp < 0 -> incoming
+            cmp > 0 -> existing
+            compareDuplicateTie(incoming, existing, forkChildKeys) < 0 -> incoming
+            else -> existing
+        }
+    val secondary = if (primary === incoming) existing else incoming
+    val isFork = primary.isRealFork(forkChildKeys) || secondary.isRealFork(forkChildKeys)
+    val mergedArchived = existing.archived || incoming.archived
+    val primaryBase = primary.normalizedForForks(forkChildKeys, forkParentsByChild)
+    val secondaryBase = secondary.normalizedForForks(forkChildKeys, forkParentsByChild)
+    val primaryHasDirectFork = !primary.branchedFrom.isNullOrBlank() || primary.forkAfterRowId != null
+    val secondaryHasDirectFork = !secondary.branchedFrom.isNullOrBlank() || secondary.forkAfterRowId != null
+    val primaryWasNormalizedToStored =
+        primaryBase.sessionId != primary.sessionId && primaryBase.sessionId == primaryBase.storedSessionId
+    val adoptSecondaryAlias =
+        isFork &&
+            !primaryHasDirectFork &&
+            secondaryHasDirectFork &&
+            secondaryBase.sessionId != secondaryBase.storedSessionId &&
+            (primaryBase.sessionId == primaryBase.storedSessionId || primaryWasNormalizedToStored)
+    val normalizePrimary =
+        isFork &&
+            !primaryHasDirectFork &&
+            secondaryBase.isRealFork(forkChildKeys) &&
+            primaryBase.sessionId != primaryBase.storedSessionId &&
+            primaryBase.sessionId !in secondaryBase.routingKeys(forkChildKeys, forkParentsByChild)
+    val primaryForMerge =
+        when {
+            adoptSecondaryAlias -> primaryBase.copy(sessionId = secondaryBase.sessionId)
+            normalizePrimary -> {
+                val replacementId =
+                    if (secondaryHasDirectFork && secondaryBase.sessionId != secondaryBase.storedSessionId) {
+                        secondaryBase.sessionId
+                    } else {
+                        primaryBase.storedSessionId
+                    }
+                primaryBase.copy(sessionId = replacementId)
+            }
+            else -> primaryBase
+        }
+    val normalizeSecondary =
+        isFork &&
+            !secondaryHasDirectFork &&
+            primaryBase.isRealFork(forkChildKeys) &&
+            secondaryBase.sessionId != secondaryBase.storedSessionId &&
+            secondaryBase.sessionId !in primaryForMerge.routingKeys(forkChildKeys, forkParentsByChild)
+    val secondaryForMerge =
+        if (normalizeSecondary) secondaryBase.copy(sessionId = secondaryBase.storedSessionId) else secondaryBase
+    val mergedAliases =
+        if (isFork) {
+            primaryForMerge.routingKeys(forkChildKeys, forkParentsByChild) +
+                secondaryForMerge.routingKeys(forkChildKeys, forkParentsByChild)
+        } else {
+            (primary.aliases + secondary.aliases) - forkChildKeys
+        }
+    val mergedSource =
+        when {
+            primary.isExternalChannel -> primary.source
+            secondary.isExternalChannel -> secondary.source
+            primary.isUnknownSource || secondary.isUnknownSource -> ""
+            else -> primary.source.ifBlank { secondary.source }
+        }
+    val strippedSessionIds =
+        buildSet {
+            if (primaryForMerge.sessionId != primary.sessionId && primary.sessionId.isNotBlank()) add(primary.sessionId)
+            if (secondaryForMerge.sessionId != secondary.sessionId && secondary.sessionId.isNotBlank()) add(secondary.sessionId)
+        }
+    return primaryForMerge.copy(
+        aliases = mergedAliases,
+        title = primary.title.ifBlank { secondary.title },
+        running = if (mergedArchived) false else (primary.running || secondary.running),
+        pinned = primary.pinned || secondary.pinned,
+        archived = mergedArchived,
+        lineageRootId = if (isFork) primary.storedSessionId else primary.lineageRootId,
+        source = mergedSource,
+        projectId = primary.projectId ?: secondary.projectId,
+        unread = primary.unread ?: secondary.unread,
+        branchedFrom = primary.branchedFrom ?: secondary.branchedFrom,
+        resetFrom = primary.resetFrom ?: secondary.resetFrom,
+        forkAfterRowId = primary.forkAfterRowId ?: secondary.forkAfterRowId,
+        firstBranchMessage = primary.firstBranchMessage ?: secondary.firstBranchMessage,
+        deletionLineage =
+            primary.deletionLineage +
+                secondary.deletionLineage +
+                primaryForMerge.deletionLineage +
+                secondaryForMerge.deletionLineage +
+                strippedSessionIds,
+    )
+}
+
+private fun mergeLineageCanonicalEntry(
+    existing: DirectorySession,
+    incoming: DirectorySession,
+): DirectorySession {
+    val cmp = mostRecentDirectorySession.compare(incoming, existing)
+    val primary =
+        when {
+            cmp < 0 -> incoming
+            cmp > 0 -> existing
+            incoming.storedSessionId < existing.storedSessionId -> incoming
+            else -> existing
+        }
+    val secondary = if (primary === incoming) existing else incoming
+    val mergedArchived = existing.archived || incoming.archived
+    val mergedSource =
+        pickDeterministicExternalSource(primary.source, secondary.source)
+            ?: if (primary.isUnknownSource || secondary.isUnknownSource) {
+                ""
+            } else {
+                primary.source.ifBlank { secondary.source }
+            }
+    return primary.copy(
+        aliases = primary.aliases + secondary.aliases,
+        title = primary.title.ifBlank { secondary.title },
+        running = if (mergedArchived) false else (primary.running || secondary.running),
+        pinned = primary.pinned || secondary.pinned,
+        archived = mergedArchived,
+        source = mergedSource,
+        deletionLineage =
+            primary.deletionLineage +
+                secondary.deletionLineage +
+                primary.storedSessionId +
+                secondary.storedSessionId,
+    )
+}
+
 internal class SessionIdentityIndex private constructor(
     private val entryByCanonical: Map<String, DirectorySession>,
     private val canonicalByEntryStored: Map<String, String>,
     private val canonicalByQualifiedKey: Map<String, String>,
     private val ambiguousKeys: Set<String>,
-    private val forkChildKeys: Set<String>,
+    val forkChildKeys: Set<String>,
     private val forkCanonicalKeys: Set<String>,
+    private val archivedStoredIds: Set<String> = emptySet(),
+    private val allMergedEntries: Collection<DirectorySession> = emptyList(),
+    private val forkParentsByChild: Map<String, Set<String>> = emptyMap(),
 ) {
+    fun isArchived(session: SessionState): Boolean {
+        if (session.placeholderSid) return false
+        val profile = session.botProfile ?: return false
+        return listOfNotNull(
+            session.historySessionId,
+            session.storedSessionId,
+            session.sessionId,
+            session.confirmedRealSid,
+        ).asSequence()
+            .filter(String::isNotBlank)
+            .map { if (it.sessionProfile() != null) it else profileSessionKey(profile, it) }
+            .any(::isArchivedKey)
+    }
+
+    fun isArchivedKey(qualifiedKey: String): Boolean =
+        when {
+            qualifiedKey in archivedStoredIds -> true
+            qualifiedKey in canonicalByEntryStored && qualifiedKey !in ambiguousKeys ->
+                entryByCanonical[canonicalByEntryStored[qualifiedKey]]?.archived == true
+            else -> allMergedEntries.any { it.archived && qualifiedKey in it.routingKeys(forkChildKeys, forkParentsByChild) }
+        }
+
+    fun entriesMatching(qualifiedKey: String): List<DirectorySession> =
+        allMergedEntries.filter { it.sessionId == qualifiedKey || it.storedSessionId == qualifiedKey }
+
     fun canonicalKey(
         profile: String?,
         id: String?,
@@ -97,12 +455,87 @@ internal class SessionIdentityIndex private constructor(
                 "lineage:${entry.lineageRootId}"
             }
 
+    fun normalizedForRouting(entry: DirectorySession): DirectorySession = entry.normalizedForForks(forkChildKeys, forkParentsByChild)
+
+    fun mergedArchivedEntries(archivedEntries: Collection<DirectorySession>): List<DirectorySession> {
+        val requestedCanonical = archivedEntries.mapTo(linkedSetOf()) { canonicalKey(it) }
+        val byCanonical = LinkedHashMap<String, DirectorySession>()
+        allMergedEntries
+            .asSequence()
+            .filter { it.archived && canonicalKey(it) in requestedCanonical }
+            .forEach { entry ->
+                val canonical = canonicalKey(entry)
+                val existing = byCanonical[canonical]
+                byCanonical[canonical] =
+                    if (existing == null) {
+                        entry
+                    } else {
+                        mergeDuplicateStoredEntry(existing, entry, forkChildKeys, forkParentsByChild)
+                    }
+            }
+        return byCanonical.values.sortedByDescending { it.lastActiveAt }
+    }
+
+    fun crossesForkBoundary(session: SessionState): Boolean {
+        if (session.placeholderSid) return false
+        if (session.forkQuarantined) return true
+        val profile = session.botProfile
+        val qKeys =
+            buildList {
+                session.storedSessionId?.takeIf(String::isNotBlank)?.let { add(profileSessionKey(profile, it)) }
+                session.sessionId?.takeIf(String::isNotBlank)?.let { add(profileSessionKey(profile, it)) }
+                session.confirmedRealSid?.takeIf(String::isNotBlank)?.let { add(profileSessionKey(profile, it)) }
+                session.historySessionId?.takeIf(String::isNotBlank)?.let {
+                    add(if (it.sessionProfile() != null) it else profileSessionKey(profile, it))
+                }
+            }.distinct()
+        return sessionCrossesForkBoundary(qKeys, forkChildKeys, allMergedEntries, forkParentsByChild)
+    }
+
+    fun wouldCrossForkBoundary(
+        session: SessionState,
+        candidateStoredId: String?,
+    ): Boolean {
+        if (session.placeholderSid) return false
+        if (session.forkQuarantined || crossesForkBoundary(session)) return true
+        val target = candidateStoredId?.takeIf(String::isNotBlank) ?: return false
+        val qualified = if (target.sessionProfile() != null) target else profileSessionKey(session.botProfile, target)
+        val qKeys =
+            buildSet {
+                addAll(session.knownSessionKeys())
+                session.historySessionId?.takeIf(String::isNotBlank)?.let {
+                    add(if (it.sessionProfile() != null) it else profileSessionKey(session.botProfile, it))
+                }
+                add(qualified)
+            }
+        return sessionCrossesForkBoundary(qKeys, forkChildKeys, allMergedEntries, forkParentsByChild)
+    }
+
+    fun sessionActivity(
+        session: SessionState,
+        states: Map<String, NativeSessionActivity>,
+    ): NativeSessionActivity? {
+        val profile = session.botProfile ?: return null
+        val sessionKey = session.sessionId?.takeIf(String::isNotBlank)?.let { profileSessionKey(profile, it) }
+        val storedKey =
+            if (crossesForkBoundary(session)) {
+                null
+            } else {
+                session.storedSessionId
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { profileSessionKey(profile, it) }
+                    ?.takeUnless { sessionKey !in forkChildKeys && it in forkChildKeys }
+            }
+        return sessionKey?.let(states::get) ?: storedKey?.let(states::get)
+    }
+
     fun canonicalKey(session: SessionState): String? {
         if (session.placeholderSid) {
             return session.sessionId?.takeIf(String::isNotBlank)?.let {
                 "archive:${profileSessionKey(session.botProfile, it)}"
             }
         }
+        if (session.forkQuarantined) return null
         val profile = session.botProfile
         val qKeys =
             buildList {
@@ -112,6 +545,7 @@ internal class SessionIdentityIndex private constructor(
             }.distinct()
         if (qKeys.isEmpty()) return null
         if (qKeys.any { it in ambiguousKeys }) return null
+        if (sessionCrossesForkBoundary(qKeys, forkChildKeys, allMergedEntries, forkParentsByChild)) return null
         val known = qKeys.mapNotNull { canonicalByQualifiedKey[it] }.distinct()
         return when {
             known.size > 1 -> null
@@ -144,6 +578,14 @@ internal class SessionIdentityIndex private constructor(
     fun findDirectoryEntry(session: SessionState): DirectorySession? {
         if (session.placeholderSid) return null
         val canonical = canonicalKey(session) ?: return null
+        return entryByCanonical[canonical]
+    }
+
+    fun findDirectoryEntry(
+        profile: String?,
+        rawId: String?,
+    ): DirectorySession? {
+        val canonical = canonicalKey(profile, rawId) ?: return null
         return entryByCanonical[canonical]
     }
 
@@ -195,21 +637,29 @@ internal class SessionIdentityIndex private constructor(
             archived: Collection<DirectorySession> = emptyList(),
             forkLinks: Collection<SessionForkLink> = emptyList(),
         ): SessionIdentityIndex {
-            val allEntries = LinkedHashMap<String, DirectorySession>()
-            for (entry in directory.sessions().asSequence() + archived.asSequence()) {
-                val existing = allEntries[entry.storedSessionId]
-                allEntries[entry.storedSessionId] =
-                    if (existing == null || !existing.archived && entry.archived) existing ?: entry else entry
-            }
-            val forkChildKeys = mutableSetOf<String>()
-            for (link in forkLinks) {
-                if (link.childSessionId.isNotBlank()) forkChildKeys.add(link.childSessionId)
-            }
-            for (entry in allEntries.values) {
-                if (!entry.branchedFrom.isNullOrBlank() || entry.forkAfterRowId != null) {
-                    if (entry.sessionId.isNotBlank()) forkChildKeys.add(entry.sessionId)
-                    if (entry.storedSessionId.isNotBlank()) forkChildKeys.add(entry.storedSessionId)
+            val combined = (directory.sessions().asSequence() + archived.asSequence()).toList()
+            val forkChildKeys = sessionForkChildKeys(combined.asSequence(), forkLinks)
+            val forkParentsByChild = sessionForkParentMap(combined.asSequence(), forkLinks)
+            val archivedStoredIds =
+                combined.mapNotNullTo(mutableSetOf()) { entry ->
+                    entry.storedSessionId.takeIf { entry.archived && it.isNotBlank() }
                 }
+            val allEntries = LinkedHashMap<String, DirectorySession>()
+            for (entry in combined) {
+                if (entry.storedSessionId.isBlank()) continue
+                val normalized =
+                    if (entry.isRealFork(forkChildKeys)) {
+                        entry.normalizedForForks(forkChildKeys, forkParentsByChild)
+                    } else {
+                        entry
+                    }
+                val existing = allEntries[normalized.storedSessionId]
+                allEntries[normalized.storedSessionId] =
+                    if (existing == null) {
+                        normalized
+                    } else {
+                        mergeDuplicateStoredEntry(existing, normalized, forkChildKeys, forkParentsByChild)
+                    }
             }
             // Linear compression groups share lineageRootId; real forks never coalesce with parent or siblings.
             val entryByCanonical = LinkedHashMap<String, DirectorySession>()
@@ -236,20 +686,13 @@ internal class SessionIdentityIndex private constructor(
                 if (isFork) forkCanonicalKeys.add(canonical)
                 canonicalByEntryStored[entry.storedSessionId] = canonical
                 val existing = entryByCanonical[canonical]
-                if (existing == null) {
-                    entryByCanonical[canonical] = entry
-                } else if (mostRecentDirectorySession.compare(entry, existing) < 0) {
-                    entryByCanonical[canonical] = entry
-                }
-                if (isFork) {
-                    // Never pull parent lineageRootId, branchedFrom, or deletionLineage into fork ownership.
-                    claim(entry.sessionId, canonical)
-                    claim(entry.storedSessionId, canonical)
-                } else {
-                    for (qKey in entry.allKnownKeys()) {
-                        if (qKey !in forkChildKeys) claim(qKey, canonical)
+                entryByCanonical[canonical] =
+                    if (existing == null) {
+                        entry
+                    } else {
+                        mergeLineageCanonicalEntry(existing, entry)
                     }
-                }
+                for (qKey in entry.routingKeys(forkChildKeys, forkParentsByChild)) claim(qKey, canonical)
             }
             val canonicalByQualifiedKey = LinkedHashMap<String, String>()
             val ambiguousKeys = mutableSetOf<String>()
@@ -267,9 +710,41 @@ internal class SessionIdentityIndex private constructor(
                 ambiguousKeys = ambiguousKeys,
                 forkChildKeys = forkChildKeys,
                 forkCanonicalKeys = forkCanonicalKeys,
+                archivedStoredIds = archivedStoredIds,
+                allMergedEntries = allEntries.values,
+                forkParentsByChild = forkParentsByChild,
             )
         }
     }
+}
+
+internal fun SessionState.permanentReadOnlyPolicy(): SessionWritePolicy.ReadOnly? =
+    when {
+        placeholderSid -> SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
+        sessionId?.takeIf(String::isNotBlank) != null && botProfile.isNullOrBlank() ->
+            SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing)
+        attachmentState == AttachmentState.Unattachable -> SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
+        writePolicy == SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly) ||
+            writePolicy == SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing) ||
+            writePolicy == SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable) ->
+            writePolicy as SessionWritePolicy.ReadOnly
+        else -> null
+    }
+
+internal fun SessionState.applyQuarantinedWritePolicy() {
+    forkQuarantined = true
+    writePolicy = permanentReadOnlyPolicy() ?: SessionWritePolicy.PendingSourceVerification
+}
+
+internal fun SessionState.applyArchivedWritePolicy(crossesFork: Boolean) {
+    archivedKnown = true
+    writePolicy =
+        permanentReadOnlyPolicy()
+            ?: if (crossesFork) {
+                SessionWritePolicy.PendingSourceVerification
+            } else {
+                SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+            }
 }
 
 internal fun resolveSessionWritePolicy(
@@ -277,18 +752,23 @@ internal fun resolveSessionWritePolicy(
     index: SessionIdentityIndex,
     routinesSnapshots: Map<String, RoutinesInboxSnapshot>,
 ): SessionWritePolicy {
-    if (session.placeholderSid) return SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
+    session.permanentReadOnlyPolicy()?.let { return it }
     val sid = session.sessionId?.takeIf(String::isNotBlank)
-    if (sid != null && session.botProfile.isNullOrBlank()) {
-        return SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing)
-    }
-    if (session.attachmentState == AttachmentState.Unattachable) {
-        return SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
-    }
     if (sid == null) return SessionWritePolicy.Writable
     val dirEntry = index.findDirectoryEntry(session)
-    val effectiveSource = resolveSessionSourceChannel(dirEntry?.source, session.sourceChannel)
-    if (dirEntry?.archived == true) return SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+    val effectiveSource =
+        when {
+            dirEntry != null && isExternalChannelSource(dirEntry.source) -> dirEntry.source
+            isExternalChannelSource(session.sourceChannel) -> session.sourceChannel
+            dirEntry != null && dirEntry.isUnknownSource -> null
+            else -> resolveSessionSourceChannel(dirEntry?.source, session.sourceChannel)
+        }
+    if (index.crossesForkBoundary(session)) {
+        return SessionWritePolicy.PendingSourceVerification
+    }
+    if (dirEntry?.archived == true || index.isArchived(session)) {
+        return SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+    }
     if (session.routineContinuationUnlocked) {
         val sourceOk = effectiveSource.isNullOrBlank() || effectiveSource.equals("cron", ignoreCase = true)
         val snap = session.botProfile?.let { routinesSnapshots[it] }
@@ -305,6 +785,7 @@ internal fun resolveSessionWritePolicy(
         )
     }
     if (dirEntry == null) {
+        if (session.archivedKnown) return SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
         when (val existing = session.writePolicy) {
             SessionWritePolicy.PendingSourceVerification -> return existing
             is SessionWritePolicy.ReadOnly -> if (existing.reason == ReadOnlyReason.Archived) return existing
@@ -326,6 +807,7 @@ internal class DirectorySessionRouter(
     private val canListSessions: (String?) -> Boolean,
     private val isSessionDenied: (SessionState) -> Boolean,
     private val isPhysicalDenied: (String?, String?) -> Boolean,
+    private val onForkQuarantined: (() -> Unit)? = null,
 ) {
     fun identityIndex(): SessionIdentityIndex = SessionIdentityIndex.from(state.directory, archivedEntries(), forkLinks())
 
@@ -339,12 +821,12 @@ internal class DirectorySessionRouter(
         val index = identityIndex()
         val routines = routinesSnapshots()
         var updated = 0
+        var newlyQuarantined = false
         for (entry in snapshot) {
             val local = index.findLocalSession(entry, state.sessions.values) ?: continue
-            val resolved = resolveSessionSourceChannel(entry.source, local.sourceChannel)
-            if (!resolved.isNullOrBlank() && local.sourceChannel != resolved) {
-                local.sourceChannel = resolved
-            }
+            val merged = index.findDirectoryEntry(local) ?: entry
+            local.applyMergedDirectorySource(merged)
+            val resolved = local.sourceChannel
             if (local.routineContinuationUnlocked) {
                 val sid = local.sessionId?.takeIf(String::isNotBlank)
                 val sourceOk = resolved.isNullOrBlank() || resolved.equals("cron", ignoreCase = true)
@@ -357,12 +839,44 @@ internal class DirectorySessionRouter(
                     local.routineContinuationUnlocked = false
                 }
             }
+            if (merged.archived || entry.archived || index.isArchived(local)) {
+                local.archivedKnown = true
+            } else if (!local.forkQuarantined && !index.crossesForkBoundary(local)) {
+                local.archivedKnown = false
+            }
+            val next = resolveWritePolicy(local, index)
+            if (index.crossesForkBoundary(local) && !local.forkQuarantined) {
+                local.forkQuarantined = true
+                newlyQuarantined = true
+            }
+            if (local.writePolicy != next) {
+                local.writePolicy = next
+                updated++
+            }
+        }
+        for (local in state.sessions.values) {
+            if (local.placeholderSid || local.hostedRoomKey != null) continue
+            val crosses = index.crossesForkBoundary(local)
+            if (index.isArchived(local)) {
+                local.archivedKnown = true
+            }
+            if (crosses && !local.forkQuarantined) {
+                local.forkQuarantined = true
+                newlyQuarantined = true
+            }
+            if (!crosses &&
+                !index.isArchived(local) &&
+                local.writePolicy != SessionWritePolicy.PendingSourceVerification
+            ) {
+                continue
+            }
             val next = resolveWritePolicy(local, index)
             if (local.writePolicy != next) {
                 local.writePolicy = next
                 updated++
             }
         }
+        if (newlyQuarantined) onForkQuarantined?.invoke()
         return updated
     }
 
@@ -375,15 +889,21 @@ internal class DirectorySessionRouter(
         val rawStored = entry.storedSessionId.rawSessionId()
         val rawSession = entry.sessionId.rawSessionId()
         // On conflict (e.g. root and tip drafts both exist), reuse the exact physical slot instead of creating a 3rd editor.
+        val isFork = index.isFork(entry)
         val exact =
             state.sessions.values.firstOrNull {
                 !it.placeholderSid &&
                     it.hostedRoomKey == null &&
                     it.botProfile == profile &&
-                    (it.sessionId == rawStored || it.sessionId == rawSession)
+                    !index.crossesForkBoundary(it) &&
+                    if (isFork) {
+                        it.sessionId == rawStored
+                    } else {
+                        it.sessionId == rawStored || it.sessionId == rawSession
+                    }
             }
         if (exact != null) return exact
-        return state.trackSession(rawStored.ifBlank { rawSession }, profile)
+        return state.trackSession(rawStored.ifBlank { rawSession }, profile, exactSlotOnly = true)
     }
 
     private fun openActionFor(
@@ -392,7 +912,9 @@ internal class DirectorySessionRouter(
         activity: NativeSessionActivity?,
         skipObserve: Boolean,
         passive: Boolean,
+        crossesFork: Boolean = false,
     ): SessionOpenAction {
+        if (crossesFork) return SessionOpenAction.ReadOnlyHistoryOnly
         if (session.observedNative != null && session.live == null) {
             return SessionOpenAction.ReconcileObservedReceipt
         }
@@ -410,16 +932,26 @@ internal class DirectorySessionRouter(
     ): DirectoryOpenPlan {
         val index = identityIndex()
         val session = resolveOrTrack(entry, index)
-        if (entry.title.isNotBlank()) session.title = entry.title
-        val resolvedSource = resolveSessionSourceChannel(entry.source, session.sourceChannel)
-        if (!resolvedSource.isNullOrBlank()) session.sourceChannel = resolvedSource
+        val crossesFork = index.crossesForkBoundary(session)
+        if (crossesFork && !session.forkQuarantined) {
+            session.forkQuarantined = true
+            onForkQuarantined?.invoke()
+        }
+        if (!crossesFork) {
+            if (entry.title.isNotBlank()) session.title = entry.title
+            session.applyMergedDirectorySource(index.findDirectoryEntry(session) ?: entry)
+        }
         val policy = resolveWritePolicy(session, index)
         val qualified = session.sessionId?.let { profileSessionKey(session.botProfile, it) }
         val needsForkSnapshot =
             forkLinks().any { it.needsForkSnapshot && (it.childSessionId == qualified || it.childSessionId == entry.storedSessionId) }
-        val forkChildKeys = forkLinks().mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
-        val activity = entry.activityIn(state.directory.activities, forkChildKeys) ?: qualified?.let { state.directory.activities[it] }
-        val action = openActionFor(session, policy, activity, skipObserve, passive)
+        val forkChildKeys = index.forkChildKeys
+        val fallbackActivity =
+            qualified
+                ?.takeIf { entry.isRealFork(forkChildKeys) || it !in forkChildKeys }
+                ?.let { state.directory.activities[it] }
+        val activity = entry.activityIn(state.directory.activities, forkChildKeys) ?: fallbackActivity
+        val action = openActionFor(session, policy, activity, skipObserve, passive, crossesFork = crossesFork)
         return DirectoryOpenPlan(session, policy, action, needsForkSnapshot)
     }
 
@@ -442,13 +974,15 @@ internal class DirectorySessionRouter(
         }
         val index = identityIndex()
         val qualified = profileSessionKey(profile, id)
-        val entries = state.directory.sessions().filter { it.sessionId == qualified || it.storedSessionId == qualified }
+        val entries = index.entriesMatching(qualified)
         if (entries.size > 1) return null
         val entry = entries.singleOrNull()
         if (entry != null && !entry.allowsWorkspaceTarget(profile) { isPhysicalDenied(profile, it) }) return null
         val locals =
             state.sessions.values.filter {
-                !it.placeholderSid && it.botProfile == profile && (it.sessionId == id || it.storedSessionId == id)
+                !it.placeholderSid &&
+                    it.botProfile == profile &&
+                    (it.sessionId == id || (!index.crossesForkBoundary(it) && it.storedSessionId == id))
             }
         if (locals.size > 1) return null
         val local = entry?.let { index.findLocalSession(it, state.sessions.values) } ?: locals.singleOrNull()
@@ -463,40 +997,84 @@ internal class DirectorySessionRouter(
         ) {
             return null
         }
-        val session = entry?.let { resolveOrTrack(it, index) } ?: local ?: state.trackSession(id, profile)
-        if (beforeOpen?.invoke(session, entry) == false) return null
-        val resolvedSource = resolveSessionSourceChannel(entry?.source, sourceHint, session.sourceChannel)
-        if (!resolvedSource.isNullOrBlank()) session.sourceChannel = resolvedSource
-        val unlockRoutine = !archived && canUnlockRoutineContinuation(resolvedSource, allowRoutineContinuation)
+        val priorKeys = state.sessions.keys.toSet()
+        val session =
+            local?.takeIf { index.crossesForkBoundary(it) }
+                ?: entry?.let { resolveOrTrack(it, index) }
+                ?: local
+                ?: state.trackSession(id, profile, exactSlotOnly = true)
+        val createdFresh = session.key !in priorKeys
+        val originalSessionId = session.sessionId
+        if (beforeOpen?.invoke(session, entry) == false) {
+            if (createdFresh) state.discardUnusedFreshSession(session, originalSessionId, profile)
+            return null
+        }
+        val postIndex = identityIndex()
+        val postEntry = postIndex.findDirectoryEntry(session) ?: entry
+        val crossesFork = postIndex.crossesForkBoundary(session)
+        if (crossesFork && !session.forkQuarantined) {
+            session.forkQuarantined = true
+            onForkQuarantined?.invoke()
+        }
+        val resolvedSource =
+            if (crossesFork) {
+                session.sourceChannel
+            } else if (postEntry != null) {
+                session.applyMergedDirectorySource(postEntry)
+                session.sourceChannel
+            } else {
+                resolveSessionSourceChannel(sourceHint, session.sourceChannel).also {
+                    if (!it.isNullOrBlank()) session.sourceChannel = it
+                }
+            }
+        val isEntryArchived = archived || postIndex.isArchived(session) || postIndex.findDirectoryEntry(session)?.archived == true
+        if (isEntryArchived) session.archivedKnown = true
+        val unlockRoutine = !crossesFork && !isEntryArchived && canUnlockRoutineContinuation(resolvedSource, allowRoutineContinuation)
         if (unlockRoutine) session.routineContinuationUnlocked = true
         val policy =
-            if (archived) {
-                SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+            session.permanentReadOnlyPolicy()
+                ?: when {
+                    crossesFork -> SessionWritePolicy.PendingSourceVerification
+                    isEntryArchived -> SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+                    else -> resolveWritePolicy(session, postIndex)
+                }
+        val isForkSession = postEntry?.isRealFork(postIndex.forkChildKeys) == true || qualified in postIndex.forkChildKeys
+        val qualifiedActivity =
+            if (postEntry == null || isForkSession || qualified !in postIndex.forkChildKeys) {
+                state.directory.activities[qualified]
             } else {
-                resolveWritePolicy(session, index)
+                null
             }
-        val forkChildKeys = forkLinks().mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+        val storedActivity =
+            if (postIndex.crossesForkBoundary(session)) {
+                null
+            } else {
+                session.storedSessionId
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { profileSessionKey(profile, it) }
+                    ?.takeUnless { !isForkSession && it in postIndex.forkChildKeys }
+                    ?.let { state.directory.activities[it] }
+            }
         val activity =
-            entry?.activityIn(state.directory.activities, forkChildKeys)
-                ?: state.directory.activities[qualified]
-                ?: session.storedSessionId?.let { state.directory.activities[profileSessionKey(profile, it)] }
-        val action = openActionFor(session, policy, activity, skipObserve = unlockRoutine, passive = passive)
-        return WorkspaceOpenPlan(session, entry, policy, action)
+            postEntry?.activityIn(state.directory.activities, postIndex.forkChildKeys)
+                ?: qualifiedActivity
+                ?: storedActivity
+        val action = openActionFor(session, policy, activity, skipObserve = unlockRoutine, passive = passive, crossesFork = crossesFork)
+        return WorkspaceOpenPlan(session, postEntry, policy, action)
     }
 
     fun planLocalOpen(
         target: SessionState,
         hasExplicitLocation: Boolean,
     ): SessionOpenAction {
+        val index = identityIndex()
+        if (index.crossesForkBoundary(target)) return SessionOpenAction.ReadOnlyHistoryOnly
         if (target.observedNative != null && target.live == null) {
             return SessionOpenAction.ReconcileObservedReceipt
         }
-        val policy = resolveWritePolicy(target)
+        val policy = resolveWritePolicy(target, index)
         if (hasExplicitLocation || !policy.canWrite) return SessionOpenAction.ReadOnlyHistoryOnly
-        val profile = target.botProfile
-        val activity =
-            target.sessionId?.let { state.directory.activities[profileSessionKey(profile, it)] }
-                ?: target.storedSessionId?.let { state.directory.activities[profileSessionKey(profile, it)] }
+        val activity = index.sessionActivity(target, state.directory.activities)
         return openActionFor(target, policy, activity, skipObserve = false, passive = false)
     }
 
@@ -508,6 +1086,8 @@ internal class DirectorySessionRouter(
         if (duplicate === survivor ||
             duplicate.placeholderSid ||
             survivor.placeholderSid ||
+            duplicate.permanentReadOnlyPolicy() != null ||
+            survivor.permanentReadOnlyPolicy() != null ||
             duplicate.hostedRoomKey != null ||
             survivor.hostedRoomKey != null ||
             duplicate.previewUnavailable ||
@@ -517,8 +1097,12 @@ internal class DirectorySessionRouter(
             duplicate.botProfile == null ||
             duplicate.botProfile != survivor.botProfile ||
             isSessionDenied(survivor) ||
+            isSessionDenied(duplicate) ||
             duplicate.live != null ||
-            duplicate.nativePending != null
+            duplicate.nativePending != null ||
+            duplicate.observedNative != null ||
+            duplicate.firstPhoneInput != null ||
+            duplicate.desktopUnconfirmed
         ) {
             return AliasMergeResult(survivor, null, transferredComposer = false)
         }
@@ -531,12 +1115,34 @@ internal class DirectorySessionRouter(
         if (!duplicate.transferQueuedComposerTo(survivor)) {
             return AliasMergeResult(survivor, null, transferredComposer = false)
         }
+        val dupArchived = duplicate.archivedKnown || duplicate.writePolicy == SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        if (dupArchived) survivor.archivedKnown = true
+        if (duplicate.directoryLegacy) survivor.directoryLegacy = true
+        val dupPending = duplicate.writePolicy == SessionWritePolicy.PendingSourceVerification
+        val survPending = survivor.writePolicy == SessionWritePolicy.PendingSourceVerification
+        val mergedExt = pickDeterministicExternalSource(survivor.sourceChannel, duplicate.sourceChannel)
+        if (mergedExt != null) {
+            survivor.sourceChannel = mergedExt
+        } else if (!isVerifiedDirectSource(duplicate.sourceChannel) || dupPending) {
+            survivor.sourceChannel = null
+        }
+        survivor.writePolicy =
+            survivor.permanentReadOnlyPolicy()
+                ?: when {
+                    survivor.forkQuarantined -> SessionWritePolicy.PendingSourceVerification
+                    survivor.archivedKnown || survivor.writePolicy == SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) ->
+                        SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+                    isExternalChannelSource(survivor.sourceChannel) ->
+                        SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel, externalChannelDisplayLabel(survivor.sourceChannel))
+                    dupPending || survPending || !isVerifiedDirectSource(survivor.sourceChannel) ->
+                        SessionWritePolicy.PendingSourceVerification
+                    else -> survivor.writePolicy
+                }
         val sameTranscript =
             duplicate.historySessionId != null && duplicate.historySessionId == survivor.historySessionId
         if (survivor.readingPosition == null && duplicate.readingPosition != null && sameTranscript) {
             survivor.readingPosition = duplicate.readingPosition
         }
-        duplicate.observedNative = null
         duplicate.detachDraft()
         onDetachDuplicate(duplicate)
         duplicate.historyEpoch++

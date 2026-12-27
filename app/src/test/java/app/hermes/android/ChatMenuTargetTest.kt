@@ -149,15 +149,30 @@ class ChatMenuTargetTest {
         assertEquals(listOf(refreshed to ShelfAction.Pin, refreshed to ShelfAction.Archive), writes)
     }
 
+    private fun SessionSidebarItem.forCurrentChat(
+        sessions: Collection<SessionState>,
+        archives: Map<String, List<DirectorySession>>,
+        directory: SessionDirectory = SessionDirectory(stored = listOfNotNull(directoryEntry)),
+    ): SessionSidebarItem? {
+        val state = ChatState()
+        try {
+            state.sessions.putAll(sessions.associateBy { it.key })
+            state.directory = directory
+            return withCurrentChatStatus(SessionEditRows(state, archives, emptyList()) { true })
+        } finally {
+            state.dispose()
+        }
+    }
+
     @Test
     fun archivePreviewWinsEvenWhileTheLocalSessionHasNotFlippedToReadOnly() {
         val archived = entry.copy(archived = true)
         val session = SessionState("chat").apply { botProfile = "alpha" }
         assertTrue(session.matchesChatMenu(session, session.accessRevision))
-        assertNull(row.withCurrentChatStatus(listOf(session), mapOf("alpha" to listOf(archived))))
-        assertNull(row.copy(cloudArchived = true).withCurrentChatStatus(emptyList(), emptyMap()))
-        assertNull(row.copy(directoryEntry = archived).withCurrentChatStatus(emptyList(), emptyMap()))
-        assertEquals(row, row.withCurrentChatStatus(listOf(session), mapOf("beta" to listOf(archived))))
+        assertNull(row.forCurrentChat(listOf(session), mapOf("alpha" to listOf(archived))))
+        assertNull(row.copy(cloudArchived = true).forCurrentChat(emptyList(), emptyMap()))
+        assertNull(row.copy(directoryEntry = archived).forCurrentChat(emptyList(), emptyMap()))
+        assertEquals(row, row.forCurrentChat(listOf(session), mapOf("beta" to listOf(archived))))
     }
 
     @Test
@@ -172,16 +187,16 @@ class ChatMenuTargetTest {
         val running = Job()
         session.runJob = running
         try {
-            val updated = requireNotNull(row.withCurrentChatStatus(sessions, emptyMap()))
+            val updated = requireNotNull(row.forCurrentChat(sessions, emptyMap()))
             assertEquals("请先停止回复", updated.deletionBlockedReason)
             assertFalse(assessSessionDelete(updated, null).canDelete)
             session.botProfile = "beta"
-            assertEquals(row, row.withCurrentChatStatus(sessions, emptyMap()))
+            assertEquals(row, row.forCurrentChat(sessions, emptyMap()))
         } finally {
             running.cancel()
         }
         session.botProfile = "alpha"
-        assertEquals(row, row.withCurrentChatStatus(sessions, emptyMap()))
+        assertEquals(row, row.forCurrentChat(sessions, emptyMap()))
         val payload =
             JSONObject()
                 .put("prompt_id", "title-review")
@@ -190,11 +205,11 @@ class ChatMenuTargetTest {
                 .put("choices", JSONArray(listOf("once", "deny")))
         val approval = requireNotNull(nativeApproval(payload)).toPart()
         session.live = LiveTurn().apply { parts = listOf(approval) }
-        val waiting = requireNotNull(row.withCurrentChatStatus(sessions, emptyMap()))
+        val waiting = requireNotNull(row.forCurrentChat(sessions, emptyMap()))
         assertTrue(waiting.hasPendingApproval)
         assertFalse(assessSessionDelete(waiting, null).canDelete)
         session.live = null
-        assertEquals(row, row.withCurrentChatStatus(sessions, emptyMap()))
+        assertEquals(row, row.forCurrentChat(sessions, emptyMap()))
     }
 
     @Test
@@ -358,6 +373,68 @@ class ChatMenuTargetTest {
             assertFalse(shown.applyShelf(action, item, null, restricted))
             assertFalse(shown.applyShelf(action, item, null, SidebarMutationCallbacks()))
         }
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test
+    fun archivedParentInDeletionScopeDoesNotHideAnEditableFork() {
+        val parent = DirectorySession(root, setOf(root), "Parent", 1L, false, archived = true, source = "gateway")
+        val branch =
+            entry.copy(
+                sessionId = tip,
+                lineageRootId = tip,
+                aliases = setOf(tip),
+                branchedFrom = "root",
+                deletionLineage = setOf(root, tip),
+            )
+        val selected = row.copy(key = "session:$tip", directoryEntry = branch, sessionIds = setOf(tip), isFork = true)
+        val item = selected.forCurrentChat(emptyList(), mapOf("alpha" to listOf(parent)))
+        assertEquals("alpha" to "tip", item?.let(::resolveSidebarPhysicalSessionId))
+        val actions = callbacks.copy(onRename = { _, _ -> Result.success(Unit) }, onDelete = { error("No delete") })
+        val policy = resolveSidebarRowActionPolicy(item, false, actions, null)
+        assertTrue(policy.canRename)
+        assertTrue(policy.canPin)
+        assertFalse(policy.canDelete)
+        assertTrue(root in requireNotNull(item).deletionReviewKeys())
+    }
+
+    @Test
+    fun hiddenDraftOrUnconfirmedDeliveryBlocksAnOpenDeleteButNotRename() {
+        val hidden =
+            SessionState("hidden").apply {
+                botProfile = "alpha"
+                sessionId = "prior"
+            }
+        val actions = callbacks.copy(onRename = { _, _ -> Result.success(Unit) }, onDelete = { error("No delete") })
+        val id = "alpha" to "tip"
+        val review = SessionEditReview(ChatEdit.Delete, id, row)
+
+        fun checkDelete(expected: Boolean) {
+            val item = requireNotNull(row.forCurrentChat(listOf(hidden), emptyMap()))
+            val policy = resolveSidebarRowActionPolicy(item, false, actions, null)
+            assertEquals(id, resolveSidebarPhysicalSessionId(item))
+            assertTrue(policy.canRename)
+            assertEquals(expected, policy.canDelete)
+            assertEquals(expected, review.allows(item, policy))
+        }
+
+        checkDelete(true)
+        hidden.input = "keep this edit"
+        checkDelete(false)
+        hidden.botProfile = "beta"
+        checkDelete(true)
+        hidden.botProfile = "alpha"
+        hidden.input = ""
+        hidden.nativePending = NativeCheckpoint(maybeAccepted = true)
+        checkDelete(false)
+        hidden.nativePending = null
+        hidden.observedNative = NativeCheckpoint(maybeAccepted = true)
+        checkDelete(false)
+        hidden.observedNative = null
+        hidden.desktopUnconfirmed = true
+        checkDelete(false)
+        hidden.desktopUnconfirmed = false
+        checkDelete(true)
         assertTrue(writes.isEmpty())
     }
 }

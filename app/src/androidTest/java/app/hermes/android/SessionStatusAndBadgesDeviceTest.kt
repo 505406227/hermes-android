@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.util.UUID
@@ -102,6 +103,9 @@ class SessionStatusAndBadgesDeviceTest {
                 botProfile = "alpha"
                 sessionId = "conv-1"
             }
+        val draft = "保留本机草稿"
+        session.input = draft
+        var readable by mutableStateOf(true)
         var policy by mutableStateOf<SessionWritePolicy>(SessionWritePolicy.PendingSourceVerification)
         val noopActions =
             ComposerQueueActions(
@@ -127,7 +131,7 @@ class SessionStatusAndBadgesDeviceTest {
                             actions = noopActions,
                             runningInput = RunningInput.Queue,
                             allowSend = false,
-                            allowDraft = false,
+                            allowDraft = readable,
                             externalChannelLabel = "Telegram",
                             onSend = {},
                             onStop = {},
@@ -153,6 +157,21 @@ class SessionStatusAndBadgesDeviceTest {
 
         ui.runOnIdle { policy = SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing) }
         ui.onNodeWithText("缺少 Bot 身份 · 仅查看").assertIsDisplayed()
+        ui.onNodeWithText(draft).assertExists()
+        ui.onNodeWithTag("composer-text").assertDoesNotExist()
+
+        // Reading a restricted session and losing access to the whole conversation are different states.
+        ui.runOnIdle { readable = false }
+        ui.onNodeWithText("缺少 Bot 身份 · 仅查看").assertDoesNotExist()
+        ui.onNodeWithText(draft).assertDoesNotExist()
+        ui.onNodeWithTag("composer-surface").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(draft, session.input)
+            readable = true
+        }
+        ui.onNodeWithText("缺少 Bot 身份 · 仅查看").assertIsDisplayed()
+        ui.onNodeWithText(draft).assertExists()
+        ui.onNodeWithTag("composer-text").assertDoesNotExist()
     }
 
     @Test

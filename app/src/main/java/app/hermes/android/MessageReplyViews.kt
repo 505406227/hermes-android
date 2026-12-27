@@ -220,6 +220,12 @@ internal fun ReplyHeader(
     jump: (TimelineLocation) -> Unit,
     draft: DraftReply? = null,
     features: HermesFeatures = HermesFeatures(),
+    canMutate: () -> Boolean = {
+        !session.previewUnavailable &&
+            !session.forkQuarantined &&
+            !session.directoryViewOnly &&
+            session.writePolicy.canWrite
+    },
 ) {
     val owner = draft?.matches(session.botProfile, session.sessionId) != false
     val colors = MaterialTheme.colorScheme
@@ -242,11 +248,12 @@ internal fun ReplyHeader(
                     Modifier
                         .weight(1f)
                         .clickable(enabled = owner, onClickLabel = "回到原消息") {
+                            if (draft != null && !canMutate()) return@clickable
                             val location = message.location(session)
-                            if (location ==
-                                null
-                            ) {
-                                session.queueNotice = "无法核实原消息，仍可查看引用内容"
+                            if (location == null) {
+                                if (draft != null || (!session.forkQuarantined && !session.previewUnavailable)) {
+                                    session.queueNotice = "无法核实原消息，仍可查看引用内容"
+                                }
                             } else {
                                 jump(location)
                             }
@@ -258,10 +265,11 @@ internal fun ReplyHeader(
             )
             if (draft != null) {
                 if (owner && !features.structuredReply) {
-                    TextButton(onClick = { session.convertReplyToText(draft) }) { Text("改为文字") }
+                    TextButton(onClick = { if (canMutate()) session.convertReplyToText(draft) }) { Text("改为文字") }
                 }
                 HermesIconButton(AppIconName.Close, "移除原消息引用", compact = true, onClick = {
-                    if (session.queue.draftReply ==
+                    if (canMutate() &&
+                        session.queue.draftReply ==
                         draft
                     ) {
                         session.saveComposer(session.queue.copy(draftReply = null))

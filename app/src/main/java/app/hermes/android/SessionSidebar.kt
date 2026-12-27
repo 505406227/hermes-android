@@ -136,6 +136,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.roundToInt
 
 internal const val SIDEBAR_SWIPE_EDGE_EXCLUSION_DP_VALUE: Float = 20f
@@ -171,6 +172,7 @@ internal data class SessionSidebarItem(
     val sessionIds: Set<String> = emptySet(),
     val forkDepth: Int = 0,
     val isFork: Boolean = false,
+    val isQuarantined: Boolean = false,
     val profileName: String? = null,
     val sourceChannel: String? = null,
     val cloudPinned: Boolean = false,
@@ -187,8 +189,23 @@ internal fun SessionSidebarItem.resolvedProfileName(): String? =
         ?: directoryEntry?.sessionId?.sessionProfile()
         ?: sessionIds.firstNotNullOfOrNull { it.sessionProfile() }
 
-internal fun SessionSidebarItem.matchesPendingApproval(keys: Set<String>): Boolean {
-    if (keys.isEmpty()) return false
+internal fun effectiveSidebarForkKeys(
+    baseForkKeys: Set<String>,
+    localShelves: List<ShelvedSession>,
+    items: List<SessionSidebarItem> = emptyList(),
+): Set<String> =
+    baseForkKeys +
+        localShelves.mapNotNull { it.entry?.storedSessionId?.takeIf { _ -> it.isFork } } +
+        items.mapNotNull { row ->
+            (row.directoryEntry?.storedSessionId ?: row.localHistoryKey ?: row.sessionIds.singleOrNull())
+                ?.takeIf { row.isFork || row.directoryEntry?.isRealFork(baseForkKeys) == true }
+        }
+
+internal fun SessionSidebarItem.matchesPendingApproval(
+    keys: Set<String>,
+    forkChildKeys: Set<String> = emptySet(),
+): Boolean {
+    if (isQuarantined || keys.isEmpty()) return false
     if (key in keys) return true
     val stripped =
         when {
@@ -201,7 +218,11 @@ internal fun SessionSidebarItem.matchesPendingApproval(keys: Set<String>): Boole
     if (sessionIds.any { it in keys }) return true
     val dir = directoryEntry
     if (dir != null) {
-        if (dir.sessionId in keys || dir.lineageRootId in keys) return true
+        if (dir.sessionId in keys ||
+            (!isFork && !dir.isRealFork(forkChildKeys) && dir.storedSessionId !in forkChildKeys && dir.lineageRootId in keys)
+        ) {
+            return true
+        }
         val stored = dir.storedSessionId
         if (!stored.isNullOrBlank() && stored in keys) return true
     }
@@ -211,10 +232,11 @@ internal fun SessionSidebarItem.matchesPendingApproval(keys: Set<String>): Boole
 internal fun applyPendingApprovalFlags(
     items: List<SessionSidebarItem>,
     pendingApprovalSessionKeys: Set<String>,
+    forkChildKeys: Set<String> = emptySet(),
 ): List<SessionSidebarItem> {
     if (pendingApprovalSessionKeys.isEmpty()) return items
     return items.map { item ->
-        if (item.hasPendingApproval || !item.matchesPendingApproval(pendingApprovalSessionKeys)) {
+        if (item.hasPendingApproval || !item.matchesPendingApproval(pendingApprovalSessionKeys, forkChildKeys)) {
             item
         } else {
             item.copy(hasPendingApproval = true)
@@ -272,12 +294,12 @@ internal data class SessionDeleteAssessment(
 )
 
 internal fun isVerifiedDirectSource(source: String?): Boolean {
-    val clean = source?.trim()?.lowercase() ?: return false
+    val clean = source?.trim()?.lowercase(Locale.ROOT) ?: return false
     return clean.isNotEmpty() && clean in directDirectorySources
 }
 
 internal fun isExternalChannelSource(source: String?): Boolean {
-    val clean = source?.trim()?.lowercase() ?: return false
+    val clean = source?.trim()?.lowercase(Locale.ROOT) ?: return false
     if (clean.isEmpty()) return false
     return clean !in directDirectorySources
 }
@@ -294,7 +316,7 @@ internal fun SessionSidebarItem.hasUnknownSourceChannel(): Boolean {
 
 internal fun externalChannelDisplayLabel(source: String?): String? {
     if (!isExternalChannelSource(source)) return null
-    return when (val clean = source!!.trim().lowercase()) {
+    return when (val clean = source!!.trim().lowercase(Locale.ROOT)) {
         "telegram" -> "Telegram"
         "discord" -> "Discord"
         "slack" -> "Slack"
@@ -302,7 +324,7 @@ internal fun externalChannelDisplayLabel(source: String?): String? {
         "whatsapp" -> "WhatsApp"
         "feishu", "lark" -> "飞书"
         "webhook" -> "Webhook"
-        else -> clean.replaceFirstChar { it.uppercase() }
+        else -> clean.replaceFirstChar { it.uppercase(Locale.ROOT) }
     }
 }
 
@@ -313,10 +335,13 @@ internal fun isLocalOnlyShelfEntry(
     (localShelf == SessionShelf.Pinned && !item.cloudPinned) ||
         (localShelf == SessionShelf.Archived && !item.cloudArchived)
 
-internal fun sidebarCanonicalDedupKey(item: SessionSidebarItem): String {
+internal fun sidebarCanonicalDedupKey(
+    item: SessionSidebarItem,
+    forkChildKeys: Set<String> = emptySet(),
+): String {
     val entry = item.directoryEntry
     if (entry != null) {
-        return if (item.isFork || entry.isRealFork()) {
+        return if (item.isFork || entry.isRealFork(forkChildKeys)) {
             "fork:${entry.storedSessionId}"
         } else {
             "lineage:${entry.lineageRootId}"
@@ -335,13 +360,20 @@ internal fun mergeSidebarAllItems(
     recent: List<SessionSidebarItem>,
     missing: List<SessionSidebarItem>,
     archived: List<SessionSidebarItem>,
+    forkChildKeys: Set<String> = emptySet(),
 ): List<SessionSidebarItem> {
     // A draft can still have its editor key or the physical tip of a compressed conversation.
     // Only a scoped, unambiguous server identity may attach it to a different row.
+    val resolvedForkChildKeys =
+        forkChildKeys +
+            sessionForkChildKeys(
+                (recent.asSequence() + missing.asSequence() + archived.asSequence()).mapNotNull { it.directoryEntry },
+                emptyList(),
+            )
     val archivedKeys = mutableMapOf<String, String?>()
     for (row in archived) {
         if (!row.cloudArchived) continue
-        val key = sidebarCanonicalDedupKey(row)
+        val key = sidebarCanonicalDedupKey(row, resolvedForkChildKeys)
         val profile = row.resolvedProfileName() ?: continue
         for (id in row.sessionIds) {
             if (id.sessionProfile() != profile) continue
@@ -351,30 +383,88 @@ internal fun mergeSidebarAllItems(
     val merged = LinkedHashMap<String, SessionSidebarItem>()
     for (row in recent.asSequence() + missing.asSequence()) {
         val archiveKey =
-            if (row.directoryEntry == null && !row.key.startsWith("local:") && archivedKeys.isNotEmpty()) {
+            if (row.directoryEntry == null && !row.isQuarantined && !row.key.startsWith("local:") && archivedKeys.isNotEmpty()) {
                 val profile = row.resolvedProfileName()
                 row.sessionIds
                     .mapNotNull { id ->
                         if (id.sessionProfile() == profile) archivedKeys[id] else null
                     }.distinct()
                     .singleOrNull()
+                    ?.takeIf { key -> row.isFork == key.startsWith("fork:") }
             } else {
                 null
             }
-        merged.putIfAbsent(archiveKey ?: sidebarCanonicalDedupKey(row), row)
+        merged.putIfAbsent(archiveKey ?: sidebarCanonicalDedupKey(row, resolvedForkChildKeys), row)
     }
     for (row in archived) {
-        val canonical = sidebarCanonicalDedupKey(row)
+        val canonical = sidebarCanonicalDedupKey(row, resolvedForkChildKeys)
         val existing = merged[canonical]
         if (existing == null) {
             merged[canonical] = row
-        } else if (!existing.cloudArchived && row.cloudArchived) {
+        } else if (row.cloudArchived || existing.cloudArchived) {
+            val base = if (!existing.cloudArchived) row else existing
+            val other = if (!existing.cloudArchived) existing else row
+            val externalSource =
+                listOf(
+                    base.sourceChannel,
+                    other.sourceChannel,
+                    base.directoryEntry?.source,
+                    other.directoryEntry?.source,
+                ).fold<String?, String?>(null) { acc, candidate ->
+                    pickDeterministicExternalSource(acc, candidate)
+                }
+            val mergedSource =
+                when {
+                    externalSource != null -> externalSource
+                    base.hasUnknownSourceChannel() || other.hasUnknownSourceChannel() -> null
+                    else ->
+                        resolveSessionSourceChannel(
+                            base.sourceChannel,
+                            other.sourceChannel,
+                            base.directoryEntry?.source,
+                            other.directoryEntry?.source,
+                        )
+                }
+            val resolvedForkParents =
+                sessionForkParentMap(
+                    (recent.asSequence() + missing.asSequence() + archived.asSequence()).mapNotNull { it.directoryEntry },
+                    emptyList(),
+                )
+            val baseDir = base.directoryEntry
+            val otherDir = other.directoryEntry
+            val mergedDir =
+                when {
+                    baseDir != null && otherDir != null -> {
+                        val combined = mergeDuplicateStoredEntry(otherDir, baseDir, resolvedForkChildKeys, resolvedForkParents)
+                        combined.copy(
+                            archived = true,
+                            source = mergedSource.orEmpty(),
+                            deletionLineage = combined.deletionLineage + otherDir.deletionLineage + baseDir.deletionLineage,
+                        )
+                    }
+                    baseDir != null -> baseDir.copy(archived = true, source = mergedSource.orEmpty())
+                    otherDir != null -> otherDir.copy(archived = true, source = mergedSource.orEmpty())
+                    else -> null
+                }
+            val mergedIsFork = base.isFork || other.isFork || mergedDir?.isRealFork(resolvedForkChildKeys) == true
+            val mergedSessionIds =
+                if (mergedIsFork) {
+                    mergedDir?.routingKeys(resolvedForkChildKeys, resolvedForkParents) ?: (base.sessionIds + other.sessionIds)
+                } else {
+                    (base.sessionIds + other.sessionIds) - resolvedForkChildKeys
+                }
             merged[canonical] =
-                row.copy(
-                    selected = row.selected || existing.selected,
-                    localHistoryKey = row.localHistoryKey ?: existing.localHistoryKey,
-                    hasLocalDraft = row.hasLocalDraft || existing.hasLocalDraft,
-                    status = row.status ?: existing.status,
+                base.copy(
+                    selected = base.selected || other.selected,
+                    localHistoryKey = base.localHistoryKey ?: other.localHistoryKey,
+                    hasLocalDraft = base.hasLocalDraft || other.hasLocalDraft,
+                    status = base.status ?: other.status,
+                    directoryEntry = mergedDir,
+                    sessionIds = mergedSessionIds,
+                    sourceChannel = mergedSource,
+                    isFork = mergedIsFork,
+                    hasPendingApproval = base.hasPendingApproval || other.hasPendingApproval,
+                    deletionBlockedReason = base.deletionBlockedReason ?: other.deletionBlockedReason,
                 )
         }
     }
@@ -387,7 +477,9 @@ internal fun filterSidebarItems(
     includeExternalChannels: Boolean,
     archivedView: Boolean,
     localShelves: List<ShelvedSession>,
+    forkChildKeys: Set<String> = emptySet(),
 ): List<SessionSidebarItem> {
+    val allForkKeys = effectiveSidebarForkKeys(forkChildKeys, localShelves, items)
     val filtered =
         items.filter { row ->
             val profileOk =
@@ -401,7 +493,7 @@ internal fun filterSidebarItems(
     val normal = mutableListOf<SessionSidebarItem>()
     val archived = mutableListOf<SessionSidebarItem>()
     for (row in filtered) {
-        val localShelf = localShelves.firstOrNull { it.matches(row) }?.shelf
+        val localShelf = localShelves.firstOrNull { it.matches(row, allForkKeys) }?.shelf
         val isArchived = row.cloudArchived || localShelf == SessionShelf.Archived
         val isPinned = !isArchived && (row.cloudPinned || localShelf == SessionShelf.Pinned)
         when {
@@ -417,6 +509,15 @@ internal fun assessSessionDelete(
     item: SessionSidebarItem,
     localShelf: SessionShelf?,
 ): SessionDeleteAssessment {
+    if (item.isQuarantined) {
+        return SessionDeleteAssessment(
+            canDelete = false,
+            blockedReason = "这份草稿关联了两个会话，暂不可删除",
+            isPinnedWarning = false,
+            hasLocalDraftWarning = false,
+            warningText = "",
+        )
+    }
     if (item.isExternalChannelItem() || item.hasUnknownSourceChannel()) {
         return SessionDeleteAssessment(
             canDelete = false,
@@ -484,6 +585,18 @@ internal fun resolveSidebarRowActionPolicy(
     localShelf: SessionShelf?,
 ): SidebarRowActionPolicy {
     if (item == null) {
+        return SidebarRowActionPolicy(
+            isExternalChannel = false,
+            canOrganize = false,
+            canPin = false,
+            canRename = false,
+            canArchive = false,
+            canDelete = false,
+            showDeleteMenuItem = false,
+            deleteAssessment = null,
+        )
+    }
+    if (item.isQuarantined) {
         return SidebarRowActionPolicy(
             isExternalChannel = false,
             canOrganize = false,
@@ -587,7 +700,7 @@ internal fun resolveSidebarRowSwipePolicy(
     mutations: SidebarMutationCallbacks,
     localShelf: SessionShelf?,
 ): SidebarRowSwipePolicy {
-    if (item == null || item.isExternalChannelItem() || item.hasUnknownSourceChannel()) {
+    if (item == null || item.isQuarantined || item.isExternalChannelItem() || item.hasUnknownSourceChannel()) {
         return SidebarRowSwipePolicy(
             canSwipe = false,
             showArchive = false,
@@ -702,10 +815,11 @@ internal fun resolveSidebarRowDisplayStatus(
     row: SidebarRow,
     item: SessionSidebarItem?,
     pendingApprovalSessionKeys: Set<String> = emptySet(),
+    forkChildKeys: Set<String> = emptySet(),
 ): String? {
     val label = SessionDisplayStatus.NeedsConfirmation.label
     if (item?.hasPendingApproval == true ||
-        item?.matchesPendingApproval(pendingApprovalSessionKeys) == true ||
+        item?.matchesPendingApproval(pendingApprovalSessionKeys, forkChildKeys) == true ||
         row.status == "待批准" ||
         row.status == label
     ) {
@@ -726,6 +840,7 @@ internal data class SidebarMutationCallbacks(
 )
 
 private val LocalSessionOrganization = staticCompositionLocalOf<SessionOrganization?> { null }
+internal val LocalShelfForkKeys = staticCompositionLocalOf<Set<String>> { emptySet() }
 
 /** Only permission-filtered entries from the current account may contribute to acknowledgements. */
 internal data class DrawerDestinations(
@@ -760,38 +875,40 @@ internal fun sessionSidebarItems(
     externalSelection: Boolean = false,
     canDisplayProfile: (String?) -> Boolean = { true },
     includeCached: Boolean = false,
+    archivedEntries: List<DirectorySession> = emptyList(),
 ): List<SessionSidebarItem> {
-    val index = SessionIdentityIndex.from(state.directory, forkLinks = forkLinks)
-    val forkChildKeys = forkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+    val index = SessionIdentityIndex.from(state.directory, archived = archivedEntries, forkLinks = forkLinks)
+    val forkChildKeys = index.forkChildKeys
     val matched = mutableSetOf<String>()
     val matchedCanonicals = mutableSetOf<String>()
     val remote =
         state.directory.sessions().mapNotNull { entry ->
             if (entry.title.isBlank() || !canDisplayProfile(entry.sessionId.sessionProfile())) return@mapNotNull null
-            val local = index.findLocalSession(entry, state.sessions.values)
+            val routed = index.normalizedForRouting(entry)
+            val local = index.findLocalSession(routed, state.sessions.values)
             if (local != null && !matched.add(local.key)) return@mapNotNull null
-            if (local != null) matchedCanonicals.add(index.canonicalKey(entry))
+            if (local != null) matchedCanonicals.add(index.canonicalKey(routed))
             val inFlight = local?.takeIf { it.isSidebarNativeActivity(state.directory.checkedThrough) }
             val activity =
-                entry.activityIn(state.directory.activities, forkChildKeys) ?: NativeSessionActivity.Working.takeIf { entry.running }
+                routed.activityIn(state.directory.activities, forkChildKeys) ?: NativeSessionActivity.Working.takeIf { routed.running }
             val typedStatus = local?.displayStatus(activity) ?: activity.displayStatus()
             SessionSidebarItem(
-                key = sidebarSessionKey(index.stableSidebarId(entry), local),
-                title = entry.title,
+                key = sidebarSessionKey(index.stableSidebarId(routed), local),
+                title = routed.title,
                 status = typedStatus.label,
                 selected = !externalSelection && local?.key == state.currentKey,
-                lastActiveAt = maxOf(entry.lastActiveAt, inFlight?.localMessageActivityAt ?: 0L),
-                onSelect = { onRemote(entry) },
-                directoryEntry = entry,
-                sessionIds = entry.sidebarIds(forkChildKeys),
+                lastActiveAt = maxOf(routed.lastActiveAt, inFlight?.localMessageActivityAt ?: 0L),
+                onSelect = { onRemote(routed) },
+                directoryEntry = routed,
+                sessionIds = routed.sidebarIds(forkChildKeys),
                 localHistoryKey = local?.sidebarHistoryKey(),
-                profileName = entry.sessionId.sessionProfile(),
-                sourceChannel = entry.source,
-                cloudPinned = entry.pinned,
-                cloudArchived = entry.archived,
+                profileName = routed.sessionId.sessionProfile(),
+                sourceChannel = routed.source,
+                cloudPinned = routed.pinned,
+                cloudArchived = routed.archived,
                 hasLocalDraft = local?.hasComposerDraft == true,
                 displayStatus = typedStatus,
-                isFork = index.isFork(entry),
+                isFork = index.isFork(routed),
             )
         }
     val local =
@@ -818,9 +935,21 @@ internal fun sessionSidebarItems(
                     displayStatus = SessionDisplayStatus.Idle,
                 )
             }
+            val crossesFork = index.crossesForkBoundary(session)
+            val keepQuarantinedDraft =
+                crossesFork &&
+                    (
+                        session.hasComposerDraft ||
+                            session.desktopUnconfirmed ||
+                            session.pendingText.isNotEmpty() ||
+                            session.nativePending != null ||
+                            session.observedNative != null ||
+                            session.firstPhoneInput != null
+                    ) &&
+                    !session.stale
             val cached =
                 includeCached &&
-                    !session.previewUnavailable &&
+                    (!session.previewUnavailable || keepQuarantinedDraft) &&
                     !session.stale &&
                     (
                         !state.directory.hasResult ||
@@ -838,8 +967,7 @@ internal fun sessionSidebarItems(
             if (session.hostedRoomKey != null ||
                 session.key in matched ||
                 (sessionCanonical != null && sessionCanonical in matchedCanonicals && !hasIndependentLocalState) ||
-                !cached &&
-                !session.isSidebarNativeActivity(state.directory.checkedThrough)
+                (!cached && !keepQuarantinedDraft && !session.isSidebarNativeActivity(state.directory.checkedThrough))
             ) {
                 return@mapNotNull null
             }
@@ -852,7 +980,7 @@ internal fun sessionSidebarItems(
                     } > 1
             val itemKey =
                 when {
-                    ambiguousLocalDraft -> "local:${session.key}"
+                    crossesFork || ambiguousLocalDraft -> "local:${session.key}"
                     session.sessionId != null -> sidebarSessionKey(profileSessionKey(session.botProfile, session.sessionId!!), session)
                     else -> "local:${session.key}"
                 }
@@ -863,12 +991,16 @@ internal fun sessionSidebarItems(
                 selected = !externalSelection && session.key == state.currentKey,
                 lastActiveAt = session.localMessageActivityAt,
                 onSelect = { onLocal(session.key) },
-                sessionIds = session.sidebarIds(),
-                localHistoryKey = session.sidebarHistoryKey(),
+                sessionIds = session.sidebarIds(index),
+                localHistoryKey = session.takeUnless { crossesFork }?.sidebarHistoryKey(),
                 profileName = session.botProfile,
                 sourceChannel = session.sourceChannel,
                 hasLocalDraft = session.hasComposerDraft,
                 displayStatus = typedStatus,
+                isFork =
+                    !crossesFork &&
+                        session.sessionId?.let { profileSessionKey(session.botProfile, it) in index.forkChildKeys } == true,
+                isQuarantined = crossesFork,
             )
         }
     val remoteKeys = remote.mapTo(mutableSetOf()) { it.key }
@@ -889,7 +1021,7 @@ internal fun sessionSidebarItems(
                 selected = !externalSelection && localSession?.key == state.currentKey,
                 lastActiveAt = localSession?.localMessageActivityAt ?: 0L,
                 onSelect = { onRemote(entry) },
-                sessionIds = localSession?.sidebarIds().orEmpty() + id,
+                sessionIds = localSession?.takeUnless { index.crossesForkBoundary(it) }?.sidebarIds(index).orEmpty() + id,
                 profileName = id.sessionProfile(),
                 displayStatus = typedStatus,
             )
@@ -923,8 +1055,32 @@ private fun SessionState.isSidebarNativeActivity(checkedThrough: Long): Boolean 
 
 internal fun SessionState.sidebarHistoryKey(): String? = historySessionId?.let { profileSessionKey(botProfile, it) }
 
-private fun SessionState.sidebarIds(): Set<String> =
-    setOfNotNull(sessionId, storedSessionId).mapTo(mutableSetOf()) { profileSessionKey(botProfile, it) }
+internal fun SessionState.pendingApprovalKeys(index: SessionIdentityIndex): Set<String> {
+    if (index.crossesForkBoundary(this)) return setOf(key)
+    return buildSet {
+        add(key)
+        val sidKey = sessionId?.takeIf(String::isNotBlank)?.let { profileSessionKey(botProfile, it) }
+        sidKey?.let(::add)
+        storedSessionId
+            ?.takeIf(String::isNotBlank)
+            ?.let { profileSessionKey(botProfile, it) }
+            ?.takeUnless { sidKey !in index.forkChildKeys && it in index.forkChildKeys }
+            ?.let(::add)
+    }
+}
+
+private fun SessionState.sidebarIds(index: SessionIdentityIndex): Set<String> =
+    buildSet {
+        val sidKey = sessionId?.takeIf(String::isNotBlank)?.let { profileSessionKey(botProfile, it) }
+        sidKey?.let(::add)
+        if (!index.crossesForkBoundary(this@sidebarIds)) {
+            storedSessionId
+                ?.takeIf(String::isNotBlank)
+                ?.let { profileSessionKey(botProfile, it) }
+                ?.takeUnless { sidKey !in index.forkChildKeys && it in index.forkChildKeys }
+                ?.let(::add)
+        }
+    }
 
 private fun SessionState.activeSidebarTitle(): String {
     val submitted = live?.native?.userMessage?.plainText ?: pendingText.takeIf { nativePending != null }
@@ -1111,10 +1267,16 @@ internal fun SessionDrawer(
                     externalSelection = externalSelection,
                     canDisplayProfile = canDisplayProfile,
                     includeCached = true,
+                    archivedEntries = cloudArchivedItems.mapNotNull { it.directoryEntry },
                 )
             val confirmed = organization?.entries.orEmpty().filterNot { it.entry?.storedSessionId in pendingShelfAccess }
+            val shelfForkKeys =
+                sessionForkChildKeys(
+                    state.directory.sessions().asSequence() + cloudArchivedItems.mapNotNull { it.directoryEntry }.asSequence(),
+                    forkLinks,
+                )
             val missing =
-                confirmed.missingRows(recent, canDisplayProfile) {
+                confirmed.missingRows(recent, canDisplayProfile, shelfForkKeys) {
                     close()
                     onRemote(it)
                 }
@@ -1128,11 +1290,9 @@ internal fun SessionDrawer(
                         },
                     )
                 }
-            val allItems =
-                applyPendingApprovalFlags(
-                    mergeSidebarAllItems(recent, missing, archivedWithClose),
-                    pendingApprovalSessionKeys,
-                )
+            val drawerForkKeys = effectiveSidebarForkKeys(shelfForkKeys, confirmed, recent + missing + archivedWithClose)
+            val mergedItems = mergeSidebarAllItems(recent, missing, archivedWithClose, drawerForkKeys)
+            val allItems = applyPendingApprovalFlags(mergedItems, pendingApprovalSessionKeys, drawerForkKeys)
             val projectsWithClose =
                 projectItems.map { project ->
                     project.copy(
@@ -1157,6 +1317,7 @@ internal fun SessionDrawer(
             CompositionLocalProvider(
                 LocalAvatarPageVisible provides drawerVisible,
                 LocalSessionOrganization provides organization,
+                LocalShelfForkKeys provides drawerForkKeys,
                 LocalSidebarMutations provides mutations,
                 LocalDrawerDestinations provides destinations,
             ) {
@@ -1166,6 +1327,7 @@ internal fun SessionDrawer(
                     drawerVisible = drawerVisible,
                     onSheetWidth = { sheetWidth = it },
                     items = allItems,
+                    forkChildKeys = drawerForkKeys,
                     directory = state.directory,
                     onClose = ::close,
                     onNewChat = {
@@ -1346,12 +1508,18 @@ private fun SessionSidebar(
     onManageProjects: (() -> Unit)?,
     initialScopeTab: Int,
     previewUnreadDragOffset: Offset?,
+    forkChildKeys: Set<String> = emptySet(),
     footer: (@Composable (Boolean, () -> Unit) -> Unit)?,
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val historyList = rememberLazyListState()
     val shelves = LocalSessionOrganization.current?.entries.orEmpty()
+    val localForkKeys = LocalShelfForkKeys.current
+    val effectiveForkKeys =
+        remember(forkChildKeys, localForkKeys, shelves, items) {
+            effectiveSidebarForkKeys(forkChildKeys + localForkKeys, shelves, items)
+        }
     var showArchived by remember { mutableStateOf(false) }
     var sidebarScopeTab by remember(initialScopeTab) { mutableIntStateOf(initialScopeTab.coerceIn(0, 2)) }
     var serverSwitcherOpen by remember { mutableStateOf(false) }
@@ -1375,12 +1543,26 @@ private fun SessionSidebar(
     }
 
     val activeItems =
-        remember(items, selectedBotFilter, includeExternalChannels, shelves) {
-            filterSidebarItems(items, selectedBotFilter, includeExternalChannels, archivedView = false, localShelves = shelves)
+        remember(items, selectedBotFilter, includeExternalChannels, shelves, effectiveForkKeys) {
+            filterSidebarItems(
+                items,
+                selectedBotFilter,
+                includeExternalChannels,
+                archivedView = false,
+                localShelves = shelves,
+                forkChildKeys = effectiveForkKeys,
+            )
         }
     val archivedItems =
-        remember(items, selectedBotFilter, includeExternalChannels, shelves) {
-            filterSidebarItems(items, selectedBotFilter, includeExternalChannels, archivedView = true, localShelves = shelves)
+        remember(items, selectedBotFilter, includeExternalChannels, shelves, effectiveForkKeys) {
+            filterSidebarItems(
+                items,
+                selectedBotFilter,
+                includeExternalChannels,
+                archivedView = true,
+                localShelves = shelves,
+                forkChildKeys = effectiveForkKeys,
+            )
         }
     LaunchedEffect(archivedItems.isEmpty(), supportsCloudArchive) {
         if (!supportsCloudArchive && archivedItems.isEmpty()) showArchived = false
@@ -1406,10 +1588,10 @@ private fun SessionSidebar(
         }
     val displayedItems = if (showArchived) archivedItems else scopedActiveItems
     val selectedDeleteItems =
-        remember(displayedItems, selectedDeleteKeys, shelves) {
+        remember(displayedItems, selectedDeleteKeys, shelves, effectiveForkKeys) {
             displayedItems.filter { item ->
                 item.key in selectedDeleteKeys &&
-                    assessBulkDeleteEligibility(item, shelves.firstOrNull { it.matches(item) }?.shelf).selectable
+                    assessBulkDeleteEligibility(item, shelves.firstOrNull { it.matches(item, effectiveForkKeys) }?.shelf).selectable
             }
         }
     val botLabels = remember(botFilterOptions) { botFilterOptions.associate { it.profile to it.label } }
@@ -1482,7 +1664,7 @@ private fun SessionSidebar(
                 HermesButton(
                     text = "全选可删",
                     onClick = {
-                        selectedDeleteKeys = selectAllBulkDeleteKeys(displayedItems, shelves)
+                        selectedDeleteKeys = selectAllBulkDeleteKeys(displayedItems, shelves, forkChildKeys = effectiveForkKeys)
                     },
                     style = HermesButtonStyle.Text,
                     enabled = bulkReview == null,
@@ -1732,7 +1914,7 @@ private fun SessionSidebar(
                 multiSelectMode = multiSelectDeleteMode,
                 selectedKeysForDelete = selectedDeleteKeys,
                 onToggleSelectForDelete = { item ->
-                    val shelf = shelves.firstOrNull { it.matches(item) }?.shelf
+                    val shelf = shelves.firstOrNull { it.matches(item, effectiveForkKeys) }?.shelf
                     val eligibility = assessBulkDeleteEligibility(item, shelf)
                     if (!eligibility.selectable) {
                         blockedHintText = eligibility.shortBlockedHint ?: "不可删除"
@@ -2790,6 +2972,13 @@ private fun SessionHistoryList(
     val trackEntry = drawerOpen && reportViewport && !multiSelectMode
     var userScrollCount by remember(list, trackEntry) { mutableIntStateOf(0) }
     val userScrollObserver = remember(list, trackEntry) { userInputScrollObserver { userScrollCount++ } }
+    val organization = LocalSessionOrganization.current
+    val listForkKeys =
+        effectiveSidebarForkKeys(
+            LocalShelfForkKeys.current,
+            organization?.entries.orEmpty(),
+            items,
+        )
     ConversationListEntry(
         list,
         trackEntry,
@@ -2798,7 +2987,7 @@ private fun SessionHistoryList(
                 (
                     it.status == RUNNING_LABEL ||
                         it.hasPendingApproval ||
-                        it.matchesPendingApproval(pendingApprovalSessionKeys)
+                        it.matchesPendingApproval(pendingApprovalSessionKeys, listForkKeys)
                 )
         },
         rows.firstOrNull()?.key,
@@ -2999,20 +3188,27 @@ internal fun SidebarSessionRow(
     val haptics = LocalHapticFeedback.current
     val reducedMotion = rememberReducedMotion()
     val organization = LocalSessionOrganization.current
+    val rowForkKeys =
+        effectiveSidebarForkKeys(
+            LocalShelfForkKeys.current,
+            organization?.entries.orEmpty(),
+            listOfNotNull(item),
+        )
     val effectiveItem =
-        remember(item, pendingApprovalSessionKeys) {
-            if (item != null && !item.hasPendingApproval && item.matchesPendingApproval(pendingApprovalSessionKeys)) {
+        remember(item, pendingApprovalSessionKeys, rowForkKeys) {
+            if (item != null && !item.hasPendingApproval && item.matchesPendingApproval(pendingApprovalSessionKeys, rowForkKeys)) {
                 item.copy(hasPendingApproval = true)
             } else {
                 item
             }
         }
     val selected = effectiveItem?.selected == true
-    val displayStatus = resolveSidebarRowDisplayStatus(row, effectiveItem, pendingApprovalSessionKeys)
+    val displayStatus = resolveSidebarRowDisplayStatus(row, effectiveItem, pendingApprovalSessionKeys, rowForkKeys)
     val isPendingApproval = displayStatus == SessionDisplayStatus.NeedsConfirmation.label
     val waitingForInput = displayStatus != null && displayStatus == NativeSessionActivity.Waiting.directoryStatus()
     val isGroupRow = effectiveItem?.key?.startsWith("group:") == true
-    val localShelf = if (effectiveItem != null) organization?.entries?.firstOrNull { it.matches(effectiveItem) }?.shelf else null
+    val localShelf =
+        if (effectiveItem != null) organization?.entries?.firstOrNull { it.matches(effectiveItem, rowForkKeys) }?.shelf else null
     val actionPolicy = resolveSidebarRowActionPolicy(effectiveItem, organization != null, mutations, localShelf)
     val swipePolicy = resolveSidebarRowSwipePolicy(effectiveItem, organization != null, mutations, localShelf)
     val canOpenContextMenu =
@@ -3093,7 +3289,7 @@ internal fun SidebarSessionRow(
         } else if (isGroupRow && mutations.onGroupArchive != null) {
             mutations.onGroupArchive.invoke(targetItem, !isArchived)
         } else {
-            organization?.change(targetItem, if (isArchived) null else SessionShelf.Archived)
+            organization?.change(targetItem, if (isArchived) null else SessionShelf.Archived, rowForkKeys)
         }
     }
 
@@ -3103,7 +3299,7 @@ internal fun SidebarSessionRow(
         if (!isGroupRow && mutations.onCloudPin != null) {
             mutations.onCloudPin.invoke(targetItem, !isPinned)
         } else {
-            organization?.change(targetItem, if (isPinned) null else SessionShelf.Pinned)
+            organization?.change(targetItem, if (isPinned) null else SessionShelf.Pinned, rowForkKeys)
         }
     }
 

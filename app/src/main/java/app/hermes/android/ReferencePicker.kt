@@ -334,7 +334,14 @@ private fun ReferencePicker(
 }
 
 @Composable
-internal fun ReferenceDraftBar(controls: ConversationReferences) {
+internal fun ReferenceDraftBar(
+    controls: ConversationReferences,
+    canMutate: () -> Boolean = {
+        !controls.session.forkQuarantined &&
+            !controls.session.directoryViewOnly &&
+            controls.session.writePolicy.canWrite
+    },
+) {
     val selection = controls.session.queue.draftReferences ?: return
     val editable = !controls.session.preparingPhonePrompt
     LazyRow(
@@ -351,14 +358,15 @@ internal fun ReferenceDraftBar(controls: ConversationReferences) {
                             if (allowed) "$label · ${source.title}" else "来源待核实",
                             Modifier
                                 .widthIn(max = 224.dp)
-                                .clickable(enabled = editable && allowed) { controls.show(source.id) }
-                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+                                .clickable(enabled = editable && allowed) {
+                                    if (canMutate()) controls.show(source.id)
+                                }.padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelLarge,
                         )
                         TextButton(
-                            onClick = { controls.remove(source.id) },
+                            onClick = { if (canMutate()) controls.remove(source.id) },
                             modifier = Modifier.semantics { contentDescription = if (allowed) "移除${source.title}" else "移除引用" },
                             enabled = editable,
                         ) { Text("×") }
@@ -366,7 +374,7 @@ internal fun ReferenceDraftBar(controls: ConversationReferences) {
                 }
             }
         } else {
-            item { TextButton(enabled = editable, onClick = { controls.remove(null) }) { Text("引用已损坏，点此移除") } }
+            item { TextButton(enabled = editable, onClick = { if (canMutate()) controls.remove(null) }) { Text("引用已损坏，点此移除") } }
         }
     }
 }

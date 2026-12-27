@@ -12,17 +12,33 @@ internal class SessionEditRows(
     private val listed = state.directory.sessions()
 
     fun current(shown: SessionSidebarItem): SessionSidebarItem? {
+        if (shown.isQuarantined) return null
         val physical = resolveSidebarPhysicalSessionId(shown) ?: return null
         val (profile, id) = physical
         if (!permitted(profile)) return null
         val key = profileSessionKey(profile, id)
-        val known = shown.sessionIds + shown.directoryEntry?.allKnownKeys().orEmpty() + key
+        val directory = state.directory
+        val entries = directory.sessions()
+        val past = archives[profile].orEmpty()
+        val children = sessionForkChildKeys(entries.asSequence() + past.asSequence(), state.knownForkLinks)
+        val forkParents = sessionForkParentMap(entries.asSequence() + past.asSequence(), state.knownForkLinks)
+
+        // Unrefreshed rows may still list a parent and its confirmed forks as aliases.
+        fun DirectorySession.routingIds(): Set<String> = routingKeys(children, forkParents)
+
+        val shownEntry = shown.directoryEntry
+        val known =
+            when {
+                shownEntry?.isRealFork(children) == true -> shownEntry.routingIds() + key
+                shown.isFork || key in children -> setOf(key)
+                else -> (shown.sessionIds - children) + shownEntry?.routingIds().orEmpty() + key
+            }
 
         fun related(entry: DirectorySession): Boolean =
-            entry.sessionId.sessionProfile() == profile && entry.allKnownKeys().any(known::contains)
+            entry.sessionId.sessionProfile() == profile && entry.routingIds().any(known::contains)
 
-        val active = state.directory.sessions().filter(::related)
-        val archived = archives[profile].orEmpty().filter(::related)
+        val active = entries.filter(::related)
+        val archived = past.filter(::related)
         if (active.size + archived.size > 1) return null
         val live = active.singleOrNull() ?: archived.singleOrNull()
         if (live == null && (listed.any(::related) || listedArchive.any { it.directoryEntry?.let(::related) == true })) return null
@@ -30,8 +46,32 @@ internal class SessionEditRows(
         val entry = live ?: shown.directoryEntry
         if (entry != null && (entry.isExternalChannel || entry.isUnknownSource || entry.storedSessionId != key)) return null
         // The deletion scope can protect other editors, but never authorizes binding to them.
-        val keys = entry?.sidebarIds() ?: known
-        val scope = shown.deletionReviewKeys() + keys + entry?.deletionLineage.orEmpty()
+        val effectiveForkKeys = if (shown.isFork) children + key else children
+        val normalizedEntry =
+            when {
+                entry == null -> null
+                (shown.isFork || key in children) &&
+                    entry.storedSessionId == key &&
+                    entry.branchedFrom.isNullOrBlank() &&
+                    entry.forkAfterRowId == null &&
+                    entry.sessionId != key &&
+                    entry.sessionId !in children ->
+                    entry.copy(
+                        sessionId = key,
+                        aliases = setOf(key),
+                        lineageRootId = key,
+                        deletionLineage = entry.deletionLineage + entry.allKnownKeys() - setOf(key),
+                    )
+                else -> entry.normalizedForForks(effectiveForkKeys, forkParents)
+            }
+        val keys = normalizedEntry?.routingKeys(effectiveForkKeys, forkParents) ?: known
+        val entriesForCheck =
+            if (live != null && normalizedEntry != null && normalizedEntry !== live) {
+                (entries + past).map { if (it === live) normalizedEntry else it }
+            } else {
+                entries + past
+            }
+        val scope = shown.deletionReviewKeys() + keys + entry?.allKnownKeys().orEmpty() + entry?.deletionLineage.orEmpty()
         val editors =
             (state.sessions.values + state.composer).distinct().filter { candidate ->
                 candidate.botProfile == profile && candidate.knownSessionKeys().any(scope::contains)
@@ -47,7 +87,15 @@ internal class SessionEditRows(
                     local.stale ||
                     local.directoryLegacy ||
                     isExternalChannelSource(local.sourceChannel) ||
-                    (local.directoryViewOnly && !shown.cloudArchived)
+                    local.crossesForkBoundary(effectiveForkKeys, entriesForCheck, forkParents) ||
+                    (
+                        local.directoryViewOnly &&
+                            !(
+                                shown.cloudArchived &&
+                                    local.receiptEditorKey == null &&
+                                    local.writePolicy == SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+                            )
+                    )
             )
         ) {
             return null
@@ -58,24 +106,37 @@ internal class SessionEditRows(
                 other.sessionId.sessionProfile() == profile &&
                 (other.allKnownKeys().any(scope::contains) || other.deletionLineage.any(scope::contains))
 
-        val activities = state.directory.activities
-        val activity = entry?.activityIn(activities) ?: activities[key] ?: NativeSessionActivity.Working.takeIf { entry?.running == true }
+        val activities = directory.activities
+        val activity =
+            normalizedEntry?.activityIn(activities, effectiveForkKeys)
+                ?: activities[key]
+                ?: NativeSessionActivity.Working.takeIf { normalizedEntry?.running == true }
         val blocked =
             when {
                 editors.any { it.runJob?.isActive == true || it.live?.finished == false } ||
                     scope.any { activities[it]?.directoryStatus() != null } ||
                     entry?.running == true -> "请先停止回复"
-                editors.any { it.nativePending != null || it.observedNative != null || it.desktopUnconfirmed } ->
+                editors.any {
+                    it.nativePending != null ||
+                        it.observedNative != null ||
+                        it.firstPhoneInput != null ||
+                        it.desktopUnconfirmed
+                } ->
                     "请先核对尚未确认的回复"
-                state.directory.sessions().any(::overlaps) || archives[profile].orEmpty().any(::overlaps) ->
+                entries.any(::overlaps) || past.any(::overlaps) ->
                     "删除范围包含其他会话，请刷新后核对。"
                 else -> shown.deletionBlockedReason
             }
+        val returnedEntry =
+            normalizedEntry?.copy(
+                deletionLineage = normalizedEntry.deletionLineage + (scope - normalizedEntry.allKnownKeys()),
+            )
         return shown.copy(
-            directoryEntry = entry,
-            sessionIds = live?.sidebarIds() ?: shown.sessionIds,
-            title = entry?.title ?: local?.title?.takeIf(String::isNotBlank) ?: shown.title,
-            cloudPinned = live?.pinned ?: shown.cloudPinned,
+            directoryEntry = returnedEntry,
+            sessionIds = normalizedEntry?.routingKeys(effectiveForkKeys, forkParents) ?: known,
+            isFork = shown.isFork || key in children || entry?.isRealFork(effectiveForkKeys) == true,
+            title = normalizedEntry?.title ?: local?.title?.takeIf(String::isNotBlank) ?: shown.title,
+            cloudPinned = normalizedEntry?.pinned ?: shown.cloudPinned,
             status = local?.directoryStatus(activity) ?: activity.directoryStatus() ?: shown.status,
             hasPendingApproval = shown.hasPendingApproval || editors.any { it.live?.hasOpenApproval == true },
             deletionBlockedReason = blocked,
@@ -93,6 +154,7 @@ internal fun SessionListEditDialog(
     organization: SessionOrganization?,
     deleteTitle: String = "删除会话？",
     deleteLabel: String = "删除",
+    forkChildKeys: Set<String> = LocalShelfForkKeys.current,
     dismiss: () -> Unit,
 ) {
     fun current(): SessionSidebarItem? {
@@ -102,7 +164,8 @@ internal fun SessionListEditDialog(
     }
 
     fun policy(row: SessionSidebarItem?): SidebarRowActionPolicy {
-        val shelf = row?.let { item -> organization?.entries?.firstOrNull { it.matches(item) }?.shelf }
+        val knownForks = effectiveSidebarForkKeys(forkChildKeys, organization?.entries.orEmpty(), listOfNotNull(row))
+        val shelf = row?.let { item -> organization?.entries?.firstOrNull { it.matches(item, knownForks) }?.shelf }
         return resolveSidebarRowActionPolicy(row, organization != null, mutations, shelf)
     }
 

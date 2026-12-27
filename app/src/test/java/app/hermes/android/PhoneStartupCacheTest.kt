@@ -711,6 +711,334 @@ class PhoneStartupCacheTest {
             session.stale = true
             assertEquals(false to false, applyPhoneStartupHandoff(atBottom, "acct-1", session, isComposer = false, { true }, { false }))
             assertEquals(scrolledPos, session.readingPosition)
+
+            // A handoff captured before quarantine cannot reset the reading position or the cursor.
+            session.stale = false
+            session.forkQuarantined = true
+            session.writePolicy = SessionWritePolicy.Writable
+            val staleEdit = atBottom.copy(selection = TextRange(0, 1))
+            assertEquals(false to false, applyPhoneStartupHandoff(staleEdit, "acct-1", session, isComposer = false, { true }, { false }))
+            assertEquals(scrolledPos, session.readingPosition)
+            assertEquals(TextRange(2, 6), session.composerEditor.selection)
+        }
+
+        @Test
+        fun startupKeepsTheQuarantinedSlotButNeverReadsHistoryFromAnotherBranch() {
+            val original =
+                SavedSession(
+                    sid = "parent",
+                    historySid = "child",
+                    confirmedSid = "sibling",
+                    botProfile = "default",
+                    sourceChannel = "gateway",
+                    forkQuarantined = true,
+                )
+            val row = requireNotNull(decodeSavedSession(encodeSavedSession(original)))
+            assertFalse(row.sourceUnverified)
+
+            fun resume(
+                item: SavedSession,
+                denied: String? = null,
+            ) = phoneResumeDestination(
+                allowedBots = setOf("default"),
+                initialBot = null,
+                editor = null,
+                room = null,
+                current = item.localSlot,
+                sessions = listOf(item),
+                directoryDenied = { false },
+                physicalDenied = { it == denied },
+            )
+
+            val actual = requireNotNull(resume(row))
+            assertEquals(original.localSlot, actual.slot)
+            assertFalse(actual.editable)
+            assertNull(actual.historyKey)
+            for (id in listOf("parent", "child", "sibling")) {
+                assertNull(resume(row, profileSessionKey("default", id)))
+            }
+            val ordinary = row.copy(forkQuarantined = false)
+            assertTrue(requireNotNull(resume(ordinary)).editable)
+            val archived = requireNotNull(resume(ordinary.copy(archived = true)))
+            assertFalse(archived.editable)
+            assertEquals(profileSessionKey("default", "child"), archived.historyKey)
+        }
+
+        @Test
+        fun coldStartupMergeRetainsQuarantineOnEitherSideAndOnlyForTheMatchingSlot() {
+            val row = SavedSession("same", botProfile = "default", sourceChannel = "gateway")
+            val otherBot = row.copy(botProfile = "second")
+            val archive = row.copy(localArchive = true)
+            for (heldOnDisk in listOf(true, false)) {
+                val disk = row.copy(title = "disk", forkQuarantined = heldOnDisk)
+                val memory = row.copy(title = "active", forkQuarantined = !heldOnDisk)
+                val merged = unionSessionLists(listOf(disk, otherBot), listOf(memory, archive))
+                assertEquals(3, merged.size)
+                assertEquals(memory.copy(forkQuarantined = true), merged.single { it.localSlot == row.localSlot })
+                assertEquals(archive, merged.single { it.localSlot == archive.localSlot })
+                assertEquals(otherBot, merged.single { it.localSlot == otherBot.localSlot })
+            }
+        }
+
+        @Test
+        fun anUnmovedSlotCannotTransferTextOrReceiptsAcrossKnownOwners() {
+            val receipt = NativeCheckpoint("d".repeat(32), 2L, "adm-b", maybeAccepted = true)
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+
+            fun reopen(rows: List<SavedSession>): List<SavedSession> {
+                val raw = rows.joinToString(prefix = "[", postfix = "]") { encodeSavedSession(it).toString() }
+                prefs.edit().putString(KEY_SESSIONS, raw).apply()
+                val result = readSavedSessionIndex(prefs).entries
+                assertEquals(raw, prefs.getString(KEY_SESSIONS, null))
+                return result
+            }
+            for (slot in listOf("new", "pending:shared")) {
+                val a =
+                    SavedSession(
+                        "a",
+                        botProfile = "alpha",
+                        sourceChannel = "gateway",
+                        createKey = "input-a",
+                        pendingText = "alpha only",
+                        unmovedDraftSlot = slot,
+                        unmovedDraftSource = "shared".takeIf { slot.startsWith("pending:") },
+                    )
+                val b = a.copy(sid = "b", botProfile = "beta", createKey = "input-b", pendingText = null, nativePending = receipt)
+                for (other in listOf(b, b.copy(botProfile = "alpha"), b.copy(sid = "a"))) {
+                    fun verify(rows: List<SavedSession>) {
+                        assertEquals(2, rows.size)
+                        assertEquals(2, rows.map { it.localSlot }.distinct().size)
+                        val original = rows.single { it.sid == "a" && it.botProfile == "alpha" }
+                        val held = rows.single { it.sid == other.sid && it.botProfile == other.botProfile }
+                        assertEquals("input-a", original.createKey)
+                        assertEquals("alpha only", original.pendingText)
+                        assertNull(original.nativePending)
+                        assertEquals("input-b", held.createKey)
+                        assertNull(held.pendingText)
+                        assertEquals(receipt, held.nativePending)
+                    }
+                    for (rows in listOf(listOf(a, other), listOf(other, a))) {
+                        verify(reopen(rows))
+                        verify(reopen(reopen(rows)))
+                        verify(reopen(unionSessionLists(rows, emptyList())))
+                        verify(reopen(unionSessionLists(emptyList(), rows)))
+                        verify(reopen(unionSessionLists(rows.take(1), rows.drop(1))))
+                    }
+                }
+            }
+        }
+
+        @Test
+        fun twoDifferentTaskReceiptsOnTheSameOwnerNeverProduceAHybrid() {
+            val older = NativeCheckpoint("c".repeat(32), 1L, "adm-older", maybeAccepted = true)
+            val newer = NativeCheckpoint("d".repeat(32), 2L, "adm-newer", maybeAccepted = true)
+            val observed = SavedSession("one", botProfile = "alpha", sourceChannel = "gateway", observedNative = older)
+            val submitted = observed.copy(observedNative = null, nativePending = newer, createKey = "send", pendingText = "sent")
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            for (rows in listOf(listOf(observed, submitted), listOf(submitted, observed))) {
+                val merged = unionSessionLists(rows, emptyList())
+                assertEquals(2, merged.size)
+                for (row in merged) {
+                    if (row.nativePending == newer) {
+                        assertNull(row.observedNative)
+                        assertEquals("send", row.createKey)
+                        assertEquals("sent", row.pendingText)
+                    } else {
+                        assertEquals(older, row.observedNative)
+                        assertNull(row.nativePending)
+                        assertNull(row.createKey)
+                        assertNull(row.pendingText)
+                    }
+                }
+                val edit = prefs.edit()
+                writeSavedSessionIndex(edit, merged, SavedSessionIndexSnapshot(emptyList(), SavedSessionSource.NONE, false, false))
+                assertTrue(edit.commit())
+                val reopened = readSavedSessionIndex(prefs).entries
+                assertEquals(2, reopened.size)
+                assertEquals(merged, reopened)
+            }
+            // H2 (R36): cross-side cold-start union preserves desktopUnconfirmed and directoryLegacy from disk.
+            val diskHeld =
+                SavedSession(
+                    "held-h2",
+                    botProfile = "alpha",
+                    sourceChannel = "gateway",
+                    desktopUnconfirmed = true,
+                    directoryLegacy = true,
+                )
+            val plainMem = SavedSession("held-h2", botProfile = "alpha", sourceChannel = "gateway")
+            val plainUnion = unionSessionLists(listOf(diskHeld), listOf(plainMem)).single()
+            assertTrue(plainUnion.desktopUnconfirmed && plainUnion.directoryLegacy)
+            val archConflictUnion =
+                unionSessionLists(
+                    listOf(
+                        diskHeld.copy(
+                            localArchive = true,
+                            unmovedDraftSlot = "pending:held-h2",
+                            unmovedDraftSource = "held-h2",
+                        ),
+                    ),
+                    listOf(
+                        plainMem.copy(
+                            nativePending = newer,
+                            unmovedDraftSlot = "pending:held-h2",
+                            unmovedDraftSource = "held-h2",
+                        ),
+                    ),
+                ).single()
+            assertTrue(archConflictUnion.desktopUnconfirmed && archConflictUnion.directoryLegacy)
+            assertFalse(archConflictUnion.localArchive)
+            assertEquals(newer, archConflictUnion.nativePending)
+        }
+
+        @Test
+        fun duplicateV2RowsRetainRestrictionsAndTheLiveReceiptBeforeRestoreReadsThem() {
+            val plain = SavedSession("shared", botProfile = "alpha", sourceChannel = "gateway")
+            val other = plain.copy(botProfile = "beta")
+            val held = plain.copy(sourceChannel = "telegram", archived = true, forkQuarantined = true, legacyUnattachable = true)
+            val receipt = NativeCheckpoint("e".repeat(32), 1L, "adm-1", maybeAccepted = true)
+            val pending = plain.copy(createKey = "input", pendingText = "retain this", nativePending = receipt)
+            val orders = listOf(listOf(plain, held, pending), listOf(pending, plain, held), listOf(held, pending, plain))
+            for (rows in orders + orders.map { it.reversed() }) {
+                val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+                val raw = (rows + other).joinToString(prefix = "[", postfix = "]") { encodeSavedSession(it).toString() }
+                prefs.edit().putString(KEY_SESSIONS, raw).apply()
+                val index = readSavedSessionIndex(prefs)
+                assertEquals(raw, prefs.getString(KEY_SESSIONS, null))
+                assertEquals(listOf(plain.localSlot, other.localSlot), index.entries.map { it.localSlot })
+                val merged = index.entries.first()
+                assertEquals("telegram", merged.sourceChannel)
+                assertTrue(merged.archived && merged.forkQuarantined && merged.legacyUnattachable)
+                assertEquals(receipt, merged.nativePending)
+                assertEquals("input", merged.createKey)
+                assertEquals("retain this", merged.pendingText)
+                assertEquals(other, index.entries.last())
+                val edit = prefs.edit()
+                writeSavedSessionIndex(edit, index.entries, index)
+                edit.apply()
+                assertEquals(index.entries, readSavedSessionIndex(prefs).entries)
+            }
+        }
+
+        @Test
+        fun coldStartupMergePreservesRestrictiveFieldsAndExternalOrUnknownSources() {
+            val writableMem = SavedSession("s1", botProfile = "alpha", sourceChannel = "gateway")
+            val restrictiveDisk =
+                SavedSession(
+                    sid = "s1",
+                    botProfile = "alpha",
+                    sourceChannel = "telegram",
+                    archived = true,
+                    legacyUnattachable = true,
+                    forkQuarantined = true,
+                )
+            val merged = unionSessionLists(listOf(restrictiveDisk), listOf(writableMem)).single()
+            assertEquals("telegram", merged.sourceChannel)
+            assertTrue(merged.archived)
+            assertTrue(merged.legacyUnattachable)
+            assertTrue(merged.forkQuarantined)
+            assertFalse(merged.sourceUnverified)
+
+            fun reopen(row: SavedSession) = requireNotNull(decodeSavedSession(encodeSavedSession(row)))
+            val normal = SavedSession("la", botProfile = "alpha", sourceChannel = "gateway")
+            val archived = normal.copy(localArchive = true)
+            val separate = unionSessionLists(listOf(reopen(archived)), listOf(reopen(normal)))
+            assertEquals(2, separate.size)
+            assertEquals(setOf(archived.localSlot, normal.localSlot), separate.map { it.localSlot }.toSet())
+
+            val slot = "pending:la"
+            val held = reopen(archived.copy(unmovedDraftSlot = slot, unmovedDraftSource = "la"))
+            val active = reopen(normal.copy(unmovedDraftSlot = slot, unmovedDraftSource = "la"))
+            assertEquals(slot, held.localSlot)
+            assertEquals(slot, active.localSlot)
+            for ((disk, memory) in listOf(held to active, active to held)) {
+                val archiveMerged = reopen(unionSessionLists(listOf(disk), listOf(memory)).single())
+                assertTrue(archiveMerged.localArchive)
+                assertEquals(slot, archiveMerged.localSlot)
+                assertEquals("la", archiveMerged.unmovedDraftSource)
+            }
+
+            val received = NativeCheckpoint("e".repeat(32), 1L, "adm-1", maybeAccepted = true)
+            val admitted = active.copy(createKey = "la", pendingText = "keep this input", nativePending = received)
+            val watching = active.copy(observedNative = received)
+            val first = active.copy(firstPhoneInput = FirstPhoneInput.created("test", "alpha", "la", "la"))
+            for (work in listOf(admitted, watching, first)) {
+                assertEquals(work, reopen(work))
+                for ((disk, memory) in listOf(held to work, work to held)) {
+                    val plan = persistPlan(restored = false, diskHasEntries = true, disk = listOf(disk), memory = listOf(memory))
+                    val restored = reopen(requireNotNull(plan).single())
+                    assertEquals(slot, restored.localSlot)
+                    assertFalse(restored.localArchive)
+                    assertTrue(restored.sourceUnverified)
+                    assertEquals(work.createKey, restored.createKey)
+                    assertEquals(work.pendingText, restored.pendingText)
+                    assertEquals(work.nativePending, restored.nativePending)
+                    assertEquals(work.observedNative, restored.observedNative)
+                    assertEquals(work.firstPhoneInput, restored.firstPhoneInput)
+                }
+                // A plain in-memory completion must still supersede an old in-flight row.
+                assertEquals(active, reopen(unionSessionLists(listOf(work), listOf(active)).single()))
+                // M2: intra-side collapse preserves live checkpoints regardless of order.
+                for (rows in listOf(listOf(work, active), listOf(active, work))) {
+                    val diskSame = unionSessionLists(rows, emptyList()).single()
+                    val memSame = unionSessionLists(emptyList(), rows).single()
+                    assertEquals(work.nativePending, diskSame.nativePending)
+                    assertEquals(work.observedNative, diskSame.observedNative)
+                    assertEquals(work.firstPhoneInput, diskSame.firstPhoneInput)
+                    assertEquals(work.nativePending, memSame.nativePending)
+                    assertEquals(work.observedNative, memSame.observedNative)
+                    assertEquals(work.firstPhoneInput, memSame.firstPhoneInput)
+                }
+            }
+            // M2/L5: colliding distinct external channels pick lexicographically smallest deterministically.
+            val extTg = SavedSession("ext-tie", botProfile = "alpha", sourceChannel = "telegram", unmovedDraftSlot = "pending:ext-tie")
+            val extDc = extTg.copy(sourceChannel = "discord")
+            assertEquals("discord", unionSessionLists(listOf(extTg), listOf(extDc)).single().sourceChannel)
+            assertEquals("discord", unionSessionLists(listOf(extDc), listOf(extTg)).single().sourceChannel)
+            assertEquals("discord", unionSessionLists(listOf(extTg, extDc), emptyList()).single().sourceChannel)
+            assertEquals("discord", unionSessionLists(listOf(extDc, extTg), emptyList()).single().sourceChannel)
+
+            val unknownMerged =
+                unionSessionLists(
+                    listOf(SavedSession("u1", botProfile = "alpha", sourceChannel = "", sourceUnverified = false)),
+                    listOf(SavedSession("u1", botProfile = "alpha", sourceChannel = "gateway", sourceUnverified = false)),
+                ).single()
+            assertTrue(unknownMerged.sourceUnverified)
+            assertNull(unknownMerged.sourceChannel)
+
+            // M4: duplicate localSlot rows within disk or within memory fold restrictively instead of dropping either row.
+            val dupGw = SavedSession("dup", botProfile = "alpha", sourceChannel = "gateway", unmovedDraftSlot = "pending:dup")
+            val dupRestricted =
+                SavedSession(
+                    sid = "dup",
+                    botProfile = "alpha",
+                    sourceChannel = "telegram",
+                    archived = true,
+                    forkQuarantined = true,
+                    unmovedDraftSlot = "pending:dup",
+                )
+            for (rows in listOf(listOf(dupGw, dupRestricted), listOf(dupRestricted, dupGw))) {
+                val diskFolded = unionSessionLists(rows, emptyList()).single()
+                assertEquals("telegram", diskFolded.sourceChannel)
+                assertTrue(diskFolded.archived && diskFolded.forkQuarantined)
+                val memFolded = unionSessionLists(emptyList(), rows).single()
+                assertEquals("telegram", memFolded.sourceChannel)
+                assertTrue(memFolded.archived && memFolded.forkQuarantined)
+            }
+
+            val unverifiedMerged =
+                unionSessionLists(
+                    listOf(SavedSession("v1", botProfile = "alpha", sourceChannel = "gateway", sourceUnverified = true)),
+                    listOf(SavedSession("v1", botProfile = "alpha", sourceChannel = "gateway", sourceUnverified = false)),
+                ).single()
+            assertTrue(unverifiedMerged.sourceUnverified)
+
+            val missingBotDisk =
+                reopen(SavedSession("mb", unmovedDraftSlot = "pending:mb", unmovedDraftSource = "mb", sourceChannel = "gateway"))
+            val presentBotMem = reopen(missingBotDisk.copy(botProfile = "alpha"))
+            val missingBotMerged = reopen(unionSessionLists(listOf(missingBotDisk), listOf(presentBotMem)).single())
+            assertEquals("pending:mb", missingBotMerged.localSlot)
+            assertNull(missingBotMerged.botProfile)
         }
 
         @Test

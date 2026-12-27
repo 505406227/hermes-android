@@ -56,6 +56,7 @@ class ChatMenuPresetDeviceTest {
             botProfile = "alpha"
             sessionId = "demo-1"
         }
+    private val state = ChatState().also { it.sessions[session.key] = session }
     private var archives by mutableStateOf<Map<String, List<DirectorySession>>>(emptyMap())
     private var split by mutableStateOf(false)
     private var bubble by mutableStateOf(false)
@@ -99,6 +100,7 @@ class ChatMenuPresetDeviceTest {
 
     @After
     fun cleanup() {
+        state.dispose()
         assertTrue(prefs.edit().clear().commit())
         targetContext.deleteSharedPreferences(file)
     }
@@ -138,7 +140,7 @@ class ChatMenuPresetDeviceTest {
                             target = {
                                 row
                                     .takeIf { session.matchesChatMenu(session, 0L) }
-                                    ?.withCurrentChatStatus(listOf(session), archives)
+                                    ?.withCurrentChatStatus(SessionEditRows(state, archives, emptyList()) { true })
                             },
                             organization = organization,
                             mutations = callbacks,
@@ -659,5 +661,62 @@ class ChatMenuPresetDeviceTest {
         ui.runOnIdle { assertEquals(listOf("Search"), events) }
         ui.onNodeWithText("删除").performClick()
         ui.runOnIdle { assertEquals(listOf("Search", "delete:session:alpha:demo-2"), events) }
+    }
+
+    @Test
+    fun editableForkStillPinsItsOwnRowWhenTheArchivedParentBlocksDeletion() {
+        val childId = profileSessionKey("alpha", "demo-1")
+        val parentId = profileSessionKey("alpha", "parent")
+        val parent = DirectorySession(parentId, setOf(parentId), "Parent", 1L, false, archived = true, source = "gateway")
+        val child =
+            DirectorySession(
+                childId,
+                setOf(childId),
+                row.title,
+                2L,
+                false,
+                source = "gateway",
+                branchedFrom = "parent",
+                deletionLineage = setOf(parentId, childId),
+            )
+        state.directory = SessionDirectory(stored = listOf(child))
+        archives = mapOf("alpha" to listOf(parent))
+        row = row.copy(directoryEntry = child, isFork = true)
+        mountOrganizer()
+        ui.onNodeWithText("重命名").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("删除会话").assertDoesNotExist()
+        tap("置顶会话")
+        ui.runOnIdle { assertEquals(listOf("pin:demo-1:true:1"), events) }
+    }
+
+    @Test
+    fun aNewDraftInTheDeletionScopeStopsAnAlreadyVisibleConfirmation() {
+        val id = profileSessionKey("alpha", "demo-1")
+        val prior = profileSessionKey("alpha", "prior")
+        val entry =
+            DirectorySession(id, setOf(id), row.title, 2L, false, source = "gateway", deletionLineage = setOf(prior, id))
+        val other =
+            SessionState("old").apply {
+                botProfile = "alpha"
+                sessionId = "prior"
+            }
+        state.sessions[other.key] = other
+        state.directory = SessionDirectory(stored = listOf(entry))
+        row = row.copy(directoryEntry = entry)
+        mountOrganizer()
+        tap("删除会话")
+        val confirm = clickAction("删除", scroll = false)
+        ui.runOnIdle {
+            other.input = "keep this draft"
+            assertTrue(confirm())
+        }
+        acknowledgeChange()
+        open()
+        ui.onNodeWithText("重命名").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("删除会话").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals("keep this draft", other.input)
+            assertTrue(events.isEmpty())
+        }
     }
 }

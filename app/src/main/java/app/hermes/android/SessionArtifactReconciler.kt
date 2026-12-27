@@ -131,6 +131,9 @@ internal class SessionArtifactReconciler(
                             existing.toolCallId == msg.toolCallId &&
                             existing.toolName == msg.toolName &&
                             existing.content == msg.content &&
+                            existing.toolFailed == msg.toolFailed &&
+                            existing.truncated == msg.truncated &&
+                            existing.displayKind == msg.displayKind &&
                             (existing.writeCalls.isEmpty() || msg.writeCalls.isEmpty() || existing.writeCalls == msg.writeCalls)
                     if (!sameProvenance) return emptyList()
                     if (existing.writeCalls.isEmpty() && msg.writeCalls.isNotEmpty()) {

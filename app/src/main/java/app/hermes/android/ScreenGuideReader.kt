@@ -6,11 +6,12 @@ import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityNodeInfo as Node
 
-private const val MAX_SECURITY_NODES = 4000
+internal const val MAX_SECURITY_NODES = 8000
 private const val MAX_READER_ELEMENTS = 250
 private const val MAX_READER_DEPTH = 64
 private const val MAX_CHILDREN_PER_NODE = 1000
-private const val MIN_ELEMENT_IOU = 0.35
+private const val MAX_READ_ATTEMPTS = 3
+internal const val MIN_ELEMENT_IOU = 0.35
 
 internal fun GuideGrant.allowsStep(
     pkg: String,
@@ -28,7 +29,28 @@ internal fun GuideGrant.allowsStep(
 
 internal enum class PhoneSubmission { Accepted, Stale, Unconfirmed }
 
-private fun guideBoxIoU(
+internal sealed interface ReadAttemptResult<out T> {
+    data class Done<T>(
+        val value: T?,
+    ) : ReadAttemptResult<T>
+
+    data object Retry : ReadAttemptResult<Nothing>
+}
+
+internal fun <T : Any> runBoundedReadAttempts(
+    maxAttempts: Int = MAX_READ_ATTEMPTS,
+    attempt: (Int) -> ReadAttemptResult<T>,
+): T? {
+    for (i in 0 until maxAttempts) {
+        when (val outcome = attempt(i)) {
+            is ReadAttemptResult.Done -> return outcome.value
+            ReadAttemptResult.Retry -> continue
+        }
+    }
+    return null
+}
+
+internal fun guideBoxIoU(
     a: GuideVisualBox,
     b: GuideVisualBox,
 ): Double {
@@ -167,6 +189,13 @@ internal class ScreenGuideReader(
             val idx = locateTargetElementIndex(element, current.elements) ?: return@visit PhoneSubmission.Stale
             val matched = current.elements[idx]
             if (matched.role != element.role || step !in matched.steps) return@visit PhoneSubmission.Stale
+            if (matched.role == PhoneRole.Scroll) {
+                val expectedBox = element.box()
+                val matchedBox = matched.box()
+                if (expectedBox == null || matchedBox == null || guideBoxIoU(expectedBox, matchedBox) < MIN_ELEMENT_IOU) {
+                    return@visit PhoneSubmission.Stale
+                }
+            }
             val pkg = current.packageName
             val node = nodes.getOrNull(idx) ?: return@visit PhoneSubmission.Stale
             if (!node.refresh() ||
@@ -280,347 +309,351 @@ internal class ScreenGuideReader(
         pkg: String,
     ) = windowId == window && packageName?.toString() == pkg && !sensitive()
 
-    private fun <T : Any> visit(block: (Node, PhoneFrame, List<Node>) -> T): T? {
-        if (!client.followsWindows) return null
-        service.clearCache()
-        return service.withTargetRoot(client) { root ->
-            val pkg = root.packageName?.toString() ?: return@withTargetRoot null
-            val grant = client.grant
-            if (!grant.canRead(pkg)) return@withTargetRoot null
-            val window = root.windowId
-            if (!root.refresh()) return@withTargetRoot null
-            if (!root.belongs(window, pkg)) return@withTargetRoot null
-            val display =
-                service.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-                    ?: return@withTargetRoot null
-            val displayBounds =
-                service.visualWindows
-                    ?.maximumWindowMetrics
-                    ?.bounds
-                    ?.visualBox()
+    private fun <T : Any> visit(block: (Node, PhoneFrame, List<Node>) -> T): T? =
+        runBoundedReadAttempts<T> { _ ->
+            if (!client.followsWindows) return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+            service.clearCache()
+            service.withTargetRoot(client) { root ->
+                val pkg = root.packageName?.toString() ?: return@withTargetRoot ReadAttemptResult.Done(null)
+                val grant = client.grant
+                if (!grant.canRead(pkg)) return@withTargetRoot ReadAttemptResult.Done(null)
+                val window = root.windowId
+                if (!root.refresh()) return@withTargetRoot ReadAttemptResult.Retry
+                if (!root.belongs(window, pkg)) return@withTargetRoot ReadAttemptResult.Done(null)
+                val display =
+                    service.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+                        ?: return@withTargetRoot ReadAttemptResult.Done(null)
+                val displayBounds =
+                    service.visualWindows
+                        ?.maximumWindowMetrics
+                        ?.bounds
+                        ?.visualBox()
 
-            fun Rect.toRedactedBox(): GuideVisualBox? {
-                val raw = visualBox()
-                return if (displayBounds != null && displayBounds.valid) {
-                    raw.clipTo(displayBounds)
-                } else {
-                    raw.clipTo(GuideVisualBox(0, 0, Int.MAX_VALUE, Int.MAX_VALUE))
+                fun Rect.toRedactedBox(): GuideVisualBox? {
+                    val raw = visualBox()
+                    return if (displayBounds != null && displayBounds.valid) {
+                        raw.clipTo(displayBounds)
+                    } else {
+                        raw.clipTo(GuideVisualBox(0, 0, Int.MAX_VALUE, Int.MAX_VALUE))
+                    }
                 }
-            }
-            val redactedBoxes = mutableListOf<GuideVisualBox>()
-            var hasVisibleEditable = false
-            val focused = root.findFocus(Node.FOCUS_INPUT)
-            if (focused != null) {
-                try {
-                    if (focused.windowId != root.windowId || focused.packageName?.toString() != pkg) {
-                        return@withTargetRoot null
-                    }
-                    val fEditable = focused.isEditableField()
-                    if (focused.isVisibleToUser && fEditable) {
-                        hasVisibleEditable = true
-                    }
-                    if (focused.isVisibleToUser && (focused.sensitive() || (fEditable && focused.hasSensitiveEditableLabel()))) {
-                        val fRect = Rect().also(focused::getBoundsInScreen)
-                        if (!fRect.isEmpty) {
-                            fRect.toRedactedBox()?.let(redactedBoxes::add)
+                val redactedBoxes = mutableListOf<GuideVisualBox>()
+                var hasVisibleEditable = false
+                val focused = root.findFocus(Node.FOCUS_INPUT)
+                if (focused != null) {
+                    try {
+                        if (focused.windowId != root.windowId || focused.packageName?.toString() != pkg) {
+                            return@withTargetRoot ReadAttemptResult.Done(null)
                         }
+                        val fEditable = focused.isEditableField()
+                        if (focused.isVisibleToUser && fEditable) {
+                            hasVisibleEditable = true
+                        }
+                        if (focused.isVisibleToUser && (focused.sensitive() || (fEditable && focused.hasSensitiveEditableLabel()))) {
+                            val fRect = Rect().also(focused::getBoundsInScreen)
+                            if (!fRect.isEmpty) {
+                                fRect.toRedactedBox()?.let(redactedBoxes::add)
+                            }
+                        }
+                    } finally {
+                        focused.recycle()
                     }
-                } finally {
-                    focused.recycle()
                 }
-            }
-            val borrowed = mutableListOf<Node>()
-            val selected = mutableListOf<Node>()
-            val items = mutableListOf<PhoneElement>()
-            val pageLabels = mutableListOf<String>()
-            var limited = false
-            var securityFailed = false
-            val canControl = grant.canControl(pkg)
-            val canFill = grant.allowsStep(pkg, PhoneStep.Insert)
+                val borrowed = mutableListOf<Node>()
+                val selected = mutableListOf<Node>()
+                val items = mutableListOf<PhoneElement>()
+                val pageLabels = mutableListOf<String>()
+                var limited = false
+                var securityFailed = false
+                var treeMutated = false
+                val canControl = grant.canControl(pkg)
+                val canFill = grant.allowsStep(pkg, PhoneStep.Insert)
 
-            fun collect(
-                node: Node,
-                path: String,
-                depth: Int,
-            ): CollectedSubtree {
-                if (securityFailed) return EMPTY_COLLECTED_SUBTREE
-                if (depth > MAX_READER_DEPTH || borrowed.size >= MAX_SECURITY_NODES) {
-                    securityFailed = true
-                    return EMPTY_COLLECTED_SUBTREE
-                }
-                if (node.windowId != root.windowId || node.packageName?.toString() != pkg) {
-                    if (node.isVisibleToUser) securityFailed = true
-                    return EMPTY_COLLECTED_SUBTREE
-                }
-                if (node.sensitive()) {
-                    val sRect = Rect().also(node::getBoundsInScreen)
-                    if (node.isVisibleToUser) {
-                        if (node.isEditableField()) hasVisibleEditable = true
-                        if (!sRect.isEmpty) {
-                            sRect.toRedactedBox()?.let(redactedBoxes::add)
-                        }
-                    }
-                    return EMPTY_COLLECTED_SUBTREE
-                }
-                val editor = node.isEditableField()
-                val rect = Rect().also(node::getBoundsInScreen)
-                val visible = node.isVisibleToUser && !rect.isEmpty
-                if (visible && editor) {
-                    hasVisibleEditable = true
-                    if (node.hasSensitiveEditableLabel()) {
-                        rect.toRedactedBox()?.let(redactedBoxes::add)
-                    }
-                }
-                // Check the complete visible label before shortening it. Never include existing drafts.
-                val hint = if (visible) node.hintText?.toString().orEmpty() else ""
-                val description = if (visible) node.contentDescription?.toString().orEmpty() else ""
-                val stateDesc = if (visible) node.stateDescription?.toString().orEmpty() else ""
-                val text = if (visible && !editor) node.text?.toString().orEmpty() else ""
-                val ownVisibleLabels = ArrayList<String>(4)
-                if (text.isNotBlank()) {
-                    pageLabels.add(text)
-                    ownVisibleLabels.add(text)
-                }
-                if (description.isNotBlank() && description != text) {
-                    pageLabels.add(description)
-                    ownVisibleLabels.add(description)
-                }
-                if (hint.isNotBlank() && hint != text && hint != description) {
-                    pageLabels.add(hint)
-                    ownVisibleLabels.add(hint)
-                }
-                if (stateDesc.isNotBlank() && stateDesc != text && stateDesc != description && stateDesc != hint) {
-                    pageLabels.add(stateDesc)
-                    ownVisibleLabels.add(stateDesc)
-                }
-                val own =
-                    when {
-                        !visible -> ""
-                        editor -> hint.take(80).ifBlank { "输入框" }
-                        else -> text.ifBlank { description }
-                    }.trim().take(180)
-                val children = mutableListOf<String>()
-                var hasCheckableDescendant = false
-                var hasCheckedDescendant = false
-                val descendantLabels = mutableListOf<String>()
-                if (!editor) {
-                    val count = node.childCount
-                    if (count > MAX_CHILDREN_PER_NODE) {
+                fun collect(
+                    node: Node,
+                    path: String,
+                    depth: Int,
+                ): CollectedSubtree {
+                    if (securityFailed) return EMPTY_COLLECTED_SUBTREE
+                    if (depth > MAX_READER_DEPTH || borrowed.size >= MAX_SECURITY_NODES) {
                         securityFailed = true
                         return EMPTY_COLLECTED_SUBTREE
                     }
-                    for (i in 0 until count) {
-                        if (securityFailed || borrowed.size >= MAX_SECURITY_NODES) {
+                    if (node.windowId != root.windowId || node.packageName?.toString() != pkg) {
+                        if (node.isVisibleToUser) securityFailed = true
+                        return EMPTY_COLLECTED_SUBTREE
+                    }
+                    if (node.sensitive()) {
+                        val sRect = Rect().also(node::getBoundsInScreen)
+                        if (node.isVisibleToUser) {
+                            if (node.isEditableField()) hasVisibleEditable = true
+                            if (!sRect.isEmpty) {
+                                sRect.toRedactedBox()?.let(redactedBoxes::add)
+                            }
+                        }
+                        return EMPTY_COLLECTED_SUBTREE
+                    }
+                    val editor = node.isEditableField()
+                    val rect = Rect().also(node::getBoundsInScreen)
+                    val visible = node.isVisibleToUser && !rect.isEmpty
+                    if (visible && editor) {
+                        hasVisibleEditable = true
+                        if (node.hasSensitiveEditableLabel()) {
+                            rect.toRedactedBox()?.let(redactedBoxes::add)
+                        }
+                    }
+                    // Check the complete visible label before shortening it. Never include existing drafts.
+                    val hint = if (visible) node.hintText?.toString().orEmpty() else ""
+                    val description = if (visible) node.contentDescription?.toString().orEmpty() else ""
+                    val stateDesc = if (visible) node.stateDescription?.toString().orEmpty() else ""
+                    val text = if (visible && !editor) node.text?.toString().orEmpty() else ""
+                    val ownVisibleLabels = ArrayList<String>(4)
+                    if (text.isNotBlank()) {
+                        pageLabels.add(text)
+                        ownVisibleLabels.add(text)
+                    }
+                    if (description.isNotBlank() && description != text) {
+                        pageLabels.add(description)
+                        ownVisibleLabels.add(description)
+                    }
+                    if (hint.isNotBlank() && hint != text && hint != description) {
+                        pageLabels.add(hint)
+                        ownVisibleLabels.add(hint)
+                    }
+                    if (stateDesc.isNotBlank() && stateDesc != text && stateDesc != description && stateDesc != hint) {
+                        pageLabels.add(stateDesc)
+                        ownVisibleLabels.add(stateDesc)
+                    }
+                    val own =
+                        when {
+                            !visible -> ""
+                            editor -> hint.take(80).ifBlank { "输入框" }
+                            else -> text.ifBlank { description }
+                        }.trim().take(180)
+                    val children = mutableListOf<String>()
+                    var hasCheckableDescendant = false
+                    var hasCheckedDescendant = false
+                    val descendantLabels = mutableListOf<String>()
+                    if (!editor) {
+                        val count = node.childCount
+                        if (count > MAX_CHILDREN_PER_NODE) {
                             securityFailed = true
-                            break
+                            return EMPTY_COLLECTED_SUBTREE
                         }
-                        val child = node.getChild(i) ?: (if (node.refresh()) node.getChild(i) else null)
-                        if (child == null) {
-                            securityFailed = true
-                            break
+                        for (i in 0 until count) {
+                            if (securityFailed || borrowed.size >= MAX_SECURITY_NODES) {
+                                securityFailed = true
+                                break
+                            }
+                            val child = node.getChild(i)
+                            if (child == null) {
+                                treeMutated = true
+                                securityFailed = true
+                                break
+                            }
+                            borrowed.add(child)
+                            val childSummary = collect(child, "$path.$i", depth + 1)
+                            if (childSummary.displayLabel != null && children.size < 2) children.add(childSummary.displayLabel)
+                            if (childSummary.hasCheckable) hasCheckableDescendant = true
+                            if (childSummary.hasChecked) hasCheckedDescendant = true
+                            if (childSummary.labels.isNotEmpty()) descendantLabels.addAll(childSummary.labels)
                         }
-                        borrowed.add(child)
-                        val childSummary = collect(child, "$path.$i", depth + 1)
-                        if (childSummary.displayLabel != null && children.size < 2) children.add(childSummary.displayLabel)
-                        if (childSummary.hasCheckable) hasCheckableDescendant = true
-                        if (childSummary.hasChecked) hasCheckedDescendant = true
-                        if (childSummary.labels.isNotEmpty()) descendantLabels.addAll(childSummary.labels)
+                        if (securityFailed) return EMPTY_COLLECTED_SUBTREE
                     }
-                    if (securityFailed) return EMPTY_COLLECTED_SUBTREE
-                }
-                val allLabels =
-                    if (descendantLabels.isEmpty()) {
-                        ownVisibleLabels
-                    } else {
-                        ArrayList<String>(ownVisibleLabels.size + descendantLabels.size).apply {
-                            addAll(ownVisibleLabels)
-                            addAll(descendantLabels)
+                    val allLabels =
+                        if (descendantLabels.isEmpty()) {
+                            ownVisibleLabels
+                        } else {
+                            ArrayList<String>(ownVisibleLabels.size + descendantLabels.size).apply {
+                                addAll(ownVisibleLabels)
+                                addAll(descendantLabels)
+                            }
                         }
-                    }
-                val isCheckable = node.isCheckable || hasCheckableDescendant
-                val isChecked = if (node.isCheckable) node.isChecked else hasCheckedDescendant
-                if (!visible) return CollectedSubtree(null, isCheckable, isChecked, allLabels)
-                val actions = node.actionList.mapTo(mutableSetOf()) { it.id }
-                val clickable = (node.isClickable || node.isCheckable) && Node.ACTION_CLICK in actions
-                val role =
-                    when {
-                        editor -> PhoneRole.Editor
-                        node.isScrollable -> PhoneRole.Scroll
-                        clickable -> PhoneRole.Button
-                        else -> PhoneRole.Text
-                    }
-                val label =
-                    own
-                        .ifBlank {
+                    val isCheckable = node.isCheckable || hasCheckableDescendant
+                    val isChecked = if (node.isCheckable) node.isChecked else hasCheckedDescendant
+                    if (!visible) return CollectedSubtree(null, isCheckable, isChecked, allLabels)
+                    val actions = node.actionList.mapTo(mutableSetOf()) { it.id }
+                    val clickable = (node.isClickable || node.isCheckable) && Node.ACTION_CLICK in actions
+                    val role =
+                        when {
+                            editor -> PhoneRole.Editor
+                            node.isScrollable -> PhoneRole.Scroll
+                            clickable -> PhoneRole.Button
+                            else -> PhoneRole.Text
+                        }
+                    val label =
+                        own
+                            .ifBlank {
+                                when (role) {
+                                    PhoneRole.Scroll -> "页面"
+                                    PhoneRole.Button -> children.joinToString(" · ")
+                                    else -> ""
+                                }
+                            }.replace(Regex("\\s+"), " ")
+                    if (label.isBlank()) return CollectedSubtree(children.singleOrNull(), isCheckable, isChecked, allLabels)
+                    val shortFragments = allLabels.map { it.normalizeGuideLabel().trim() }.filter { it.length in 1..8 }
+                    val joinedShort =
+                        if (shortFragments.size >= 2) {
+                            shortFragments.joinToString("").filterNot(Char::isWhitespace)
+                        } else {
+                            ""
+                        }
+                    val sensitiveToggle =
+                        isCheckable &&
+                            (
+                                isSensitiveToggleLabel(label) ||
+                                    isSensitiveToggleLabel(description) ||
+                                    isSensitiveToggleLabel(stateDesc) ||
+                                    isSensitiveToggleLabel(hint) ||
+                                    allLabels.any { isSensitiveToggleLabel(it) } ||
+                                    (joinedShort.isNotEmpty() && isSensitiveToggleLabel(joinedShort))
+                            )
+                    val steps =
+                        buildSet {
+                            if (!canControl || !node.isEnabled) return@buildSet
                             when (role) {
-                                PhoneRole.Scroll -> "页面"
-                                PhoneRole.Button -> children.joinToString(" · ")
-                                else -> ""
-                            }
-                        }.replace(Regex("\\s+"), " ")
-                if (label.isBlank()) return CollectedSubtree(children.singleOrNull(), isCheckable, isChecked, allLabels)
-                val shortFragments = allLabels.map { it.normalizeGuideLabel().trim() }.filter { it.length in 1..8 }
-                val joinedShort =
-                    if (shortFragments.size >= 2) {
-                        shortFragments.joinToString("").filterNot(Char::isWhitespace)
-                    } else {
-                        ""
-                    }
-                val sensitiveToggle =
-                    isCheckable &&
-                        (
-                            isSensitiveToggleLabel(label) ||
-                                isSensitiveToggleLabel(description) ||
-                                isSensitiveToggleLabel(stateDesc) ||
-                                isSensitiveToggleLabel(hint) ||
-                                allLabels.any { isSensitiveToggleLabel(it) } ||
-                                (joinedShort.isNotEmpty() && isSensitiveToggleLabel(joinedShort))
-                        )
-                val steps =
-                    buildSet {
-                        if (!canControl || !node.isEnabled) return@buildSet
-                        when (role) {
-                            PhoneRole.Button -> {
-                                val allowedClick =
-                                    !sensitiveToggle &&
-                                        mayClickGuideLabel(label) &&
-                                        (description.isBlank() || mayClickGuideLabel(description)) &&
-                                        (stateDesc.isBlank() || mayClickGuideLabel(stateDesc)) &&
-                                        allLabels.all { !containsForbiddenGuideAction(it) } &&
-                                        (joinedShort.isEmpty() || !containsForbiddenGuideAction(joinedShort))
-                                if (allowedClick) add(PhoneStep.Open)
-                                if (allowedClick && Node.ACTION_LONG_CLICK in actions) add(PhoneStep.LongClick)
-                            }
-                            PhoneRole.Scroll -> {
-                                if (Node.ACTION_SCROLL_FORWARD in actions || AccessibilityAction.ACTION_SCROLL_DOWN.id in actions) {
-                                    add(PhoneStep.Forward)
+                                PhoneRole.Button -> {
+                                    val allowedClick =
+                                        !sensitiveToggle &&
+                                            mayClickGuideLabel(label) &&
+                                            (description.isBlank() || mayClickGuideLabel(description)) &&
+                                            (stateDesc.isBlank() || mayClickGuideLabel(stateDesc)) &&
+                                            allLabels.all { !containsForbiddenGuideAction(it) } &&
+                                            (joinedShort.isEmpty() || !containsForbiddenGuideAction(joinedShort))
+                                    if (allowedClick) add(PhoneStep.Open)
+                                    if (allowedClick && Node.ACTION_LONG_CLICK in actions) add(PhoneStep.LongClick)
                                 }
-                                if (Node.ACTION_SCROLL_BACKWARD in actions || AccessibilityAction.ACTION_SCROLL_UP.id in actions) {
-                                    add(PhoneStep.Backward)
+                                PhoneRole.Scroll -> {
+                                    if (Node.ACTION_SCROLL_FORWARD in actions || AccessibilityAction.ACTION_SCROLL_DOWN.id in actions) {
+                                        add(PhoneStep.Forward)
+                                    }
+                                    if (Node.ACTION_SCROLL_BACKWARD in actions || AccessibilityAction.ACTION_SCROLL_UP.id in actions) {
+                                        add(PhoneStep.Backward)
+                                    }
+                                    if (AccessibilityAction.ACTION_SCROLL_LEFT.id in actions) add(PhoneStep.ScrollLeft)
+                                    if (AccessibilityAction.ACTION_SCROLL_RIGHT.id in actions) add(PhoneStep.ScrollRight)
                                 }
-                                if (AccessibilityAction.ACTION_SCROLL_LEFT.id in actions) add(PhoneStep.ScrollLeft)
-                                if (AccessibilityAction.ACTION_SCROLL_RIGHT.id in actions) add(PhoneStep.ScrollRight)
+                                PhoneRole.Editor -> {
+                                    if (!canFill || node.hasSensitiveEditableLabel()) return@buildSet
+                                    if (!node.isFocused && Node.ACTION_FOCUS in actions) add(PhoneStep.Focus)
+                                }
+                                PhoneRole.Text -> Unit
                             }
-                            PhoneRole.Editor -> {
-                                if (!canFill || node.hasSensitiveEditableLabel()) return@buildSet
-                                if (!node.isFocused && Node.ACTION_FOCUS in actions) add(PhoneStep.Focus)
-                            }
-                            PhoneRole.Text -> Unit
                         }
-                    }
-                items.add(
-                    PhoneElement(
-                        path = path,
-                        role = role,
-                        label = label,
-                        bounds = rect.flattenToString(),
-                        steps = steps,
-                        focused = node.isFocused,
-                        checkable = isCheckable,
-                        checked = isChecked,
-                    ),
-                )
-                selected.add(node)
-                return CollectedSubtree(label.takeIf { role == PhoneRole.Text }, isCheckable, isChecked, allLabels)
-            }
-            try {
-                collect(root, "0", 0)
-                val windowTitle =
-                    root.window?.let { w ->
-                        try {
-                            w.title?.toString()
-                        } finally {
-                            w.recycle()
-                        }
-                    }
-                if (!windowTitle.isNullOrBlank()) pageLabels.add(windowTitle)
-                if (securityFailed ||
-                    unsafeVisualText(pageLabels, hasVisibleEditable) ||
-                    unsafeVisualText(items.map { it.label }, hasVisibleEditable)
-                ) {
-                    return@withTargetRoot null
-                }
-                val destructiveDialog = isDestructiveConfirmationDialog(pageLabels.asSequence())
-                if (destructiveDialog) {
-                    for (i in items.indices) {
-                        val el = items[i]
-                        if (el.role == PhoneRole.Button && isGenericAffirmativeButton(el.label) && el.steps.isNotEmpty()) {
-                            items[i] = el.copy(steps = el.steps - PhoneStep.Open - PhoneStep.LongClick)
-                        }
-                    }
-                }
-
-                // Only after the entire security scan succeeds, cap the emitted element list to
-                // MAX_READER_ELEMENTS prioritizing interactive controls in original tree order.
-                val finalItems: MutableList<PhoneElement>
-                val finalNodes: MutableList<Node>
-                if (items.size > MAX_READER_ELEMENTS) {
-                    limited = true
-                    val keep = BooleanArray(items.size)
-                    var kept = 0
-                    for (i in items.indices) {
-                        if (kept >= MAX_READER_ELEMENTS) break
-                        if (items[i].role != PhoneRole.Text) {
-                            keep[i] = true
-                            kept++
-                        }
-                    }
-                    for (i in items.indices) {
-                        if (kept >= MAX_READER_ELEMENTS) break
-                        if (!keep[i]) {
-                            keep[i] = true
-                            kept++
-                        }
-                    }
-                    finalItems = ArrayList(kept)
-                    finalNodes = ArrayList(kept)
-                    for (i in items.indices) {
-                        if (keep[i]) {
-                            finalItems.add(items[i])
-                            finalNodes.add(selected[i])
-                        }
-                    }
-                } else {
-                    finalItems = items
-                    finalNodes = selected
-                }
-
-                // Only a permitted non-sensitive editor may supply a local proof.
-                if (canFill) {
-                    for ((i, item) in finalItems.withIndex()) {
-                        if (item.role != PhoneRole.Editor || !item.focused) continue
-                        val node = finalNodes[i]
-                        if (node.sensitive() ||
-                            node.hasSensitiveEditableLabel() ||
-                            !node.isEnabled ||
-                            !node.isEditable ||
-                            node.actionList.none { it.id == Node.ACTION_SET_TEXT } ||
-                            node.textSelectionStart != node.textSelectionEnd
-                        ) {
-                            continue
-                        }
-                        val text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
-                        if (text.length > 64_000) continue
-                        val proof = PhoneEditorProof.capture(text, node.textSelectionStart, node.textSelectionEnd)
-                        finalItems[i] = item.copy(editor = proof, steps = item.steps + PhoneStep.Insert)
-                    }
-                }
-                val frame =
-                    PhoneFrame(
-                        window = window,
-                        display = display.displayId,
-                        rotation = display.rotation,
-                        elements = finalItems,
-                        truncated = limited,
-                        packageName = pkg,
-                        redactedBoxes = redactedBoxes.distinct(),
-                        hasVisibleEditable = hasVisibleEditable,
-                        destructiveDialog = destructiveDialog,
+                    items.add(
+                        PhoneElement(
+                            path = path,
+                            role = role,
+                            label = label,
+                            bounds = rect.flattenToString(),
+                            steps = steps,
+                            focused = node.isFocused,
+                            checkable = isCheckable,
+                            checked = isChecked,
+                        ),
                     )
-                block(root, frame, finalNodes)
-            } finally {
-                borrowed.forEach { it.recycle() }
-            }
+                    selected.add(node)
+                    return CollectedSubtree(label.takeIf { role == PhoneRole.Text }, isCheckable, isChecked, allLabels)
+                }
+                try {
+                    collect(root, "0", 0)
+                    val windowTitle =
+                        root.window?.let { w ->
+                            try {
+                                w.title?.toString()
+                            } finally {
+                                w.recycle()
+                            }
+                        }
+                    if (!windowTitle.isNullOrBlank()) pageLabels.add(windowTitle)
+                    if (treeMutated) return@withTargetRoot ReadAttemptResult.Retry
+                    if (securityFailed ||
+                        unsafeVisualText(pageLabels, hasVisibleEditable) ||
+                        unsafeVisualText(items.map { it.label }, hasVisibleEditable)
+                    ) {
+                        return@withTargetRoot ReadAttemptResult.Done(null)
+                    }
+                    val destructiveDialog = isDestructiveConfirmationDialog(pageLabels.asSequence())
+                    if (destructiveDialog) {
+                        for (i in items.indices) {
+                            val el = items[i]
+                            if (el.role == PhoneRole.Button && isGenericAffirmativeButton(el.label) && el.steps.isNotEmpty()) {
+                                items[i] = el.copy(steps = el.steps - PhoneStep.Open - PhoneStep.LongClick)
+                            }
+                        }
+                    }
+
+                    // Only after the entire security scan succeeds, cap the emitted element list to
+                    // MAX_READER_ELEMENTS prioritizing interactive controls in original tree order.
+                    val finalItems: MutableList<PhoneElement>
+                    val finalNodes: MutableList<Node>
+                    if (items.size > MAX_READER_ELEMENTS) {
+                        limited = true
+                        val keep = BooleanArray(items.size)
+                        var kept = 0
+                        for (i in items.indices) {
+                            if (kept >= MAX_READER_ELEMENTS) break
+                            if (items[i].role != PhoneRole.Text) {
+                                keep[i] = true
+                                kept++
+                            }
+                        }
+                        for (i in items.indices) {
+                            if (kept >= MAX_READER_ELEMENTS) break
+                            if (!keep[i]) {
+                                keep[i] = true
+                                kept++
+                            }
+                        }
+                        finalItems = ArrayList(kept)
+                        finalNodes = ArrayList(kept)
+                        for (i in items.indices) {
+                            if (keep[i]) {
+                                finalItems.add(items[i])
+                                finalNodes.add(selected[i])
+                            }
+                        }
+                    } else {
+                        finalItems = items
+                        finalNodes = selected
+                    }
+
+                    // Only a permitted non-sensitive editor may supply a local proof.
+                    if (canFill) {
+                        for ((i, item) in finalItems.withIndex()) {
+                            if (item.role != PhoneRole.Editor || !item.focused) continue
+                            val node = finalNodes[i]
+                            if (node.sensitive() ||
+                                node.hasSensitiveEditableLabel() ||
+                                !node.isEnabled ||
+                                !node.isEditable ||
+                                node.actionList.none { it.id == Node.ACTION_SET_TEXT } ||
+                                node.textSelectionStart != node.textSelectionEnd
+                            ) {
+                                continue
+                            }
+                            val text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+                            if (text.length > 64_000) continue
+                            val proof = PhoneEditorProof.capture(text, node.textSelectionStart, node.textSelectionEnd)
+                            finalItems[i] = item.copy(editor = proof, steps = item.steps + PhoneStep.Insert)
+                        }
+                    }
+                    val frame =
+                        PhoneFrame(
+                            window = window,
+                            display = display.displayId,
+                            rotation = display.rotation,
+                            elements = finalItems,
+                            truncated = limited,
+                            packageName = pkg,
+                            redactedBoxes = redactedBoxes.distinct(),
+                            hasVisibleEditable = hasVisibleEditable,
+                            destructiveDialog = destructiveDialog,
+                        )
+                    ReadAttemptResult.Done(block(root, frame, finalNodes))
+                } finally {
+                    borrowed.forEach { it.recycle() }
+                }
+            } ?: ReadAttemptResult.Done(null)
         }
-    }
 }

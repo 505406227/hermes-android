@@ -20,7 +20,7 @@
 | 维度 | 精确仓库 / 版本 / Commit SHA | 状态 | 备注 |
 | --- | --- | --- | --- |
 | 原始需求基线 | `docs/desktop-feature-parity.md` @ `501ce46` | 已锁定 | 不可变基准，覆盖 A–X、V.1–V.4、Ch.5–15、补充节 |
-| Android 公开主线 `main` | `505406227/hermes-android`，验收代码 `3983fcd`，交接 `04fa925` | `501ce46` 后 50 个提交及交接已推送 | 唯一正式目录 `C:\Dev\mo-app-android`。后续设计整合和验证见[开发交接](handoff.md#正式工作区与整合基线) |
+| Android 公开主线 `main` | `505406227/hermes-android`，验收代码 `3983fcd`，交接 `04fa925` | `501ce46` 后 50 个提交及交接已推送 | 唯一正式目录为本仓库主工作树 `mo-app-android`。后续设计整合和验证见[开发交接](handoff.md#正式工作区与整合基线) |
 | Android 已发基线 | `v1.0.8-47`（`c591d42`，2026-12-21T23:59Z） | 已锁定（`#14`） | `c591d42` 和 [PR #1](https://github.com/505406227/hermes-android/pull/1) 的 `c4db5bd` 均在主线历史中 |
 | Android 系统与工具链 | **`minSdk = 34 / targetSdk = 36`**（`8d46206`，暂缓 37 避开 `ACCESS_LOCAL_NETWORK` 局域网阻断）、JDK 25.0.4、Gradle 9.9.4、**AGP `9.5.3`**、**Kotlin `2.5.0`**、**`ktlint-gradle 15.0.1`**、**Compose BOM `2026.12.00`**、WorkManager `2.12.0`、Health Connect `1.1.0`、GeckoView `162.0.2`、T6 `just-bash 3.6.5`/`turndown 7.2.5`、T7d GPU 模糊（`6502fdf`）、多 ABI 更新器与 191 行 `proguard-rules.pro`（`0a8c8e5`） | **全栈现代化完成；`verify_abi.py` 176/176 16 KiB + 全仓 0 错 Lint 全部 PASS** | `8d46206` ARM64 APK（`296.5 MB`, sha256 `89c78b5c6f57...`）`verify_abi.py` `RC=0`（`example4K: []`）；含 `enableEdgeToEdge`、Predictive Back、API 35/36 `dataSync` 6h `onTimeout` 与显式 `mediaPlayback` FGS |
 | 上游 `NousResearch/hermes-agent` | **最新稳定版 `v1.0.8`**（Annotated Tag `23d9d59566e3` → Commit **`a6a705983d77be85fa50121eb5f7768f4f6c321d`**，2026-12-20T08:07Z） | 已锁定 + **L06 R1/R2 清零 + Q-05 Git 31/31 全通** | 17 项实测线协议偏差全修推送 + Q-05 `GitClient` HTTP 507 `need_bytes` 修复推送（`7abf09f`） |
@@ -495,8 +495,8 @@
 
 | 编号 | 需求 | 当前实现 | 复核范围 | 状态与优先级 |
 | --- | --- | --- | --- | --- |
-| `X-01` | 首次连接、来源说明和进入对话 | `ProjectIntroduction.kt` 与 `MainActivity.kt` 保留本机与已有服务器入口、非官方说明和致谢。连接后进入可用对话，Bot、模型、外观和授权按需配置。`InterfacePreset.kt` 的入门指南与快捷设置均可跳过，使用前不要求选择经验等级或授予手机能力 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`、`SettingsPresetDeviceTest`。复验鉴权取消与返回、升级、旧稿归属、外部分享、凭据保护和首次连接到首个任务 | `已实现但仍待验证` / P1 |
-| `X-02` | 场景提示、关闭与重看 | `ChatGuidance.kt` 处理未读标记和会话活动手势。`OnboardingFlowScreen.kt` 的「重看操作提示」复用首屏入门内容。示例由用户主动加入草稿 | `GuidanceDeviceTest`、`OnboardingTest`、`SettingsPresetDeviceTest`。复验受阻判定、取消、系统读屏、大字、减弱动效、换号与草稿保护。其他场景逐项登记 | `已实现但仍待验证` / P2 |
+| `X-01` | 首次连接、来源说明和进入对话 | `ProjectIntroduction.kt` 与 `MainActivity.kt` 保留本机与已有服务器入口、非官方说明和致谢。连接后进入可用对话，Bot、模型、外观和授权按需配置。入门指南与 `InterfacePreset.kt` 的快捷设置均可跳过，使用前不要求选择经验等级或授予手机能力。独立连接页的 `ConnectionGuide` 保留表单输入并重新隐藏登录密码 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`、`SettingsPresetDeviceTest`。`cdd176a` 在 Android 14 模拟器通过 `ConnectionGuideDeviceTest` 3 项。本机连接用配置组件，服务器登录用模拟回执。另验实际鉴权、失败返回、升级、旧稿归属、外部分享、凭据保护和首次连接到首个任务 | `已实现但仍待验证` / P1 |
+| `X-02` | 场景提示、关闭与重看 | `ChatGuidance.kt` 处理未读标记和会话活动手势。`OnboardingFlowScreen.kt` 的「重看操作提示」复用首屏入门内容。`MobileNavigation.kt` 让用户从子页返回原指南。示例仅在用户选择后写入打开指南时对应的空草稿 | `GuidanceDeviceTest`、`OnboardingTest`、`SettingsPresetDeviceTest`、`GuideVisitTest`。`cdd176a` 在 Android 14 模拟器通过 `GuideExampleDeviceTest` 8 项，覆盖同名助手、大字、展开后返回、独立重开和失权。另验完整弹窗的滚动位置、受阻判定、取消、系统读屏、减弱动效、真实服务换号与草稿保护。其他场景逐项登记 | `已实现但仍待验证` / P2 |
 | `X-03` | 版本说明与提示偏好 | 在标准界面的「使用指南」主动查看版本说明或切换手势提示。`OnboardingStore.kt` 分开记录操作提示和已读版本 | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 | `已实现但仍待验证` / P3 |
 
 ---
@@ -554,7 +554,7 @@
 | 编号 | 主题与来源 | 实际契约与现状 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- |
 | `H-UX-01` | 禁止一般内容常驻传统 Scrollbar；Ch.5 | 全部新页面均遵守无常驻滚动条规则；Card D 巡检存量页 | `Card D已接线` / `已实现但仍待验证` / P2 |
-| `H-UX-02` | 竖屏单手重构与渐进式披露信息架构；Ch.5；关联 `R18` | 沿用 Card D（`#189`）的分组入口。`ChatOverflowMenu.kt`、`ParitySettingsHub.kt` 与 `InterfacePreset.kt` 共同呈现三档菜单。用 `ChatMenuPresetDeviceTest`、`SettingsPresetDeviceTest`、`SessionMenuGuardDeviceTest` 核对分组可达性、返回位置、权限变化与单条删除确认。待真机复验单手操作及系统读屏 | `已实现但仍待验证` / P1 |
+| `H-UX-02` | 竖屏单手重构与渐进式披露信息架构；Ch.5；关联 `R18` | 沿用 Card D（`#189`）的分组入口。`ChatOverflowMenu.kt`、`ParitySettingsHub.kt` 与 `InterfacePreset.kt` 共同呈现三档菜单。用 `ChatMenuPresetDeviceTest`、`SettingsPresetDeviceTest`、`SessionMenuGuardDeviceTest` 核对分组、返回位置、权限变化与单条删除确认。`cdd176a` 在 Android 14 模拟器分别通过 17、11、13 项。`MessageRenameContinuityDeviceTest` 2 项通过，覆盖断线保稿、恢复后手动保存和撤权。`ChatTitleTransportTest` 用本机 HTTPS 核对请求与回执。待真实服务、真机单手操作及系统读屏复验 | `已实现但仍待验证` / P1 |
 | `H-UX-03` | R15 长回复流式输入与长历史首屏渲染性能；关联 `R15, R19` | **`e8ba564` 已推且生效（11/11 + 4/4 单测 PASS）**；L05 `R15StreamingPerformanceDeviceTest` 已完码待 `@verifier-3` 复检（`#218`/`#224`）（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P0 |
 
 ---
@@ -624,7 +624,7 @@
 | --- | --- | --- | --- |
 | R2-G1 手机连接器前后台与冷启 | `@providers-cd` (`#297`) | **`d89497b`** (`#375`) | **已闭环（CRITICAL #2, #3）**：前台 `MobileSharingSession` 切 V.2 自主分发 + 直接配对 + `MultiFolderStorageManager` + 持久化绑定修通冷启 FCM 唤醒 |
 | R2-G2 语音媒体流与系统集成 | `@files-voice-sys-ku` (`#298`) | **`eea1d11`** + **`404f846`** (`#375`) | **已闭环（CRITICAL #1, #4; HIGH #13 + L05 崩溃）**：64 位 `externalHandoffAccountHash`、全双工 `LiveVoiceMediaSession`、通知快捷回复挂载 + 实测抓出的 `SystemPermissionRouter` `SecurityException` 防崩修复 |
-| R2-G3 主入口与聊天覆盖层闭环 | `@unwire-cron-relay` (`#299`) | **`7fd34fb`** (`#375`) | **已闭环（CRITICAL #1, #5; HIGH #6–#8, #10, #14–#15; MED #16, #19, #21, #23–#24）**：`ErrorRecovery` WorkManager 调度、17 域命令面板喂数、时间轴边轨/就地回退/4 层停止/服务器队列、`UpstreamSlashCommandOverlay`/SmartPaste、KeepAwake/持续通知/未读同步、首启 Onboarding+What's New、ThemePack v2 全局排版、Health Connect Rationale |
+| R2-G3 主入口与聊天覆盖层闭环 | `@unwire-cron-relay` (`#299`) | **`7fd34fb`** (`#375`) | **已闭环（CRITICAL #1, #5; HIGH #6–#8, #10, #14–#15; MED #16, #19, #21, #23–#24）**：`ErrorRecovery` WorkManager 调度、17 域命令面板喂数、时间轴边轨/就地回退/4 层停止/服务器队列、`UpstreamSlashCommandOverlay`/SmartPaste、KeepAwake/持续通知/未读同步、首启 Onboarding+What's New、ThemePack v2 全局排版（历史表述；现行唯一主题规范为 HermesThemePackSpec）、Health Connect Rationale |
 | R2-G4 路由处理器业务闭环 | `@upstream-desktop` (`#300`) | **`ab95a50`** (`#375`) | **已闭环（CRITICAL #4; HIGH #11–#12; MED #17–#18, #20, #22–#23）**：LiveVoice 链式回合、SAF 备份/日志/文件上传下载/分享/版本历史、分屏增强统计、多服指挥中心/`MarkRead`、`switchConnection`+`CustomTabsIntent`、模板权限、SAF `.vsix` 导入 |
 | R2-G5 Agent 管理与子代理控制 | `@cap-memory-mn` (`#301`) | **`5ebb6d6`** (`#375`) | **已闭环（HIGH #6, #9）**：`ProfileSettingsScreen` 接入 `distributionClient`/`profileClient`/SAF `.tar.gz`/快捷面板回调；`SubagentActivity` 接入 `SubagentControlClient` 干预栏与进程控表 |
 | R2-G6 多 ABI 更新与 R8 规则 | `@tech-audit` (`#302`) | **`0a8c8e5`** (`#375`) | **已闭环**：`AndroidUpdates` 支持 `arm64-v8a`+`x86_64` 多 ABI；`app/proguard-rules.pro` 完备保护规则已入库（T2/T4 正于 `#372` 推进） |

@@ -27,7 +27,7 @@ internal data class GuideViewportSafety(
 internal data class GuideVisualEvidence(
     val owner: GuideVisualOwner,
     val geometry: GuideVisualGeometry,
-    val tree: String,
+    val tree: String = "",
     val viewport: Boolean = false,
     val redactedBoxes: List<GuideVisualBox> = emptyList(),
     val hasVisibleEditable: Boolean = false,
@@ -110,110 +110,135 @@ private fun PhoneAssistService.inspectVisualWindow(
         return null
     }
     val owner = visualOwner(client) ?: return null
-    clearCache()
-    val layers = windows
     val density = resources.displayMetrics.density
     val allowSystemFloatingButton = selection == null && target == null
-    try {
-        // Select the exact target application window so dialogs, sheets, menus, and split-screen work.
-        val app =
-            layers
-                .filter { it.type == Window.TYPE_APPLICATION && it.displayId == Display.DEFAULT_DISPLAY }
-                .firstOrNull { it.id == owner.page.id } ?: return null
-        if ((!app.isActive && !app.isFocused) || app.isInPictureInPictureMode) {
-            return null
-        }
-        if (selection != null) {
-            val visible = Region().also(app::getRegionInScreen)
-            if (Region(selection.rect()).op(visible, Region.Op.DIFFERENCE)) return null
-        }
-        // Never inspect IME window nodes; read only default-display bounds to exclude the keyboard strip.
-        val imeBounds =
-            layers
-                .filter { it.type == Window.TYPE_INPUT_METHOD && it.displayId == Display.DEFAULT_DISPLAY }
-                .map { Rect().also(it::getBoundsInScreen).visualBox() }
-                .filter { it.valid }
-                .takeIf { it.isNotEmpty() }
-                ?.reduce { acc, box ->
-                    GuideVisualBox(
-                        minOf(acc.left, box.left),
-                        minOf(acc.top, box.top),
-                        maxOf(acc.right, box.right),
-                        maxOf(acc.bottom, box.bottom),
-                    )
-                }
-        val root = app.root ?: return null
+    return runBoundedReadAttempts {
+        clearCache()
+        val attemptLayers = windows
         try {
-            if (!root.refresh() || !root.isVisibleToUser || !root.isEnabled) {
-                return null
+            // Select the exact target application window so dialogs, sheets, menus, and split-screen work.
+            val app =
+                attemptLayers
+                    .filter { it.type == Window.TYPE_APPLICATION && it.displayId == Display.DEFAULT_DISPLAY }
+                    .firstOrNull { it.id == owner.page.id } ?: return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+            if ((!app.isActive && !app.isFocused) || app.isInPictureInPictureMode) {
+                return@runBoundedReadAttempts ReadAttemptResult.Done(null)
             }
-            val geometry = visualGeometry(app, root, imeBounds) ?: return null
-            val rawVisible = geometry.content.intersection(geometry.window).intersection(geometry.root)
-            if ((viewport || selection == null) && imeBounds != null && rawVisible.valid && imeBounds.contains(rawVisible)) {
-                return null
+            if (selection != null) {
+                val visible = Region().also(app::getRegionInScreen)
+                if (Region(selection.rect()).op(visible, Region.Op.DIFFERENCE)) {
+                    return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+                }
             }
-            val area = if (viewport || selection == null) geometry.visible else selection
-            if (!geometry.allows(area, viewport = viewport || selection == null)) {
-                return null
-            }
-            val redactedBoxes = mutableListOf<GuideVisualBox>()
-            var focusEditable = false
-            val focus = root.findFocus(Node.FOCUS_INPUT)
-            if (focus != null) {
+            // Never inspect IME window nodes; read only default-display bounds to exclude the keyboard strip.
+            val imeBounds =
+                attemptLayers
+                    .filter { it.type == Window.TYPE_INPUT_METHOD && it.displayId == Display.DEFAULT_DISPLAY }
+                    .map { Rect().also(it::getBoundsInScreen).visualBox() }
+                    .filter { it.valid }
+                    .takeIf { it.isNotEmpty() }
+                    ?.reduce { acc, box ->
+                        GuideVisualBox(
+                            minOf(acc.left, box.left),
+                            minOf(acc.top, box.top),
+                            maxOf(acc.right, box.right),
+                            maxOf(acc.bottom, box.bottom),
+                        )
+                    }
+            val root = app.root ?: return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+            val checked =
                 try {
-                    if (focus.windowId != app.id || focus.packageName?.toString() != owner.page.pkg) {
-                        return null
+                    if (!root.refresh()) return@runBoundedReadAttempts ReadAttemptResult.Retry
+                    if (!root.isVisibleToUser || !root.isEnabled) {
+                        return@runBoundedReadAttempts ReadAttemptResult.Done(null)
                     }
-                    val fEditable = focus.isEditableNode()
-                    if (focus.isVisibleToUser && fEditable) {
-                        focusEditable = true
+                    val geometry = visualGeometry(app, root, imeBounds) ?: return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+                    val rawVisible = geometry.content.intersection(geometry.window).intersection(geometry.root)
+                    if ((viewport || selection == null) && imeBounds != null && rawVisible.valid && imeBounds.contains(rawVisible)) {
+                        return@runBoundedReadAttempts ReadAttemptResult.Done(null)
                     }
-                    if (focus.isVisibleToUser && (focus.sensitive() || (fEditable && focus.hasSensitiveEditableLabel()))) {
-                        val fRect = Rect().also(focus::getBoundsInScreen).visualBox().clipTo(geometry.display)
-                        if (fRect != null) {
-                            if (target != null && fRect.contains(target.first, target.second)) return null
-                            if (!viewport && selection != null && selection.intersects(fRect)) return null
-                            redactedBoxes.add(fRect)
+                    val area = if (viewport || selection == null) geometry.visible else selection
+                    if (!geometry.allows(area, viewport = viewport || selection == null)) {
+                        return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+                    }
+                    val redactedBoxes = mutableListOf<GuideVisualBox>()
+                    var focusEditable = false
+                    val focus = root.findFocus(Node.FOCUS_INPUT)
+                    if (focus != null) {
+                        try {
+                            if (focus.windowId != app.id || focus.packageName?.toString() != owner.page.pkg) {
+                                return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+                            }
+                            val fEditable = focus.isEditableNode()
+                            if (focus.isVisibleToUser && fEditable) {
+                                focusEditable = true
+                            }
+                            if (focus.isVisibleToUser && (focus.sensitive() || (fEditable && focus.hasSensitiveEditableLabel()))) {
+                                val fRect = Rect().also(focus::getBoundsInScreen).visualBox().clipTo(geometry.display)
+                                if (fRect != null) {
+                                    if (target != null && fRect.contains(target.first, target.second)) {
+                                        return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+                                    }
+                                    if (!viewport && selection != null && selection.intersects(fRect)) {
+                                        return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+                                    }
+                                    redactedBoxes.add(fRect)
+                                }
+                            }
+                        } finally {
+                            focus.recycle()
                         }
                     }
+                    val scan = VisualTree(owner.page, geometry.display, selection, target, viewport, redactedBoxes, focusEditable)
+                    val fingerprint = scan.check(root, app.title?.toString())
+                    if (fingerprint == null) {
+                        if (scan.treeMutated) return@runBoundedReadAttempts ReadAttemptResult.Retry
+                        return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+                    }
+                    VisualRootCheck(geometry, fingerprint, redactedBoxes, scan.hasVisibleEditable)
                 } finally {
-                    focus.recycle()
+                    root.recycle()
                 }
-            }
-            val scan = VisualTree(owner.page, geometry.display, selection, target, viewport, redactedBoxes, focusEditable)
-            val fingerprint = scan.check(root, app.title?.toString()) ?: return null
+            val area = if (viewport || selection == null) checked.geometry.visible else selection
             val permitTooltip = allowSamePackageTooltip && selection == null && target == null
             var cumulativeTooltipArea = 0L
-            if (layers.any {
+            if (attemptLayers.any {
                     it !== app &&
                         it.type != Window.TYPE_ACCESSIBILITY_OVERLAY &&
                         it.obstructs(
                             app,
                             owner.page.pkg,
                             area,
-                            geometry.display,
-                            geometry.window,
-                            geometry.visible,
+                            checked.geometry.display,
+                            checked.geometry.window,
+                            checked.geometry.visible,
                             density,
                             allowSystemFloatingButton,
                             exemptSystemEdgeBoxes,
                             permitTooltip,
-                            scan.hasVisibleEditable,
+                            checked.hasVisibleEditable,
                         ) { tooltipBounds ->
                             cumulativeTooltipArea += tooltipBounds.width.toLong() * tooltipBounds.height.toLong()
-                            isWithinTooltipAreaBudget(cumulativeTooltipArea, geometry.visible)
+                            isWithinTooltipAreaBudget(cumulativeTooltipArea, checked.geometry.visible)
                         }
                 }
             ) {
-                return null
+                return@runBoundedReadAttempts ReadAttemptResult.Done(null)
             }
-            if (owner != visualOwner(client)) return null
-            return GuideVisualEvidence(owner, geometry, fingerprint, viewport, redactedBoxes.distinct(), scan.hasVisibleEditable)
+            if (owner != visualOwner(client)) return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+            ReadAttemptResult.Done(
+                GuideVisualEvidence(
+                    owner,
+                    checked.geometry,
+                    checked.fingerprint,
+                    viewport,
+                    checked.redactedBoxes.distinct(),
+                    checked.hasVisibleEditable,
+                ),
+            )
         } finally {
-            root.recycle()
+            attemptLayers.forEach { it.recycle() }
         }
-    } finally {
-        layers.forEach { it.recycle() }
     }
 }
 
@@ -375,6 +400,13 @@ private class VisualSubtree(
 
 private val EMPTY_VISUAL_SUBTREE = VisualSubtree(false, emptyList())
 
+private class VisualRootCheck(
+    val geometry: GuideVisualGeometry,
+    val fingerprint: String,
+    val redactedBoxes: List<GuideVisualBox>,
+    val hasVisibleEditable: Boolean,
+)
+
 /** Never collects text from editable or sensitive fields; sensitive field boxes are recorded for pixel redaction. */
 private class VisualTree(
     private val page: GuideWindow,
@@ -386,10 +418,12 @@ private class VisualTree(
     initialHasVisibleEditable: Boolean,
 ) {
     private val labels = mutableListOf<String>()
-    private val trace = StringBuilder()
-    private var remaining = 4000
+    private var remainingTextBudget = 512_000
+    private var remaining = MAX_SECURITY_NODES
     private var hitGenericAffirmative = false
     var hasVisibleEditable = initialHasVisibleEditable
+        private set
+    var treeMutated = false
         private set
 
     fun check(
@@ -399,7 +433,7 @@ private class VisualTree(
         if (!title.isNullOrBlank()) labels.add(title)
         if (scan(root, 0) == null || unsafeVisualText(labels, hasVisibleEditable)) return null
         if (target != null && hitGenericAffirmative && isDestructiveConfirmationDialog(labels.asSequence())) return null
-        return phoneTextDigest(trace.toString())
+        return ""
     }
 
     private fun scan(
@@ -445,27 +479,25 @@ private class VisualTree(
             hit = target != null && rect.contains(target.first, target.second)
             if (hit && (!node.isEnabled || editable)) return null
             if (hit && node.isCheckable && names.any { isSensitiveToggleLabel(it.toString()) }) return null
-            trace
-                .append(depth)
-                .append(rect)
-                .append(node.isEnabled)
-                .append(node.isClickable)
-                .append(node.isCheckable)
             for (value in names) {
                 if (value.isBlank()) continue
-                if (value.length > 32_768 || trace.length + value.length > 512_000) return null
+                if (value.length > 32_768 || value.length > remainingTextBudget) return null
                 val label = value.toString()
                 if (hit && !mayClickGuideLabel(label)) return null
                 if (hit && isGenericAffirmativeButton(label)) hitGenericAffirmative = true
                 ownLabels.add(label)
                 labels.add(label)
-                trace.append(label.length).append(':').append(label)
+                remainingTextBudget -= value.length
             }
         }
         if (node.childCount > 1000) return null
         val childLabels = mutableListOf<String>()
         for (index in 0 until node.childCount) {
-            val child = node.getChild(index) ?: (if (node.refresh()) node.getChild(index) else null) ?: return null
+            val child = node.getChild(index)
+            if (child == null) {
+                treeMutated = true
+                return null
+            }
             val childSummary =
                 try {
                     scan(child, depth + 1)
