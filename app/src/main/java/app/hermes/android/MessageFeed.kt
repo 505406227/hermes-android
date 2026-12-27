@@ -42,6 +42,13 @@ internal data class MessageFeedRow(
     }
 }
 
+/** Opening a group or editor must use exactly the object which supplied this row. */
+internal fun MessageFeedRow.canOpenConversation(denied: (String?, String?) -> Boolean): Boolean {
+    val target = item.nonHistoryTarget
+    if (room !== target?.room || (target != null && local !== target.editor)) return false
+    return item.allowsNavigation(profile, denied)
+}
+
 /** A shared fallback icon cannot distinguish conversations with the same title under different Bots. */
 internal fun List<MessageFeedRow>.ambiguousTitles(): Set<String> {
     val owners = mutableMapOf<String, String>()
@@ -149,7 +156,7 @@ internal fun rememberMessageFeed(
                 row.isExternalChannelItem() ||
                 !row.cloudArchived &&
                 !row.inPrivateFeed() ||
-                !row.allowsSessionAccess(profile, denied)
+                !row.allowsNavigation(profile, denied)
             ) {
                 return@mapNotNull null
             }
@@ -157,6 +164,8 @@ internal fun rememberMessageFeed(
             val local =
                 if (entry != null) {
                     identityIndex.findLocalSession(entry, state.sessions.values)
+                } else if (row.nonHistoryTarget != null) {
+                    row.nonHistoryTarget.editor
                 } else {
                     sessionByKey[row.key.removePrefix("local:")]
                         ?: state.composer.takeIf { row.key == "local:${it.key}" }
@@ -230,6 +239,10 @@ internal fun rememberMessageFeed(
                         lastActiveAt = summary.time,
                         profileName = room.profile,
                         onSelect = { onGroup(room) },
+                        nonHistoryTarget =
+                            groups.captureRoomRead(room).let { read ->
+                                SidebarNonHistoryTarget.group(room) { read() && canDisplay(room.profile) }
+                            },
                     )
                 MessageFeedRow(item, summary, shelves.firstOrNull { it.matches(item) }?.shelf, room = room)
             }

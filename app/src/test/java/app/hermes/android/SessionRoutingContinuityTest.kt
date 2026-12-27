@@ -70,6 +70,127 @@ class SessionRoutingContinuityTest {
     }
 
     @Test
+    fun theDrawerAndFeedRetainTheSamePendingEditorUntilItsOwnerOrIdentityChanges() {
+        val opened = mutableListOf<String>()
+        val composer = state.newChatFor("alpha")
+        assertTrue(composer.saveComposer(ComposerQueue(), "pending", emptyList()))
+        val archived = state.trackSession("draft", "alpha", localArchive = true)
+        assertTrue(archived.saveComposer(ComposerQueue(), "older", emptyList()))
+        val detached = SessionState("draft-editor").apply { botProfile = "alpha" }
+        state.sessions[detached.key] = detached
+        assertTrue(detached.saveComposer(ComposerQueue(), "offline", emptyList()))
+        state.currentKey = old.key
+        var allowed = true
+        val rows =
+            sessionSidebarItems(
+                state,
+                onLocal = { opened += it },
+                onRemote = { error("No history navigation") },
+                canDisplayProfile = { allowed && it == "alpha" },
+                includeCached = true,
+            )
+        val summary = MessageSummary("Draft", 1L, 0, MessageStatus.Unsent)
+        val items = listOf(composer, archived, detached)
+        val displayed =
+            items.map { editor ->
+                val row = rows.single { it.nonHistoryTarget?.editor === editor }
+                assertTrue(row.inPrivateFeed())
+                assertTrue(row.accessReviewKeys().isEmpty())
+                assertFalse(row.allowsSessionAccess("alpha") { _, _ -> false })
+                val guarded = requireNotNull(row.guardedForDrawer(state) { _, _ -> false })
+                val message = MessageFeedRow(row, summary, null, local = editor)
+                assertTrue(message.canOpenConversation { _, _ -> false })
+                assertFalse(message.copy(local = old).canOpenConversation { _, _ -> false })
+                assertNull(row.copy(nonHistoryTarget = null).guardedForDrawer(state) { _, _ -> false })
+                assertNull(row.copy(sessionIds = setOf(tip)).guardedForDrawer(state) { _, _ -> false })
+                guarded.onSelect()
+                guarded
+            }
+        assertEquals(items.map { it.key }, opened)
+        assertNull(displayed[1].guardedForDrawer(state) { _, id -> id == "draft" })
+        composer.previewUnavailable = true
+        assertNull(displayed[0].guardedForDrawer(state) { _, _ -> false })
+        composer.previewUnavailable = false
+        detached.stale = true
+        assertNull(displayed[2].guardedForDrawer(state) { _, _ -> false })
+        detached.stale = false
+        val gen = state.authGeneration
+        state.authGeneration++
+        assertNull(displayed[2].guardedForDrawer(state) { _, _ -> false })
+        state.authGeneration = gen
+        detached.storedSessionId = "hist-1"
+        assertNull(displayed[2].guardedForDrawer(state) { _, _ -> false })
+        detached.storedSessionId = null
+        detached.hostedRoomKey = "room-1"
+        assertNull(displayed[2].guardedForDrawer(state) { _, _ -> false })
+        detached.hostedRoomKey = null
+        val spoofBase = rows.single { it.nonHistoryTarget?.editor === detached }
+        val spoofFeed = MessageFeedRow(spoofBase.copy(nonHistoryTarget = null), summary, null, local = detached)
+        assertFalse(spoofFeed.canOpenConversation { _, _ -> false })
+        val spoofGroup = spoofFeed.copy(item = spoofBase.copy(nonHistoryTarget = null, key = "group:main"))
+        assertFalse(spoofGroup.canOpenConversation { _, _ -> false })
+        assertFalse(spoofFeed.copy(item = spoofBase.copy(cloudArchived = true)).canOpenConversation { _, _ -> false })
+        assertFalse(spoofFeed.copy(item = spoofBase.copy(isFork = true)).canOpenConversation { _, _ -> false })
+        assertFalse(spoofFeed.copy(item = spoofBase.copy(isQuarantined = true)).canOpenConversation { _, _ -> false })
+        assertFalse(spoofFeed.copy(item = spoofBase.copy(reviewAliases = setOf(tip))).canOpenConversation { _, _ -> false })
+        detached.holdForAccessLoss()
+        assertNull(displayed[2].guardedForDrawer(state) { _, _ -> false })
+        opened.clear()
+        allowed = false
+        displayed.forEach { it.onSelect() }
+        assertTrue(opened.isEmpty())
+        allowed = true
+        composer.botProfile = "other"
+        archived.placeholderSid = false
+        state.sessions[detached.key] = SessionState(detached.key).apply { botProfile = "alpha" }
+        displayed.forEach { it.onSelect() }
+        assertTrue(opened.isEmpty())
+        assertEquals("pending", composer.input)
+        assertEquals("older", archived.input)
+        assertEquals("offline", detached.input)
+    }
+
+    @Test
+    fun groupNavigationUsesTheRoomItselfAndRechecksItsReadGrantWithoutInventingSessionIds() {
+        val room = HostedGroupRoom("alpha", "r", "Team", listOf(HostedGroupMember("alpha")), true, 5L)
+        var allowed = true
+        var opened = 0
+        val group =
+            SessionSidebarItem(
+                key = room.key,
+                title = room.name,
+                status = null,
+                selected = false,
+                lastActiveAt = room.updatedAt,
+                onSelect = { opened++ },
+                profileName = room.profile,
+                nonHistoryTarget = SidebarNonHistoryTarget.group(room) { allowed },
+            )
+        val denied: (String?, String?) -> Boolean = { _, _ -> error("Group is not a private session") }
+        val row = mergeSidebarAllItems(listOf(group), emptyList(), emptyList(), emptySet()).single()
+        val message = MessageFeedRow(row, MessageSummary("message", 2L, 0, MessageStatus.Idle), null, room = room)
+        assertFalse(row.allowsSessionAccess("alpha", denied))
+        val rendered = requireNotNull(row.guardedForDrawer(state, denied))
+        assertTrue(message.canOpenConversation(denied))
+        assertFalse(message.copy(room = null).canOpenConversation(denied))
+        assertFalse(message.copy(room = room.copy(id = "other")).canOpenConversation(denied))
+        assertNull(row.copy(nonHistoryTarget = null).guardedForDrawer(state, denied))
+        assertNull(row.copy(profileName = "other").guardedForDrawer(state, denied))
+        assertNull(row.copy(key = "group:main").guardedForDrawer(state, denied))
+        assertNull(row.copy(reviewAliases = setOf(tip)).guardedForDrawer(state, denied))
+        rendered.onSelect()
+        assertEquals(1, opened)
+        allowed = false
+        assertNull(row.guardedForDrawer(state, denied))
+        assertFalse(message.canOpenConversation(denied))
+        rendered.onSelect()
+        allowed = true
+        state.authGeneration++
+        rendered.onSelect()
+        assertEquals(1, opened)
+    }
+
+    @Test
     fun onlyTheDisplayedBranchCanOpenAndItsOriginalPermissionsAreCheckedAgainAtTheTap() {
         val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
         val link = SessionForkLink(root, tip, parent.title, entry.title)

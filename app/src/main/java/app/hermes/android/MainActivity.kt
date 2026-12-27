@@ -10383,7 +10383,7 @@ internal fun Root(
                     state.authGeneration != uiAuth ||
                     !canDisplayProfile(row.profile) ||
                     (row.room == null && !canListSessions(row.profile)) ||
-                    !target.allowsSessionAccess(row.profile, sprint::isPhysicalSessionDenied)
+                    !row.canOpenConversation(sprint::isPhysicalSessionDenied)
                 ) {
                     return
                 }
@@ -11080,6 +11080,10 @@ internal fun Root(
                                 selected = currentRoom?.key == room.key,
                                 lastActiveAt = room.updatedAt,
                                 onSelect = { openRoom(room) },
+                                nonHistoryTarget =
+                                    groups.captureRoomRead(room).let { read ->
+                                        SidebarNonHistoryTarget.group(room) { read() && canDisplayProfile(room.profile) }
+                                    },
                                 profileName = room.profile,
                                 displayStatus = groupStatus,
                             )

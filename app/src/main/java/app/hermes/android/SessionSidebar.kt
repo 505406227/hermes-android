@@ -189,6 +189,7 @@ internal data class SessionSidebarItem(
     // Extra identities require permission. Other branches only widen the scope of deletion.
     val reviewAliases: Set<String> = emptySet(),
     val deletionAliases: Set<String> = emptySet(),
+    val nonHistoryTarget: SidebarNonHistoryTarget? = null,
 )
 
 internal fun SessionSidebarItem.resolvedProfileName(): String? =
@@ -434,6 +435,94 @@ internal fun SessionIdentityIndex.archiveReviewKeys(
     return keys
 }
 
+/** A room or local editor has its own identity. Neither can authorize a history read. */
+internal class SidebarNonHistoryTarget private constructor(
+    private val key: String,
+    private val owner: String?,
+    val room: HostedGroupRoom?,
+    val editor: SessionState?,
+    private val current: DeliveryPermission,
+) {
+    fun matches(
+        row: SessionSidebarItem,
+        profile: String?,
+        denied: (String?, String?) -> Boolean,
+    ): Boolean {
+        if (key != row.key ||
+            profile != owner ||
+            row.profileName != owner ||
+            row.directoryEntry != null ||
+            row.localHistoryKey != null ||
+            row.sessionIds.isNotEmpty() ||
+            row.reviewAliases.isNotEmpty() ||
+            row.deletionAliases.isNotEmpty() ||
+            row.cloudArchived ||
+            row.isFork ||
+            row.isQuarantined ||
+            !current()
+        ) {
+            return false
+        }
+        if (editor == null) return true
+        return !editor.previewUnavailable &&
+            !editor.stale &&
+            !denied(owner, editor.sessionId) &&
+            !denied(owner, editor.storedSessionId) &&
+            !denied(owner, editor.confirmedRealSid)
+    }
+
+    companion object {
+        fun group(
+            room: HostedGroupRoom,
+            read: DeliveryPermission,
+        ) = SidebarNonHistoryTarget(room.key, room.profile, room, null, read)
+
+        fun local(
+            state: ChatState,
+            editor: SessionState,
+            visible: (String?) -> Boolean,
+        ): SidebarNonHistoryTarget? {
+            if (editor.hostedRoomKey != null ||
+                editor.historySessionId != null ||
+                editor.confirmedRealSid != null ||
+                editor.stale
+            ) {
+                return null
+            }
+            val placeholder = editor.placeholderSid
+            val id = editor.sessionId
+            val stored = editor.storedSessionId
+            if (!placeholder && (id != null || stored != null)) return null
+            val profile = editor.botProfile
+            val slot = editor.composerSlot
+            val revision = editor.accessRevision
+            val generation = state.authGeneration
+            val key = if (placeholder) localSessionSlot(profile, id ?: return null, true) else "local:${editor.key}"
+            return SidebarNonHistoryTarget(key, profile, null, editor) {
+                val now = state.sessions[editor.key] ?: state.composer.takeIf { it.key == editor.key }
+                now === editor &&
+                    state.authGeneration == generation &&
+                    editor.accessRevision == revision &&
+                    editor.botProfile == profile &&
+                    editor.composerSlot == slot &&
+                    !editor.stale &&
+                    editor.hostedRoomKey == null &&
+                    editor.historySessionId == null &&
+                    editor.placeholderSid == placeholder &&
+                    editor.sessionId == id &&
+                    editor.storedSessionId == stored &&
+                    editor.confirmedRealSid == null &&
+                    visible(profile)
+            }
+        }
+    }
+}
+
+internal fun SessionSidebarItem.allowsNavigation(
+    profile: String?,
+    denied: (String?, String?) -> Boolean,
+): Boolean = nonHistoryTarget?.matches(this, profile, denied) ?: allowsSessionAccess(profile, denied)
+
 /** The displayed entry can omit an alias that still participates in the access decision. */
 internal fun SessionSidebarItem.guardedForDrawer(
     state: ChatState,
@@ -441,9 +530,9 @@ internal fun SessionSidebarItem.guardedForDrawer(
 ): SessionSidebarItem? {
     val generation = state.authGeneration
     val profile = resolvedProfileName()
-    if (!allowsSessionAccess(profile, denied)) return null
+    if (!allowsNavigation(profile, denied)) return null
     return copy(onSelect = {
-        if (state.logged && state.authGeneration == generation && state.appScope.isActive && allowsSessionAccess(profile, denied)) {
+        if (state.logged && state.authGeneration == generation && state.appScope.isActive && allowsNavigation(profile, denied)) {
             onSelect()
         }
     })
@@ -1027,6 +1116,7 @@ internal fun sessionSidebarItems(
                     lastActiveAt = session.updatedAt,
                     onSelect = { onLocal(session.key) },
                     profileName = session.botProfile,
+                    nonHistoryTarget = SidebarNonHistoryTarget.local(state, session, canDisplayProfile),
                     hasLocalDraft = session.hasComposerDraft,
                     displayStatus = SessionDisplayStatus.Idle,
                 )
@@ -1083,6 +1173,16 @@ internal fun sessionSidebarItems(
                     session.sessionId != null -> sidebarSessionKey(profileSessionKey(session.botProfile, session.sessionId!!), session)
                     else -> "local:${session.key}"
                 }
+            val ids = if (crossesFork) emptySet() else session.sidebarIds(index)
+            val rowIsFork =
+                !crossesFork &&
+                    session.sessionId?.let { profileSessionKey(session.botProfile, it) in index.forkChildKeys } == true
+            val localTarget =
+                if (!crossesFork && !rowIsFork && itemKey == "local:${session.key}" && ids.isEmpty()) {
+                    SidebarNonHistoryTarget.local(state, session, canDisplayProfile)
+                } else {
+                    null
+                }
             SessionSidebarItem(
                 key = itemKey,
                 title = session.activeSidebarTitle(),
@@ -1090,17 +1190,16 @@ internal fun sessionSidebarItems(
                 selected = !externalSelection && session.key == state.currentKey,
                 lastActiveAt = session.localMessageActivityAt,
                 onSelect = { onLocal(session.key) },
+                nonHistoryTarget = localTarget,
                 // A mixed cache retains its editor, never a shortcut to either history.
-                sessionIds = if (crossesFork) emptySet() else session.sidebarIds(index),
+                sessionIds = ids,
                 reviewAliases = if (crossesFork) session.knownSessionKeys() else emptySet(),
                 localHistoryKey = session.takeUnless { crossesFork }?.sidebarHistoryKey(),
                 profileName = session.botProfile,
                 sourceChannel = session.sourceChannel,
                 hasLocalDraft = session.hasComposerDraft,
                 displayStatus = typedStatus,
-                isFork =
-                    !crossesFork &&
-                        session.sessionId?.let { profileSessionKey(session.botProfile, it) in index.forkChildKeys } == true,
+                isFork = rowIsFork,
                 isQuarantined = crossesFork,
             )
         }
@@ -1150,6 +1249,7 @@ internal fun sessionSidebarItems(
             lastActiveAt = 0L,
             onSelect = { onLocal(composer.key) },
             profileName = composer.botProfile,
+            nonHistoryTarget = SidebarNonHistoryTarget.local(state, composer, canDisplayProfile),
             hasLocalDraft = composer.hasComposerDraft,
         ),
     ) + withForks
