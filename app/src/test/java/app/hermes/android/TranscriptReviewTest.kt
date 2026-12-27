@@ -93,7 +93,8 @@ class TranscriptReviewTest {
         assertFalse(displayed())
         val hidden = flow.outputFor(chosen)
         assertTrue(hidden())
-        flow.format = TranscriptFormat.Picture
+        assertEquals(TranscriptFormat.Picture, flow.format)
+        flow.format = TranscriptFormat.Markdown
         assertFalse(hidden())
         val image = flow.outputFor(chosen)
         assertTrue(image())

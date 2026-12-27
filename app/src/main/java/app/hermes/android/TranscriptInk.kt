@@ -1,7 +1,9 @@
 package app.hermes.android
 
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.SpannableStringBuilder
@@ -15,7 +17,10 @@ import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import androidx.core.graphics.withSave
 import androidx.core.graphics.withTranslation
+import com.caverock.androidsvg.RenderOptions
+import com.caverock.androidsvg.SVG
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal class TranscriptPiece(
     val height: Int,
@@ -70,9 +75,17 @@ internal object TranscriptInk {
         for ((content, style) in runs) {
             if (content.isEmpty()) continue
             val start = text.length
-            text.append(content)
+            if (!style.code && hasInlineMathDelimiter(content)) {
+                appendInlineMathToSpannable(text, content, secondary, faint)
+            } else {
+                text.append(content)
+            }
 
-            fun mark(span: Any) = text.setSpan(span, start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            fun mark(span: Any) {
+                if (text.length > start) {
+                    text.setSpan(span, start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
             if (style.strong) mark(StyleSpan(Typeface.BOLD))
             if (style.emphasis) mark(StyleSpan(Typeface.ITALIC))
             if (style.strikethrough) mark(StrikethroughSpan())
@@ -181,10 +194,93 @@ internal object TranscriptInk {
         return result
     }
 
-    private fun paragraph(
+    internal fun svgPiece(
+        svg: SVG,
+        width: Int,
+        locale: HermesLocale = HermesLocale.ZH_CN,
+    ): TranscriptPiece {
+        val pad = 16
+        val drawW = (width - pad * 2).coerceAtLeast(1)
+        val ratio = svg.aspectRatio().takeIf { it.isFinite() && it > 0f } ?: 1f
+        val drawH = (drawW / ratio).roundToInt().coerceIn(80, 1720)
+        val cardH = drawH + pad * 2
+        val cardBg = pen(Color.WHITE)
+        val cardBorder =
+            pen(border).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+        val fallbackLabel = documentFallbackLabel(WebFormat.SVG, locale)
+        val fallbackPaint = font(32, secondary, weight = true)
+        return TranscriptPiece(cardH + PARAGRAPH_GAP) {
+            val rect = RectF(0f, 0f, width.toFloat(), cardH.toFloat())
+            drawRoundRect(rect, 24f, 24f, cardBg)
+            drawRoundRect(rect, 24f, 24f, cardBorder)
+            withSave {
+                translate(pad.toFloat(), pad.toFloat())
+                clipRect(0, 0, drawW, drawH)
+                val saveCount = save()
+                try {
+                    svg.renderToCanvas(this, RenderOptions.create().viewPort(0f, 0f, drawW.toFloat(), drawH.toFloat()))
+                } catch (_: Exception) {
+                    restoreToCount(saveCount)
+                    val tx =
+                        if (locale == HermesLocale.AR) {
+                            (drawW - 16f - fallbackPaint.measureText(fallbackLabel)).coerceAtLeast(16f)
+                        } else {
+                            16f
+                        }
+                    drawText(fallbackLabel, tx, drawH / 2f + 11f, fallbackPaint)
+                } finally {
+                    restoreToCount(saveCount)
+                }
+            }
+        }
+    }
+
+    internal fun documentFallbackLabel(
+        format: WebFormat,
+        locale: HermesLocale = HermesLocale.ZH_CN,
+    ): String =
+        when (locale) {
+            HermesLocale.EN -> if (format == WebFormat.SVG) "SVG preview unavailable" else "HTML preview unavailable"
+            HermesLocale.AR -> if (format == WebFormat.SVG) "تعذّر عرض معاينة SVG" else "تعذّر عرض معاينة HTML"
+            else -> if (format == WebFormat.SVG) "SVG 图预览暂不可用" else "HTML 网页预览暂不可用"
+        }
+
+    internal fun documentFallbackPiece(
+        format: WebFormat,
+        width: Int,
+        locale: HermesLocale = HermesLocale.ZH_CN,
+    ): TranscriptPiece {
+        val label = documentFallbackLabel(format, locale)
+        val paint = font(34, secondary, weight = true)
+        val height = 104
+        val cardBg = pen(codePaper)
+        val cardBorder =
+            pen(border).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+        val textX =
+            if (locale == HermesLocale.AR) {
+                (width - 32f - paint.measureText(label)).coerceAtLeast(32f)
+            } else {
+                32f
+            }
+        return TranscriptPiece(height + PARAGRAPH_GAP) {
+            val rect = RectF(0f, 0f, width.toFloat(), height.toFloat())
+            drawRoundRect(rect, 22f, 22f, cardBg)
+            drawRoundRect(rect, 22f, 22f, cardBorder)
+            drawText(label, textX, height / 2f + 12f, paint)
+        }
+    }
+
+    internal fun paragraph(
         block: AssistantRichBlock,
         width: Int,
     ): List<TranscriptPiece> {
+        block.mathBlock?.let { return renderMathBlockPieces(it, width) }
         block.table?.let { return table(it, width) }
         if (block.divider) return listOf(TranscriptPiece(34) { drawRect(0f, 5f, width.toFloat(), 8f, pen(border)) })
         val prefix =
@@ -210,6 +306,8 @@ internal object TranscriptInk {
     fun reply(
         value: String,
         width: Int,
+        locale: HermesLocale = HermesLocale.ZH_CN,
+        renderDocument: ((WebFormat, String, Int) -> List<TranscriptPiece>)? = null,
     ): List<TranscriptPiece> {
         val pieces =
             excerptBlocks(value).flatMap { part ->
@@ -222,6 +320,15 @@ internal object TranscriptInk {
                             font(36, primary, fixed = true),
                             code = part.language,
                         )
+                    is ExcerptBlock.Document ->
+                        if (renderDocument != null) {
+                            renderDocument(part.format, part.source, width)
+                        } else if (part.format == WebFormat.SVG) {
+                            parseAssistantSvg(part.source, darkInk = null)?.let { listOf(svgPiece(it, width, locale)) }
+                                ?: listOf(documentFallbackPiece(part.format, width, locale))
+                        } else {
+                            listOf(documentFallbackPiece(part.format, width, locale))
+                        }
                 }
             }
         return pieces.ifEmpty { text(value, width, font(42)) }

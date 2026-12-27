@@ -55,12 +55,85 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+internal data class PhoneAccountLabels(
+    val menuTitle: String,
+    val chooseAccount: String,
+    val reloginSuffix: String,
+    val signedInBadge: String,
+    val reauthorize: String,
+    val authorizedBadge: String,
+    val authorize: String,
+    val browserOpenError: String,
+    val requestingCode: String,
+    val verifyCodeHint: String,
+    val copyCode: String,
+    val codeLabel: String,
+    val openAuthPage: String,
+    val cancel: String,
+)
+
+internal fun phoneAccountLabels(locale: HermesLocale): PhoneAccountLabels =
+    when (locale) {
+        HermesLocale.ZH_CN ->
+            PhoneAccountLabels(
+                menuTitle = "订阅账号授权",
+                chooseAccount = "选择订阅账号",
+                reloginSuffix = "重新登录",
+                signedInBadge = "已登录",
+                reauthorize = "重新授权",
+                authorizedBadge = "已授权",
+                authorize = "授权",
+                browserOpenError = "无法打开授权页，请重试。",
+                requestingCode = "正在申请授权码…",
+                verifyCodeHint = "请在授权页核对账号和授权码。",
+                copyCode = "复制授权码",
+                codeLabel = "授权码",
+                openAuthPage = "打开授权页",
+                cancel = "取消",
+            )
+        HermesLocale.AR ->
+            PhoneAccountLabels(
+                menuTitle = "تسجيل دخول حساب الاشتراك",
+                chooseAccount = "اختر حسابًا",
+                reloginSuffix = "إعادة تسجيل الدخول",
+                signedInBadge = "تم تسجيل الدخول",
+                reauthorize = "إعادة التفويض",
+                authorizedBadge = "مفوّض",
+                authorize = "تفويض",
+                browserOpenError = "تعذّر فتح صفحة التفويض. يُرجى إعادة المحاولة.",
+                requestingCode = "جارٍ طلب رمز التفويض...",
+                verifyCodeHint = "تحقّق من الحساب والرمز في صفحة التفويض.",
+                copyCode = "نسخ رمز التفويض",
+                codeLabel = "رمز التفويض",
+                openAuthPage = "فتح صفحة التفويض",
+                cancel = "إلغاء",
+            )
+        else ->
+            PhoneAccountLabels(
+                menuTitle = "Subscription account sign-in",
+                chooseAccount = "Choose account",
+                reloginSuffix = "Sign in again",
+                signedInBadge = "Signed in",
+                reauthorize = "Reauthorize",
+                authorizedBadge = "Authorized",
+                authorize = "Authorize",
+                browserOpenError = "Could not open the authorization page. Please try again.",
+                requestingCode = "Requesting authorization code...",
+                verifyCodeHint = "Verify your account and code on the authorization page.",
+                copyCode = "Copy authorization code",
+                codeLabel = "Authorization code",
+                openAuthPage = "Open authorization page",
+                cancel = "Cancel",
+            )
+    }
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneAccountMenu(
     selected: AccountProvider?,
     start: (AccountProvider) -> Unit,
 ) {
+    val labels = phoneAccountLabels(LocalHermesLocale.current)
     var show by remember { mutableStateOf(false) }
     FlowRow(
         Modifier.fillMaxWidth(),
@@ -68,16 +141,16 @@ internal fun PhoneAccountMenu(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("订阅账号授权", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(labels.menuTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Box {
             TextButton(onClick = { show = true }, modifier = Modifier.testTag("account-menu")) {
-                Text(if (selected == null) "选择订阅账号" else selected.label, Modifier.padding(end = 4.dp))
+                Text(if (selected == null) labels.chooseAccount else selected.label, Modifier.padding(end = 4.dp))
                 AppIcon(AppIconName.ChevronDown, size = 16.dp)
             }
             DropdownMenu(expanded = show, onDismissRequest = { show = false }, shape = MaterialTheme.shapes.large) {
                 AccountProvider.entries.forEach { provider ->
                     DropdownMenuItem(
-                        text = { Text(if (provider == selected) "${provider.label} · 重新登录" else provider.label) },
+                        text = { Text(if (provider == selected) "${provider.label} · ${labels.reloginSuffix}" else provider.label) },
                         modifier = Modifier.testTag("account-${provider.slug}"),
                         onClick = {
                             show = false
@@ -98,6 +171,7 @@ internal fun PhoneAccountProviderList(
     onAuthorize: (AccountProvider) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val labels = phoneAccountLabels(LocalHermesLocale.current)
     val providers = AccountProvider.entries
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -151,7 +225,7 @@ internal fun PhoneAccountProviderList(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (active) {
-                            HermesTonalBadge(text = "已登录", tone = HermesBadgeTone.Primary, tabular = false)
+                            HermesTonalBadge(text = labels.signedInBadge, tone = HermesBadgeTone.Primary, tabular = false)
                         }
                     }
                     val savedModel = saved?.model?.takeIf(String::isNotBlank)
@@ -175,18 +249,18 @@ internal fun PhoneAccountProviderList(
                                     .testTag("account-reauth-${provider.slug}"),
                         ) {
                             Text(
-                                text = "重新授权",
+                                text = labels.reauthorize,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = scheme.primary,
                             )
                         }
                     }
                     saved != null -> {
-                        HermesTonalBadge(text = "已授权", tone = HermesBadgeTone.Neutral, tabular = false)
+                        HermesTonalBadge(text = labels.authorizedBadge, tone = HermesBadgeTone.Neutral, tabular = false)
                     }
                     else -> {
                         Text(
-                            text = "授权",
+                            text = labels.authorize,
                             style = MaterialTheme.typography.labelMedium,
                             color = scheme.primary,
                         )
@@ -209,6 +283,8 @@ internal fun PhoneAccountLogin(
 ) {
     SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val labels = phoneAccountLabels(locale)
     val scheme = MaterialTheme.colorScheme
     var challenge by remember(provider) { mutableStateOf<AccountChallenge?>(null) }
     var browserError by remember(provider) { mutableStateOf<String?>(null) }
@@ -243,9 +319,9 @@ internal fun PhoneAccountLogin(
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: NativeSignInException) {
-                    browserError = failure.message
+                    browserError = localizeLoginTabMessage(failure.message, locale)?.takeIf(String::isNotBlank) ?: labels.browserOpenError
                 } catch (_: Exception) {
-                    browserError = "无法打开授权页，请重试。"
+                    browserError = labels.browserOpenError
                 } finally {
                     opening = null
                 }
@@ -303,7 +379,7 @@ internal fun PhoneAccountLogin(
     ) {
         Text(provider.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
-            if (challenge == null) "正在申请授权码…" else "请在授权页核对账号和授权码。",
+            if (challenge == null) labels.requestingCode else labels.verifyCodeHint,
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurfaceVariant,
         )
@@ -323,8 +399,8 @@ internal fun PhoneAccountLogin(
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.headlineSmall.tabular(),
                     )
-                    HermesIconButton(AppIconName.Copy, "复制授权码", {
-                        val clip = ClipData.newPlainText("授权码", pending.code)
+                    HermesIconButton(AppIconName.Copy, labels.copyCode, {
+                        val clip = ClipData.newPlainText(labels.codeLabel, pending.code)
                         clip.description.extras =
                             PersistableBundle().apply {
                                 putBoolean("android.content.extra.IS_SENSITIVE", true)
@@ -339,9 +415,9 @@ internal fun PhoneAccountLogin(
                 enabled = opening == null && window?.inApp != true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("account-open"),
-            ) { Text("打开授权页") }
+            ) { Text(labels.openAuthPage) }
             browserError?.let { SettingsNoticeCard(text = it, tone = HermesBadgeTone.Danger) }
         }
-        TextButton(onClick = ::stop, modifier = Modifier.testTag("account-cancel")) { Text("取消") }
+        TextButton(onClick = ::stop, modifier = Modifier.testTag("account-cancel")) { Text(labels.cancel) }
     }
 }

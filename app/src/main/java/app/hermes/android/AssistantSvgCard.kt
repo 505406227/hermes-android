@@ -21,13 +21,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.caverock.androidsvg.RenderOptions
 import com.caverock.androidsvg.SVG
 
@@ -43,7 +46,17 @@ internal fun parseAssistantSvg(
     if (code.length > SVG_MAX_CHARS || "<svg" !in code.lowercase()) return null
     val svg = runCatching { SVG.getFromString(if (darkInk == null) code else lightenBlack(code, darkInk)) }.getOrNull() ?: return null
     // 只写了 width/height 没写 viewBox 的图，补上 viewBox，才能按画布大小等比拉伸；否则只会按原始像素画在左上角。
-    if (svg.documentViewBox == null && svg.documentWidth > 0f && svg.documentHeight > 0f) {
+    val existingBox = svg.documentViewBox
+    if (existingBox != null) {
+        val bw = existingBox.width()
+        val bh = existingBox.height()
+        if (!bw.isFinite() || !bh.isFinite() || bw <= 0f || bh <= 0f) return null
+    } else if (
+        svg.documentWidth.isFinite() &&
+        svg.documentHeight.isFinite() &&
+        svg.documentWidth > 0f &&
+        svg.documentHeight > 0f
+    ) {
         svg.setDocumentViewBox(0f, 0f, svg.documentWidth, svg.documentHeight)
     }
     svg.setDocumentWidth("100%")
@@ -55,7 +68,9 @@ internal fun SVG.aspectRatio(): Float {
     val box = documentViewBox
     val width = box?.width() ?: 0f
     val height = box?.height() ?: 0f
-    return if (width > 0f && height > 0f) (width / height).coerceIn(0.2f, 5f) else 1f
+    if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return 1f
+    val ratio = width / height
+    return if (ratio.isFinite() && ratio > 0f) ratio.coerceIn(0.2f, 5f) else 1f
 }
 
 /** SVG 图卡：默认显示图，可切到源码或复制。使用低层画布表面；深色主题下没写颜色的默认黑色改成浅色。 */
@@ -67,6 +82,7 @@ internal fun AssistantSvgCard(
     showSaveAction: Boolean = true,
 ) {
     val typography = MaterialTheme.typography
+    val locale = LocalHermesLocale.current
     var showSource by remember(code) { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -111,10 +127,34 @@ internal fun AssistantSvgCard(
                     .heightIn(max = SVG_MAX_HEIGHT_DP.dp)
                     .aspectRatio(ratio)
                     .padding(8.dp)
+                    .clipToBounds()
                     .semantics { contentDescription = "SVG 图" },
             ) {
                 drawIntoCanvas { canvas ->
-                    svg.renderToCanvas(canvas.nativeCanvas, RenderOptions.create().viewPort(0f, 0f, size.width, size.height))
+                    val native = canvas.nativeCanvas
+                    val saveCount = native.save()
+                    try {
+                        svg.renderToCanvas(
+                            native,
+                            RenderOptions.create().viewPort(0f, 0f, size.width, size.height),
+                        )
+                    } catch (_: Exception) {
+                        native.restoreToCount(saveCount)
+                        val label = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
+                        val fallbackSp = 13.sp
+                        val rawPx = fallbackSp.toPx()
+                        val fontSizePx = maxOf(rawPx.toInt(), 16)
+                        val paint = TranscriptInk.font(fontSizePx, p.ink2.toArgb(), weight = true)
+                        val tx =
+                            if (locale == HermesLocale.AR) {
+                                (size.width - 12f - paint.measureText(label)).coerceAtLeast(12f)
+                            } else {
+                                12f
+                            }
+                        native.drawText(label, tx, size.height / 2f + paint.textSize * 0.35f, paint)
+                    } finally {
+                        native.restoreToCount(saveCount)
+                    }
                 }
             }
         }

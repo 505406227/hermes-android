@@ -333,14 +333,16 @@ private fun ReferencePicker(
     )
 }
 
+internal fun SessionState.canMutateDraftReferences(): Boolean =
+    !forkQuarantined &&
+        !directoryViewOnly &&
+        !previewUnavailable &&
+        writePolicy.canWrite
+
 @Composable
 internal fun ReferenceDraftBar(
     controls: ConversationReferences,
-    canMutate: () -> Boolean = {
-        !controls.session.forkQuarantined &&
-            !controls.session.directoryViewOnly &&
-            controls.session.writePolicy.canWrite
-    },
+    canMutate: () -> Boolean = { controls.session.canMutateDraftReferences() },
 ) {
     val selection = controls.session.queue.draftReferences ?: return
     val editable = !controls.session.preparingPhonePrompt

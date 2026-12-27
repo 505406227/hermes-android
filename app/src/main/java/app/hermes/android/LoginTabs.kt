@@ -37,11 +37,88 @@ internal class LoginWindow(
     }
 }
 
+internal data class LoginTabStrings(
+    val invalidUrl: String,
+    val alreadyOpen: String,
+    val interrupted: String,
+    val chooseBrowser: String,
+    val noCustomTabsToast: String,
+    val noBrowserFound: String,
+    val browserBlocked: String,
+)
+
+internal fun loginTabStrings(locale: HermesLocale): LoginTabStrings =
+    when (locale) {
+        HermesLocale.ZH_CN ->
+            LoginTabStrings(
+                invalidUrl = "授权地址无效，请重试。",
+                alreadyOpen = "已有授权页打开，请先完成或取消本次授权。",
+                interrupted = "登录已中断，请重试。",
+                chooseBrowser = "选择浏览器",
+                noCustomTabsToast = "浏览器不支持应用内标签页。授权后请返回 Hermes。",
+                noBrowserFound = "未找到可用的系统浏览器，请安装或启用浏览器后重试。",
+                browserBlocked = "系统未允许打开浏览器，请检查浏览器设置后重试。",
+            )
+        HermesLocale.AR ->
+            LoginTabStrings(
+                invalidUrl = "عنوان التفويض غير صالح. يُرجى إعادة المحاولة.",
+                alreadyOpen = "هناك صفحة تفويض مفتوحة بالفعل. أكملها أو ألغها أولًا.",
+                interrupted = "تمت مقاطعة تسجيل الدخول. يُرجى إعادة المحاولة.",
+                chooseBrowser = "اختر متصفحًا",
+                noCustomTabsToast = "لا يدعم هذا المتصفح علامات التبويب داخل التطبيق. ارجع إلى Hermes بعد التفويض.",
+                noBrowserFound = "لم يُعثر على متصفح نظام متاح. ثبّت متصفحًا أو فعّله ثم أعد المحاولة.",
+                browserBlocked = "لم يسمح النظام بفتح المتصفح. تحقّق من إعدادات المتصفح ثم أعد المحاولة.",
+            )
+        else ->
+            LoginTabStrings(
+                invalidUrl = "Invalid authorization URL. Please try again.",
+                alreadyOpen = "An authorization page is already open. Finish or cancel it first.",
+                interrupted = "Sign-in was interrupted. Please try again.",
+                chooseBrowser = "Choose a browser",
+                noCustomTabsToast = "This browser does not support in-app tabs. Return to Hermes after authorizing.",
+                noBrowserFound = "No system browser found. Install or enable a browser and try again.",
+                browserBlocked = "The system blocked opening the browser. Check browser settings and try again.",
+            )
+    }
+
+internal fun localizeLoginTabMessage(
+    message: String?,
+    locale: HermesLocale,
+): String? {
+    if (message == null) return null
+    val target = loginTabStrings(locale)
+    val catalogs =
+        listOf(
+            loginTabStrings(HermesLocale.ZH_CN),
+            loginTabStrings(HermesLocale.EN),
+            loginTabStrings(HermesLocale.AR),
+        )
+    return when {
+        catalogs.any { it.invalidUrl == message } -> target.invalidUrl
+        catalogs.any { it.alreadyOpen == message } -> target.alreadyOpen
+        catalogs.any { it.interrupted == message } -> target.interrupted
+        catalogs.any { it.noBrowserFound == message } -> target.noBrowserFound
+        catalogs.any { it.browserBlocked == message } -> target.browserBlocked
+        else -> message
+    }
+}
+
 /** A single login surface shared by Dashboard PKCE and the local model provider's device flow. */
 internal class LoginTabs(
     private val activity: ComponentActivity,
 ) : LoginBrowser,
     DefaultLifecycleObserver {
+    private fun currentLocale(): HermesLocale {
+        val main = activity as? MainActivity
+        main
+            ?.localeManager
+            ?.effectiveLocale
+            ?.value
+            ?.let { return it }
+        val locales = activity.resources.configuration.locales
+        return resolveEffectiveLocale(HermesLocale.SYSTEM, List(locales.size()) { locales[it] })
+    }
+
     private class Visit(
         val request: Int,
         val dismissed: () -> Unit,
@@ -66,12 +143,13 @@ internal class LoginTabs(
         url: HttpUrl,
         dismissed: () -> Unit,
     ): LoginWindow {
+        val strings = loginTabStrings(currentLocale())
         if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty()) {
-            throw NativeSignInException("授权地址无效，请重试。")
+            throw NativeSignInException(strings.invalidUrl)
         }
-        if (active != null) throw NativeSignInException("已有授权页打开，请先完成或取消本次授权。")
+        if (active != null) throw NativeSignInException(strings.alreadyOpen)
         if (activity.isFinishing || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            throw NativeSignInException("登录已中断，请重试。")
+            throw NativeSignInException(strings.interrupted)
         }
         val uri = Uri.parse(url.toString())
         try {
@@ -105,7 +183,7 @@ internal class LoginTabs(
                     currentCoroutineContext().ensureActive()
                     // A delayed service connection must not open over a new task or a cancelled visit.
                     if (active !== visit || activity.isFinishing || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                        throw NativeSignInException("登录已中断，请重试。")
+                        throw NativeSignInException(strings.interrupted)
                     }
                     val intent =
                         CustomTabsIntent
@@ -138,11 +216,11 @@ internal class LoginTabs(
                         Intent
                             .createChooser(
                                 choices.first(),
-                                "选择浏览器",
+                                strings.chooseBrowser,
                             ).putExtra(Intent.EXTRA_INITIAL_INTENTS, choices.drop(1).toTypedArray())
                     }
                 activity.startActivity(intent)
-                Toast.makeText(activity, "浏览器不支持应用内标签页。授权后请返回 Hermes。", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, strings.noCustomTabsToast, Toast.LENGTH_LONG).show()
                 active = visit
             }
             return LoginWindow(provider != null) {
@@ -156,9 +234,9 @@ internal class LoginTabs(
                 }
             }
         } catch (_: ActivityNotFoundException) {
-            throw NativeSignInException("未找到可用的系统浏览器，请安装或启用浏览器后重试。")
+            throw NativeSignInException(strings.noBrowserFound)
         } catch (_: SecurityException) {
-            throw NativeSignInException("系统未允许打开浏览器，请检查浏览器设置后重试。")
+            throw NativeSignInException(strings.browserBlocked)
         }
     }
 

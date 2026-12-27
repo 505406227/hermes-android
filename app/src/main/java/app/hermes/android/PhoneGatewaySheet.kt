@@ -128,6 +128,7 @@ internal fun PhoneServerRow(
 internal fun phoneEntryAddressProblem(
     address: String,
     fallback: String,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
     val raw = address.trim()
     val authority = raw.substringAfter("://", "").substringBefore('/')
@@ -136,7 +137,11 @@ internal fun phoneEntryAddressProblem(
     if (':' in host && !host.endsWith(']')) return fallback
     val corrected = raw.replaceFirst("://$authority", "://$host")
     if (PhoneProtocol.endpoint(corrected) == null) return fallback
-    return "冒号后输入端口号，或删除主机名后的冒号。"
+    return when (locale) {
+        HermesLocale.EN -> "Enter a port number after the colon, or remove the trailing colon."
+        HermesLocale.AR -> "أدخل رقم المنفذ بعد النقطتين، أو احذف النقطتين في نهاية اسم المضيف."
+        else -> "冒号后输入端口号，或删除主机名后的冒号。"
+    }
 }
 
 private fun phoneFailure(reason: String): AppStringKey =
@@ -321,6 +326,42 @@ internal fun PhoneConnectionRecovery(
     }
 }
 
+internal data class PhoneRunningDialogLabels(
+    val title: String,
+    val message: String,
+    val manage: String,
+    val cancel: String,
+    val stop: String,
+)
+
+internal fun phoneRunningDialogLabels(locale: HermesLocale): PhoneRunningDialogLabels =
+    when (locale) {
+        HermesLocale.EN ->
+            PhoneRunningDialogLabels(
+                title = "Local service is running",
+                message = "Changing the model service or stopping will interrupt the current task. Chats and settings are kept.",
+                manage = "Manage model service",
+                cancel = "Cancel",
+                stop = "Stop",
+            )
+        HermesLocale.AR ->
+            PhoneRunningDialogLabels(
+                title = "الخدمة المحلية قيد التشغيل",
+                message = "سيؤدي تعديل خدمة النموذج أو إيقافها إلى مقاطعة المهمة الحالية. تُحفظ المحادثات والإعدادات.",
+                manage = "إدارة خدمة النموذج",
+                cancel = "إلغاء",
+                stop = "إيقاف",
+            )
+        else ->
+            PhoneRunningDialogLabels(
+                title = "本地服务运行中",
+                message = "修改模型服务或停止运行会中断当前任务，会话和配置会保留。",
+                manage = "管理模型服务",
+                cancel = "取消",
+                stop = "停止运行",
+            )
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PhoneGatewaySheet(
@@ -332,20 +373,21 @@ internal fun PhoneGatewaySheet(
     val source = remember { dashboard.account }
     if (source?.api?.phone != null) {
         val scheme = MaterialTheme.colorScheme
+        val running = phoneRunningDialogLabels(LocalHermesLocale.current)
         AlertDialog(
             onDismissRequest = dashboard::dismissPhone,
             containerColor = scheme.surfaceContainerHigh,
             shape = RoundedCornerShape(28.dp),
             title = {
                 Text(
-                    "本地服务运行中",
+                    running.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
             },
             text = {
                 Text(
-                    "修改模型服务或停止运行会中断当前任务，会话和配置会保留。",
+                    running.message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
                 )
@@ -356,7 +398,7 @@ internal fun PhoneGatewaySheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HermesButton(
-                        text = "管理模型服务",
+                        text = running.manage,
                         onClick = { dashboard.leavePhone(true) },
                         style = HermesButtonStyle.Primary,
                         modifier = Modifier.fillMaxWidth().testTag("local-edit"),
@@ -366,13 +408,13 @@ internal fun PhoneGatewaySheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         HermesButton(
-                            text = "取消",
+                            text = running.cancel,
                             onClick = dashboard::dismissPhone,
                             style = HermesButtonStyle.Tonal,
                             modifier = Modifier.weight(1f),
                         )
                         HermesButton(
-                            text = "停止运行",
+                            text = running.stop,
                             onClick = { dashboard.leavePhone(false) },
                             style = HermesButtonStyle.Danger,
                             modifier = Modifier.weight(1f).testTag("local-stop"),
@@ -384,6 +426,7 @@ internal fun PhoneGatewaySheet(
         return
     }
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
     var attempt by remember { mutableIntStateOf(0) }
     val binding = remember(attempt) { PhoneBinding(context) }
     DisposableEffect(binding) {
@@ -436,17 +479,20 @@ internal fun PhoneGatewaySheet(
         authTab = if (account != null) 1 else 0
     }
     val reuse = phoneCanReuseKey(selected, endpoint, key)
-    val knownServiceLabel = localServiceTemplates.firstOrNull { it.baseUrl == endpoint?.toString() }?.label
+    val knownServiceLabel =
+        localServiceTemplates
+            .firstOrNull { it.baseUrl == endpoint?.toString() }
+            ?.displayLabel(locale)
     val name =
         label.trim().ifEmpty {
             knownServiceLabel
                 ?: endpoint?.let(PhoneProtocol::label)
-                ?: "自定义"
+                ?: customServiceName(locale)
         }
-    val missing = phoneAddressProblem(endpoint, key, reuse)
+    val missing = phoneAddressProblem(endpoint, key, reuse, locale)
     val addressProblem =
         if (account == null && details && endpoint == null && missing != null) {
-            phoneEntryAddressProblem(base, missing)
+            phoneEntryAddressProblem(base, missing, locale)
         } else {
             null
         }
@@ -617,7 +663,7 @@ internal fun PhoneGatewaySheet(
         if (authTab == 1 && account == null) {
             hermesString(AppStringKey.START_AUTH_REQUIRED)
         } else {
-            phoneStartRequirement(missing, model, catalogState.issue)
+            phoneStartRequirement(missing, model, catalogState.issue, locale)
         }
     val showForm = authorizing == null && !busy && settings != null && problem !in listOf("closed", "changed")
 
@@ -992,8 +1038,8 @@ internal fun PhoneGatewaySheet(
                                             endpoint,
                                             account = null,
                                             serviceLabel = name,
-                                            sendsKey =
-                                                key.isNotEmpty() || reuse,
+                                            sendsKey = key.isNotEmpty() || reuse,
+                                            locale = locale,
                                         ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant,
@@ -1016,7 +1062,14 @@ internal fun PhoneGatewaySheet(
                             )
                             if (account != null && endpoint != null) {
                                 Text(
-                                    text = phoneReceiverNotice(endpoint, account = account, serviceLabel = name, sendsKey = false),
+                                    text =
+                                        phoneReceiverNotice(
+                                            endpoint,
+                                            account = account,
+                                            serviceLabel = name,
+                                            sendsKey = false,
+                                            locale = locale,
+                                        ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant,
                                     modifier = Modifier.fillMaxWidth().testTag("local-receiver-notice"),
@@ -1072,6 +1125,7 @@ private fun LocalModelCard(
     discover: suspend () -> List<String>,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val locale = LocalHermesLocale.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val state = rememberServiceState(services, target)
@@ -1133,27 +1187,56 @@ private fun LocalModelCard(
                                     ensureActive()
                                     if (request !== coroutineContext.job) return@launch
                                     if (route != services.routeEpoch) {
-                                        result = "网络已变化，请重新读取。"
+                                        result =
+                                            when (locale) {
+                                                HermesLocale.EN -> "Network changed. Load the list again."
+                                                HermesLocale.AR -> "تغيّرت الشبكة. أعد تحميل القائمة."
+                                                else -> "网络已变化，请重新读取。"
+                                            }
                                         return@launch
                                     }
                                     models = received
                                     if (received.isEmpty()) {
                                         attempt.partial(ServiceIssue.INVALID_RESPONSE)
-                                        result = "列表为空，请手动输入模型名。"
+                                        result =
+                                            when (locale) {
+                                                HermesLocale.EN -> "The list is empty. Enter a model name manually."
+                                                HermesLocale.AR -> "القائمة فارغة. أدخل اسم نموذج يدويًا."
+                                                else -> "列表为空，请手动输入模型名。"
+                                            }
                                     } else {
                                         attempt.success()
-                                        result = "已读取 ${received.size} 个可选模型"
+                                        result =
+                                            when (locale) {
+                                                HermesLocale.EN -> "${received.size} models available"
+                                                HermesLocale.AR -> "${received.size} نماذج متاحة"
+                                                else -> "已读取 ${received.size} 个可选模型"
+                                            }
                                     }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: CatalogFailure) {
                                     ensureActive()
                                     attempt.failure(failure.issue, failure.retryAfterMs)
-                                    result = if (route == services.routeEpoch) catalogProblem(failure.issue) else "网络已变化，请重新读取。"
+                                    result =
+                                        if (route == services.routeEpoch) {
+                                            catalogProblem(failure.issue, locale)
+                                        } else {
+                                            when (locale) {
+                                                HermesLocale.EN -> "Network changed. Load the list again."
+                                                HermesLocale.AR -> "تغيّرت الشبكة. أعد تحميل القائمة."
+                                                else -> "网络已变化，请重新读取。"
+                                            }
+                                        }
                                 } catch (_: Exception) {
                                     ensureActive()
                                     attempt.unknown()
-                                    result = "未能读取列表，请重试或手动输入。"
+                                    result =
+                                        when (locale) {
+                                            HermesLocale.EN -> "Could not load the list. Retry or enter a model name manually."
+                                            HermesLocale.AR -> "تعذّر تحميل القائمة. أعد المحاولة أو أدخل اسم نموذج يدويًا."
+                                            else -> "未能读取列表，请重试或手动输入。"
+                                        }
                                 } finally {
                                     if (request === coroutineContext.job) request = null
                                 }
@@ -1175,6 +1258,7 @@ private fun LocalModelCard(
                 usable = usable,
                 model = model,
                 result = result,
+                locale = locale,
             )
         when {
             invalidModel -> {
@@ -1201,14 +1285,36 @@ internal fun phoneStartupStatusNote(
     phase: PhoneStartupPhase,
     resuming: Boolean,
     readyForChat: Boolean,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String =
-    when {
-        readyForChat -> "返回仍保留配置和会话。"
-        phase == PhoneStartupPhase.UNPACK && !resuming -> "首次启动较慢，取消保留配置和会话。"
-        phase == PhoneStartupPhase.CONFIGURE -> "保存后将立即启动本机服务。"
-        phase == PhoneStartupPhase.FORGET -> "本机会话记录会保留。"
-        phase == PhoneStartupPhase.CANCEL -> "配置和会话会保留在本机。"
-        else -> "取消后会保留配置和会话。"
+    when (locale) {
+        HermesLocale.EN ->
+            when {
+                readyForChat -> "Going back keeps your setup and chats."
+                phase == PhoneStartupPhase.UNPACK && !resuming -> "First launch takes longer. Canceling keeps your setup and chats."
+                phase == PhoneStartupPhase.CONFIGURE -> "Local service starts right after saving."
+                phase == PhoneStartupPhase.FORGET -> "Local chat history will be kept."
+                phase == PhoneStartupPhase.CANCEL -> "Your setup and chats stay on this phone."
+                else -> "Canceling keeps your setup and chats."
+            }
+        HermesLocale.AR ->
+            when {
+                readyForChat -> "العودة تحتفظ بالإعداد والمحادثات."
+                phase == PhoneStartupPhase.UNPACK && !resuming -> "التشغيل الأول يستغرق وقتًا أطول. الإلغاء يحتفظ بالإعداد والمحادثات."
+                phase == PhoneStartupPhase.CONFIGURE -> "تبدأ الخدمة المحلية فور الحفظ."
+                phase == PhoneStartupPhase.FORGET -> "سيتم الاحتفاظ بسجل المحادثات المحلية."
+                phase == PhoneStartupPhase.CANCEL -> "تبقى إعداداتك ومحادثاتك على هذا الهاتف."
+                else -> "الإلغاء يحتفظ بالإعداد والمحادثات."
+            }
+        else ->
+            when {
+                readyForChat -> "返回仍保留配置和会话。"
+                phase == PhoneStartupPhase.UNPACK && !resuming -> "首次启动较慢，取消保留配置和会话。"
+                phase == PhoneStartupPhase.CONFIGURE -> "保存后将立即启动本机服务。"
+                phase == PhoneStartupPhase.FORGET -> "本机会话记录会保留。"
+                phase == PhoneStartupPhase.CANCEL -> "配置和会话会保留在本机。"
+                else -> "取消后会保留配置和会话。"
+            }
     }
 
 @Composable
@@ -1224,14 +1330,20 @@ internal fun PhoneStartupStatus(
     val space = dimens.spacing
     val sizes = dimens.sizes
     val styles = HermesDesign.typography
+    val locale = LocalHermesLocale.current
     val headline =
         when {
-            readyForChat -> "本机已就绪"
+            readyForChat ->
+                when (locale) {
+                    HermesLocale.EN -> "Local service ready"
+                    HermesLocale.AR -> "الخدمة المحلية جاهزة"
+                    else -> "本机已就绪"
+                }
             resuming && phase != PhoneStartupPhase.UNPACK && phase != PhoneStartupPhase.CANCEL ->
                 hermesString(AppStringKey.START_OPENING_LOCAL_CHAT)
-            else -> phase.label
+            else -> phase.label(locale)
         }
-    val note = phoneStartupStatusNote(phase, resuming, readyForChat)
+    val note = phoneStartupStatusNote(phase, resuming, readyForChat, locale)
     val showCancel = phase.canCancel || readyForChat
     val showEnter = readyForChat && onEnterChat != null
 
@@ -1499,6 +1611,7 @@ internal fun PhoneLocalSetupPreview(
     onStart: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
+    val locale = LocalHermesLocale.current
     val cardShape = RoundedCornerShape(16.dp)
     val fieldShape = RoundedCornerShape(14.dp)
     val services = rememberPublicServices()
@@ -1510,9 +1623,15 @@ internal fun PhoneLocalSetupPreview(
     val selected = savedProfiles.firstOrNull { it.id == form.active }
     val account = selected?.account
     val reuse = phoneCanReuseKey(selected, endpoint, key)
-    val knownServiceLabel = localServiceTemplates.firstOrNull { it.baseUrl == endpoint?.toString() }?.label
-    val name = form.label.trim().ifEmpty { knownServiceLabel ?: endpoint?.let(PhoneProtocol::label) ?: "自定义" }
-    val missing = phoneAddressProblem(endpoint, key, reuse)
+    val knownServiceLabel =
+        localServiceTemplates
+            .firstOrNull { it.baseUrl == endpoint?.toString() }
+            ?.displayLabel(locale)
+    val name =
+        form.label.trim().ifEmpty {
+            knownServiceLabel ?: endpoint?.let(PhoneProtocol::label) ?: customServiceName(locale)
+        }
+    val missing = phoneAddressProblem(endpoint, key, reuse, locale)
     val catalog =
         remember(form.active, endpoint, form.mode, account) {
             account?.serviceTarget(ServiceAction.DISCOVER) ?: catalogTarget(form.active, endpoint, form.mode)
@@ -1533,12 +1652,12 @@ internal fun PhoneLocalSetupPreview(
         footer = {
             Button(
                 onClick = onStart,
-                enabled = (authTab == 0 || account != null) && phoneStartRequirement(missing, form.model) == null,
+                enabled = (authTab == 0 || account != null) && phoneStartRequirement(missing, form.model, locale = locale) == null,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
             ) {
                 Text(
-                    "启动 Hermes",
+                    hermesString(AppStringKey.START_LAUNCH),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                 )

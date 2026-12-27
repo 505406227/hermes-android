@@ -158,6 +158,53 @@ class LatexMathRendererTest {
         assertTrue("Expected typographic prime in $prime", '′' in prime)
     }
 
+    @Test
+    fun batch5b1HardenedMathMacrosUnbracedArgsAndEnvironmentsParseCleanly() {
+        assertTrue("Expected \\mbox CJK to be math", isLikelyMathNotCurrency("""\mbox{最大值} = 1"""))
+        val samples =
+            listOf(
+                """\mathbb R""",
+                """\mathrm d x""",
+                """\operatorname{arg\,max}_{x} f(x)""",
+                """\scriptscriptstyle x""",
+                """a \> b""",
+                """a \lt b \gt c""",
+                """\iiiint_V f""",
+                """\overrightarrow{AB}""",
+                """\overleftarrow{BA}""",
+                """\overleftrightarrow{CD}""",
+                """A \xRightarrow[below]{above} B""",
+                """A \xLeftarrow{back} B""",
+                """A \xleftrightarrow{both} B""",
+                """A \xLeftrightarrow{iff} B""",
+                """\sum_{\substack{i=1 \\ j=2}}^{n} x_{ij}""",
+                """\intertext{and also}""",
+                """\shortintertext{or}""",
+                """\begin{alignedat}{2} x &= 1 & y &= 2 \\ \hline z &= 3 & w &= 4 \end{alignedat}""",
+                """\begin{alignedat*}{2} x &= 1 \\ \hdashline y &= 2 \end{alignedat*}""",
+                """\begin{cases*} 1 & if x > 0 \\ 0 & otherwise \end{cases*}""",
+                """\begin{dcases*} a & b \end{dcases*}""",
+                """\begin{rcases*} a & b \end{rcases*}""",
+                """\begin{drcases*} a & b \end{drcases*}""",
+            )
+        for (expr in samples) {
+            val res = parseLatexExpression(expr)
+            assertTrue("Expected Parsed for $expr, got $res", res is LatexParseResult.Parsed)
+        }
+        val argMax =
+            (parseLatexExpression("""\operatorname{arg\,max}""") as LatexParseResult.Parsed)
+                .nodes
+                .joinToString("") { it.flattenPlain() }
+        assertEquals("arg max", argMax)
+
+        // Verify inline \mathbf{x} applies upright bold via applyLatexStyle.
+        val styled = (parseLatexExpression("""\mathbf{x}""") as LatexParseResult.Parsed).nodes.single() as LatexNode.Styled
+        val applied = applyLatexStyle(styled.body, styled.bold, styled.upright)
+        val inner = (applied as LatexNode.Group).children.single() as LatexNode.Symbol
+        assertTrue("Expected bold", inner.bold)
+        assertFalse("Expected upright", inner.italic)
+    }
+
     private val palette: Palette by lazy {
         Palette(
             bg = androidx.compose.ui.graphics.Color.White,

@@ -209,6 +209,7 @@ internal suspend fun prepareTranscript(
     excerpt: TranscriptExcerpt,
     format: TranscriptFormat,
     selected: Map<TranscriptSlot, TranscriptImage> = emptyMap(),
+    rasterizeDocument: TranscriptDocumentRasterizer = { fmt, src, w -> renderOfflineDocumentBitmaps(context, fmt, src, w) },
     allowed: () -> Boolean = { true },
 ): PreparedTranscript {
     check(allowed())
@@ -239,7 +240,7 @@ internal suspend fun prepareTranscript(
                 check(bytes.size in 1..MAX_COMPOSER_ATTACHMENT_BYTES && imageMime(bytes) != null && allowed() && item.available())
                 reserve().also { it.writeBytes(bytes) }
             }
-        val pages = renderTranscript(context, excerpt, sources, ::reserve)
+        val pages = renderTranscript(context, excerpt, sources, ::reserve, rasterizeDocument)
         coroutineContext.ensureActive()
         check(pages.isNotEmpty() && allowed() && selected.values.all { it.available() })
         val result = PreparedTranscript(excerpt, format, null, pages, selected.values.toList())
