@@ -56,6 +56,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -92,8 +93,8 @@ internal fun WorkspaceHeader(
         title = title,
         modifier = modifier,
         subtitle = instance,
-        navigation = { HermesIconTouchButton(HermesIcon.Back, "返回", onBack) },
-        trailingExtra = { HermesIconTouchButton(HermesIcon.Search, "搜索对话和功能", onSearch) },
+        navigation = { HermesIconTouchButton(HermesIcon.Back, stringResource(R.string.navigate_back), onBack) },
+        trailingExtra = { HermesIconTouchButton(HermesIcon.Search, hermesString(AppStringKey.SETUP_SEARCH), onSearch) },
     )
 }
 
@@ -163,6 +164,12 @@ internal fun DirectoryRow(
             emphasized -> colors.onPrimaryContainer
             else -> colors.onSurface
         }
+    val expansion =
+        when (expanded) {
+            true -> hermesString(AppStringKey.SETUP_EXPANDED)
+            false -> hermesString(AppStringKey.SETUP_COLLAPSED)
+            null -> null
+        }
     val accent = ensureMinimumContrast(if (problem) colors.error else colors.primary, background)
     val line = ensureMinimumContrast(if (problem || emphasized) ink else colors.onSurfaceVariant, background)
     val shape = RoundedCornerShape(18.dp)
@@ -174,7 +181,7 @@ internal fun DirectoryRow(
             .background(background, shape)
             .then(if (tag == null) Modifier else Modifier.testTag(tag))
             .semantics {
-                if (expanded != null) stateDescription = if (expanded) "已展开" else "已收起"
+                if (expansion != null) stateDescription = expansion
             }.clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

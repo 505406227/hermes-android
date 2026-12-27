@@ -249,7 +249,7 @@ internal fun CatalogSearchBar(
         if (query.isNotEmpty() && enabled) {
             HermesIconButton(
                 icon = AppIconName.Close,
-                contentDescription = "清空搜索",
+                contentDescription = hermesString(AppStringKey.SETUP_CLEAR_FIELD),
                 compact = true,
                 onClick = { onQueryChange("") },
             )

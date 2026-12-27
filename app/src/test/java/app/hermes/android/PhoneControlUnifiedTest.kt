@@ -95,7 +95,7 @@ class PhoneControlUnifiedTest {
         assertEquals(
             PhoneControlSwitchState(
                 checked = true,
-                subtitle = "已开启 · 可帮你点击和滑动屏幕",
+                subtitle = "已开启",
                 grantActive = true,
                 accessibilityEnabled = true,
             ),
@@ -108,7 +108,7 @@ class PhoneControlUnifiedTest {
         assertEquals(
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "需要开启系统无障碍",
+                subtitle = "请在系统设置中开启无障碍服务。",
                 grantActive = true,
                 accessibilityEnabled = false,
             ),
@@ -121,7 +121,7 @@ class PhoneControlUnifiedTest {
         assertEquals(
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "关闭 · 不会自动操作屏幕",
+                subtitle = "已关闭",
                 grantActive = false,
                 accessibilityEnabled = false,
             ),
@@ -348,17 +348,15 @@ class PhoneControlUnifiedTest {
         assertTrue(PhoneAssistService.isAutonomousStopKeyRecorded(stoppedOther))
 
         // Flip OFF revokes BOTH V2 and local subjects cleanly.
-        var clearedAutonomous = false
-        var finishedService = false
+        val events = mutableListOf<String>()
         disableUnifiedPhoneControl(
             coordinator = coordinator,
             allSubjects = pair,
             nowWallMs = baseWallMs + 50L,
-            onClearAutonomous = { clearedAutonomous = true },
-            onFinishService = { finishedService = true },
+            onClearAutonomous = { events += "clear" },
+            onFinishService = { events += "finish" },
         )
-        assertTrue(clearedAutonomous)
-        assertTrue(finishedService)
+        assertEquals(listOf("finish", "clear"), events)
         assertFalse(hasActivePhoneControlGrant(store, listOf(v2Subject), baseWallMs + 50L))
         assertFalse(hasActivePhoneControlGrant(store, listOf(localSubject), baseWallMs + 50L))
         assertNull(activeAutonomousGuideGrant(store, pair, baseWallMs + 50L))
@@ -441,7 +439,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = eval.health,
             )
         assertFalse(switchOnAccessibility.checked)
-        assertEquals("旧版受限授权 · 重新开启以应用完整范围", switchOnAccessibility.subtitle)
+        assertEquals("已有受限授权。开启将替换现有授权。", switchOnAccessibility.subtitle)
 
         val switchNoAccessibility =
             computePhoneControlSwitchState(
@@ -451,7 +449,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = eval.health,
             )
         assertFalse(switchNoAccessibility.checked)
-        assertEquals("需要开启系统无障碍", switchNoAccessibility.subtitle)
+        assertEquals("需开启无障碍服务。开启后将替换受限授权。", switchNoAccessibility.subtitle)
 
         // Reconciliation never silently widens narrow legacy grants or toggles allowSystemUiControl on them.
         val reconciled =
@@ -731,7 +729,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = result.health,
             )
         assertFalse(offState.checked)
-        assertEquals("关闭 · 不会自动操作屏幕", offState.subtitle)
+        assertEquals("已关闭", offState.subtitle)
     }
 
     @Test
@@ -863,7 +861,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = evalPaused.health,
             )
         assertFalse(pausedSwitch.checked)
-        assertEquals("已暂停 · 点击重新开启", pausedSwitch.subtitle)
+        assertEquals("已暂停。开启将重新授权。", pausedSwitch.subtitle)
 
         // User taps ON again -> creates fresh grant & clears paused state immediately.
         val (reopened, reopenedGuide) =
@@ -903,7 +901,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = evalActive.health,
             )
         assertTrue(activeSwitch.checked)
-        assertEquals("已开启 · 可帮你点击和滑动屏幕", activeSwitch.subtitle)
+        assertEquals("已开启", activeSwitch.subtitle)
     }
 
     @Test
@@ -1567,7 +1565,7 @@ class PhoneControlUnifiedTest {
                 activeScopedHint = true,
             )
         assertFalse(liveScopedState.checked)
-        assertEquals("限时或指定范围授权生效中 · 重新开启可切换为完整范围", liveScopedState.subtitle)
+        assertEquals("限时或部分授权生效中。开启将替换现有授权。", liveScopedState.subtitle)
     }
 
     @Test
@@ -1630,5 +1628,36 @@ class PhoneControlUnifiedTest {
         assertEquals(0, result.removedStaleDenies)
         assertTrue(store.grantById(denySubject, "older-deny")?.isActiveAt(baseWallMs + 200L) == true)
         assertTrue(store.grantById(olderSubject, "older-valid")?.isActiveAt(baseWallMs + 200L) == true)
+    }
+
+    @Test
+    fun aLimitedGrantNeverLooksLikeNoGrantWhenTheSystemServiceIsMissing() {
+        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            for (available in listOf(true, false)) {
+                for (scoped in listOf(true, false)) {
+                    val state =
+                        computePhoneControlSwitchState(
+                            false,
+                            available,
+                            false,
+                            PhoneControlGrantHealth.LegacyRestricted,
+                            activeScopedHint = scoped,
+                            locale = locale,
+                        )
+                    val expected =
+                        when {
+                            !available -> AppStringKey.CONTROL_NEED_LIMITED
+                            scoped -> AppStringKey.CONTROL_LIMITED
+                            else -> AppStringKey.CONTROL_LEGACY
+                        }
+                    assertEquals(AppStrings.resolve(locale, expected), state.subtitle)
+                    assertFalse(state.checked)
+                    assertFalse(state.grantActive)
+                    val scope = AppStrings.resolve(locale, AppStringKey.CONTROL_SCOPE, "writer")
+                    assertTrue(scope.contains("writer"))
+                    assertFalse(scope.contains("%1"))
+                }
+            }
+        }
     }
 }

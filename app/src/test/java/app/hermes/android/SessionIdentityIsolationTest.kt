@@ -232,4 +232,65 @@ class SessionIdentityIsolationTest {
             assertEquals(SessionWritePolicy.Writable, resolveSessionWritePolicy(otherBot, identity, emptyMap()))
         }
     }
+
+    @Test
+    fun recentRowsRetainTheExplicitForkPairWhenItsUnmarkedDuplicateWasNewer() {
+        val physical = key("child")
+        val alias = key("branch")
+        val parent = key("parent")
+        val recent =
+            entry("parent", aliases = setOf("child")).copy(
+                title = "New title",
+                lastActiveAt = 20L,
+                storedSessionId = physical,
+                deletionLineage = setOf(key("newer-segment")),
+            )
+        val explicit =
+            entry("branch", aliases = setOf("child")).copy(
+                storedSessionId = physical,
+                running = true,
+                pinned = true,
+                branchedFrom = "parent",
+                deletionLineage = setOf(key("older-segment")),
+            )
+        val keys = setOf(physical, alias)
+        for (rows in listOf(listOf(recent, explicit), listOf(explicit, recent))) {
+            val bucket = linkedMapOf<String, DirectorySession>()
+            rows.forEach { bucket.putRecent(it, keys) }
+            val actual = bucket.values.single()
+            assertEquals(keys, actual.aliases)
+            assertEquals(alias, actual.sessionId)
+            assertEquals(physical, actual.lineageRootId)
+            assertEquals("parent", actual.branchedFrom)
+            assertEquals(recent.title, actual.title)
+            assertEquals(recent.lastActiveAt, actual.lastActiveAt)
+            assertEquals(true, actual.running)
+            assertEquals(true, actual.pinned)
+            assertEquals(recent.deletionLineage + explicit.deletionLineage + parent, actual.deletionLineage)
+            val reloaded = index(actual)
+            assertEquals(physical, reloaded.findDirectoryEntry("alpha", "branch")?.storedSessionId)
+            assertNull(reloaded.findDirectoryEntry("alpha", "parent"))
+        }
+        val plain = linkedMapOf<String, DirectorySession>()
+        plain.putRecent(recent)
+        assertEquals(parent, plain.values.single().sessionId)
+        assertEquals(setOf(parent, physical), plain.values.single().aliases)
+    }
+
+    @Test
+    fun pagingCannotEraseArchiveOrExternalSourceEvidenceFromAnOlderCopyOfTheSameFork() {
+        val branch = entry("child").copy(branchedFrom = "parent", running = true)
+        val live = branch.copy(lastActiveAt = 20L, title = "Newer")
+        val archived = branch.copy(source = "telegram", archived = true)
+        for ((first, second) in listOf(live to archived, archived to live)) {
+            val bucket = linkedMapOf<String, DirectorySession>()
+            bucket.putRecent(first)
+            bucket.putRecent(second)
+            val merged = bucket.values.single()
+            assertEquals(live.title, merged.title)
+            assertEquals("telegram", merged.source)
+            assertEquals(true, merged.archived)
+            assertEquals(false, merged.running)
+        }
+    }
 }

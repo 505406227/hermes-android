@@ -10,11 +10,14 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 
 internal enum class TranscriptDisplayMode(
-    val label: String,
+    val labelKey: AppStringKey,
 ) {
-    Expanded("全部展开"),
-    Partial("部分详细"),
-    Collapsed("全部折叠"),
+    Expanded(AppStringKey.TOOLS_EXPAND),
+    Partial(AppStringKey.TOOLS_PARTIAL),
+    Collapsed(AppStringKey.TOOLS_COLLAPSE),
+    ;
+
+    val label: String get() = AppStrings.resolve(HermesLocale.ZH_CN, labelKey)
 }
 
 internal data class TranscriptDisplayChoice(
@@ -43,11 +46,21 @@ internal class TranscriptDisplaySettings(
     internal val prefs: SharedPreferences,
 ) {
     internal fun storedMode(): TranscriptDisplayMode {
-        val name = prefs.getString(MODE_KEY, null)
+        val name =
+            try {
+                prefs.getString(MODE_KEY, null)
+            } catch (_: ClassCastException) {
+                null
+            }
         return TranscriptDisplayMode.entries.firstOrNull { it.name == name } ?: TranscriptDisplayMode.Collapsed
     }
 
-    internal fun storedRevision(): Int = prefs.getInt(REVISION_KEY, 0)
+    internal fun storedRevision(): Int =
+        try {
+            prefs.getInt(REVISION_KEY, 0)
+        } catch (_: ClassCastException) {
+            0
+        }
 
     private fun readChoice() = TranscriptDisplayChoice(storedMode(), storedRevision())
 

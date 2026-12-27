@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -33,6 +34,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.After
@@ -58,6 +60,7 @@ class ChatMenuPresetDeviceTest {
         }
     private val state = ChatState().also { it.sessions[session.key] = session }
     private var archives by mutableStateOf<Map<String, List<DirectorySession>>>(emptyMap())
+    private var locale by mutableStateOf(HermesLocale.ZH_CN)
     private var split by mutableStateOf(false)
     private var bubble by mutableStateOf(false)
     private var row by mutableStateOf(
@@ -132,7 +135,11 @@ class ChatMenuPresetDeviceTest {
         callbacks: SidebarMutationCallbacks = mutations,
     ) {
         ui.setContent {
-            CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+            CompositionLocalProvider(
+                LocalInterfacePreferences provides prefs,
+                LocalHermesLocale provides locale,
+                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+            ) {
                 MenuTestTheme(tallRows) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         ChatOverflowMenu(
@@ -182,6 +189,80 @@ class ChatMenuPresetDeviceTest {
             .performScrollTo()
             .assertIsDisplayed()
             .performClick()
+    }
+
+    @Test
+    fun aDeleteReviewTranslatesTheFullImpactWithoutChangingItsTarget() {
+        mount()
+        choose(InterfaceMode.Full)
+        open()
+        tap("删除会话")
+        ui.runOnIdle { locale = HermesLocale.EN }
+        ui.onNodeWithText("Delete chat?").assertExists()
+        ui.onNodeWithText("permanently deletes “演示一”", substring = true).assertExists()
+        ui.onNodeWithText("Compressed history and linked child chats", substring = true).assertExists()
+        ui.onNodeWithText("no one-tap undo", substring = true).assertExists()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithContentDescription("More chat actions").performScrollTo().performClick()
+        tap("Delete chat")
+        ui.runOnIdle { locale = HermesLocale.AR }
+        ui.onNodeWithText("حذف المحادثة؟").assertExists()
+        ui.onNodeWithText("المحادثات الفرعية المرتبطة", substring = true).assertExists()
+        ui.onNodeWithText("演示一", substring = true).assertExists()
+        ui.runOnIdle {
+            assertTrue(events.isEmpty())
+            row = row.copy(title = "演示二")
+        }
+        ui.onNodeWithText("تغيرت حالة المحادثة").assertExists()
+        ui.onNodeWithText("حذف").assertDoesNotExist()
+        ui.onNodeWithText("فهمت").performClick()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+    }
+
+    @Test
+    fun aRenamePausedOfflineKeepsTheDraftAcrossLocaleChanges() {
+        mountOrganizer()
+        tap("重命名")
+        val field = ui.onNode(hasSetTextAction())
+        val draft = "Work 50% · ملف"
+        field.performTextReplacement(draft)
+        ui.runOnIdle {
+            issue = ControlIssue.Offline
+            locale = HermesLocale.EN
+        }
+        ui.onNodeWithText("Connection lost. Reconnect and try again.").assertExists()
+        ui.onNodeWithText("Save").assertIsNotEnabled()
+        ui.runOnIdle { locale = HermesLocale.AR }
+        ui.onNodeWithText("حفظ").assertIsNotEnabled()
+        assertEquals(draft, field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.runOnIdle { issue = null }
+        ui.onNodeWithText("حفظ").assertIsEnabled()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+        ui.onNodeWithText("حفظ").performClick()
+        ui.runOnIdle { assertEquals(listOf("rename:$draft"), events) }
+    }
+
+    @Test
+    fun changingLanguageWhileTheMenuIsOpenKeepsTheTargetAndTheChosenPreset() {
+        locale = HermesLocale.EN
+        mount(showExternalOptions = false)
+        ui.onNodeWithContentDescription("More chat actions").performScrollTo().performClick()
+        ui.onNodeWithText("New Chat").assertExists()
+        tap("Show all actions")
+        ui.runOnIdle { locale = HermesLocale.AR }
+        tap("تخطيط القائمة · مبسط")
+        ui.onNodeWithTag("preset-Simple").assertIsSelected()
+        choose(InterfaceMode.Advanced)
+        ui.onNodeWithContentDescription("المزيد من إجراءات المحادثة").performScrollTo().performClick()
+        tap("تنظيم والمزيد")
+        tap("تخطيط القائمة · متقدم")
+        ui.runOnIdle { locale = HermesLocale.EN }
+        ui.onNodeWithTag("preset-Advanced").assertIsSelected()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle {
+            assertEquals("Advanced", prefs.getString("standard_menu_preset", null))
+            assertTrue(events.isEmpty())
+        }
     }
 
     @Test
@@ -249,7 +330,7 @@ class ChatMenuPresetDeviceTest {
             expand: String?,
         ) {
             open()
-            val label = "菜单布局 · ${current.label}"
+            val label = "菜单布局 · ${AppStrings.resolve(HermesLocale.ZH_CN, current.labelKey)}"
             if (expand != null) {
                 ui.onNodeWithText(label).assertDoesNotExist()
                 tap(expand)
@@ -718,5 +799,107 @@ class ChatMenuPresetDeviceTest {
             assertEquals("keep this draft", other.input)
             assertTrue(events.isEmpty())
         }
+    }
+
+    @Test
+    fun chatToolsKeepTheSelectedDetailModeAndRetirePrivateTitlesWhileOpen() {
+        val settings = TranscriptDisplaySettings(prefs)
+        var readable by mutableStateOf(true)
+        val summary = SessionContextSummary(250L, 1000L, 25, estimated = true)
+        session.title = "Private plan"
+        locale = HermesLocale.EN
+        ui.setContent {
+            HermesTheme {
+                val density =
+                    androidx.compose.ui.unit
+                        .Density(LocalDensity.current.density, 1.7f)
+                CompositionLocalProvider(
+                    LocalHermesLocale provides locale,
+                    LocalDensity provides density,
+                    LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                ) {
+                    SessionToolsSheet(
+                        title = session.visiblePrivateTitle(readable, locale),
+                        settings = settings,
+                        actions = if (readable) actions.filter { it.id == ConversationActionId.Delegate } else emptyList(),
+                        onDismiss = { events += "dismiss" },
+                        parameterState =
+                            SessionParameterState(
+                                visible = true,
+                                model = "provider/model-a",
+                                reasoningEffort = "high",
+                                canSwitchReasoning = true,
+                                canToggleFast = true,
+                                serviceTier = "fast",
+                            ).takeIf { readable },
+                        onOpenModelParameters = { events += "model" },
+                        contextSummary = summary.takeIf { readable },
+                        onOpenContextUsage = { events += "usage" },
+                        contextActions = {},
+                    )
+                }
+            }
+        }
+        ui.onNodeWithText("Private plan").assertExists()
+        ui.onNodeWithText("Collapse all").assertIsSelected()
+        ui.onNodeWithText("Expand all").performScrollTo().performClick()
+        ui.onNodeWithText("Expand all").assertIsSelected()
+        ui.onNodeWithText("model-a · Reasoning high · Fast").assertExists()
+        ui.onNodeWithText("About 25% used · 250 / 1,000").assertExists()
+        ui.onNodeWithText("Delegate a task").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { locale = HermesLocale.AR }
+        ui.onNodeWithText("توسيع الكل").assertIsSelected()
+        ui.onNodeWithText("استهلاك السياق").assertExists()
+        ui.onNodeWithText("تفويض مهمة").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { readable = false }
+        ui.onNodeWithText("المحادثة غير متاحة حاليا").assertExists()
+        ui.onNodeWithText("Private plan").assertDoesNotExist()
+        ui.onNodeWithText("تفويض مهمة").assertDoesNotExist()
+        ui.onNodeWithText("استهلاك السياق").assertDoesNotExist()
+        ui.onNodeWithText("النموذج والاستدلال").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(TranscriptDisplayMode.Expanded, settings.storedMode())
+            assertEquals(1, settings.storedRevision())
+            assertTrue(events.isEmpty())
+        }
+    }
+
+    @Test
+    fun groupManagementKeepsDistinctLabelsAndStillRequiresTheManagementScreen() {
+        val settings = TranscriptDisplaySettings(prefs)
+        val managed =
+            buildConversationActions(
+                transcriptAvailable = false,
+                editable = false,
+                hasBranches = false,
+                canInviteGroup = false,
+                canViewGroup = true,
+                groupManage = HostedGroupManageCapabilities(canRename = true, canStop = true, canDisband = true),
+                onTranscriptTool = { error("Unexpected transcript") },
+                onOpenBranches = { error("Unexpected branch") },
+                onInviteGroup = { error("Unexpected invite") },
+                onViewGroup = { events += "members" },
+                onOpenGroupManage = { events += "manage" },
+            )
+        locale = HermesLocale.EN
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(
+                    LocalHermesLocale provides locale,
+                    LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                ) {
+                    SessionToolsSheet("Team", settings, managed, { events += "dismiss" }, contextActions = {})
+                }
+            }
+        }
+        ui.onNodeWithText("Manage group").assertExists()
+        ui.onNodeWithText("Rename group").assertExists()
+        ui.onNodeWithText("Stop all work in this group").assertExists()
+        ui.onNodeWithText("Disband group").assertExists()
+        ui.runOnIdle { locale = HermesLocale.AR }
+        ui.onNodeWithText("إدارة المجموعة").assertExists()
+        ui.onNodeWithText("إيقاف كل المهام في هذه المجموعة").assertExists()
+        ui.onNodeWithText("حل المجموعة").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("dismiss", "manage"), events) }
     }
 }

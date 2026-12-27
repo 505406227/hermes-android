@@ -45,7 +45,7 @@ internal class ExampleDestination(
         activeProfile: String,
         currentGrant: Long?,
         editable: Boolean,
-    ): String? =
+    ): AppStringKey? =
         when {
             current !== session ||
                 generation != auth ||
@@ -55,23 +55,24 @@ internal class ExampleDestination(
                 profile != activeProfile ||
                 current.botProfile != originalProfile ||
                 grant != currentGrant ->
-                "对话或权限已变更。请重新打开使用指南。"
+                AppStringKey.GUIDE_DEST_CHANGED
             grant == null ||
                 !editable ||
                 current.directoryViewOnly ||
+                current.forkQuarantined ||
                 current.stale ||
                 current.previewUnavailable ||
-                current.placeholderSid -> "当前对话无法编辑。请选择可用的 Bot。"
-            current.hostedRoomKey != null -> "请先打开与一个 Bot 的对话。"
+                current.placeholderSid -> AppStringKey.GUIDE_DEST_READ_ONLY
+            current.hostedRoomKey != null -> AppStringKey.GUIDE_DEST_GROUP
             current.running ||
                 current.preparingPhonePrompt ||
                 current.directoryOpening ||
                 current.pendingText.isNotEmpty() ||
                 current.nativePending != null ||
                 current.observedNative != null ||
-                current.holdingQueue -> "当前任务尚未结束。请稍后再试。"
+                current.holdingQueue -> AppStringKey.GUIDE_DEST_BUSY
             current.hasComposerDraft || current.rewrite != null || current.pendingInquiry != null ->
-                "已保留原草稿。请先处理草稿，或选择另一个 Bot。"
+                AppStringKey.GUIDE_DEST_DRAFT
             else -> null
         }
 }
@@ -84,27 +85,29 @@ internal data class OnboardingStarterIdea(
 )
 
 internal object OnboardingDefaults {
-    val starterIdeas: List<OnboardingStarterIdea> =
+    val starterIdeas: List<OnboardingStarterIdea> = starterIdeas(HermesLocale.ZH_CN)
+
+    fun starterIdeas(locale: HermesLocale): List<OnboardingStarterIdea> =
         listOf(
             OnboardingStarterIdea(
                 id = "plan_day",
-                title = "梳理今日重点",
-                prompt = "请先问我今天有哪些事，再帮我选出最重要的三件。",
+                title = AppStrings.resolve(locale, AppStringKey.START_PLAN),
+                prompt = AppStrings.resolve(locale, AppStringKey.START_PLAN_TEXT),
             ),
             OnboardingStarterIdea(
                 id = "explain_code",
-                title = "拆解技术概念",
-                prompt = "请用一个生活中的例子解释什么是缓存。",
+                title = AppStrings.resolve(locale, AppStringKey.START_EXPLAIN),
+                prompt = AppStrings.resolve(locale, AppStringKey.START_EXPLAIN_TEXT),
             ),
             OnboardingStarterIdea(
                 id = "summarize_doc",
-                title = "整理文档与表格",
-                prompt = "我稍后会发送一份资料，请帮我提炼关键结论、风险和待办事项。",
+                title = AppStrings.resolve(locale, AppStringKey.START_SUMMARIZE),
+                prompt = AppStrings.resolve(locale, AppStringKey.START_SUMMARIZE_TEXT),
             ),
             OnboardingStarterIdea(
                 id = "automate_routine",
-                title = "设计每周提醒",
-                prompt = "请帮我拟一份每周一的待办提醒。先给我看草稿，暂不创建任务。",
+                title = AppStrings.resolve(locale, AppStringKey.START_ROUTINE),
+                prompt = AppStrings.resolve(locale, AppStringKey.START_ROUTINE_TEXT),
             ),
         )
 }

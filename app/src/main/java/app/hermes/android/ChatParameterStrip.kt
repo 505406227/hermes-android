@@ -31,20 +31,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
-internal fun reasoningEffortLabel(effort: String?): String =
-    when (effort?.trim()?.lowercase()) {
-        null, "" -> "未知"
-        "none", "off" -> "关"
-        "minimal" -> "极低"
-        "low" -> "低"
-        "medium" -> "中等"
-        "high" -> "高"
-        "xhigh" -> "极高"
-        "max" -> "最大"
-        "ultra" -> "超强"
-        PERSISTENT_EFFORT -> "持久"
-        else -> effort.trim()
-    }
+internal fun reasoningEffortLabel(effort: String?): String = reasoningEffortLabel(effort, HermesLocale.ZH_CN)
+
+internal fun reasoningEffortLabel(
+    effort: String?,
+    locale: HermesLocale,
+): String {
+    val key =
+        when (effort?.trim()?.lowercase()) {
+            null, "" -> AppStringKey.EFFORT_UNKNOWN
+            "none", "off" -> AppStringKey.EFFORT_NONE
+            "minimal" -> AppStringKey.EFFORT_MINIMAL
+            "low" -> AppStringKey.EFFORT_LOW
+            "medium" -> AppStringKey.EFFORT_MEDIUM
+            "high" -> AppStringKey.EFFORT_HIGH
+            "xhigh" -> AppStringKey.EFFORT_XHIGH
+            "max" -> AppStringKey.EFFORT_MAX
+            "ultra" -> AppStringKey.EFFORT_ULTRA
+            PERSISTENT_EFFORT -> AppStringKey.EFFORT_PERSISTENT
+            else -> return locale.isolateTitle(effort.trim())
+        }
+    return AppStrings.resolve(locale, key)
+}
 
 internal fun isReasoningHighlighted(effort: String?): Boolean =
     effort?.trim()?.lowercase() in setOf("medium", "high", "xhigh", "max", "ultra", PERSISTENT_EFFORT)

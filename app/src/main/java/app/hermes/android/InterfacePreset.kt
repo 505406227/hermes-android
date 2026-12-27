@@ -32,18 +32,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import app.hermes.android.designsystem.HermesIcon
 
 internal enum class InterfaceMode(
-    val label: String,
-    val description: String,
+    val labelKey: AppStringKey,
+    val descriptionKey: AppStringKey,
 ) {
-    Simple("简洁", "会话右上角先显示常用操作，点「展开全部操作」查看更多。记忆与技能在「高级设置」里。"),
-    Advanced("进阶", "右上角优先显示分支、分屏等可用操作，点「整理与更多操作」查看更多。记忆与技能移到设置首页。"),
-    Full("完整", "右上角直接展开整理选项，其他工具仍在「对话工具」里。高级功能按组放在设置首页。"),
+    Simple(AppStringKey.PRESET_SIMPLE, AppStringKey.PRESET_SIMPLE_HINT),
+    Advanced(AppStringKey.PRESET_ADVANCED, AppStringKey.PRESET_ADVANCED_HINT),
+    Full(AppStringKey.PRESET_FULL, AppStringKey.PRESET_FULL_HINT),
 }
+
+@Composable
+internal fun InterfaceMode.layoutValue(): String = hermesString(AppStringKey.PRESET_LAYOUT_VALUE, hermesString(labelKey))
+
+internal fun HermesLocale.listSeparator(): String =
+    when (this) {
+        HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "、"
+        HermesLocale.AR -> "، "
+        else -> ", "
+    }
 
 private const val PRESET_KEY = "standard_menu_preset"
 
@@ -56,7 +67,7 @@ private fun interfacePreferences(): SharedPreferences =
         ?: LocalContext.current.applicationContext.getSharedPreferences("hermes_interface", Context.MODE_PRIVATE)
 
 private fun SharedPreferences.readPreset(): InterfaceMode {
-    val name = getString(PRESET_KEY, null)
+    val name = all[PRESET_KEY] as? String
     return InterfaceMode.entries.firstOrNull { it.name == name } ?: InterfaceMode.Simple
 }
 
@@ -81,8 +92,8 @@ internal fun InterfacePresetRow() {
     val mode = rememberInterfaceMode()
     var open by rememberSaveable { mutableStateOf(false) }
     ProfileSettingsRow(
-        title = "快捷设置",
-        value = "菜单布局 · ${mode.label}",
+        title = hermesString(AppStringKey.PRESET_QUICK),
+        supportingContent = { SettingsDetailText(mode.layoutValue()) },
         iconRes = HermesIcon.Mode.drawableRes,
         modifier = Modifier.testTag("interface-preset"),
         onClick = { open = true },
@@ -94,13 +105,13 @@ internal fun InterfacePresetRow() {
 internal fun InterfacePresetDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("菜单布局") },
+        title = { Text(hermesString(AppStringKey.PRESET_LAYOUT)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 InterfacePresetOptions(onChosen = onDismiss)
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(hermesString(AppStringKey.ACTION_CANCEL)) } },
     )
 }
 
@@ -108,7 +119,7 @@ internal fun InterfacePresetDialog(onDismiss: () -> Unit) {
 internal fun InterfacePresetOptions(onChosen: () -> Unit) {
     val mode = rememberInterfaceMode()
     val prefs = interfacePreferences()
-    Text("点选立即生效，适用于本机所有账号的标准界面。不会修改授权、模型或通知。")
+    Text(hermesString(AppStringKey.PRESET_SCOPE))
     Column(Modifier.selectableGroup()) {
         InterfaceMode.entries.forEach { option ->
             Row(
@@ -129,8 +140,8 @@ internal fun InterfacePresetOptions(onChosen: () -> Unit) {
             ) {
                 RadioButton(selected = option == mode, onClick = null)
                 Column(Modifier.weight(1f)) {
-                    Text(option.label, style = MaterialTheme.typography.titleSmall)
-                    Text(option.description, style = MaterialTheme.typography.bodyMedium)
+                    Text(hermesString(option.labelKey), style = MaterialTheme.typography.titleSmall)
+                    Text(hermesString(option.descriptionKey), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -144,15 +155,21 @@ internal fun WelcomeQuickStart(
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         InterfacePresetRow()
+        val expansion = hermesString(if (show) AppStringKey.SETUP_EXPANDED else AppStringKey.SETUP_COLLAPSED)
         TextButton(
             onClick = onToggle,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("welcome-tutorial"),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("welcome-tutorial")
+                    .semantics { stateDescription = expansion },
         ) {
-            Text(if (show) "收起入门指南" else "第一次使用？看看怎么开始")
+            Text(hermesString(if (show) AppStringKey.START_HIDE else AppStringKey.START_SHOW))
         }
         if (show) {
             QuickStartGuide()
-            Text("连接后，在标准界面打开「设置」里的「使用指南」，点「重看操作提示」就能再看这份指南。")
+            Text(hermesString(AppStringKey.START_REPLAY))
         }
     }
 }
@@ -161,11 +178,11 @@ internal fun WelcomeQuickStart(
 internal fun QuickStartGuide() {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val heading = Modifier.semantics { heading() }
-        Text("选择连接方式", modifier = heading, style = MaterialTheme.typography.titleSmall)
-        Text("已有 Hermes 地址就连接服务器。想在手机上运行，可以选本机，再配置模型服务。")
-        Text("试着聊一句", modifier = heading, style = MaterialTheme.typography.titleSmall)
-        Text("选好助手后，试试“帮我把今天的计划分成三步”。发送前可以改写或添加附件。")
-        Text("按需开启手机能力", modifier = heading, style = MaterialTheme.typography.titleSmall)
-        Text("需要读取日历或文件时，再选择允许访问的范围。可在设置中查看和撤销。")
+        Text(hermesString(AppStringKey.START_CONNECT), modifier = heading, style = MaterialTheme.typography.titleSmall)
+        Text(hermesString(AppStringKey.START_CONNECT_HINT))
+        Text(hermesString(AppStringKey.START_CHAT), modifier = heading, style = MaterialTheme.typography.titleSmall)
+        Text(hermesString(AppStringKey.START_CHAT_HINT))
+        Text(hermesString(AppStringKey.START_PHONE), modifier = heading, style = MaterialTheme.typography.titleSmall)
+        Text(hermesString(AppStringKey.START_PHONE_HINT))
     }
 }

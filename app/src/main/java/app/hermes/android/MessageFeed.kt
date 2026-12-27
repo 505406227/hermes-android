@@ -118,7 +118,8 @@ internal fun rememberMessageFeed(
     onGroup: (HostedGroupRoom) -> Unit,
     pendingApprovalSessionKeys: Set<String>,
     runningSessionIds: Set<String>,
-    forkLinks: List<SessionForkLink> = state.knownForkLinks,
+    forkLinks: List<SessionForkLink>,
+    identityIndex: SessionIdentityIndex,
 ): List<MessageFeedRow> {
     val revision by transcripts.revision.collectAsState()
     val previews =
@@ -135,14 +136,11 @@ internal fun rememberMessageFeed(
             forkLinks = forkLinks,
             canDisplayProfile = canListSessions,
             includeCached = true,
+            index = identityIndex,
+            denied = denied,
+            locale = LocalHermesLocale.current,
         )
-    val items = mergeSidebarAllItems(active, emptyList(), archivedItems)
-    val identityIndex =
-        SessionIdentityIndex.from(
-            state.directory,
-            archivedItems.mapNotNull { it.directoryEntry },
-            forkLinks,
-        )
+    val items = mergeSidebarAllItems(active, emptyList(), archivedItems, identityIndex.forkChildKeys)
     val resultsByProfile = results.groupBy { it.source.profile }
     val privateRows =
         items.mapNotNull { row ->
@@ -151,7 +149,7 @@ internal fun rememberMessageFeed(
                 row.isExternalChannelItem() ||
                 !row.cloudArchived &&
                 !row.inPrivateFeed() ||
-                row.sessionIds.any { it.sessionProfile() != profile || denied(profile, it.rawSessionId()) }
+                !row.allowsSessionAccess(profile, denied)
             ) {
                 return@mapNotNull null
             }
@@ -185,18 +183,26 @@ internal fun rememberMessageFeed(
                     local,
                     resultsByProfile[profile].orEmpty(),
                     local?.messageRequests().orEmpty(),
+                    index = identityIndex,
                     cached = entry?.transcriptFingerprint()?.let(previews::get),
                     read = readState::hasRead,
                 )
             val running = row.sessionIds.any { it in runningSessionIds }
+            val guarded =
+                row.withActivityGuards(
+                    pendingApprovalSessionKeys,
+                    runningSessionIds,
+                    identityIndex.forkChildKeys,
+                    LocalHermesLocale.current,
+                )
             val guardedItem =
-                row.copy(
-                    hasPendingApproval = row.matchesPendingApproval(pendingApprovalSessionKeys) || summary.status == MessageStatus.Waiting,
+                guarded.copy(
+                    hasPendingApproval = guarded.hasPendingApproval || summary.status == MessageStatus.Waiting,
                     deletionBlockedReason =
                         if (running || summary.status == MessageStatus.Working) {
                             "请先停止回复"
                         } else {
-                            row.deletionBlockedReason
+                            guarded.deletionBlockedReason
                         },
                 )
             MessageFeedRow(guardedItem, summary, shelf, local, running = running)

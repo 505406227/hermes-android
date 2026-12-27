@@ -43,7 +43,7 @@ internal class OnboardingStore(
     scopeKey: String,
 ) {
     private val storageKey = "onboarding_state_v1:$scopeKey"
-    private val current = MutableStateFlow(load().snapshot())
+    private val current = MutableStateFlow(load()?.snapshot() ?: OnboardingSnapshot(hintsEnabled = false))
     val state: StateFlow<OnboardingSnapshot> = current.asStateFlow()
 
     /** The caller retains the listener only while its window is attached. */
@@ -57,10 +57,13 @@ internal class OnboardingStore(
         return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    private fun refresh() = synchronized(writeLock) { current.value = load().snapshot() }
+    private fun refresh() =
+        synchronized(writeLock) {
+            current.value = load()?.snapshot() ?: current.value.copy(hintsEnabled = false)
+        }
 
     fun setHintsEnabled(enabled: Boolean) {
-        update { it.copy(hintsEnabled = enabled) }
+        update(replaceUnreadable = true) { it.copy(hintsEnabled = enabled) }
     }
 
     fun tryShow(
@@ -87,34 +90,53 @@ internal class OnboardingStore(
         update { it.copy(lastSeenVersionCode = maxOf(it.lastSeenVersionCode, versionCode)) }
     }
 
-    private fun update(transform: (OnboardingSnapshot) -> OnboardingSnapshot): Boolean =
+    private fun update(
+        replaceUnreadable: Boolean = false,
+        transform: (OnboardingSnapshot) -> OnboardingSnapshot,
+    ): Boolean =
         synchronized(writeLock) {
             val json = load()
-            val previous = json.snapshot()
+            val previous = json?.snapshot() ?: current.value.copy(hintsEnabled = false)
             val next = transform(previous)
-            if (next != previous) {
-                // Preserve unrelated account progress already recorded in this file across app upgrades.
-                json
-                    .put("hintsEnabled", next.hintsEnabled)
-                    .put("seenCueIds", JSONArray(next.seenCueIds.sorted()))
-                    .put("dismissedCueIds", JSONArray(next.dismissedCueIds.sorted()))
-                    .put("masteredCueIds", JSONArray(next.masteredCueIds.sorted()))
-                    .put("lastHintAtMillis", next.lastHintAtMillis)
-                    .put("lastSeenVersionCode", next.lastSeenVersionCode)
-                prefs.edit().putString(storageKey, json.toString()).apply()
+            // Only an explicit change to the hints switch may replace an unreadable record.
+            if (next != previous && (json != null || replaceUnreadable)) {
+                val record = json ?: JSONObject()
+                if (!record.has("hintsEnabled") || previous.hintsEnabled != next.hintsEnabled) {
+                    record.put("hintsEnabled", next.hintsEnabled)
+                }
+                if (!record.has("seenCueIds") || previous.seenCueIds != next.seenCueIds) {
+                    record.put("seenCueIds", JSONArray(next.seenCueIds.sorted()))
+                }
+                if (!record.has("dismissedCueIds") || previous.dismissedCueIds != next.dismissedCueIds) {
+                    record.put("dismissedCueIds", JSONArray(next.dismissedCueIds.sorted()))
+                }
+                if (!record.has("masteredCueIds") || previous.masteredCueIds != next.masteredCueIds) {
+                    record.put("masteredCueIds", JSONArray(next.masteredCueIds.sorted()))
+                }
+                if (!record.has("lastHintAtMillis") || previous.lastHintAtMillis != next.lastHintAtMillis) {
+                    record.put("lastHintAtMillis", next.lastHintAtMillis)
+                }
+                if (!record.has("lastSeenVersionCode") || previous.lastSeenVersionCode != next.lastSeenVersionCode) {
+                    record.put("lastSeenVersionCode", next.lastSeenVersionCode)
+                }
+                prefs.edit().putString(storageKey, record.toString()).apply()
             }
             current.value = next
             next != previous
         }
 
-    private fun load(): JSONObject {
-        val raw = prefs.getString(storageKey, null) ?: return JSONObject()
-        return runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("hintsEnabled", false) }
-    }
+    private fun load(): JSONObject? =
+        try {
+            prefs.getString(storageKey, null)?.let { JSONObject(it) } ?: JSONObject()
+        } catch (_: ClassCastException) {
+            null
+        } catch (_: org.json.JSONException) {
+            null
+        }
 
     private fun JSONObject.snapshot() =
         OnboardingSnapshot(
-            hintsEnabled = optBoolean("hintsEnabled", true),
+            hintsEnabled = !has("hintsEnabled") || opt("hintsEnabled") == true,
             seenCueIds = ids("seenCueIds"),
             dismissedCueIds = ids("dismissedCueIds"),
             masteredCueIds = ids("masteredCueIds"),

@@ -27,7 +27,7 @@ internal enum class SessionBatchAction(
 
 /** Snapshot the known deletion scope, including compression segments that must never be used for history routing. */
 internal fun SessionSidebarItem.deletionReviewKeys(): Set<String> =
-    directoryEntry?.allKnownKeys().orEmpty() + directoryEntry?.deletionLineage.orEmpty() + sessionIds
+    accessReviewKeys() + deletionAliases + directoryEntry?.deletionLineage.orEmpty()
 
 /** Only a verified physical id is sent to Hermes. Every selection and receipt retains the qualified key. */
 internal data class BatchTarget(

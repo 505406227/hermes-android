@@ -18,7 +18,7 @@ internal data class ArchiveTarget(
                 return ArchiveTarget(bot, item.key, true)
             }
             val (bot, id) = resolveSidebarPhysicalSessionId(item) ?: return null
-            val ids = item.sessionIds + item.directoryEntry?.allKnownKeys().orEmpty()
+            val ids = item.accessReviewKeys()
             if (ids.any { it.sessionProfile() != bot } || id.isBlank()) return null
             return ArchiveTarget(bot, id, false)
         }
@@ -245,7 +245,8 @@ internal class ShelfActions(
         if (target.group) return null
         if (sprint.isDirectoryDenied(target.profile) ||
             sprint.isPhysicalSessionDenied(target.profile, target.id) ||
-            (row.sessionIds + row.directoryEntry?.allKnownKeys().orEmpty())
+            row
+                .accessReviewKeys()
                 .any { sprint.isPhysicalSessionDenied(target.profile, it) }
         ) {
             return ControlIssue.Denied
@@ -264,12 +265,7 @@ internal class ShelfActions(
                 }
         }
         return !sprint.isDirectoryDenied(target.profile) &&
-            (
-                change.row.sessionIds +
-                    change.row.directoryEntry
-                        ?.allKnownKeys()
-                        .orEmpty()
-            ).none { sprint.isPhysicalSessionDenied(target.profile, it) } &&
+            change.row.allowsSessionAccess(target.profile, sprint::isPhysicalSessionDenied) &&
             !sprint.isPhysicalSessionDenied(target.profile, target.id)
     }
 

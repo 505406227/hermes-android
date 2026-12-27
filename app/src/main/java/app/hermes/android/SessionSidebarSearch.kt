@@ -130,6 +130,29 @@ private fun SessionSidebarItem?.searchSource(
     return source
 }
 
+private fun mergeForkParents(
+    first: Map<String, Set<String>>?,
+    second: Map<String, Set<String>>?,
+): Map<String, Set<String>> {
+    if (first.isNullOrEmpty()) return second.orEmpty()
+    if (second.isNullOrEmpty()) return first
+    val merged = LinkedHashMap<String, Set<String>>(first.size + second.size)
+    merged.putAll(first)
+    for ((child, parents) in second) {
+        val existing = merged[child]
+        merged[child] = if (existing.isNullOrEmpty()) parents else existing + parents
+    }
+    return merged
+}
+
+private fun SessionSidebarItem.physicalForkKey(): String? =
+    directoryEntry?.storedSessionId?.takeIf(String::isNotBlank)
+        ?: localHistoryKey?.takeIf(String::isNotBlank)
+        ?: sessionIds.singleOrNull()?.takeIf(String::isNotBlank)
+
+private fun SessionSidebarItem.isForkRow(children: Set<String>): Boolean =
+    isFork || directoryEntry?.isRealFork(children) == true || physicalForkKey() in children
+
 internal fun mergeSidebarSearchResults(
     visible: List<SessionSidebarItem>,
     localHits: List<LocalSessionSearchHit>,
@@ -138,6 +161,9 @@ internal fun mergeSidebarSearchResults(
     selectedBotProfile: String? = null,
     includeExternalChannels: Boolean = false,
     confirmedTitles: Map<String, String> = emptyMap(),
+    forkChildKeys: Set<String> = emptySet(),
+    forkIndex: SessionIdentityIndex? = null,
+    forkParentsByChild: Map<String, Set<String>> = emptyMap(),
     onLocalHit: (LocalSessionSearchHit) -> Unit = {},
     onRemoteHit: (RemoteSessionSearchHit) -> Unit = {},
 ): List<SidebarSearchMatchRow> {
@@ -152,10 +178,46 @@ internal fun mergeSidebarSearchResults(
         visible.filter { row ->
             profileAllowed(row.resolvedProfileName()) && channelAllowed(row.sourceChannel)
         }
+    val parentsByChild = mergeForkParents(forkIndex?.forkParentsByChild, forkParentsByChild)
+    val baseChildren =
+        forkChildKeys +
+            forkIndex?.forkChildKeys.orEmpty() +
+            sessionForkChildKeys(localHits.asSequence().map { it.entry }, emptyList()) +
+            sessionForkChildKeys(filteredVisible.asSequence().mapNotNull { it.directoryEntry }, emptyList()) +
+            filteredVisible.mapNotNull { row ->
+                if (row.isFork) row.physicalForkKey() else null
+            }
+    val children =
+        baseChildren +
+            filteredVisible.mapNotNull { row ->
+                row.physicalForkKey()?.takeIf { row.isForkRow(baseChildren) }
+            } +
+            localHits.mapNotNull { hit ->
+                hit.entry.storedSessionId.takeIf { it.isNotBlank() && hit.entry.isRealFork(baseChildren) }
+            }
+
+    fun isExcludedBranchIdentity(
+        key: String,
+        profile: String?,
+        verifiedParents: Set<String>,
+        ownSessionId: String? = null,
+    ): Boolean =
+        key.sessionProfile() == profile &&
+            (key in verifiedParents || (key in children && key != ownSessionId))
     val identities = mutableMapOf<String, SessionSidebarItem>()
     filteredVisible.forEach { row ->
-        row.sessionIds.forEach { identities.putIfAbsent(it, row) }
-        row.directoryEntry?.allKnownKeys()?.forEach { identities.putIfAbsent(it, row) }
+        val entry = row.directoryEntry
+        val rowIsFork = row.isForkRow(children)
+        val ids =
+            if (rowIsFork) {
+                setOfNotNull(row.physicalForkKey())
+            } else {
+                row.sessionIds.ifEmpty { setOfNotNull(entry?.storedSessionId?.takeIf(String::isNotBlank)) }
+            }
+        for (id in ids) {
+            if (id in children && !rowIsFork && id != entry?.storedSessionId && id != row.localHistoryKey) continue
+            identities.putIfAbsent(id, row)
+        }
     }
 
     val mergedByKey = linkedMapOf<String, SidebarSearchMatchRow>()
@@ -165,9 +227,25 @@ internal fun mergeSidebarSearchResults(
         if (!profileAllowed(hit.profile) || !channelAllowed(hit.source)) continue
         val compositeId = profileSessionKey(hit.profile, hit.sessionId)
         val compositeRoot = profileSessionKey(hit.profile, hit.lineageRootId.ifBlank { hit.sessionId })
+        val fork = compositeId in children
+        val anchor = hit.searchAnchor(children)
         val known =
-            (identities[compositeId] ?: identities[compositeRoot])
-                ?.takeIf { it.resolvedProfileName() == hit.profile }
+            (identities[compositeId] ?: identities[anchor])
+                ?.takeIf { candidate ->
+                    val candidateIsFork = candidate.isForkRow(children)
+                    candidate.resolvedProfileName() == hit.profile &&
+                        if (fork) {
+                            candidate.directoryEntry?.storedSessionId == compositeId ||
+                                (candidateIsFork && candidate.localHistoryKey == compositeId)
+                        } else {
+                            !candidateIsFork || candidate.directoryEntry?.storedSessionId == compositeId
+                        }
+                }
+        val isFork = fork || known?.isForkRow(children) == true
+        val remoteParents =
+            parentsByChild[compositeId].orEmpty() +
+                known?.directoryEntry?.declaredForkParents(parentsByChild).orEmpty()
+        val ownSessionId = known?.directoryEntry?.sessionId
         val mergedSource = known.searchSource(hit.source, compositeId)
         val verifiedTitle =
             hit.title.takeIf {
@@ -184,38 +262,90 @@ internal fun mergeSidebarSearchResults(
                 else ->
                     DirectorySession(
                         sessionId = compositeId,
-                        aliases = setOf(compositeId, compositeRoot),
+                        aliases = if (isFork) setOf(compositeId) else setOf(compositeId, compositeRoot),
                         title = hit.title.ifBlank { "未命名会话" },
                         startedAt = hit.lastActiveAt,
                         running = false,
                         lastActiveAt = hit.lastActiveAt,
                         storedSessionId = compositeId,
-                        lineageRootId = compositeRoot,
+                        lineageRootId = if (isFork) compositeId else compositeRoot,
                         source = mergedSource.orEmpty(),
                     )
             }
         val item =
-            known?.copy(
-                title = hit.title.ifBlank { known.title },
-                onSelect = { onRemoteHit(hit) },
-                directoryEntry = entry,
-                sourceChannel = mergedSource,
-                status = if (isExternalChannelSource(mergedSource)) "仅查看" else known.status,
-                cloudArchived = hit.archived || known.cloudArchived,
-                profileName = hit.profile.ifBlank { known.resolvedProfileName() },
-            ) ?: SessionSidebarItem(
-                key = "session:$compositeRoot",
-                title = hit.title.ifBlank { "未命名会话" },
-                status = if (isExternalChannelSource(hit.source)) "仅查看" else null,
-                selected = false,
-                lastActiveAt = hit.lastActiveAt,
-                onSelect = { onRemoteHit(hit) },
-                directoryEntry = entry,
-                sessionIds = setOf(compositeId, compositeRoot),
-                profileName = hit.profile,
-                sourceChannel = hit.source.takeIf(String::isNotBlank),
-                cloudArchived = hit.archived,
-            )
+            if (known != null) {
+                if (isFork) {
+                    val keptSessionIds = setOf(compositeId)
+                    val candidateExtras =
+                        (known.sessionIds - keptSessionIds) +
+                            setOfNotNull(compositeRoot.takeIf { it.isNotBlank() && it != compositeId })
+                    val extraDeletion =
+                        (candidateExtras + (known.directoryEntry?.allKnownKeys().orEmpty() - keptSessionIds))
+                            .filterTo(linkedSetOf()) {
+                                isExcludedBranchIdentity(it, hit.profile, remoteParents, ownSessionId)
+                            }
+                    val extraReview = candidateExtras - extraDeletion
+                    val mergedReview = known.reviewAliases + extraReview
+                    val mergedDeletion = (known.deletionAliases + extraDeletion) - (mergedReview + keptSessionIds)
+                    known.copy(
+                        title = hit.title.ifBlank { known.title },
+                        onSelect = { onRemoteHit(hit) },
+                        directoryEntry = entry,
+                        sessionIds = keptSessionIds,
+                        reviewAliases = mergedReview,
+                        deletionAliases = mergedDeletion,
+                        isFork = true,
+                        sourceChannel = mergedSource,
+                        status = if (isExternalChannelSource(mergedSource)) "仅查看" else known.status,
+                        cloudArchived = hit.archived || known.cloudArchived,
+                        profileName = hit.profile.ifBlank { known.resolvedProfileName() },
+                    )
+                } else {
+                    known.copy(
+                        title = hit.title.ifBlank { known.title },
+                        onSelect = { onRemoteHit(hit) },
+                        directoryEntry = entry,
+                        sessionIds = known.sessionIds,
+                        reviewAliases = known.reviewAliases,
+                        deletionAliases = known.deletionAliases,
+                        isFork = known.isFork,
+                        sourceChannel = mergedSource,
+                        status = if (isExternalChannelSource(mergedSource)) "仅查看" else known.status,
+                        cloudArchived = hit.archived || known.cloudArchived,
+                        profileName = hit.profile.ifBlank { known.resolvedProfileName() },
+                    )
+                }
+            } else {
+                val rootExtra = compositeRoot.takeIf { isFork && it.isNotBlank() && it != compositeId }
+                val synthReview =
+                    if (rootExtra != null && !isExcludedBranchIdentity(rootExtra, hit.profile, remoteParents)) {
+                        setOf(rootExtra)
+                    } else {
+                        emptySet()
+                    }
+                val synthDeletion =
+                    if (rootExtra != null && isExcludedBranchIdentity(rootExtra, hit.profile, remoteParents)) {
+                        setOf(rootExtra)
+                    } else {
+                        emptySet()
+                    }
+                SessionSidebarItem(
+                    key = "session:$anchor",
+                    title = hit.title.ifBlank { "未命名会话" },
+                    status = if (isExternalChannelSource(hit.source)) "仅查看" else null,
+                    selected = false,
+                    lastActiveAt = hit.lastActiveAt,
+                    onSelect = { onRemoteHit(hit) },
+                    directoryEntry = entry,
+                    sessionIds = if (isFork) setOf(compositeId) else setOf(compositeId, anchor),
+                    reviewAliases = synthReview,
+                    deletionAliases = synthDeletion,
+                    isFork = isFork,
+                    profileName = hit.profile,
+                    sourceChannel = hit.source.takeIf(String::isNotBlank),
+                    cloudArchived = hit.archived,
+                )
+            }
         mergedByKey.putIfAbsent(
             item.key,
             SidebarSearchMatchRow(
@@ -230,14 +360,26 @@ internal fun mergeSidebarSearchResults(
     // 2) Local SQLite full-text hits (deduplicated against cloud hits by item key)
     val localIndexed = linkedMapOf<String, Pair<Int, SidebarSearchMatchRow>>()
     for (hit in localHits) {
-        val entry = hit.entry
+        val original = hit.entry
+        val entry = original.normalizedForForks(children, parentsByChild)
         val profile = entry.sessionId.sessionProfile()
         if (!profileAllowed(profile)) continue
+        val fork = entry.isRealFork(children)
+        val anchor = entry.searchAnchor(children)
+        val keys = entry.routingKeys(children, parentsByChild)
+        val accessKeys = original.branchAccessKeys(entry, children, parentsByChild)
         val known =
-            (
-                identities[entry.storedSessionId] ?: identities[entry.sessionId] ?: identities[entry.lineageRootId]
-                    ?: entry.aliases.firstNotNullOfOrNull(identities::get)
-            )?.takeIf { it.resolvedProfileName() == profile }
+            (identities[entry.storedSessionId] ?: keys.firstNotNullOfOrNull(identities::get))
+                ?.takeIf { candidate ->
+                    val candidateIsFork = candidate.isForkRow(children)
+                    candidate.resolvedProfileName() == profile &&
+                        if (fork) {
+                            candidate.directoryEntry?.storedSessionId == entry.storedSessionId ||
+                                (candidateIsFork && candidate.localHistoryKey == entry.storedSessionId)
+                        } else {
+                            !candidateIsFork || candidate.directoryEntry?.storedSessionId == entry.storedSessionId
+                        }
+                }
         val localSource = known.searchSource(entry.source, entry.storedSessionId)
         if (!channelAllowed(localSource)) continue
         if (known != null &&
@@ -248,35 +390,89 @@ internal fun mergeSidebarSearchResults(
             continue
         }
         val fallbackKey =
-            if (!profile.isNullOrBlank() && entry.lineageRootId.sessionProfile() == null) {
-                "session:$profile:${entry.lineageRootId}"
+            if (!profile.isNullOrBlank() && anchor.sessionProfile() == null) {
+                "session:$profile:$anchor"
             } else {
-                "session:${entry.lineageRootId}"
+                "session:$anchor"
             }
         // A cached snippet can locate a message, but cannot replace a newer title from the directory.
         val verifiedTitle =
             confirmedTitles[entry.storedSessionId]?.takeIf {
                 it.isNotBlank() && isVerifiedDirectSource(localSource) && known?.directoryEntry?.storedSessionId == entry.storedSessionId
             }
+        val isFork = fork || known?.isForkRow(children) == true
+        val itemSessionIds =
+            if (isFork) {
+                setOfNotNull(entry.storedSessionId.takeIf(String::isNotBlank) ?: known?.physicalForkKey())
+            } else {
+                keys
+            }
         val item =
-            known?.copy(
-                title = verifiedTitle ?: known.title,
-                onSelect = { onLocalHit(hit) },
-                sourceChannel = localSource,
-                directoryEntry =
-                    known.directoryEntry?.let { it.copy(source = localSource.orEmpty(), title = verifiedTitle ?: it.title) },
-                status = if (isExternalChannelSource(localSource)) "仅查看" else known.status,
-            ) ?: SessionSidebarItem(
-                key = fallbackKey,
-                title = entry.title,
-                status = if (entry.isExternalChannel) "仅查看" else null,
-                selected = false,
-                lastActiveAt = entry.lastActiveAt,
-                onSelect = { onLocalHit(hit) },
-                directoryEntry = entry,
-                profileName = profile,
-                sourceChannel = entry.source.takeIf(String::isNotBlank),
-            )
+            if (known != null) {
+                if (isFork) {
+                    val localParents =
+                        original.declaredForkParents(parentsByChild) +
+                            known.directoryEntry?.declaredForkParents(parentsByChild).orEmpty() +
+                            parentsByChild[entry.storedSessionId].orEmpty()
+                    val ownSessionId = known.directoryEntry?.sessionId ?: original.sessionId
+                    val stripped = known.sessionIds - itemSessionIds
+                    val extraDeletionFromKnown =
+                        (stripped + (known.directoryEntry?.allKnownKeys().orEmpty() - itemSessionIds))
+                            .filterTo(linkedSetOf()) {
+                                isExcludedBranchIdentity(it, profile, localParents, ownSessionId)
+                            }
+                    val extraReviewFromKnown = stripped - extraDeletionFromKnown
+                    val mergedReview = known.reviewAliases + (accessKeys - itemSessionIds) + extraReviewFromKnown
+                    val mergedDeletion =
+                        (known.deletionAliases + (original.allKnownKeys() - accessKeys) + extraDeletionFromKnown) -
+                            (mergedReview + itemSessionIds)
+                    known.copy(
+                        title = verifiedTitle ?: known.title,
+                        onSelect = { onLocalHit(hit) },
+                        sessionIds = itemSessionIds,
+                        reviewAliases = mergedReview,
+                        deletionAliases = mergedDeletion,
+                        isFork = true,
+                        sourceChannel = localSource,
+                        directoryEntry =
+                            known.directoryEntry?.let {
+                                it.copy(source = localSource.orEmpty(), title = verifiedTitle ?: it.title)
+                            },
+                        status = if (isExternalChannelSource(localSource)) "仅查看" else known.status,
+                    )
+                } else {
+                    known.copy(
+                        title = verifiedTitle ?: known.title,
+                        onSelect = { onLocalHit(hit) },
+                        sessionIds = known.sessionIds,
+                        reviewAliases = known.reviewAliases,
+                        deletionAliases = known.deletionAliases,
+                        isFork = known.isFork,
+                        sourceChannel = localSource,
+                        directoryEntry =
+                            known.directoryEntry?.let {
+                                it.copy(source = localSource.orEmpty(), title = verifiedTitle ?: it.title)
+                            },
+                        status = if (isExternalChannelSource(localSource)) "仅查看" else known.status,
+                    )
+                }
+            } else {
+                SessionSidebarItem(
+                    key = fallbackKey,
+                    title = entry.title,
+                    status = if (entry.isExternalChannel) "仅查看" else null,
+                    selected = false,
+                    lastActiveAt = entry.lastActiveAt,
+                    onSelect = { onLocalHit(hit) },
+                    directoryEntry = entry,
+                    sessionIds = itemSessionIds,
+                    reviewAliases = accessKeys - itemSessionIds,
+                    deletionAliases = original.allKnownKeys() - accessKeys,
+                    isFork = isFork,
+                    profileName = profile,
+                    sourceChannel = entry.source.takeIf(String::isNotBlank),
+                )
+            }
         // Hermes returns the lineage tip and a snippet, never the matched message id.
         // A verified local row may jump to the precise message, so give it priority.
         if (hit.messageId != null && mergedByKey[item.key]?.item?.resolvedProfileName() == profile) {
@@ -473,12 +669,21 @@ internal fun SidebarSearchResults(
     showInlineBotBadge: Boolean = false,
     onSearchEarlier: ((String) -> Unit)? = null,
     earlierMessageSearch: EarlierMessageSearchHost? = null,
+    forkChildKeys: Set<String> = emptySet(),
+    forkIndex: SessionIdentityIndex? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val scaled = HermesDesign.windowProfile.metrics.isFontScaled
-    var localHits by remember(source, query, remoteSearch) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
-    var localHitsRevision by remember(source, query, remoteSearch) { mutableStateOf<Long?>(null) }
+    val remoteIndex = remoteSearch?.searchIndex
+    val searchChildren = forkChildKeys + forkIndex?.forkChildKeys.orEmpty() + remoteIndex?.forkChildKeys.orEmpty()
+    val mergedForkParents =
+        remember(forkIndex, remoteIndex) {
+            mergeForkParents(forkIndex?.forkParentsByChild, remoteIndex?.forkParentsByChild)
+        }
+    val effectiveForkIndex = forkIndex ?: remoteIndex
+    var localHits by remember(source, query, remoteSearch, searchChildren) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
+    var localHitsRevision by remember(source, query, remoteSearch, searchChildren) { mutableStateOf<Long?>(null) }
     var localLoaded by remember(source, query, remoteSearch) { mutableStateOf(source == null || query.isBlank()) }
     var localFailed by remember(source, query, remoteSearch) { mutableStateOf(false) }
 
@@ -499,7 +704,7 @@ internal fun SidebarSearchResults(
     var remoteRetryTick by remember(remoteSearch, query, selectedBotProfile, includeExternalChannels, serverReady) {
         mutableIntStateOf(0)
     }
-    LaunchedEffect(source, query, remoteSearch, localRetryTick) {
+    LaunchedEffect(source, query, remoteSearch, searchChildren, localRetryTick) {
         if (source == null || query.isBlank()) {
             localGuard.invalidate()
             localHits = emptyList()
@@ -512,7 +717,7 @@ internal fun SidebarSearchResults(
             val scopeKey = "$rev:$localRetryTick"
             val token = localGuard.begin(query, scopeKey)
             try {
-                val results = source.search(query).filter { remoteSearch?.canRead(it) != false }
+                val results = source.search(query, searchChildren).filter { remoteSearch?.canRead(it) != false }
                 if (!localGuard.isCurrent(token, query, scopeKey)) return@collectLatest
                 localHits = results
                 localHitsRevision = rev
@@ -580,6 +785,9 @@ internal fun SidebarSearchResults(
             includeExternalChannels,
             remoteSearch,
             confirmedTitles,
+            searchChildren,
+            effectiveForkIndex,
+            mergedForkParents,
         ) {
             mergeSidebarSearchResults(
                 visible = visible,
@@ -589,6 +797,9 @@ internal fun SidebarSearchResults(
                 selectedBotProfile = selectedBotProfile,
                 includeExternalChannels = includeExternalChannels,
                 confirmedTitles = confirmedTitles,
+                forkChildKeys = searchChildren,
+                forkIndex = effectiveForkIndex,
+                forkParentsByChild = mergedForkParents,
                 onLocalHit = { if (remoteSearch?.canRead(it) != false) onHit(it) },
                 onRemoteHit = { hit ->
                     if (remoteSearch?.canRead(hit) != true) return@mergeSidebarSearchResults
@@ -639,9 +850,9 @@ internal fun SidebarSearchResults(
             }
         }
     val multiHistoryLineages =
-        remember(messageHits) {
+        remember(messageHits, searchChildren) {
             messageHits
-                .groupBy { "${it.entry.sessionId.sessionProfile().orEmpty()}\u0000${it.entry.lineageRootId}" }
+                .groupBy { it.entry.searchLineage(searchChildren) }
                 .filterValues { hits -> hits.map { it.entry.storedSessionId }.distinct().size > 1 }
                 .keys
         }
@@ -668,14 +879,14 @@ internal fun SidebarSearchResults(
         if (serverReady) {
             item(key = "search:range") {
                 Text(
-                    "搜索范围 · $range · $channels",
+                    "实例搜索范围 · $range · $channels，含已归档",
                     style = typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
             }
         } else if (queryAllowed) {
             item(key = "search:local-only") {
-                Text("仅搜索本机记录", style = typography.bodySmall, color = scheme.onSurfaceVariant)
+                Text("当前仅搜索本机记录", style = typography.bodySmall, color = scheme.onSurfaceVariant)
             }
         }
         if (mode == SidebarSearchMode.LocalResults || (onSearchEarlier != null && earlierMessageSearch == null && query.isNotBlank())) {
@@ -796,7 +1007,7 @@ internal fun SidebarSearchResults(
                     } else {
                         null
                     }
-                val lineageKey = "${profile.orEmpty()}\u0000${hit.entry.lineageRootId}"
+                val lineageKey = hit.entry.searchLineage(searchChildren)
                 val physicalTag =
                     if (lineageKey in multiHistoryLineages) {
                         "历史 ${hit.entry.storedSessionId.rawSessionId().takeLast(6)}"

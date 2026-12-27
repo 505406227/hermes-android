@@ -37,13 +37,15 @@ internal fun TranscriptExportActions(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val permission by rememberUpdatedState(allowed)
-    var status by remember(result) { mutableStateOf<String?>(null) }
+    val chooser by rememberUpdatedState(hermesString(AppStringKey.SHARE_CHOOSER))
+    var status by remember(result) { mutableStateOf<AppStringKey?>(null) }
     var pending by remember(result) { mutableStateOf<PreparedTranscript?>(null) }
     var writing by remember(result) { mutableStateOf(false) }
-    val busy = pending != null || writing
+
+    fun busy() = pending != null || writing
 
     fun permitted() = permission() && result.readable()
-    val stale = "来源已变化，请重新预览"
+    val stale = AppStringKey.SHARE_SOURCE_CHANGED
     val save =
         rememberLauncherForActivityResult(remember(result.mime) { ActivityResultContracts.CreateDocument(result.mime) }) { uri ->
             val requested = pending
@@ -64,11 +66,11 @@ internal fun TranscriptExportActions(
                             result.write(it) { permission() }
                         }
                     }
-                    status = if (permitted()) "${result.format.label} 已保存" else stale
+                    status = if (permitted()) AppStringKey.SHARE_SAVED else stale
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    status = if (permitted()) "保存中断。请检查文件是否完整，再选择保存位置。" else "已停止保存。请检查文件是否完整。"
+                    status = if (permitted()) AppStringKey.SHARE_WRITE_FAILED else AppStringKey.SHARE_WRITE_STOPPED
                 } finally {
                     writing = false
                 }
@@ -76,7 +78,7 @@ internal fun TranscriptExportActions(
         }
 
     fun share() {
-        if (busy) return
+        if (busy()) return
         if (!permitted()) {
             status = stale
             return
@@ -91,12 +93,12 @@ internal fun TranscriptExportActions(
                     copy = result.stage(context)
                 }
                 check(permitted())
-                context.startActivity(Intent.createChooser(checkNotNull(copy).intent, "分享对话"))
+                context.startActivity(Intent.createChooser(checkNotNull(copy).intent, chooser))
                 copy = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                status = if (permitted()) "未能打开系统分享" else stale
+                status = if (permitted()) AppStringKey.SHARE_OPEN_FAILED else stale
             } finally {
                 copy?.discard()
                 writing = false
@@ -104,44 +106,52 @@ internal fun TranscriptExportActions(
         }
     }
 
-    status?.let { Text(it, color = LocalPalette.current.ink2, fontSize = 13.sp) }
+    status?.let { key ->
+        val message =
+            if (key == AppStringKey.SHARE_SAVED) hermesString(key, hermesString(result.format.labelKey)) else hermesString(key)
+        Text(message, color = LocalPalette.current.ink2, fontSize = 13.sp)
+    }
     FlowRow(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         TextButton(
-            onClick = {
+            onClick = action@{
+                if (busy()) return@action
                 if (!permitted()) {
                     status = stale
                 } else {
                     val value = result.text ?: result.excerpt.plainText()
                     status =
                         when {
-                            value.length > 256 * 1024 -> "内容较长，请保存文件"
-                            copyPlainTextSilently(context, result.excerpt.subject, value) -> "已复制"
-                            else -> "未能复制"
+                            value.length > 256 * 1024 -> AppStringKey.SHARE_COPY_LIMIT
+                            !permitted() -> stale
+                            copyPlainTextSilently(context, result.excerpt.subject, value) -> AppStringKey.SHARE_COPIED
+                            else -> AppStringKey.SHARE_COPY_FAILED
                         }
                 }
             },
-            enabled = !busy,
-        ) { Text(if (result.text == null) "复制文字" else "复制") }
+            enabled = !busy(),
+        ) { Text(hermesString(if (result.text == null) AppStringKey.SHARE_COPY_TEXT else AppStringKey.ACTION_COPY)) }
         TextButton(
-            onClick = {
+            onClick = action@{
+                if (busy()) return@action
                 if (!permitted()) {
                     status = stale
                 } else {
                     try {
+                        status = null
                         pending = result
                         save.launch(result.name)
                     } catch (_: RuntimeException) {
                         pending = null
-                        status = "未能打开文件保存位置"
+                        status = AppStringKey.SHARE_SAVE_FAILED
                     }
                 }
             },
-            enabled = !busy,
-        ) { Text("保存文件") }
-        HermesButton("分享", ::share, enabled = !busy)
+            enabled = !busy(),
+        ) { Text(hermesString(AppStringKey.SHARE_SAVE)) }
+        HermesButton(hermesString(AppStringKey.ACTION_SHARE), ::share, enabled = !busy())
     }
 }

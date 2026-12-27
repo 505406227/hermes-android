@@ -3,6 +3,7 @@ package app.hermes.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,13 +34,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesSegmentedControl
 
 /**
- * M3 Expressive Session Hub bottom sheet launched from the TopBar title pill.
+ * Chat tools opened from the conversation overflow menu.
  *
  * Replaces the legacy flat text-only dropdown with:
  * - Connected M3E toggle button group for the 3 [TranscriptDisplayMode] options
@@ -80,7 +88,7 @@ internal fun SessionToolsSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = title.ifBlank { "新会话" },
+                    text = if (title.isBlank()) hermesString(AppStringKey.CHAT_NEW) else title,
                     style = typography.titleLargeEmphasized,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -92,18 +100,23 @@ internal fun SessionToolsSheet(
             DisplayModeSection(settings)
 
             if (parameterState != null && parameterState.visible && onOpenModelParameters != null) {
-                val modelLabel = shortModelDisplayName(parameterState.model)
+                val locale = LocalHermesLocale.current
+                val modelLabel =
+                    if (parameterState.model.isBlank()) {
+                        hermesString(AppStringKey.TOOLS_NO_MODEL)
+                    } else {
+                        locale.isolateTitle(shortModelDisplayName(parameterState.model))
+                    }
                 val subtitle =
-                    buildString {
-                        append(modelLabel)
+                    buildList {
+                        add(modelLabel)
                         if (parameterState.canSwitchReasoning) {
-                            append(" · 推理 ")
-                            append(reasoningEffortLabel(parameterState.reasoningEffort))
+                            add(hermesString(AppStringKey.TOOLS_REASONING, reasoningEffortLabel(parameterState.reasoningEffort, locale)))
                         }
                         if (parameterState.canToggleFast && parameterState.serviceTier.equals("fast", ignoreCase = true)) {
-                            append(" · 极速")
+                            add(hermesString(AppStringKey.TOOLS_FAST))
                         }
-                    }
+                    }.joinToString(" · ")
                 SegmentedListItem(
                     onClick = {
                         onDismiss()
@@ -140,7 +153,7 @@ internal fun SessionToolsSheet(
                         Text(
                             text = subtitle,
                             style = typography.bodySmall,
-                            maxLines = 1,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     },
@@ -153,10 +166,8 @@ internal fun SessionToolsSheet(
                     },
                 ) {
                     Text(
-                        text = "模型与推理参数",
+                        text = hermesString(AppStringKey.TOOLS_PARAMS),
                         style = typography.titleSmallEmphasized,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -166,13 +177,8 @@ internal fun SessionToolsSheet(
                 if (contextSummary != null && onOpenContextUsage != null) {
                     baseToolActions +
                         ConversationAction(
-                            id = ConversationActionId.Search,
-                            label = "上下文用量",
-                            subtitle =
-                                "已用 ${contextSummary.percent.coerceIn(0, 100)}% · " +
-                                    "${formatTokenCount(contextSummary.usedTokens)} / ${formatTokenCount(contextSummary.maxTokens)}",
-                            iconRes = R.drawable.ic_info,
-                            section = ConversationActionSection.Tools,
+                            id = ConversationActionId.ContextUsage,
+                            subtitle = contextSummary.toolsUsageLabel(LocalHermesLocale.current),
                             onClick = onOpenContextUsage,
                         )
                 } else {
@@ -180,7 +186,7 @@ internal fun SessionToolsSheet(
                 }
             if (toolActions.isNotEmpty()) {
                 ToolActionGridSection(
-                    title = ConversationActionSection.Tools.title,
+                    title = hermesString(ConversationActionSection.Tools.titleKey),
                     actions = toolActions,
                     onDismiss = onDismiss,
                 )
@@ -195,7 +201,7 @@ internal fun SessionToolsSheet(
                 val sectionActions = actions.filter { it.section == section }
                 if (sectionActions.isNotEmpty()) {
                     SegmentedActionSection(
-                        title = section.title,
+                        title = hermesString(section.titleKey),
                         actions = sectionActions,
                         onDismiss = onDismiss,
                     )
@@ -209,14 +215,48 @@ internal fun SessionToolsSheet(
 private fun DisplayModeSection(settings: TranscriptDisplaySettings) {
     val modes = TranscriptDisplayMode.entries
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SheetSectionLabel("消息展示")
-        HermesSegmentedControl(
-            options = modes.map { it.label },
-            selectedIndex = modes.indexOf(settings.choice.mode),
-            onSelect = { settings.select(modes[it]) },
-            modifier = Modifier.fillMaxWidth(),
-            large = true,
-        )
+        SheetSectionLabel(hermesString(AppStringKey.TOOLS_MESSAGES))
+        val labels = modes.map { hermesString(it.labelKey) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val density = LocalDensity.current
+            val measure = rememberTextMeasurer()
+            val type = MaterialTheme.typography.titleSmall
+            val edge = HermesDesign.dimens.spacing.xs
+            val slotWidth =
+                with(density) {
+                    val gaps = (modes.size - 1) * 3.dp.roundToPx()
+                    (constraints.maxWidth - 2 * edge.roundToPx() - gaps) / modes.size - 2 * 8.dp.roundToPx()
+                }
+            if (labels.all { measure.measure(it, style = type, softWrap = false).size.width <= slotWidth }) {
+                HermesSegmentedControl(
+                    options = labels,
+                    selectedIndex = modes.indexOf(settings.choice.mode),
+                    onSelect = { settings.select(modes[it]) },
+                    modifier = Modifier.fillMaxWidth(),
+                    large = true,
+                )
+            } else {
+                Column(Modifier.fillMaxWidth().selectableGroup()) {
+                    modes.forEachIndexed { index, mode ->
+                        val selected = settings.choice.mode == mode
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .selectable(selected = selected, role = Role.RadioButton) {
+                                        if (!selected) settings.select(mode)
+                                    }.padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Text(labels[index], style = type)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -277,19 +317,15 @@ private fun ToolActionGridSection(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = action.label,
+                                    text = hermesString(action.id.labelKey),
                                     style = typography.titleSmallEmphasized,
                                     color = scheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                action.subtitle?.takeIf(String::isNotBlank)?.let { subtitle ->
+                                action.localizedSubtitle()?.let { subtitle ->
                                     Text(
                                         text = subtitle,
                                         style = typography.labelSmall,
                                         color = scheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -362,13 +398,11 @@ private fun SegmentedActionSection(
                         }
                     },
                     supportingContent =
-                        action.subtitle?.takeIf(String::isNotBlank)?.let { subtitle ->
+                        action.localizedSubtitle()?.let { subtitle ->
                             {
                                 Text(
                                     text = subtitle,
                                     style = typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         },
@@ -389,10 +423,8 @@ private fun SegmentedActionSection(
                     },
                 ) {
                     Text(
-                        text = action.label,
+                        text = hermesString(action.id.labelKey),
                         style = typography.titleSmallEmphasized,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -410,4 +442,27 @@ private fun SheetSectionLabel(text: String) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
+}
+
+@Composable
+private fun ConversationAction.localizedSubtitle(): String? =
+    id.subtitleKey?.let { hermesString(it) } ?: subtitle?.takeIf(String::isNotBlank)
+
+internal fun SessionContextSummary.toolsUsageLabel(locale: HermesLocale): String {
+    fun isolate(value: String): String = if (locale.isRtl) "\u2066$value\u2069" else value
+
+    if (!usageKnown || usedTokens < 0) {
+        val unknown = AppStrings.resolve(locale, AppStringKey.TOOLS_USAGE_UNKNOWN)
+        if (maxTokens <= 0) return unknown
+        val capacity = AppStrings.resolve(locale, AppStringKey.TOOLS_CAPACITY, isolate(formatTokenCount(maxTokens)))
+        return "$unknown · $capacity"
+    }
+    val percent = usagePercent
+    if (percent == null) {
+        val usedKey = if (estimated) AppStringKey.TOOLS_ESTIMATED else AppStringKey.TOOLS_USED
+        return AppStrings.resolve(locale, usedKey, isolate(formatTokenCount(usedTokens)))
+    }
+    val key = if (estimated) AppStringKey.TOOLS_USAGE_ESTIMATE else AppStringKey.TOOLS_USAGE
+    val ratio = isolate("${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)}")
+    return AppStrings.resolve(locale, key, isolate("$percent%"), ratio)
 }

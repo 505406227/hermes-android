@@ -52,12 +52,12 @@ internal fun TranscriptToolDialog(
             !session.historySessionId.isNullOrBlank() && !session.noMore
         }
     var retry by remember { mutableIntStateOf(0) }
-    var stalled by remember { mutableStateOf(false) }
-    val waiting = session.directoryOpening || session.historyRetrying || session.appliedHistory == null && session.awaitingHistory
+    var stalled by remember(session, room?.key, session.historySessionId, session.historyEpoch, retry) { mutableStateOf(false) }
     val preview = session.forkPreview.isNotEmpty() || session.showingPreview && !session.awaitingEarlierReply
-    LaunchedEffect(session, room?.key, session.historySessionId, session.historyEpoch, partial, waiting, preview, retry) {
-        stalled = false
-        if (room != null || !partial || waiting || preview) return@LaunchedEffect
+    val reload = preview || session.historyError != null
+    val waiting = session.directoryOpening || session.historyRetrying || (session.awaitingHistory && !reload)
+    LaunchedEffect(session, room?.key, session.historySessionId, session.historyEpoch, partial, waiting, reload, retry) {
+        if (room != null || !partial || waiting || reload || stalled) return@LaunchedEffect
         while (!session.noMore) {
             if (session.loadingMore) snapshotFlow { !session.loadingMore }.first { it }
             val before = session.serverLoaded
@@ -83,19 +83,32 @@ internal fun TranscriptToolDialog(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        TranscriptTool.Search.label,
+                        hermesString(AppStringKey.FIND_TITLE),
                         Modifier.weight(1f),
                         color = LocalPalette.current.ink,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    TextButton(onClick = onClose) { Text("关闭") }
+                    TextButton(onClick = onClose) { Text(hermesString(AppStringKey.ACTION_CLOSE)) }
                 }
-                if (partial && room == null && !waiting && (stalled || preview || session.historyError != null)) {
-                    TextButton(onClick = {
-                        if (preview || session.historyError != null) onRetryHistory()
-                        retry++
-                    }) { Text("重试搜索更早的消息") }
+                if (partial && room == null && !waiting && (stalled || reload)) {
+                    val busy =
+                        session.directoryOpening ||
+                            session.historyRetrying ||
+                            session.loadingMore ||
+                            (!reload && session.awaitingHistory)
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            if (busy) return@TextButton
+                            if (reload) onRetryHistory() else retry++
+                        },
+                    ) {
+                        Text(hermesString(if (reload) AppStringKey.FIND_RELOAD else AppStringKey.FIND_RETRY))
+                    }
+                } else if (partial) {
+                    val status = if (room == null) AppStringKey.FIND_LOADING else AppStringKey.FIND_GROUP_LIMIT
+                    Text(hermesString(status), color = LocalPalette.current.ink2, fontSize = 13.sp)
                 }
                 TranscriptSearch(entries, onReveal, initialQuery)
             }

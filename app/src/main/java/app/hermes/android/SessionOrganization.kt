@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -40,10 +41,14 @@ internal data class ShelvedSession(
     val shelf: SessionShelf,
     val entry: DirectorySession?,
     val isFork: Boolean = entry?.isRealFork() == true,
+    // Current evidence is a view of this receipt, never part of its saved representation.
+    val knownChildren: Set<String> = emptySet(),
+    // Persist permission evidence independently of the physical open target.
+    val reviewAliases: Set<String> = emptySet(),
 ) {
     fun matches(
         row: SessionSidebarItem,
-        forkChildKeys: Set<String> = emptySet(),
+        forkChildKeys: Set<String> = knownChildren,
     ): Boolean =
         if (row.isQuarantined) {
             false
@@ -64,6 +69,7 @@ internal data class ShelvedSession(
             .apply {
                 put("name", title)
                 put("shelf", shelf.name)
+                if (reviewAliases.isNotEmpty()) put("reviewAliases", org.json.JSONArray(reviewAliases))
                 entry?.let {
                     put("session", it.sessionId)
                     put("stored", it.storedSessionId)
@@ -110,7 +116,21 @@ internal data class ShelvedSession(
                     } else {
                         null
                     }
-                ShelvedSession(id, title, SessionShelf.valueOf(data.getString("shelf")), entry, data.optBoolean("fork"))
+                val review =
+                    if (data.has("reviewAliases")) {
+                        val values = data.getJSONArray("reviewAliases")
+                        List(values.length()) { values.getString(it).also { value -> require(value.isNotBlank()) } }.toSet()
+                    } else {
+                        emptySet()
+                    }
+                ShelvedSession(
+                    id,
+                    title,
+                    SessionShelf.valueOf(data.getString("shelf")),
+                    entry,
+                    data.optBoolean("fork"),
+                    reviewAliases = review,
+                )
             }.getOrNull()
     }
 }
@@ -162,39 +182,78 @@ private fun SessionSidebarItem.shelfEntry(
 
 internal class SessionOrganization(
     private val prefs: SharedPreferences,
+    currentForkChildKeys: () -> Set<String> = { emptySet() },
 ) {
-    var entries by mutableStateOf(
+    private var records by mutableStateOf(
         prefs.all.mapNotNull { (id, value) -> (value as? String)?.let { ShelvedSession.decode(id, it) } },
     )
-        private set
+    private val children by derivedStateOf {
+        currentForkChildKeys() + records.mapNotNull { it.entry?.storedSessionId?.takeIf { _ -> it.isFork } }
+    }
+    val entries by derivedStateOf {
+        if (records.isEmpty()) return@derivedStateOf records
+        val known = children
+        if (known.isEmpty()) return@derivedStateOf records
+        records.map { record ->
+            val entry = record.entry ?: return@map record
+            record.copy(knownChildren = known, isFork = record.isFork || entry.storedSessionId in known)
+        }
+    }
 
     fun change(
         row: SessionSidebarItem,
         shelf: SessionShelf?,
         forkChildKeys: Set<String> = emptySet(),
+        forkParentsByChild: Map<String, Set<String>> = emptyMap(),
     ): Boolean {
         if (row.isQuarantined) return false
-        val allForks = forkChildKeys + entries.mapNotNull { it.entry?.storedSessionId?.takeIf { _ -> it.isFork } }
+        val allForks = if (forkChildKeys.isEmpty()) children else children + forkChildKeys
         val fork = row.isConfirmedFork(allForks)
-        val previous = entries.filter { it.matches(row, allForks) }
+        val previous = records.filter { it.matches(row, allForks) }
         // Removing an old local record only needs a matching row, never a guessed write target.
         val entry = shelf?.let { row.shelfEntry(allForks, confirmedFork = fork) }
         if (shelf != null && entry == null && !row.key.startsWith("group:")) return false
         val id = entry?.let { "session:${it.lineageRootId}" } ?: row.key
-        val next = shelf?.let { ShelvedSession(id, row.title, it, entry, fork) }
+        val next =
+            shelf?.let { chosen ->
+                val original = row.directoryEntry
+                val declaredParents = original?.declaredForkParents(forkParentsByChild).orEmpty()
+                val stored =
+                    original?.storedSessionId
+                        ?: resolveSidebarPhysicalSessionId(row)?.let { (profile, sid) -> profileSessionKey(profile, sid) }
+                val extra =
+                    if (fork) {
+                        row.sessionIds.filter { key ->
+                            key != stored &&
+                                key !in declaredParents &&
+                                (
+                                    key.sessionProfile() != stored?.sessionProfile() ||
+                                        key !in allForks ||
+                                        key == original?.sessionId ||
+                                        key == original?.lineageRootId
+                                )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                val review = if (extra.isEmpty()) row.reviewAliases else row.reviewAliases + extra
+                val saved = entry?.copy(deletionLineage = entry.deletionLineage + row.deletionAliases)
+                ShelvedSession(id, row.title, chosen, saved, fork, reviewAliases = review)
+            }
+        if (next != null && records.any { it.id == id && it !in previous }) return false
         val fields =
             buildMap<String, Any?> {
                 previous.forEach { put(it.id, null) }
                 if (next != null) put(id, next.encode())
             }
         if (fields.isNotEmpty() && !prefs.commitOrRestore(fields)) return false
-        entries = entries - previous.toSet() + listOfNotNull(next)
+        records = records - previous.toSet() + listOfNotNull(next)
         return true
     }
 
     fun retainProfiles(allowed: Set<String>) {
         val removed =
-            entries.filter {
+            records.filter {
                 it.entry
                     ?.sessionId
                     ?.sessionProfile()
@@ -202,16 +261,16 @@ internal class SessionOrganization(
             }
         if (removed.isEmpty()) return
         prefs.edit { removed.forEach { remove(it.id) } }
-        entries = entries - removed.toSet()
+        records = records - removed.toSet()
     }
 
     fun forget(
         storedId: String,
         forkChildKeys: Set<String> = emptySet(),
     ) {
-        val knownForks = forkChildKeys + entries.mapNotNull { it.entry?.storedSessionId?.takeIf { _ -> it.isFork } }
+        val knownForks = forkChildKeys + children
         val removed =
-            entries.filter { shelved ->
+            records.filter { shelved ->
                 val entry = shelved.entry ?: return@filter false
                 if (shelved.isFork || entry.isRealFork(knownForks)) {
                     entry.storedSessionId == storedId
@@ -222,7 +281,7 @@ internal class SessionOrganization(
         if (removed.isEmpty()) return
         val fields = removed.associate { it.id to null as Any? }
         if (!prefs.commitOrRestore(fields)) return
-        entries = entries - removed.toSet()
+        records = records - removed.toSet()
     }
 }
 
@@ -230,9 +289,26 @@ internal fun List<ShelvedSession>.missingRows(
     current: List<SessionSidebarItem>,
     canDisplay: (String?) -> Boolean,
     forkChildKeys: Set<String> = emptySet(),
+    forkParentsByChild: Map<String, Set<String>>? = null,
     onOpen: (DirectorySession) -> Unit,
 ): List<SessionSidebarItem> {
-    val allForkKeys = forkChildKeys + mapNotNull { it.entry?.storedSessionId?.takeIf { _ -> it.isFork } }
+    val allForkKeys =
+        buildSet {
+            addAll(forkChildKeys)
+            var lastKnown: Set<String>? = null
+            for (saved in this@missingRows) {
+                if (lastKnown !== saved.knownChildren) {
+                    addAll(saved.knownChildren)
+                    lastKnown = saved.knownChildren
+                }
+                if (saved.isFork) saved.entry?.storedSessionId?.let(::add)
+            }
+            for (row in current) {
+                if (row.isQuarantined || !row.isConfirmedFork(forkChildKeys)) continue
+                val key = row.directoryEntry?.storedSessionId ?: row.localHistoryKey ?: row.sessionIds.singleOrNull()
+                if (key != null) add(key)
+            }
+        }
     return mapNotNull { saved ->
         val entry = saved.entry ?: return@mapNotNull null
         if (!canDisplay(entry.sessionId.sessionProfile()) || current.any { saved.matches(it, allForkKeys) }) return@mapNotNull null
@@ -247,16 +323,32 @@ internal fun List<ShelvedSession>.missingRows(
             } else {
                 entry
             }
-        val normalized = base.normalizedForForks(forkKeys)
+        val resolvedParents = forkParentsByChild.orEmpty()
+        val normalized = base.normalizedForForks(forkKeys, resolvedParents)
+        val routed = normalized.routingKeys(forkKeys, resolvedParents)
+        val separate = if (isFork) entry.declaredForkParents(resolvedParents) else forkKeys
+        val retained =
+            saved.reviewAliases.filterNot { alias ->
+                alias.sessionProfile() == entry.storedSessionId.sessionProfile() && alias in separate
+            }
+        val access =
+            entry.branchAccessKeys(
+                normalized,
+                forkKeys,
+                resolvedParents,
+                allowLegacyParentFallback = !saved.isFork && forkParentsByChild == null,
+            ) + retained
         SessionSidebarItem(
-            saved.id,
+            if (isFork) "session:${entry.storedSessionId}" else saved.id,
             normalized.title,
             null,
             false,
             normalized.lastActiveAt,
             { onOpen(normalized) },
             directoryEntry = normalized,
-            sessionIds = normalized.sidebarIds(forkKeys),
+            sessionIds = routed,
+            reviewAliases = access - routed,
+            deletionAliases = entry.allKnownKeys() + saved.reviewAliases - access,
             isFork = isFork,
         )
     }

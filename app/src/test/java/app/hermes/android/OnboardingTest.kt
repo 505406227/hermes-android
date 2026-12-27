@@ -488,6 +488,52 @@ class OnboardingTest {
             assertTrue(sent[5].second.getBoolean("sessionless"))
         }
 
+    @Test
+    fun damagedGuideDataKeepsHintsOffUntilAnExplicitChoiceWithoutAffectingOtherAccounts() {
+        val prefs = InMemoryOnboardingPrefs()
+        val key = "onboarding_state_v1:damaged"
+        val raw = "{invalid"
+        prefs.edit().putString(key, raw).apply()
+        val damaged = OnboardingStore(prefs, "damaged")
+        assertFalse(damaged.state.value.hintsEnabled)
+        assertFalse(damaged.tryShow(GuidanceCue.Unread, 1_000L))
+        damaged.mastered(GuidanceCue.Activity)
+        damaged.markWhatsNewSeen(19)
+        assertEquals(raw, prefs.getString(key, null))
+        val other = OnboardingStore(prefs, "other")
+        assertTrue(other.tryShow(GuidanceCue.Unread, 1_000L))
+        damaged.setHintsEnabled(true)
+        val reopened = OnboardingStore(prefs, "damaged")
+        assertTrue(reopened.state.value.hintsEnabled)
+        assertEquals(19, reopened.state.value.lastSeenVersionCode)
+        assertFalse(reopened.tryShow(GuidanceCue.Activity, 1_000L))
+        assertTrue(reopened.tryShow(GuidanceCue.Unread, 1_000L))
+    }
+
+    @Test
+    fun unreadableHintFlagDoesNotSilentlyOptInOrDiscardFutureFields() {
+        val prefs = InMemoryOnboardingPrefs()
+        val key = "onboarding_state_v1:future"
+        val progress = JSONObject().put("hintsEnabled", "ask-later").put("newField", 13)
+        prefs.edit().putString(key, progress.toString()).apply()
+        val future = OnboardingStore(prefs, "future")
+        assertFalse(future.state.value.hintsEnabled)
+        assertFalse(future.tryShow(GuidanceCue.Unread, 1_000L))
+        assertEquals(progress.toString(), prefs.getString(key, null))
+        future.markWhatsNewSeen(19)
+        assertEquals("ask-later", JSONObject(requireNotNull(prefs.getString(key, null))).getString("hintsEnabled"))
+        future.setHintsEnabled(true)
+        assertTrue(future.tryShow(GuidanceCue.Unread, 1_000L))
+        assertEquals(13, JSONObject(requireNotNull(prefs.getString(key, null))).getInt("newField"))
+        for (invalid in listOf("true", "TRUE", "false", 1, JSONObject.NULL)) {
+            val broken = JSONObject().put("hintsEnabled", invalid).toString()
+            prefs.edit().putString(key, broken).apply()
+            assertFalse(OnboardingStore(prefs, "future").state.value.hintsEnabled)
+            assertEquals(broken, prefs.getString(key, null))
+        }
+        assertTrue(OnboardingStore(prefs, "never-opened").state.value.hintsEnabled)
+    }
+
     private class InMemoryOnboardingPrefs : SharedPreferences {
         private val data = linkedMapOf<String, Any?>()
 

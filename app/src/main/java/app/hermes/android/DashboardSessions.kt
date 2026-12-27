@@ -19,7 +19,10 @@ import okhttp3.OkHttpClient
 
 internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。"
 
-internal fun serverRemovalExplanation(site: String) = "移除「$site」的地址和登录，并停用此账号的手机、后台和文件夹授权。保留草稿和会话。远端设备登记仍需在原站撤销。"
+internal fun serverRemovalExplanation(
+    site: String,
+    locale: HermesLocale,
+): String = AppStrings.resolve(locale, AppStringKey.START_REMOVE_IMPACT, locale.isolateTitle(site))
 
 internal class DashboardAccount(
     val api: Api,
@@ -745,6 +748,7 @@ internal class DashboardSessions(
     }
 
     private fun suspendAccount() {
+        credentialRevision++
         pendingPhoneStartupHandoff = null
         phoneStartupBots = null
         if (account?.api?.phone != null) phonePrefs.edit { remove("active") }

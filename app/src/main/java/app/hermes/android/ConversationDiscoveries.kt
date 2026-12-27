@@ -204,6 +204,36 @@ private fun ParityRootState.notifyWorkspaceChanges(
     }
 }
 
+internal class DiscoveryReview(
+    private val access: TaskAccess,
+    private val session: SessionState,
+    private val index: LibraryArtifactIndex,
+) {
+    val target = access.locate(session)
+    val source = target?.discoverySession(session)
+    private val epoch = session.historyEpoch
+    private val owner = source?.let { index.sourceOwner(it.profile) }
+    private val retained =
+        if (target == null || source == null) null else access.captureDirectoryPermission(target.owner, setOf(source.sessionId))
+
+    fun current(
+        activeSession: SessionState,
+        activeAccess: TaskAccess,
+        activeIndex: LibraryArtifactIndex,
+    ): Boolean =
+        session === activeSession &&
+            access === activeAccess &&
+            index === activeIndex &&
+            target != null &&
+            retained?.invoke() == true &&
+            session.historyEpoch == epoch &&
+            source != null &&
+            owner != null &&
+            index.observedOwner(source.profile) == owner &&
+            access.resolve(target) === session &&
+            target.discoverySession(session) == source
+}
+
 @Composable
 internal fun ConversationDiscoveries(
     api: Api,
@@ -213,24 +243,12 @@ internal fun ConversationDiscoveries(
     index: LibraryArtifactIndex,
     onBack: () -> Unit,
 ) {
-    val target = remember { access.locate(session) }
-    val source = remember { target?.discoverySession(session) }
-    val epoch = remember { session.historyEpoch }
-    val owner = remember { source?.let { index.sourceOwner(it.profile) } }
-    val retained =
-        remember {
-            if (target == null || source == null) null else access.captureDirectoryPermission(target.owner, setOf(source.sessionId))
-        }
+    val review = remember { DiscoveryReview(access, session, index) }
+    val target = review.target
+    val source = review.source
 
-    fun current() =
-        target != null &&
-            retained?.invoke() == true &&
-            session.historyEpoch == epoch &&
-            source != null &&
-            owner != null &&
-            index.observedOwner(source.profile) == owner &&
-            access.resolve(target) === session &&
-            target.discoverySession(session) == source
+    fun current() = review.current(session, access, index)
+
     val tracker = parity.artifactTracker
     var hidden by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }

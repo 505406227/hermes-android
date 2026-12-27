@@ -152,4 +152,79 @@ class SessionDirectoryProjectionTest {
             val error = runCatching { loadRecentDirectory(profile) { throw stop } }.exceptionOrNull()
             assertTrue(error === stop)
         }
+
+    private fun projectedPolicy(
+        entries: List<DirectorySession>,
+        id: String,
+    ): SessionWritePolicy {
+        val index = SessionIdentityIndex.from(SessionDirectory(stored = entries))
+        val session =
+            SessionState("read-$id").apply {
+                botProfile = profile
+                sessionId = id
+                storedSessionId = id
+                sourceChannel = "gateway"
+            }
+        return resolveSessionWritePolicy(session, index, emptyMap())
+    }
+
+    @Test
+    fun pagingAcrossALinearChainKeepsTheExternalOwnerBeforeBuildingTheIndex() =
+        runTest {
+            val root = row("root", time = 56L).put("source", "telegram").put("pinned", true)
+            val tip = row("tip", "root").put("source", "gateway")
+            for (order in listOf(listOf(root, tip), listOf(tip, root))) {
+                val entries =
+                    loadRecentDirectory(profile, includeExternalSources = true) { offset ->
+                        page(listOf(order[offset]), offset, total = 2)
+                    }.page.getOrThrow()
+                val display = entries.single()
+                assertEquals(key("tip"), display.storedSessionId)
+                assertEquals(56_000L, display.lastActiveAt)
+                assertTrue(display.pinned)
+                assertEquals("telegram", display.source)
+                for (id in listOf("root", "tip")) {
+                    val policy = projectedPolicy(entries, id) as? SessionWritePolicy.ReadOnly
+                    assertEquals(ReadOnlyReason.ExternalChannel, policy?.reason)
+                }
+            }
+        }
+
+    @Test
+    fun anArchivedSegmentLocksOnlyTheLinearChainUntilAnAuthoritativeRefresh() =
+        runTest {
+            val archived = row("root", time = 1L).put("archived", true)
+            val tip = row("tip", "root")
+            val independent = row("separate", "root").put("_branched_from", "root")
+            val rows = listOf(archived, tip, independent)
+            for (order in listOf(rows, rows.reversed())) {
+                val entries = loadRecentDirectory(profile, DirectoryArchivedMode.INCLUDE) { page(order) }.page.getOrThrow()
+                assertEquals(listOf("separate", "tip"), physical(entries))
+                assertEquals(listOf("tip"), physical(entries.filter { it.archived }))
+                val locked = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+                assertEquals(locked, projectedPolicy(entries, "tip"))
+                assertEquals(locked, projectedPolicy(entries, "root"))
+                assertEquals(SessionWritePolicy.Writable, projectedPolicy(entries, "separate"))
+            }
+            val active = loadRecentDirectory(profile) { page(listOf(tip, independent)) }.page.getOrThrow()
+            assertEquals(SessionWritePolicy.Writable, projectedPolicy(active, "tip"))
+        }
+
+    @Test
+    fun aDuplicateStoredIdCannotLoseAnUnknownSourceOrAdvertiseLiveActivityFromAnArchivedPage() {
+        val fresh = requireNotNull(row("one").directorySession(profile)).copy(running = true)
+        val unknown = fresh.copy(source = "", lastActiveAt = 1L, running = false)
+        val past = unknown.copy(archived = true)
+        for (earlier in listOf(unknown, past)) {
+            for (order in listOf(listOf(fresh, earlier), listOf(earlier, fresh))) {
+                val bucket = linkedMapOf<String, DirectorySession>()
+                order.forEach { bucket.putRecent(it) }
+                val display = bucket.values.single()
+                assertTrue(display.isUnknownSource)
+                assertEquals(earlier.archived, display.archived)
+                assertEquals(!earlier.archived, display.running)
+                assertFalse(projectedPolicy(listOf(display), "one").canWrite)
+            }
+        }
+    }
 }

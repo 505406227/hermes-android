@@ -140,4 +140,179 @@ class ConversationAccessTest {
         assertFalse(captured.matches(session))
         assertNull(group.discussionEntry(session, snapshot))
     }
+
+    @Test fun openingAnExplicitForkDoesNotReadTheParentOrClearItsManualMark() {
+        val child = entry.copy(sessionId = stored, aliases = setOf(live, stored), branchedFrom = "live")
+        val parentResult = result.copy(source = source.copy(storedId = "live", task = "parent"))
+        val childResult = result.copy(source = source.copy(owner = "stored", task = "child"))
+        val rows = listOf(parentResult, childResult, result)
+        val seen = privateEntrySnapshot(null, child, rows, { true }, { false })
+        assertEquals(setOf(childResult.key), seen.results)
+        assertEquals(setOf("fork:$stored"), seen.marks)
+        assertEquals(2, seen.count)
+    }
+
+    @Test fun anAlreadyOpenForkDoesNotReadItsParentsAlias() {
+        val child = entry.copy(sessionId = stored, aliases = setOf(live, stored), forkAfterRowId = 7L)
+        session.sessionId = "stored"
+        val parentResult = result.copy(source = source.copy(storedId = "live", task = "parent"))
+        val childResult = result.copy(source = source.copy(owner = "stored", task = "child"))
+        val seen = privateEntrySnapshot(session, child, listOf(childResult, parentResult), { true }, { false })
+        assertEquals(setOf("local:a", "fork:$stored"), seen.marks)
+        assertEquals(setOf(childResult.key), seen.results)
+    }
+
+    @Test fun linearCompressionStillConsumesEarlierResultsAndOneLineageMarker() {
+        val past = result.copy(source = source.copy(storedId = "live", task = "original"))
+        val seen = privateEntrySnapshot(session, entry, listOf(past, result), { true }, { false })
+        assertEquals(setOf(result.key, past.key), seen.results)
+        assertEquals(setOf("local:a", "lineage:$live"), seen.marks)
+    }
+
+    @Test fun aLinkOrArchivedChildLimitsDirectReadsAndAlertsInEitherDirection() {
+        val parent = DirectorySession(live, setOf(live, stored), "Parent", 2L, false)
+        val child = entry.copy(sessionId = stored, aliases = setOf(live, stored))
+        val link = SessionForkLink(live, stored, parent.title, child.title)
+        val directory = SessionDirectory(stored = listOf(parent, child))
+        val parentResult = result.copy(source = source.copy(storedId = "live", task = "parent"))
+        val childResult = result.copy(source = source.copy(owner = "stored", task = "child"))
+        val rows = listOf(parentResult, childResult, result)
+        val active = SessionIdentityIndex.from(directory, forkLinks = listOf(link))
+        val archived =
+            SessionIdentityIndex.from(
+                SessionDirectory(stored = listOf(parent)),
+                archived = listOf(child.copy(archived = true, branchedFrom = "live")),
+            )
+        for (index in listOf(active, archived)) {
+            val first = privateEntrySnapshot(null, parent, rows, { true }, { false }, index)
+            val second = privateEntrySnapshot(null, child, rows, { true }, { false }, index)
+            assertEquals(setOf(parentResult.key), first.results)
+            assertEquals(setOf(childResult.key), second.results)
+            assertEquals(setOf("lineage:$live"), first.marks)
+            assertEquals(setOf("fork:$stored"), second.marks)
+            assertEquals(setOf(live), first.privateScope?.sessions)
+            assertEquals(setOf(stored), second.privateScope?.sessions)
+            assertEquals(UnreadSnapshot(), privateEntrySnapshot(session, null, rows, { true }, { false }, index))
+        }
+    }
+
+    @Test fun laterForkEvidenceInvalidatesAnUnreadReceiptBeforeVisibility() {
+        val before = SessionIdentityIndex.from(SessionDirectory(stored = listOf(entry)))
+        val after =
+            SessionIdentityIndex.from(
+                SessionDirectory(stored = listOf(entry.copy(sessionId = stored, branchedFrom = "live"))),
+            )
+        val captured = privateEntrySnapshot(session, entry, listOf(result), { true }, { false }, before)
+        val receipt = requireNotNull(captured.privateScope)
+        assertTrue(receipt.retains(session, before))
+        assertFalse(receipt.retains(session, after))
+        session.storedSessionId = null
+        assertFalse(receipt.retains(session, after))
+        session.sessionId = "other"
+        assertFalse(receipt.retains(session, before))
+    }
+
+    @Test fun aResultSpanningTheForkCannotAppearInEitherPreviewOrAnAutomaticRead() {
+        val parent = DirectorySession(live, setOf(live, stored), "Parent", 2L, false)
+        val child = entry.copy(sessionId = stored, aliases = setOf(live, stored), branchedFrom = "live")
+        val index = SessionIdentityIndex.from(SessionDirectory(stored = listOf(parent, child)))
+        for (row in listOf(parent, child)) {
+            val item = SessionSidebarItem("id", "Row", null, false, 1L, {}, row, row.routingKeys(index.forkChildKeys))
+            val summary = privateMessageSummary(item, null, listOf(result), emptyList(), index = index)
+            assertEquals("", summary.preview)
+            assertEquals(0, summary.unread)
+            assertTrue(summary.unreadItems.results.isEmpty())
+            val snapshot = privateEntrySnapshot(null, row, listOf(result), { false }, { false }, index)
+            assertTrue(snapshot.results.isEmpty())
+        }
+        val own = result.copy(source = source.copy(owner = "stored"))
+        val item = SessionSidebarItem("id", "Child", null, false, 1L, {}, child, setOf(stored))
+        val summary = privateMessageSummary(item, null, listOf(own), emptyList(), index = index)
+        assertEquals(own.body, summary.preview)
+        assertEquals(setOf(own.key), summary.unreadItems.results)
+    }
+
+    @Test fun aVerifiedRuntimeAndStoragePairIsStillOneReadableFork() {
+        val branch = entry.copy(branchedFrom = "other")
+        val index = SessionIdentityIndex.from(SessionDirectory(stored = listOf(branch)))
+        val seen = privateEntrySnapshot(session, branch, listOf(result), { true }, { false }, index)
+        assertEquals(setOf(result.key), seen.results)
+        assertEquals(setOf("local:a", "fork:$stored"), seen.marks)
+        assertTrue(requireNotNull(seen.privateScope).retains(session, index))
+    }
+
+    @Test fun aMixedDraftNeverExposesCachedMessagesOrPromptsInTheFeed() {
+        val child = entry.copy(sessionId = stored, branchedFrom = "live")
+        val index = SessionIdentityIndex.from(SessionDirectory(stored = listOf(child)))
+        val cache = ChatMsg("assistant", listOf(Part.Text("hidden reply")))
+        val row =
+            SessionSidebarItem(
+                key = "local:a",
+                title = "Draft",
+                status = null,
+                selected = true,
+                lastActiveAt = 1L,
+                onSelect = {},
+                hasLocalDraft = true,
+                profileName = "alpha",
+            )
+        val summary =
+            privateMessageSummary(
+                row,
+                session,
+                listOf(result),
+                listOf(MessageRequest("question", "clarify", 2L)),
+                cached = cache,
+                index = index,
+            )
+        assertEquals("草稿", summary.preview)
+        assertEquals(0, summary.unread)
+        assertTrue(summary.unreadItems.notices.isEmpty())
+    }
+
+    @Test fun metadataForADifferentBotCannotSplitThisLinearChain() {
+        val other = profileSessionKey("beta", "stored")
+        val unrelated = DirectorySession(other, setOf(other), "Same title", 1L, false)
+        val index =
+            SessionIdentityIndex.from(
+                SessionDirectory(stored = listOf(entry)),
+                archived = listOf(unrelated.copy(branchedFrom = "live", archived = true)),
+            )
+        val snapshot = privateEntrySnapshot(session, entry, listOf(result), { false }, { false }, index)
+        assertEquals(setOf(result.key), snapshot.results)
+        assertTrue(requireNotNull(snapshot.privateScope).retains(session, index))
+    }
+
+    @Test fun removingTheLastForkLinkCannotReviveAQuarantinedReadReceipt() {
+        val index = SessionIdentityIndex.from(SessionDirectory(stored = listOf(entry)))
+        val shown = privateEntrySnapshot(session, null, listOf(result), { true }, { false }, index)
+        val receipt = requireNotNull(shown.privateScope)
+        assertTrue(receipt.retains(session, index))
+        assertEquals(setOf(result.key), shown.results)
+
+        session.forkQuarantined = true
+        assertFalse(receipt.retains(session, index))
+        assertEquals(UnreadSnapshot(), privateEntrySnapshot(session, null, listOf(result), { true }, { false }, index))
+        assertEquals(UnreadSnapshot(), privateEntrySnapshot(session, entry, listOf(result), { true }, { false }, index))
+    }
+
+    @Test fun aLocalForkLinkSeparatesAnUnrefreshedRowBeforeTheFirstRead() {
+        val link = SessionForkLink(live, stored, "Parent", "Branch")
+        val index = SessionIdentityIndex.from(SessionDirectory(stored = listOf(entry)), forkLinks = listOf(link))
+        val parent = result.copy(source = source.copy(storedId = "live", task = "parent"))
+        val child = result.copy(source = source.copy(owner = "stored", task = "child"))
+        val results = listOf(result, parent, child)
+        val read = privateEntrySnapshot(null, entry, results, { true }, { false }, index)
+        assertEquals(setOf(child.key), read.results)
+        assertEquals(setOf("fork:$stored"), read.marks)
+        assertEquals(2, read.count)
+        assertEquals(UnreadSnapshot(), privateEntrySnapshot(session, entry, results, { true }, { false }, index))
+        val opened =
+            SessionState("branch").apply {
+                botProfile = "alpha"
+                sessionId = "stored"
+            }
+        assertTrue(requireNotNull(read.privateScope).retains(opened, index))
+        assertFalse(requireNotNull(read.privateScope).retains(session, index))
+    }
 }

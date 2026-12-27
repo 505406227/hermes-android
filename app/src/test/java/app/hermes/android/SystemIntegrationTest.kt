@@ -517,6 +517,11 @@ class SystemIntegrationTest {
             ExternalShortcutAction.NewChat,
             ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.N, primaryModifier = true)),
         )
+        val find = KeyChord(LogicalKey.F, primaryModifier = true)
+        assertEquals(ExternalShortcutAction.SearchInConversation, ExternalKeyboardShortcutRegistry.resolve(find))
+        assertTrue(ExternalShortcutAction.SearchInConversation.requiresStandardMode)
+        assertNull(ExternalKeyboardShortcutRegistry.resolve(find.copy(primaryModifier = false)))
+        assertNull(ExternalKeyboardShortcutRegistry.resolve(find.copy(alt = true)))
         assertEquals(
             ExternalShortcutAction.OpenWorkspaceFiles,
             ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.F, primaryModifier = true, shift = true)),
@@ -537,7 +542,11 @@ class SystemIntegrationTest {
         )
         assertEquals(
             ExternalShortcutAction.SendMessage,
-            ExternalKeyboardShortcutRegistry.resolve(KeyChord(LogicalKey.ENTER, primaryModifier = true), composerFocused = true, enterToSend = false),
+            ExternalKeyboardShortcutRegistry.resolve(
+                KeyChord(LogicalKey.ENTER, primaryModifier = true),
+                composerFocused = true,
+                enterToSend = false,
+            ),
         )
     }
 
@@ -555,7 +564,8 @@ class SystemIntegrationTest {
         val expiredAlarmId = UUID.randomUUID().toString()
 
         // Future alarm: due in +60s
-        val futureAlarm = MobileReminder(owner, futureAlarmId, "开会", alarm = true, due = nowWall + 60_000L, boot = oldBoot, profile = "rose")
+        val futureAlarm =
+            MobileReminder(owner, futureAlarmId, "开会", alarm = true, due = nowWall + 60_000L, boot = oldBoot, profile = "rose")
         // Future timer: old elapsedRealtime was 900_000, planned epoch is nowWall + 45s
         val futureTimer =
             MobileReminder(
@@ -569,7 +579,8 @@ class SystemIntegrationTest {
                 planned = nowWall + 45_000L,
             )
         // Expired while powered off: due 10s ago
-        val expiredAlarm = MobileReminder(owner, expiredAlarmId, "已过提醒", alarm = true, due = nowWall - 10_000L, boot = oldBoot, profile = "rose")
+        val expiredAlarm =
+            MobileReminder(owner, expiredAlarmId, "已过提醒", alarm = true, due = nowWall - 10_000L, boot = oldBoot, profile = "rose")
 
         prefs
             .edit()
@@ -613,7 +624,11 @@ class SystemIntegrationTest {
 
         // Expired alarm removed from active and archived in history with Rebooted outcome
         assertNull(prefs.getString(expiredAlarmId, null))
-        val archived = MobileReminderRecord.decode(MobileReminderRecord.key(expiredAlarmId), prefs.getString(MobileReminderRecord.key(expiredAlarmId), null)!!)
+        val archived =
+            MobileReminderRecord.decode(
+                MobileReminderRecord.key(expiredAlarmId),
+                prefs.getString(MobileReminderRecord.key(expiredAlarmId), null)!!,
+            )
         assertEquals(MobileReminderOutcome.Rebooted, archived?.outcome)
 
         // If exact alarm permission is revoked, nothing is scheduled and active items archive as Interrupted

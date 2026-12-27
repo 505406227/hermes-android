@@ -584,7 +584,7 @@ internal fun handleParityExternalShortcut(
     onOpenSettings: () -> Unit,
     onToggleSidebar: () -> Unit,
     onSelectBot: (String) -> Unit,
-    onOpenTimelineSearch: () -> Unit,
+    onTranscriptTool: (TranscriptTool) -> Boolean,
     onAdjacent: (Int) -> Unit,
 ): Boolean =
     when (action) {
@@ -613,10 +613,7 @@ internal fun handleParityExternalShortcut(
             }
             true
         }
-        ExternalShortcutAction.SearchInConversation -> {
-            onOpenTimelineSearch()
-            true
-        }
+        ExternalShortcutAction.SearchInConversation -> onTranscriptTool(TranscriptTool.Search)
         ExternalShortcutAction.ToggleSidebar -> {
             onToggleSidebar()
             true
@@ -754,7 +751,7 @@ internal fun ParityRootOverlaysHost(
     taskTools: SubagentControlClient,
     onTaskAction: (CommandCenterAction) -> Unit,
     webDraft: WebDraftDelivery?,
-    onUseExample: (ExampleDestination, String) -> String?,
+    onUseExample: (ExampleDestination, String) -> AppStringKey?,
     onOpenSession: (profile: String, sessionId: String) -> Unit,
     onStopTurn: (TaskLocation) -> TaskReceipt,
     timelineReading: TimelineReading,
@@ -1143,8 +1140,10 @@ internal fun ParityRootOverlaysHost(
         remember(catalogForProfile, chosenProvider, chosenModel, modelFavorites) {
             catalogForProfile?.paletteModels(chosenProvider.orEmpty(), chosenModel.orEmpty(), modelFavorites).orEmpty()
         }
+    val paletteLocale = LocalHermesLocale.current
     LaunchedEffect(
         accountKey,
+        paletteLocale,
         activeProfile,
         session.sessionId,
         modelOwner,
@@ -1193,7 +1192,7 @@ internal fun ParityRootOverlaysHost(
                 audience = PaletteAudience(uiAuth, api.nativeGateway.authenticationGeneration, roster, runLocation, session.historyEpoch),
             )
         if (!searching) {
-            parity.commandPaletteController.updateSnapshot(CommandPaletteDataSourceSnapshot(scope = scopeMeta))
+            parity.commandPaletteController.updateSnapshot(CommandPaletteDataSourceSnapshot(scope = scopeMeta, locale = paletteLocale))
             return@LaunchedEffect
         }
         val profileLabels = roster.keys.associateWith { profiles.summaries[it]?.label?.ifBlank { null } ?: it }
@@ -1430,6 +1429,7 @@ internal fun ParityRootOverlaysHost(
         parity.commandPaletteController.updateSnapshot(
             CommandPaletteDataSourceSnapshot(
                 scope = scopeMeta,
+                locale = paletteLocale,
                 connected = online,
                 currentModelLabel = chosenModel?.takeIf { it.isNotBlank() },
                 modelIssue = modelIssue,

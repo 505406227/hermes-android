@@ -783,6 +783,102 @@ class CommandPaletteTest {
         val counts = controller.availableCategoryCounts()
         assertEquals(230, counts[CommandPaletteCategory.SESSION])
     }
+
+    @Test
+    fun bothSearchSurfacesRecognizeTheSameArabicLabelsBeforeTheInterfaceIsSwitched() {
+        val snapshot = sampleSnapshot(connected = false)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val engine = CommandPaletteSearchEngine()
+        val preset = CommandPaletteSettingRoute.INTERFACE_PRESET
+        val guide = CommandPaletteSettingRoute.USAGE_GUIDE
+        for (query in listOf("الإعدادات السريعة", "تخطيط القائمة", "مبسط", "متقدم", "كامل", "Simple", "新手模式")) {
+            val hits = engine.search(items, query, limit = Int.MAX_VALUE)
+            assertEquals(query, 1, hits.count { (it.item.target as? CommandPaletteTarget.OpenSetting)?.route == preset })
+            assertTrue(query, filterLocalSettingsEntries(query).any { it.localPage == "preset" })
+        }
+        for (query in listOf("دليل الاستخدام", "مراجعة النصائح", "دليل البدء", "Quick start", "Getting started", "首次使用")) {
+            val hits = engine.search(items, query, limit = Int.MAX_VALUE)
+            assertEquals(query, 1, hits.count { (it.item.target as? CommandPaletteTarget.OpenSetting)?.route == guide })
+            assertTrue(query, filterParityRouteCatalog(query).any { it.route == ParityRoute.OnboardingReplay })
+        }
+        val names = mapOf("الإعدادات العامة" to SettingsSectionLink.General, "الإعدادات المتقدمة" to SettingsSectionLink.Advanced)
+        for ((query, section) in names) {
+            assertEquals(query, section.page, filterLocalSettingsEntries(query).first().localPage)
+            assertEquals(
+                query,
+                CommandPaletteTarget.OpenSettingsSection(section),
+                engine
+                    .search(items, query)
+                    .first()
+                    .item.target,
+            )
+        }
+    }
+
+    @Test
+    fun aLanguageChangeRefreshesLabelsAndInvalidatesAnOldSubmitWithoutChangingTheQuery() {
+        val sent = mutableListOf<CommandPaletteItem>()
+        val scope = CommandPaletteScope(accountId = "local", audience = PaletteAudience(1, 2, emptyMap(), null, 1))
+        val snapshot = CommandPaletteDataSourceSnapshot(scope = scope, connected = false, locale = HermesLocale.AR)
+        val palette =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { _, item -> sent += item },
+            )
+        palette.updateSnapshot(snapshot)
+        for (
+        (query, title) in
+        listOf(
+            "Quick settings" to "الإعدادات السريعة",
+            "新手教程" to "دليل الاستخدام",
+            "高级设置" to "الإعدادات المتقدمة",
+            "General Settings" to "الإعدادات العامة",
+        )
+        ) {
+            palette.open(query)
+            val first = palette.currentHits().first().item
+            assertEquals(query, title, first.title)
+            assertFalse(query, first.subtitle.any { it in '一'..'龥' })
+            assertEquals(query, CommandPaletteExecutionSafety.NAVIGATE_ONLY, first.safety)
+        }
+        palette.open("تخطيط القائمة")
+        val previous = palette.retainFirstSubmission()
+        val before = palette.currentHits().first().item
+        assertEquals(CommandPaletteSettingRoute.INTERFACE_PRESET, (before.target as CommandPaletteTarget.OpenSetting).route)
+        palette.updateSnapshot(snapshot.copy(locale = HermesLocale.EN))
+        previous()
+        assertTrue(sent.isEmpty())
+        assertEquals("تخطيط القائمة", palette.query)
+        val after = palette.currentHits().first().item
+        assertEquals(before.id, after.id)
+        assertEquals(before.scope, after.scope)
+        assertEquals(before.target, after.target)
+        assertEquals("Quick settings", after.title)
+        assertEquals("Menu layout · Simple, Advanced, Full", after.subtitle)
+        palette.retainFirstSubmission().invoke()
+        assertEquals(listOf(after), sent)
+    }
+
+    @Test
+    fun exactSectionNamesWinAfterRepeatedPresetVisitsInEverySupportedResourceLanguage() {
+        val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
+        val engine = CommandPaletteSearchEngine(tracker)
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR, HermesLocale.ZH_CN, HermesLocale.JA)) {
+            val snapshot = sampleSnapshot(connected = false).copy(locale = locale)
+            val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+            val key = snapshot.scope.storageKey
+            repeat(15) { tracker.recordUse(key, "setting:interface_preset") }
+            for (section in SettingsSectionLink.entries) {
+                for (query in section.searchTitles) {
+                    val first = engine.search(items, query, key).first().item
+                    assertEquals(query, CommandPaletteTarget.OpenSettingsSection(section), first.target)
+                    assertEquals(query, AppStrings.resolve(locale, section.titleKey), first.title)
+                    assertEquals(query, AppStrings.resolve(locale, section.summaryKey), first.subtitle)
+                    assertEquals(query, section.page, filterLocalSettingsEntries(query, locale).first().localPage)
+                }
+            }
+        }
+    }
 }
 
 internal class SectionGhFakeSharedPreferences : SharedPreferences {

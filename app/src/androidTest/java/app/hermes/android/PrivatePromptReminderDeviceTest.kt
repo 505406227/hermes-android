@@ -297,4 +297,71 @@ class PrivatePromptReminderDeviceTest {
         turn.finished = true
         assertTrue(active().isEmpty())
     }
+
+    @Test fun aForkDiscoveredWhileOpeningCannotConsumeTheOtherBranchesUnreadResults() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val account = inboxAccount()
+        val id = account.storage.key
+        val store = ResultInboxStore.get(app, id)
+        val markers = MessageReadState(app.getSharedPreferences(id, 0), id)
+        val parent = profileSessionKey("lab", "parent")
+        val child = profileSessionKey("lab", "child")
+        val root = DirectorySession(parent, setOf(parent, child), "Same", 1L, false)
+        val branch = DirectorySession(child, setOf(parent, child), "Same", 2L, false, lineageRootId = parent)
+        val directory = SessionDirectory(stored = listOf(root, branch))
+        val links = mutableStateOf<List<SessionForkLink>>(emptyList())
+        val reads =
+            ConversationReads(
+                store,
+                markers,
+                identities = { SessionIdentityIndex.from(directory, forkLinks = links.value) },
+            ) { true }
+        val session =
+            SessionState("draft").apply {
+                botProfile = "lab"
+                sessionId = "parent"
+            }
+        val rootResult = TaskResult(ResultSource(ResultKind.Native, "lab", "parent", "first", "A"), 1L, "完成", "first")
+        val branchResult = TaskResult(ResultSource(ResultKind.Native, "lab", "child", "second", "A"), 2L, "完成", "second")
+        val fresh = rootResult.copy(source = rootResult.source.copy(task = "later"))
+        val visible = mutableStateOf(false)
+
+        fun remaining() =
+            store.state.value.entries
+                .filter { it.unread }
+                .map { it.key }
+                .toSet()
+        try {
+            store.activate(account)
+            store.publish(rootResult)
+            store.publish(branchResult)
+            markers.mark("lineage:$parent", true)
+            markers.mark("fork:$child", true)
+            val before = reads.snapshot(session, root) { true }
+            assertEquals(setOf(rootResult.key, branchResult.key), before.results)
+            reads.entering(session, before)
+            ui.setContent { reads.AcknowledgeEntry(session, visible.value, allowed = true) }
+            ui.runOnIdle {
+                links.value = listOf(SessionForkLink(parent, child, "Same", "Same"))
+                visible.value = true
+            }
+            ui.runOnIdle {
+                assertEquals(setOf(rootResult.key, branchResult.key), remaining())
+                assertTrue(markers.marked("lineage:$parent"))
+                assertTrue(markers.marked("fork:$child"))
+                val next = reads.snapshot(session, root) { true }
+                assertEquals(setOf(rootResult.key), next.results)
+                assertEquals(setOf(parent), next.privateScope?.sessions)
+                store.publish(fresh)
+                reads.entering(session, next)
+            }
+            ui.waitUntil(5_000) { !markers.marked("lineage:$parent") }
+            assertEquals(setOf(branchResult.key, fresh.key), remaining())
+            assertTrue(markers.marked("fork:$child"))
+        } finally {
+            store.clear()
+            store.deactivate()
+            app.deleteSharedPreferences(id)
+        }
+    }
 }

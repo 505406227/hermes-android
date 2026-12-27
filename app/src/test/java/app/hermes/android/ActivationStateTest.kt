@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.gateway.Provider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -187,8 +188,10 @@ class ActivationStateTest {
         val paused = projectServerHealth("site", JSONObject().put("gateway_state", "stopped"), 1L)
         assertEquals(ServerHealthState.GATEWAY_STOPPED, paused.state)
         assertEquals("网关服务已停止", paused.state.label)
-        assertEquals(paused.state.label, serverConnectionText(paused))
-        assertEquals(paused.state.label, formatSidebarServerHealthSubtitle(paused))
+        val settings = SettingsServerEntry("site", "Lab", "https://site.invalid", health = paused)
+        val quick = SidebarServerQuickOption("site", "Lab", health = paused)
+        assertEquals(paused.state.label, settings.connectionStatus(HermesLocale.ZH_CN).text)
+        assertEquals(paused.state.label, quick.connectionStatus(HermesLocale.ZH_CN).text)
         assertNull(serverRetryHint(90_000L, 90_000L))
         assertEquals("1 秒后重试", serverRetryHint(90_000L, 89_002L))
     }
@@ -257,4 +260,102 @@ class ActivationStateTest {
                 login.close()
             }
         }
+
+    @Test
+    fun settingsAndQuickSwitchGiveTheSameAnswerForEveryObservedState() {
+        val tones =
+            mapOf(
+                ServerHealthState.CHECKING to HermesStateTone.Neutral,
+                ServerHealthState.UNKNOWN to HermesStateTone.Neutral,
+                ServerHealthState.HEALTHY to HermesStateTone.Ok,
+                ServerHealthState.DEGRADED to HermesStateTone.Warn,
+                ServerHealthState.GATEWAY_STOPPED to HermesStateTone.Warn,
+                ServerHealthState.UNREACHABLE to HermesStateTone.Error,
+            )
+        val settings = SettingsServerEntry("a", "Cloud", "https://a.invalid")
+        val quick = SidebarServerQuickOption("a", "Cloud")
+        for (state in ServerHealthState.entries) {
+            val sample = ServerHealthSnapshot("a", state, latencyMs = 23L, checkedAt = 1L)
+            for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+                val actual = settings.copy(health = sample).connectionStatus(locale)
+                assertEquals(actual, quick.copy(health = sample).connectionStatus(locale))
+                assertEquals(tones.getValue(state), actual.tone)
+                assertEquals(state == ServerHealthState.HEALTHY, actual.text.contains("23") || actual.text.contains("٢٣"))
+            }
+        }
+        val online = ServerHealthSnapshot("a", ServerHealthState.HEALTHY, latencyMs = 0L)
+        assertEquals("Online · 0 ms", quick.copy(health = online).connectionStatus(HermesLocale.EN).text)
+        assertEquals("Online", quick.copy(health = online.copy(latencyMs = -1L)).connectionStatus(HermesLocale.EN).text)
+    }
+
+    @Test
+    fun theCurrentCheckTakesPriorityOverLastKnownOnline() {
+        val sample = ServerHealthSnapshot("a", ServerHealthState.HEALTHY, latencyMs = 23L, checkedAt = 1L)
+        val settings = SettingsServerEntry("a", "Lab", "https://a.invalid", health = sample, isCurrent = true)
+        val quick = SidebarServerQuickOption("a", "Lab", health = sample, isCurrent = true)
+        val failed = ServerCheck(issue = ServiceIssue.TIMEOUT)
+        val checking = ServerCheck(checking = true)
+        val fresh = ServerCheck()
+        val english = HermesLocale.EN
+        for (check in listOf(checking, failed, fresh)) {
+            assertEquals(
+                settings.copy(healthCheck = check).connectionStatus(english),
+                quick.copy(healthCheck = check).connectionStatus(english),
+            )
+        }
+        assertEquals(
+            ServerConnectionStatus("Checking · Last check — Online", HermesStateTone.Neutral),
+            quick.copy(healthCheck = checking).connectionStatus(english),
+        )
+        assertEquals(
+            ServerConnectionStatus("Check failed · Last check — Online", HermesStateTone.Warn),
+            quick.copy(healthCheck = failed).connectionStatus(english),
+        )
+        assertEquals(
+            "检查失败 · 上次检测为在线",
+            settings.copy(healthCheck = failed).connectionStatus(HermesLocale.ZH_CN).text,
+        )
+        assertEquals(
+            "تعذر التحقق · آخر تحقق — متصل",
+            settings.copy(healthCheck = failed).connectionStatus(HermesLocale.AR).text,
+        )
+        assertEquals("Online · 23 ms", quick.copy(healthCheck = fresh).connectionStatus(english).text)
+    }
+
+    @Test
+    fun unknownForeignAndLocalSamplesNeverMasqueradeAsAHealthyRemote() {
+        val locale = HermesLocale.EN
+        val unknown = ServerConnectionStatus("Not checked", HermesStateTone.Neutral)
+        val quick = SidebarServerQuickOption("a", "Same")
+        val old = ServerHealthSnapshot("b", ServerHealthState.HEALTHY, checkedAt = 1L)
+        val failed = ServerCheck(issue = ServiceIssue.OFFLINE)
+        assertEquals(unknown, quick.connectionStatus(locale))
+        assertEquals(unknown, quick.copy(health = old).connectionStatus(locale))
+        val stale = quick.copy(healthCheck = failed)
+        assertEquals("Check failed", stale.copy(health = old).connectionStatus(locale).text)
+        assertEquals("Check failed", stale.copy(health = old.copy(originKey = "a", checkedAt = null)).connectionStatus(locale).text)
+        val local = quick.copy(isLocal = true, health = old, healthCheck = failed)
+        assertEquals(HermesStateTone.Neutral, local.connectionStatus(locale).tone)
+        assertEquals(
+            ServerConnectionStatus("Running on this phone", HermesStateTone.Live),
+            local.copy(isCurrent = true).connectionStatus(locale),
+        )
+    }
+
+    @Test
+    fun drawerFallbackServerNeverAdoptsForeignHealthOrigin() {
+        val foreignHealth = ServerHealthSnapshot("https://b.invalid", ServerHealthState.HEALTHY, checkedAt = 1L)
+        val failedCheck = ServerCheck(issue = ServiceIssue.TIMEOUT)
+        val fallback =
+            resolveEffectiveSidebarServers(
+                savedServers = emptyList(),
+                serverName = "Lab",
+                serverHealth = foreignHealth,
+                currentServerOriginKey = "https://a.invalid",
+                serverHealthCheck = failedCheck,
+            ).single()
+        assertEquals("https://a.invalid", fallback.originKey)
+        assertEquals(null, fallback.health)
+        assertEquals("Check failed", fallback.connectionStatus(HermesLocale.EN).text)
+    }
 }

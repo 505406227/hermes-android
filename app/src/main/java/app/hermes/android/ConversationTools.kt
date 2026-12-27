@@ -1,5 +1,25 @@
 package app.hermes.android
 
+/** A keyboard prompt may outlive the chat that opened it. Never retarget it or replace an active selection. */
+internal class ConversationTranscriptTarget(
+    session: SessionState,
+    private val roomKey: String?,
+    private val canRead: () -> Boolean,
+) {
+    private val original = TimelineLocation(session.key, null).boundTo(session)
+
+    fun open(
+        current: SessionState,
+        pending: TranscriptRequest?,
+        tool: TranscriptTool,
+        accept: (TranscriptRequest) -> Unit,
+    ): Boolean {
+        if (pending != null || current.hostedRoomKey != roomKey || !original.belongsTo(current) || !canRead()) return false
+        accept(TranscriptRequest(tool))
+        return true
+    }
+}
+
 internal fun buildConversationActions(
     transcriptAvailable: Boolean,
     editable: Boolean,
@@ -21,43 +41,39 @@ internal fun buildConversationActions(
             add(
                 ConversationAction(
                     id = ConversationActionId.Search,
-                    label = TranscriptTool.Search.label,
                     onClick = { onTranscriptTool(TranscriptTool.Search) },
                 ),
             )
             add(
                 ConversationAction(
                     id = ConversationActionId.Share,
-                    label = TranscriptTool.Share.label,
                     onClick = { onTranscriptTool(TranscriptTool.Share) },
                 ),
             )
         }
         if (editable && onReference != null) {
-            add(ConversationAction(id = ConversationActionId.Reference, label = "引用会话", onClick = onReference))
+            add(ConversationAction(id = ConversationActionId.Reference, onClick = onReference))
         }
         if (hasBranches) {
             add(
                 ConversationAction(
                     id = ConversationActionId.Branches,
-                    label = "分支对照",
                     onClick = onOpenBranches,
                 ),
             )
         }
         if (!canViewGroup && editable) {
             onDelegate?.let {
-                add(ConversationAction(ConversationActionId.Delegate, "请求委派", "交给子 Agent，先填写草稿", onClick = it))
+                add(ConversationAction(ConversationActionId.Delegate, onClick = it))
             }
             onReview?.let {
-                add(ConversationAction(ConversationActionId.IndependentReview, "独立评审", "让两位 Bot 分别给出意见", onClick = it))
+                add(ConversationAction(ConversationActionId.IndependentReview, onClick = it))
             }
         }
         if (canViewGroup) {
             add(
                 ConversationAction(
                     id = ConversationActionId.ViewGroup,
-                    label = "查看群成员",
                     onClick = onViewGroup,
                 ),
             )
@@ -65,7 +81,6 @@ internal fun buildConversationActions(
             add(
                 ConversationAction(
                     id = ConversationActionId.InviteGroup,
-                    label = "邀请 Bot 加入群聊",
                     onClick = onInviteGroup,
                 ),
             )
@@ -75,7 +90,6 @@ internal fun buildConversationActions(
                 add(
                     ConversationAction(
                         id = ConversationActionId.RenameGroup,
-                        label = "重命名群聊",
                         onClick = onOpenGroupManage,
                     ),
                 )
@@ -84,7 +98,6 @@ internal fun buildConversationActions(
                 add(
                     ConversationAction(
                         id = ConversationActionId.StopGroup,
-                        label = "停止整群工作",
                         onClick = onOpenGroupManage,
                     ),
                 )
@@ -93,7 +106,6 @@ internal fun buildConversationActions(
                 add(
                     ConversationAction(
                         id = ConversationActionId.DisbandGroup,
-                        label = "解散群聊",
                         destructive = true,
                         onClick = onOpenGroupManage,
                     ),

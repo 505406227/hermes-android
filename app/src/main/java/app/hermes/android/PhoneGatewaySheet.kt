@@ -84,7 +84,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
-internal fun DashboardSessions.phoneSettingsEntry(): List<SettingsServerEntry> {
+internal fun DashboardSessions.phoneSettingsEntry(localName: String): List<SettingsServerEntry> {
     val current =
         account
             ?.api
@@ -93,11 +93,13 @@ internal fun DashboardSessions.phoneSettingsEntry(): List<SettingsServerEntry> {
             ?.alive == true
     val origin = phoneOrigin.toString()
     val health = if (current) ServerHealthSnapshot(origin, ServerHealthState.HEALTHY) else null
-    return listOf(SettingsServerEntry(origin, "本机", "本机", health, isCurrent = current, signedIn = current, isLocal = true))
+    return listOf(SettingsServerEntry(origin, localName, localName, health, isCurrent = current, signedIn = current, isLocal = true))
 }
 
-internal fun DashboardSessions.phoneQuickEntry() =
-    phoneSettingsEntry().map { SidebarServerQuickOption(it.originKey, it.name, "", it.health, it.isCurrent) }
+internal fun DashboardSessions.phoneQuickEntry(localName: String) =
+    phoneSettingsEntry(localName).map {
+        SidebarServerQuickOption(it.originKey, it.name, health = it.health, isCurrent = it.isCurrent, isLocal = true)
+    }
 
 @Composable
 internal fun PhoneServerRow(
@@ -108,11 +110,11 @@ internal fun PhoneServerRow(
 ) {
     Column(Modifier.fillMaxWidth().hermesSegmentedCard(index, count).padding(horizontal = 4.dp, vertical = 2.dp)) {
         HermesListRow(
-            title = if (entry.isCurrent) "本机" else "在本机运行",
+            title = if (entry.isCurrent) entry.name else hermesString(AppStringKey.TOP_RUN_PHONE),
             icon = AppIconName.Server,
             trailingContent = {
                 if (entry.isCurrent) {
-                    Text("运行中", color = MaterialTheme.colorScheme.primary)
+                    Text(hermesString(AppStringKey.TOP_RUNNING), color = MaterialTheme.colorScheme.primary)
                 } else {
                     AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -137,23 +139,23 @@ internal fun phoneEntryAddressProblem(
     return "冒号后输入端口号，或删除主机名后的冒号。"
 }
 
-private fun phoneFailure(reason: String) =
+private fun phoneFailure(reason: String): AppStringKey =
     when (reason) {
-        "storage" -> "可用空间不足，请至少留出 500 MB。"
-        "archive" -> "准备失败，请检查手机剩余空间后重试。"
-        "config" -> "未能保存，请检查接口地址、模型名和密钥。"
-        "denied" -> "授权已取消。"
-        "expired" -> "授权码已过期，请重新登录。"
-        "login" -> "授权未完成。请检查网络，重新选择账号登录。"
-        "offline" -> "手机离线。联网后重新选择账号登录。"
-        "network_restricted" -> "此应用的网络访问受限。检查系统联网设置后重新登录。"
-        "changed" -> "请重新连接本机。"
-        "directory" -> "暂时无法打开 Bot，请重新连接。"
-        "launch" -> "系统未能启动 Hermes。"
-        "timeout" -> "启动时间过长，请重试。"
-        "startup", "exited" -> "启动中断，请重试。"
-        "bind_cancelled" -> "已取消读取本机配置，可重新连接或切换到服务器。"
-        else -> "本机服务暂时不可用，请重试。"
+        "storage" -> AppStringKey.START_SETUP_SPACE
+        "archive" -> AppStringKey.START_SETUP_ARCHIVE
+        "config" -> AppStringKey.START_SETUP_CONFIG
+        "denied" -> AppStringKey.START_SETUP_DENIED
+        "expired" -> AppStringKey.START_SETUP_EXPIRED
+        "login" -> AppStringKey.START_SETUP_LOGIN
+        "offline" -> AppStringKey.START_SETUP_OFFLINE
+        "network_restricted" -> AppStringKey.START_SETUP_LIMIT
+        "changed" -> AppStringKey.START_SETUP_CHANGED
+        "directory" -> AppStringKey.START_SETUP_DIRECTORY
+        "launch" -> AppStringKey.START_SETUP_LAUNCH
+        "timeout" -> AppStringKey.START_SETUP_TIMEOUT
+        "startup", "exited" -> AppStringKey.START_SETUP_FAILED
+        "bind_cancelled" -> AppStringKey.START_SETUP_CANCELLED
+        else -> AppStringKey.START_SETUP_UNAVAILABLE
     }
 
 @Composable
@@ -195,7 +197,7 @@ internal fun ConnectionHeader(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "非官方客户端",
+                        hermesString(AppStringKey.START_CLIENT),
                         style = styles.bodySmall,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth(),
@@ -270,7 +272,7 @@ internal fun ConnectionHeader(
         if (switch != null) {
             val index = if (local) 0 else 1
             HermesSegmentedControl(
-                options = listOf("本地", "服务器"),
+                options = listOf(hermesString(AppStringKey.START_LOCAL_TAB), hermesString(AppStringKey.START_SERVER_TAB)),
                 selectedIndex = index,
                 onSelect = { if (it != index) switch() },
                 modifier = Modifier.fillMaxWidth().testTag("connection-mode"),
@@ -290,8 +292,8 @@ internal fun PhoneConnectionRecovery(
     onRemote: (() -> Unit)?,
 ) {
     val error =
-        problem?.let(::phoneFailure)
-            ?: "本地服务已停止，请重新启动。".takeIf { lostPhone }
+        problem?.let { hermesString(phoneFailure(it)) }
+            ?: hermesString(AppStringKey.START_PHONE_STOPPED).takeIf { lostPhone }
     if (error != null) {
         SettingsNoticeCard(
             text = error,
@@ -302,14 +304,14 @@ internal fun PhoneConnectionRecovery(
     if (onRetry != null) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HermesButton(
-                text = "重新连接",
+                text = hermesString(AppStringKey.START_RECONNECT),
                 onClick = onRetry,
                 style = HermesButtonStyle.Tonal,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (onRemote != null) {
                 HermesButton(
-                    text = "连接服务器",
+                    text = hermesString(AppStringKey.START_SIGN_IN),
                     onClick = onRemote,
                     style = HermesButtonStyle.Text,
                     modifier = Modifier.fillMaxWidth(),
@@ -582,9 +584,15 @@ internal fun PhoneGatewaySheet(
 
     if (confirmForget) {
         SettingsConfirmDialog(
-            title = "移除 $name？",
-            impact = if (account == null) "将删除这套配置与密钥，历史会话会保留。" else "将退出本机上的 $name，历史会话会保留。",
-            confirmLabel = "移除",
+            title = hermesString(AppStringKey.START_REMOVE_LOCAL, LocalHermesLocale.current.isolateTitle(name)),
+            impact =
+                if (account == null) {
+                    hermesString(AppStringKey.START_REMOVE_KEY)
+                } else {
+                    hermesString(AppStringKey.START_REMOVE_LOGIN, LocalHermesLocale.current.isolateTitle(name))
+                },
+            cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
+            confirmLabel = hermesString(AppStringKey.START_REMOVE),
             destructive = true,
             onConfirm = {
                 confirmForget = false
@@ -607,7 +615,7 @@ internal fun PhoneGatewaySheet(
     val catalogState = rememberServiceState(services, catalog)
     val startDisabled =
         if (authTab == 1 && account == null) {
-            "请先选择或授权订阅账号"
+            hermesString(AppStringKey.START_AUTH_REQUIRED)
         } else {
             phoneStartRequirement(missing, model, catalogState.issue)
         }
@@ -698,7 +706,7 @@ internal fun PhoneGatewaySheet(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
                             ) {
                                 Text(
-                                    if (problem == null) "启动 Hermes" else "重试启动",
+                                    hermesString(if (problem == null) AppStringKey.START_LAUNCH else AppStringKey.START_RELAUNCH),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -725,7 +733,7 @@ internal fun PhoneGatewaySheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (!standalone) {
-                Text("本地运行", style = MaterialTheme.typography.headlineSmall)
+                Text(hermesString(AppStringKey.START_LOCAL_RUN), style = MaterialTheme.typography.headlineSmall)
             } else if (!resuming) {
                 ConnectionHeader(
                     local = true,
@@ -863,7 +871,7 @@ internal fun PhoneGatewaySheet(
                 if (!reconnect) {
                     if (questions != null && questions.unassignedCount > 0) {
                         SettingsNoticeCard(
-                            text = "已收到 ${questions.unassignedCount} 项分享。启动后可加入草稿。",
+                            text = hermesString(AppStringKey.START_LOCAL_SHARED, questions.unassignedCount),
                             tone = HermesBadgeTone.Secondary,
                             iconRes = R.drawable.ic_share,
                         )
@@ -879,13 +887,17 @@ internal fun PhoneGatewaySheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "模型服务与认证",
+                            text = hermesString(AppStringKey.START_LOCAL_AUTH),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface,
                         )
                         HermesSegmentedControl(
-                            options = listOf("API 密钥", "订阅账号授权"),
+                            options =
+                                listOf(
+                                    hermesString(AppStringKey.START_API_KEY),
+                                    hermesString(AppStringKey.START_SUBSCRIPTION),
+                                ),
                             selectedIndex = authTab,
                             onSelect = { nextTab ->
                                 focus.clearFocus()
@@ -913,7 +925,7 @@ internal fun PhoneGatewaySheet(
                                 OutlinedTextField(
                                     value = label,
                                     onValueChange = { updateForm(form.editLabel(it)) },
-                                    label = { Text("名称") },
+                                    label = { Text(hermesString(AppStringKey.START_PROVIDER_NAME)) },
                                     placeholder = { Text(name) },
                                     singleLine = true,
                                     shape = fieldShape,
@@ -932,7 +944,7 @@ internal fun PhoneGatewaySheet(
                                         updateForm(next)
                                         problem = null
                                     },
-                                    label = { Text("服务地址") },
+                                    label = { Text(hermesString(AppStringKey.START_SERVICE_ADDRESS)) },
                                     placeholder = { Text("https://example.com/v1") },
                                     singleLine = true,
                                     isError = base.isNotEmpty() && endpoint == null,
@@ -953,11 +965,18 @@ internal fun PhoneGatewaySheet(
                             }
                             OutlinedSecureTextField(
                                 state = secret,
-                                label = { Text(if (reuse) "API 密钥 · 已保存" else "API 密钥") },
+                                label = {
+                                    Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
+                                },
                                 isError = invalidKey,
                                 supportingText =
                                     if (invalidKey) {
-                                        { Text("密钥不能包含空格或无效字符", Modifier.testTag("local-requirement")) }
+                                        {
+                                            Text(
+                                                hermesString(AppStringKey.START_INVALID_KEY),
+                                                Modifier.testTag("local-requirement"),
+                                            )
+                                        }
                                     } else {
                                         null
                                     },
@@ -1029,7 +1048,7 @@ internal fun PhoneGatewaySheet(
 
                     if (selected != null && endpoint?.toString() == selected.address) {
                         HermesButton(
-                            text = "移除这套配置",
+                            text = hermesString(AppStringKey.START_REMOVE_SETUP),
                             onClick = { confirmForget = true },
                             style = HermesButtonStyle.Text,
                             destructive = true,
@@ -1086,7 +1105,7 @@ private fun LocalModelCard(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "默认模型",
+                text = hermesString(AppStringKey.START_DEFAULT_MODEL),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
@@ -1094,10 +1113,10 @@ private fun LocalModelCard(
             HermesButton(
                 text =
                     when {
-                        request != null -> "取消读取"
+                        request != null -> hermesString(AppStringKey.START_CANCEL_LIST)
                         !admitted && retry != null -> retry
-                        models.isNotEmpty() -> "刷新列表"
-                        else -> "读取列表"
+                        models.isNotEmpty() -> hermesString(AppStringKey.START_REFRESH_LIST)
+                        else -> hermesString(AppStringKey.START_FETCH_LIST)
                     },
                 onClick = {
                     focus.clearFocus()
@@ -1160,7 +1179,7 @@ private fun LocalModelCard(
         when {
             invalidModel -> {
                 Text(
-                    text = "模型名不能包含空格。",
+                    text = hermesString(AppStringKey.START_INVALID_MODEL),
                     modifier = Modifier.testTag("local-requirement"),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.error,
@@ -1208,7 +1227,8 @@ internal fun PhoneStartupStatus(
     val headline =
         when {
             readyForChat -> "本机已就绪"
-            resuming && phase != PhoneStartupPhase.UNPACK && phase != PhoneStartupPhase.CANCEL -> "正在打开本机对话"
+            resuming && phase != PhoneStartupPhase.UNPACK && phase != PhoneStartupPhase.CANCEL ->
+                hermesString(AppStringKey.START_OPENING_LOCAL_CHAT)
             else -> phase.label
         }
     val note = phoneStartupStatusNote(phase, resuming, readyForChat)
@@ -1254,9 +1274,9 @@ internal fun PhoneStartupStatus(
                     ) {
                         Text(
                             when {
-                                readyForChat -> "返回配置"
-                                phase == PhoneStartupPhase.BIND -> "取消读取"
-                                else -> "取消启动"
+                                readyForChat -> hermesString(AppStringKey.START_BACK_SETUP)
+                                phase == PhoneStartupPhase.BIND -> hermesString(AppStringKey.START_CANCEL_LIST)
+                                else -> hermesString(AppStringKey.START_CANCEL)
                             },
                             style = styles.labelLarge,
                         )
@@ -1273,7 +1293,7 @@ internal fun PhoneStartupStatus(
                             ),
                         modifier = Modifier.heightIn(min = minRowHeight).testTag("local-status-enter"),
                     ) {
-                        Text("进入对话", style = styles.labelLarge)
+                        Text(hermesString(AppStringKey.START_OPEN_CHAT), style = styles.labelLarge)
                     }
                 }
             },
@@ -1540,13 +1560,17 @@ internal fun PhoneLocalSetupPreview(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "模型服务与认证",
+                    text = hermesString(AppStringKey.START_LOCAL_AUTH),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
                 )
                 HermesSegmentedControl(
-                    options = listOf("API 密钥", "订阅账号授权"),
+                    options =
+                        listOf(
+                            hermesString(AppStringKey.START_API_KEY),
+                            hermesString(AppStringKey.START_SUBSCRIPTION),
+                        ),
                     selectedIndex = authTab,
                     onSelect = { authTab = it },
                     modifier = Modifier.fillMaxWidth().testTag("local-auth-mode"),
@@ -1565,7 +1589,9 @@ internal fun PhoneLocalSetupPreview(
                     )
                     OutlinedSecureTextField(
                         state = secret,
-                        label = { Text(if (reuse) "API 密钥 · 已保存" else "API 密钥") },
+                        label = {
+                            Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
+                        },
                         shape = fieldShape,
                         textObfuscationMode = TextObfuscationMode.Hidden,
                         modifier = Modifier.fillMaxWidth().testTag("local-key"),

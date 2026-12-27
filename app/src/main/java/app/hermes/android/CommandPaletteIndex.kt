@@ -622,10 +622,10 @@ internal object CommandPaletteIndexBuilder {
                 CommandPaletteItem(
                     id = "setting:section:" + section.page,
                     category = CommandPaletteCategory.SETTING,
-                    title = section.title,
+                    title = AppStrings.resolve(snapshot.locale, section.titleKey),
                     englishTitle = section.english,
-                    subtitle = section.summary,
-                    aliases = listOf(section.english, section.title),
+                    subtitle = AppStrings.resolve(snapshot.locale, section.summaryKey),
+                    aliases = section.searchTitles,
                     icon = AppIconName.Settings,
                     target = CommandPaletteTarget.OpenSettingsSection(section),
                     scope = scope,
@@ -635,7 +635,8 @@ internal object CommandPaletteIndexBuilder {
             settingItem(
                 id = "setting:interface_preset",
                 route = CommandPaletteSettingRoute.INTERFACE_PRESET,
-                subtitle = "菜单布局 · 简洁、进阶、完整",
+                title = AppStrings.resolve(snapshot.locale, AppStringKey.PRESET_QUICK),
+                subtitle = AppStrings.resolve(snapshot.locale, AppStringKey.PRESET_SUMMARY),
                 aliases = InterfaceSearchTerms.preset,
                 keywords = InterfaceSearchTerms.presetKeywords,
                 icon = AppIconName.Menu,
@@ -645,7 +646,8 @@ internal object CommandPaletteIndexBuilder {
             settingItem(
                 id = "setting:usage_guide",
                 route = CommandPaletteSettingRoute.USAGE_GUIDE,
-                subtitle = "试用对话示例，重看或关闭操作提示",
+                title = AppStrings.resolve(snapshot.locale, AppStringKey.START_GUIDE),
+                subtitle = AppStrings.resolve(snapshot.locale, AppStringKey.SETUP_GUIDE_HINT),
                 aliases = InterfaceSearchTerms.guide,
                 icon = AppIconName.Help,
                 scope = scope,
@@ -1391,11 +1393,12 @@ internal object CommandPaletteIndexBuilder {
         keywords: List<String> = emptyList(),
         category: CommandPaletteCategory = CommandPaletteCategory.SETTING,
         priority: Int = category.defaultPriority,
+        title: String = route.titleZh,
     ): CommandPaletteItem =
         CommandPaletteItem(
             id = id,
             category = category,
-            title = route.titleZh,
+            title = title,
             englishTitle = route.titleEn,
             subtitle = subtitle,
             aliases = aliases + listOf(route.titleZh, route.titleEn, "settings", "设置"),
@@ -1552,7 +1555,7 @@ internal class CommandPaletteSearchEngine(
         // A section name is also a discovery keyword for menu preferences. Respect the full name even after frequent use.
         val exactSection =
             SettingsSectionLink.entries
-                .firstOrNull { normalizeText(it.title) == normalizedQuery || normalizeText(it.english) == normalizedQuery }
+                .firstOrNull { section -> section.searchTitles.any { normalizeText(it) == normalizedQuery } }
                 ?.let { CommandPaletteTarget.OpenSettingsSection(it) }
         return hits
             .sortedWith(

@@ -149,6 +149,7 @@ internal fun StandardModeRequest(
 @Composable
 internal fun ResultHistoryDialog(
     results: List<TaskResult>,
+    group: Boolean = false,
     onResult: (TaskResult) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -162,13 +163,14 @@ internal fun ResultHistoryDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AppIcon(AppIconName.Inbox, size = 22.dp, tint = scheme.primary)
-                Text("任务结果", color = scheme.onSurface)
+                val heading = if (group) AppStringKey.MENU_GROUP_RESULTS else AppStringKey.MENU_TASK_RESULTS
+                Text(hermesString(heading), color = scheme.onSurface)
             }
         },
         text = {
             if (results.isEmpty()) {
                 SettingsNoticeCard(
-                    text = "暂无任务结果",
+                    text = hermesString(if (group) AppStringKey.MENU_GROUP_EMPTY else AppStringKey.MENU_TASK_EMPTY),
                     tone = HermesBadgeTone.Neutral,
                     iconRes = R.drawable.ic_inbox,
                 )
@@ -186,8 +188,9 @@ internal fun ResultHistoryDialog(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            val unread = hermesString(AppStringKey.MENU_UNREAD).takeIf { result.unread }
                             HermesTonalBadge(
-                                text = listOfNotNull("未读".takeIf { result.unread }, result.displayLabel).joinToString(" · "),
+                                text = listOfNotNull(unread, result.displayLabel).joinToString(" · "),
                                 tone = if (result.unread) HermesBadgeTone.Primary else HermesBadgeTone.Secondary,
                                 tabular = false,
                             )
@@ -210,7 +213,7 @@ internal fun ResultHistoryDialog(
         },
         confirmButton = {
             HermesButton(
-                text = "关闭",
+                text = hermesString(AppStringKey.ACTION_CLOSE),
                 onClick = onDismiss,
                 style = HermesButtonStyle.Tonal,
                 modifier = Modifier.fillMaxWidth(),

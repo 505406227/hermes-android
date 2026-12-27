@@ -436,12 +436,17 @@ class GuidanceDeviceTest {
         }
     }
 
-    private fun launchPanel(): ChatPanelMotion {
+    private fun launchPanel(
+        locale: HermesLocale = HermesLocale.ZH_CN,
+        direction: LayoutDirection = LayoutDirection.Ltr,
+    ): ChatPanelMotion {
         lateinit var motion: ChatPanelMotion
         launch(reduced = true) {
-            ChatSidePanel("sample", true, setOf(SplitSecondaryPane.LIBRARY), { _, _ -> Text("资料") }) { panel, _ ->
-                motion = checkNotNull(panel)
-                Box(Modifier.fillMaxSize().openChatSidePanel(panel).testTag("gesture-body"))
+            ProvideHermesLocaleLayoutDirection(locale, direction) {
+                ChatSidePanel("sample", true, setOf(SplitSecondaryPane.LIBRARY), { _, _ -> Text("资料") }) { panel, _ ->
+                    motion = checkNotNull(panel)
+                    Box(Modifier.fillMaxSize().openChatSidePanel(panel).testTag("gesture-body"))
+                }
             }
         }
         return motion
@@ -484,12 +489,33 @@ class GuidanceDeviceTest {
 
     @Test
     fun aRealPanelOpeningImmediatelyEndsTheHintAndRecordsSuccess() {
-        val motion = launchPanel()
+        verifyPanelHint(HermesLocale.ZH_CN, LayoutDirection.Ltr, "向左轻滑即可打开会话活动。")
+    }
+
+    @Test
+    fun arabicPanelHintLeadsToTheRealOpeningGesture() {
+        verifyPanelHint(HermesLocale.AR, LayoutDirection.Rtl, "اسحب قليلًا إلى اليمين لفتح نشاط المحادثة.")
+    }
+
+    @Test
+    fun rightToLeftLayoutWithEnglishFallbackStillTeachesARightwardSwipe() {
+        verifyPanelHint(HermesLocale.EN, LayoutDirection.Rtl, "Swipe right slightly to open conversation activity.")
+    }
+
+    private fun verifyPanelHint(
+        locale: HermesLocale,
+        direction: LayoutDirection,
+        expected: String,
+    ) {
+        val motion = launchPanel(locale, direction)
         val body = ui.onNodeWithTag("gesture-body")
+        // Stay inside the panel gesture region but outside the system back gesture inset.
+        val start = if (direction == LayoutDirection.Rtl) .12f else .88f
+        val distance = if (direction == LayoutDirection.Rtl) -motion.widthPx else motion.widthPx
         repeat(2) {
             body.performTouchInput {
-                down(Offset(width * .92f, height * .5f))
-                dragPanel(motion.widthPx * .22f)
+                down(Offset(width * start, height * .5f))
+                dragPanel(distance * .22f)
                 advanceEventTime(250)
                 up()
             }
@@ -498,9 +524,10 @@ class GuidanceDeviceTest {
         ui.mainClock.advanceTimeBy(2_800)
         val panelHint = ui.onNodeWithTag("guide-tip_right_drawer", useUnmergedTree = true)
         panelHint.assertIsDisplayed()
+        ui.onNodeWithText(expected).assertIsDisplayed()
         body.performTouchInput {
-            down(Offset(width * .92f, height * .5f))
-            dragPanel(motion.widthPx * .75f)
+            down(Offset(width * start, height * .5f))
+            dragPanel(distance * .75f)
             up()
         }
         ui.mainClock.advanceTimeBy(400)

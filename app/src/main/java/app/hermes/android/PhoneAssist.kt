@@ -151,16 +151,21 @@ internal object PhoneAssist {
         }
     }
 
-    fun openSettings(context: Context) {
+    fun openSettings(context: Context): Boolean =
         launch(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
 
-    fun guide(context: Context, source: GuideSource) {
+    fun guide(
+        context: Context,
+        source: GuideSource,
+    ) {
         if (DashboardSessions.get(context).account !== source.account || !source.account.api.hasSession()) return
         open(context, PhoneAssistPage.Pick(null, guide = source))
     }
 
-    fun read(context: Context, action: PageTask = PageTask.Excerpt) {
+    fun read(
+        context: Context,
+        action: PageTask = PageTask.Excerpt,
+    ) {
         open(context, PhoneAssistPage.Pick(null, action))
     }
 

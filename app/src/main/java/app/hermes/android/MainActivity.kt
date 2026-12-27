@@ -3063,8 +3063,6 @@ internal fun Root(
             }
         }
     val workgroupStore = remember(profiles) { WorkgroupDraftStore(ctx.applicationContext, accountKey) }
-    val organization = remember(api) { SessionOrganization(ctx.accountPreferences("shelves", accountKey)) }
-    val archives = remember(organization, state.authGeneration) { ArchiveChanges() }
     val personalAccess = remember(api) { PersonalSessionAccess(ctx.accountPreferences("personalAccess", accountKey)) }
     val readingPositions = remember(api) { ChatReadingPositionStore(ctx.accountPreferences("readingPositions", accountKey), accountKey) }
 
@@ -3087,12 +3085,7 @@ internal fun Root(
             links,
         )
 
-    fun crossesForkBoundary(s: SessionState): Boolean =
-        s.crossesForkBoundary(
-            currentForkChildKeys(),
-            state.directory.sessions() + currentArchivedEntries(),
-            currentForkParentMap(),
-        )
+    fun crossesForkBoundary(s: SessionState): Boolean = s.crossesForkBoundary(state, ::currentArchivedEntries)
 
     fun sessionAliases(
         profile: String,
@@ -3130,6 +3123,11 @@ internal fun Root(
         }
 
     archivedEntriesRef[0] = { sprint.archivedEntries.values.flatten() }
+    val organization =
+        remember(api, accountKey, state, sprint) {
+            SessionOrganization(ctx.accountPreferences("shelves", accountKey)) { currentForkChildKeys() }
+        }
+    val archives = remember(organization, state.authGeneration) { ArchiveChanges() }
 
     fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !sprint.isDirectoryDenied(name)
 
@@ -3284,7 +3282,7 @@ internal fun Root(
         return room.members.isNotEmpty() && canDisplayProfile(room.profile) && groups.canReadRoom(room)
     }
 
-    fun inputHistoryFor(target: SessionState): ComposerHistory? {
+    fun inputHistoryGrant(target: SessionState): Long? {
         val profile = target.botProfile ?: return null
         if (minimal ||
             state.current !== target ||
@@ -3296,7 +3294,12 @@ internal fun Root(
             return null
         }
         val grant = profiles.avatarGrant(profile) ?: return null
-        if (!profiles.canReceiveChat(profile, grant)) return null
+        return grant.takeIf { profiles.canReceiveChat(profile, it) }
+    }
+
+    fun inputHistoryFor(target: SessionState): ComposerHistory? {
+        val profile = target.botProfile ?: return null
+        val grant = inputHistoryGrant(target) ?: return null
         val auth = state.authGeneration
         return inputHistories.forProfile(
             profile,
@@ -7100,8 +7103,8 @@ internal fun Root(
     val searchTargets = if (!networkOnline || networkRestricted) emptyList() else verifiedRoutes.filter(::canListSessions)
     val searchNetwork = if (instanceUsesRoute) network.epoch else 0L
     val sessionQuery =
-        remember(taskAccess, sprint, searchReaders, searchTargets, searchNetwork) {
-            SessionQueryScope(taskAccess, sprint, searchReaders, searchTargets, ::handle401)
+        remember(taskAccess, sprint, searchReaders, searchTargets, searchNetwork, directoryRouter) {
+            SessionQueryScope(taskAccess, sprint, searchReaders, searchTargets, ::handle401, directoryRouter::identityIndex)
         }
     val earlierSearchController = remember(accountKey, state.authGeneration) { EarlierMessageSearchController() }
     val earlierDirectoryEntries = state.directory.sessions() + sprint.archivedEntries.values.flatten()
@@ -7212,7 +7215,8 @@ internal fun Root(
         val hitProfile = hit.entry.sessionId.sessionProfile()
         if (!canListSessions(hitProfile) || !sessionQuery.canRead(hit)) return
         cachedLocation = null
-        selectDirectorySession(hit.entry, skipObserve = hit.entry.archived)
+        val destination = directoryRouter.identityIndex().normalizedForRouting(hit.entry)
+        selectDirectorySession(destination, skipObserve = destination.archived)
         val target = state.current
         if (target.botProfile != hitProfile || !sessionQuery.canRead(hit)) return
         val request = TimelineLocation(target.key, hit.messageId).boundTo(target)
@@ -8593,16 +8597,44 @@ internal fun Root(
         }
     }
 
+    val transcriptAuth = state.authGeneration
+    val transcriptBinding = currentRoomSlot?.let(groups::attachmentScope)
     var transcriptRequest by remember(
         session,
         session.historySessionId,
+        session.historyEpoch,
+        session.accessRevision,
+        session.previewUnavailable,
         session.botProfile,
         currentRoom?.key,
-        state.authGeneration,
+        transcriptBinding,
+        transcriptAuth,
         transcriptAvailable,
     ) {
         mutableStateOf<TranscriptRequest?>(null)
     }
+    val transcriptTarget =
+        if (transcriptAvailable && !session.previewUnavailable) {
+            val roomRead = currentRoom?.let(groups::captureRoomRead)
+            ConversationTranscriptTarget(session, currentRoom?.key) {
+                state.logged &&
+                    state.authGeneration == transcriptAuth &&
+                    canDisplayProfile(session.botProfile) &&
+                    !isSessionDenied(session) &&
+                    roomSlot(session)?.let(groups::attachmentScope) == transcriptBinding &&
+                    if (currentRoom == null) {
+                        !historyLoader.crossesForkBoundary(session)
+                    } else {
+                        canDisplayProfile(currentRoom.profile) && roomRead?.invoke() == true
+                    }
+            }
+        } else {
+            null
+        }
+
+    fun openTranscriptTool(tool: TranscriptTool): Boolean =
+        transcriptTarget?.open(state.current, transcriptRequest, tool) { transcriptRequest = it } == true
+
     val inboxItems = rememberInboxItems(state, groups, ::canDisplayProfile, taskAccess, sprint::isPhysicalSessionDenied)
     val pendingGroups =
         if (minimal) {
@@ -8633,6 +8665,53 @@ internal fun Root(
     val resultEntries = visibleResults.filterNot { it.source.kind == ResultKind.Schedule }
     val resultEpoch = resultInbox.generation
     val resultAuth = state.authGeneration
+
+    fun privateChatReview(): ChatReview? {
+        if (currentRoom != null || session.hostedRoomKey != null) return null
+        if (!transcriptAvailable || session.previewUnavailable) return null
+        val grant = inputHistoryGrant(session)
+        val discoveries = DiscoveryReview(taskAccess, session, wave2.libraryIndex)
+        return ChatReview(
+            session,
+            current = {
+                state.logged &&
+                    state.authGeneration == resultAuth &&
+                    state.current === session &&
+                    roomSlot(session)?.let(groups::roomForDraft) == null &&
+                    canDisplayProfile(session.botProfile) &&
+                    !isSessionDenied(session) &&
+                    !historyLoader.crossesForkBoundary(session)
+            },
+            timeline = timelineReading::current,
+            input = { grant != null && inputHistoryGrant(session) == grant },
+            results = { discoveries.current(session, taskAccess, wave2.libraryIndex) },
+        )
+    }
+
+    fun roomResultReview(): RoomResultReview? {
+        val room = currentRoom ?: return null
+        val slot = currentRoomSlot
+        if (!transcriptAvailable || session.previewUnavailable) return null
+        val binding = groups.attachmentScope(slot)
+        val retained = groups.captureRoomRead(room)
+        val revision = session.accessRevision
+        return RoomResultReview(room) {
+            state.logged &&
+                state.authGeneration == resultAuth &&
+                resultInbox.generation == resultEpoch &&
+                state.current === session &&
+                session.accessRevision == revision &&
+                !session.previewUnavailable &&
+                !isSessionDenied(session) &&
+                canDisplayProfile(session.botProfile) &&
+                canDisplayProfile(room.profile) &&
+                roomSlot(session) == slot &&
+                groups.attachmentScope(slot) == binding &&
+                groups.roomForDraft(slot)?.let { it.key == room.key && it.created && it.members.isNotEmpty() } == true &&
+                retained()
+        }
+    }
+
     val taskSnapshot by remember(state, taskAccess, routes, sprint, resultEntries, accountLibrary) {
         derivedStateOf(structuralEqualityPolicy()) {
             buildParityCommandCenterSnapshot(
@@ -8651,13 +8730,14 @@ internal fun Root(
     val unreadIdentity = api.identity
     val unreadAuthentication = api.nativeGateway.authenticationGeneration
     val reads =
-        remember(resultInbox, markers, state.authGeneration, unreadAccess, unreadIdentity, unreadAuthentication, parity) {
+        remember(resultInbox, markers, state.authGeneration, unreadAccess, unreadIdentity, unreadAuthentication, parity, directoryRouter) {
             val generation = state.authGeneration
             ConversationReads(
                 resultInbox,
                 markers,
                 onMarked = { parity.onboardingStore.mastered(GuidanceCue.Unread) },
                 authorize = unreadAccess::capture,
+                identities = { directoryRouter.identityIndex() },
             ) {
                 state.logged &&
                     state.authGeneration == generation &&
@@ -8666,11 +8746,14 @@ internal fun Root(
             }
         }
 
+    fun entryMatchesCurrent(entry: DirectorySession): Boolean =
+        directoryRouter.identityIndex().findLocalSession(entry, state.sessions.values) === state.current
+
     fun localSnapshot(target: SessionState): UnreadSnapshot {
         if (!canListSessions(target.botProfile)) return UnreadSnapshot()
         val match =
             directoryRouter.identityIndex().let { idx ->
-                state.directory.sessions().singleOrNull { idx.findLocalSession(it, listOf(target)) === target }
+                state.directory.sessions().singleOrNull { idx.findLocalSession(it, state.sessions.values) === target }
             }
         return reads.snapshot(target, match, ::canPresentResult)
     }
@@ -8784,8 +8867,12 @@ internal fun Root(
         },
         capture = { bot, id ->
             val key = profileSessionKey(bot, id)
-            val target = state.sessions.values.singleOrNull { key in it.knownSessionKeys() }
-            val directory = state.directory.sessions().singleOrNull { key in it.allKnownKeys() }
+            val index = directoryRouter.identityIndex()
+            val target = index.findLocalSession(bot, id, localArchive = false, state.sessions.values)
+            val directory =
+                state.directory.sessions().singleOrNull {
+                    key in index.normalizedForRouting(it).routingKeys(index.forkChildKeys)
+                }
             if (canListSessions(bot)) reads.snapshot(target, directory, ::canPresentResult) else UnreadSnapshot()
         },
     ) { bot, info, snapshot ->
@@ -10062,12 +10149,19 @@ internal fun Root(
                     .filter { canListSessions(it.sessionId.sessionProfile()) }
             val archivedIndex = SessionIdentityIndex.from(state.directory, allCloudArchived, forkLinks)
             val archivedForkChildKeys = archivedIndex.forkChildKeys
+            val archiveReview = archivedIndex.archiveReviewKeys(state.directory, allCloudArchived)
             val cloudArchivedItems =
                 archivedIndex
                     .mergedArchivedEntries(allCloudArchived)
                     .map { entry ->
                         val routed = archivedIndex.normalizedForRouting(entry)
                         val local = archivedIndex.findLocalSession(routed, state.sessions.values)
+                        val routingIds = routed.routingKeys(archivedForkChildKeys, archivedIndex.forkParentsByChild)
+                        val review = archiveReview[archivedIndex.canonicalKey(entry)]
+                        val accessIds =
+                            entry.branchAccessKeys(routed, archivedForkChildKeys, archivedIndex.forkParentsByChild) +
+                                review?.access.orEmpty()
+                        val deletionIds = entry.allKnownKeys() + review?.deletion.orEmpty()
                         val typedStatus = local?.displayStatus() ?: SessionDisplayStatus.ReadOnly
                         SessionSidebarItem(
                             key = sidebarSessionKey(archivedIndex.stableSidebarId(routed), local),
@@ -10079,18 +10173,20 @@ internal fun Root(
                                 val bot = routed.sessionId.sessionProfile()
                                 if (state.authGeneration == uiAuth &&
                                     canListSessions(bot) &&
-                                    routed.allKnownKeys().none { sprint.isPhysicalSessionDenied(bot, it) }
+                                    accessIds.none { it.sessionProfile() != bot || sprint.isPhysicalSessionDenied(bot, it) }
                                 ) {
                                     val snapshot = reads.snapshot(local, routed, ::canPresentResult)
                                     selectDirectorySession(routed, skipObserve = true, archived = true)
                                     revealDestinationChat()
-                                    if (archivedIndex.findLocalSession(routed, listOf(state.current)) === state.current) {
+                                    if (entryMatchesCurrent(routed)) {
                                         reads.entering(state.current, snapshot)
                                     }
                                 }
                             },
                             directoryEntry = routed,
-                            sessionIds = routed.sidebarIds(archivedForkChildKeys),
+                            sessionIds = routingIds,
+                            reviewAliases = accessIds - routingIds,
+                            deletionAliases = deletionIds - accessIds,
                             localHistoryKey = local?.sidebarHistoryKey(),
                             profileName = routed.sessionId.sessionProfile(),
                             sourceChannel = routed.source,
@@ -10193,8 +10289,9 @@ internal fun Root(
                     shelfIssue = shelves::issue,
                 )
             val currentServerOriginKey = api.origin.toString()
+            val localPhoneName = hermesString(AppStringKey.TOP_THIS_PHONE)
             val savedSidebarServers =
-                activity.dashboard.phoneQuickEntry() +
+                activity.dashboard.phoneQuickEntry(localPhoneName) +
                     activity.dashboard.servers.map { srv ->
                         SidebarServerQuickOption(
                             originKey = srv.originKey,
@@ -10202,8 +10299,12 @@ internal fun Root(
                             address = srv.display,
                             health = wave2.serverHealthByOrigin[srv.originKey],
                             isCurrent = srv.originKey == currentServerOriginKey,
+                            healthCheck = wave2.serverChecksByOrigin[srv.originKey] ?: ServerCheck(),
                         )
                     }
+            val currentInstanceName =
+                savedSidebarServers.firstOrNull { it.isCurrent }?.name?.takeIf(String::isNotBlank)
+                    ?: if (api.phone != null) localPhoneName else api.origin.host
             val switcher =
                 ServerSwitcher(
                     savedSidebarServers,
@@ -10245,11 +10346,17 @@ internal fun Root(
                 val directIndex = directoryRouter.identityIndex()
                 val routed = directIndex.normalizedForRouting(entry)
                 val owner = routed.sessionId.sessionProfile()
-                if (canListSessions(owner) && routed.allKnownKeys().none { sprint.isPhysicalSessionDenied(owner, it) }) {
+                if (state.logged &&
+                    state.authGeneration == uiAuth &&
+                    canListSessions(owner) &&
+                    entry.branchAccessKeys(routed, directIndex.forkChildKeys, directIndex.forkParentsByChild).none {
+                        it.sessionProfile() != owner || sprint.isPhysicalSessionDenied(owner, it)
+                    }
+                ) {
                     val snapshot = reads.snapshot(directIndex.findLocalSession(routed, state.sessions.values), routed, ::canPresentResult)
                     selectDirectorySession(routed, archived = routed.archived)
                     revealDestinationChat()
-                    if (directIndex.findLocalSession(routed, listOf(state.current)) === state.current) {
+                    if (entryMatchesCurrent(routed)) {
                         reads.entering(state.current, snapshot)
                     }
                 }
@@ -10269,7 +10376,7 @@ internal fun Root(
                     state.authGeneration != uiAuth ||
                     !canDisplayProfile(row.profile) ||
                     (row.room == null && !canListSessions(row.profile)) ||
-                    target.sessionIds.any { sprint.isPhysicalSessionDenied(row.profile, it) }
+                    !target.allowsSessionAccess(row.profile, sprint::isPhysicalSessionDenied)
                 ) {
                     return
                 }
@@ -10359,6 +10466,8 @@ internal fun Root(
                         openRoom,
                         pendingApprovalSessionKeys,
                         runningQualifiedIds,
+                        forkLinks = forkLinks,
+                        identityIndex = archivedIndex,
                     )
                 } else {
                     emptyList()
@@ -10451,8 +10560,7 @@ internal fun Root(
                         when (source) {
                             is InboxTarget.Directory -> {
                                 openDirect(source.entry)
-                                val inboxIdx = directoryRouter.identityIndex()
-                                if (run == null && inboxIdx.findLocalSession(source.entry, listOf(state.current)) === state.current) {
+                                if (run == null && entryMatchesCurrent(source.entry)) {
                                     requestedPrompt = InboxTarget.Prompt(state.currentKey)
                                 }
                             }
@@ -10481,7 +10589,7 @@ internal fun Root(
             directoryContent = { tab ->
                 WorkspaceDirectory(
                     tab = tab,
-                    instance = savedSidebarServers.firstOrNull { it.isCurrent }?.name ?: if (api.phone != null) "本机" else api.origin.host,
+                    instance = currentInstanceName,
                     services = api.services,
                     profiles = profiles,
                     directory = state.directory,
@@ -10919,10 +11027,10 @@ internal fun Root(
                         } else {
                             null
                         },
-                    serverName =
-                        savedSidebarServers.firstOrNull { it.isCurrent }?.name?.takeIf(String::isNotBlank)
-                            ?: if (api.phone != null) "本机" else api.origin.host,
+                    serverName = currentInstanceName,
                     serverHealth = wave2.serverHealthByOrigin[currentServerOriginKey],
+                    currentServerOriginKey = currentServerOriginKey,
+                    serverHealthCheck = wave2.serverChecksByOrigin[currentServerOriginKey] ?: ServerCheck(),
                     savedServers = savedSidebarServers,
                     onQuickSwitchServer = switcher.select,
                     onOpenServerSettings = switcher.manage,
@@ -10946,6 +11054,8 @@ internal fun Root(
                     onRemoteSearchHit = ::openRemoteSearchResult,
                     supportsCloudArchive = verifiedRoutes.isNotEmpty(),
                     cloudArchivedItems = cloudArchivedItems,
+                    identityIndex = archivedIndex,
+                    denied = sprint::isPhysicalSessionDenied,
                     cloudArchivedLoading = state.directory.loading,
                     onLoadArchivedSessions = {
                         if (state.directory.error != null || !state.directory.hasResult) directoryPolling.pull()
@@ -11041,7 +11151,7 @@ internal fun Root(
                                                     state.hint = "原 Bot 已变化。请刷新后重试。"
                                                 }
                                             },
-                                            onOpenTimelineSearch = { parity.openChatOverlay(ParityChatOverlay.Timeline) },
+                                            onTranscriptTool = ::openTranscriptTool,
                                             onAdjacent = { adjacentRequest = navigation.captureOrigin(session) to it },
                                         )
                                     if (minimal && action.requiresStandardMode) {
@@ -11206,13 +11316,13 @@ internal fun Root(
                         val collaboration = if (!minimal && currentRoom == null && toolsEditable) taskAccess.locate(session) else null
                         val structuredActions =
                             buildConversationActions(
-                                transcriptAvailable = transcriptAvailable,
+                                transcriptAvailable = transcriptTarget != null,
                                 editable = toolsEditable,
                                 hasBranches = forkContext != null,
                                 canInviteGroup = canInviteGroup,
                                 canViewGroup = canViewGroup,
                                 groupManage = currentGroupManage,
-                                onTranscriptTool = { tool -> transcriptRequest = TranscriptRequest(tool) },
+                                onTranscriptTool = { tool -> openTranscriptTool(tool) },
                                 onOpenBranches = ::showForkComparison,
                                 onInviteGroup = openInviteGroup,
                                 onViewGroup = { showMembers = true },
@@ -12061,12 +12171,14 @@ internal fun Root(
                                                 state,
                                                 onLocal = {},
                                                 onRemote = {},
-                                                forkLinks = forkLinks,
-                                                canDisplayProfile = ::canDisplayProfile,
-                                                archivedEntries = currentArchivedEntries().toList(),
+                                                forkLinks = state.knownForkLinks,
+                                                canDisplayProfile = ::canListSessions,
+                                                index = directoryRouter.identityIndex(),
                                             ).singleOrNull { it.selected }
-                                                ?.takeIf { it.targetsHistory(session) }
-                                                ?.withCurrentChatStatus(editRows)
+                                                ?.takeIf {
+                                                    it.targetsHistory(session) &&
+                                                        it.allowsSessionAccess(session.botProfile, sprint::isPhysicalSessionDenied)
+                                                }?.withCurrentChatStatus(editRows)
                                         }
                                     var renaming by remember(
                                         session,
@@ -12115,11 +12227,12 @@ internal fun Root(
                                             } else {
                                                 null
                                             }
+                                        val visibleChatTitle =
+                                            currentRoom?.name
+                                                ?: session.visiblePrivateTitle(showVerifiedHistory, LocalHermesLocale.current)
                                         TopBar(
-                                            title = currentRoom?.name ?: if (showSessionHistory) session.displayTitle else "对话暂不可用",
-                                            instance =
-                                                savedSidebarServers.firstOrNull { it.isCurrent }?.name
-                                                    ?: if (api.phone != null) "本机" else api.origin.host,
+                                            title = visibleChatTitle,
+                                            instance = currentInstanceName,
                                             minimal = minimal,
                                             onSearch = ::openSearch,
                                             searchController = parity.commandPaletteController,
@@ -12280,7 +12393,7 @@ internal fun Root(
                                                             forkChildKeys = archivedForkChildKeys,
                                                         ) { tools, dismiss ->
                                                             SessionToolsSheet(
-                                                                title = currentRoom?.name ?: session.displayTitle,
+                                                                title = visibleChatTitle,
                                                                 settings = displaySettings,
                                                                 actions = tools,
                                                                 onDismiss = dismiss,
@@ -12289,6 +12402,15 @@ internal fun Root(
                                                                 contextSummary = activeContextSummary,
                                                                 onOpenContextUsage = openContextUsage,
                                                             ) {
+                                                                val roomReview = roomResultReview()
+                                                                if (roomReview != null) {
+                                                                    RoomResultTool(roomReview, resultEntries) { result ->
+                                                                        if (resultInbox.currentResult(result, resultEpoch)) {
+                                                                            dismiss()
+                                                                            showResultDetails(result)
+                                                                        }
+                                                                    }
+                                                                }
                                                                 ConversationTools(
                                                                     profile =
                                                                         activeChatProfile?.takeIf {
@@ -12300,7 +12422,7 @@ internal fun Root(
                                                                                 }
                                                                             verified && canDisplayProfile(it)
                                                                         },
-                                                                    showHistory = transcriptAvailable && !session.previewUnavailable,
+                                                                    review = privateChatReview(),
                                                                     editable = canEditTarget(session),
                                                                     canUseQueue = currentRoom == null && canEditTarget(session),
                                                                     openOverlay = { target ->
@@ -14805,8 +14927,9 @@ internal fun Root(
                             }
                             val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
                             val activeOriginKey = api.origin.toString()
+                            val localServerLabel = hermesString(AppStringKey.TOP_THIS_PHONE)
                             val settingsServerEntries =
-                                activity.dashboard.phoneSettingsEntry() +
+                                activity.dashboard.phoneSettingsEntry(localServerLabel) +
                                     activity.dashboard.servers.map { srv ->
                                         val isCurrent = srv.originKey == activeOriginKey
                                         SettingsServerEntry(
@@ -14881,7 +15004,7 @@ internal fun Root(
                                         }
                                     },
                                 onSignOut = { endSession(pageAuth, null) },
-                                serverAddress = if (api.phone != null) "本机" else api.origin.toString().removeSuffix("/"),
+                                serverAddress = if (api.phone != null) localServerLabel else api.origin.toString().removeSuffix("/"),
                                 connectionStatus = connectionStatus,
                                 onSwitchServer = { leaveWorkspace(onSwitchServer) },
                                 onClaimLegacy = onClaimLegacy?.let { claim -> { leaveWorkspace(claim) } },
@@ -15389,20 +15512,9 @@ internal fun Root(
                     taskAccess.owner(profile) != null &&
                     (dashboardAccount == null || activity.dashboard.account === dashboardAccount)
 
-            val shareForkChildKeys = currentForkChildKeys()
-            val shareForkParents = currentForkParentMap()
-            val allArchived =
-                (state.directory.sessions().filter { it.archived } + sprint.archivedEntries.values.flatten())
-                    .map { it.normalizedForForks(shareForkChildKeys, shareForkParents) }
-            val archivedKeys = allArchived.flatMapTo(mutableSetOf()) { it.allKnownKeys() }
+            fun shareDirectory() = ShareDirectorySnapshot(state, sprint.archivedEntries.values.flatten())
 
-            fun stillOpen(target: SessionState): Boolean {
-                val keys = target.knownSessionKeys()
-                return !crossesForkBoundary(target) &&
-                    !target.archivedKnown &&
-                    target.writePolicy != SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) &&
-                    allArchived.none { it.allKnownKeys().any(keys::contains) }
-            }
+            fun stillOpen(target: SessionState): Boolean = shareDirectory().isOpen(target)
 
             fun canShareInto(target: SessionState): Boolean {
                 if (!state.logged || state.authGeneration != shareAuth || !allowedRecipient(target.botProfile)) return false
@@ -15424,21 +15536,20 @@ internal fun Root(
                 if (room != null) return page == null && !minimal && groups.canReadRoom(room)
                 if (target.hostedRoomKey != null || isExternalChannelSource(target.sourceChannel)) return false
                 if (target.sessionId != null && !canListSessions(target.botProfile)) return false
-                return listOfNotNull(target.sessionId, target.storedSessionId, target.confirmedRealSid).none {
-                    profileSessionKey(target.botProfile, it) in archivedKeys
-                }
+                return stillOpen(target)
             }
 
             fun canShareEntry(entry: DirectorySession): Boolean {
                 val owner = entry.sessionId.sessionProfile()
+                val current = shareDirectory()
                 return state.logged &&
                     state.authGeneration == shareAuth &&
                     allowedRecipient(owner) &&
                     canListSessions(owner) &&
-                    !entry.archived &&
+                    current.isOpen(entry) &&
                     !entry.isExternalChannel &&
                     !entry.isUnknownSource &&
-                    entry.allKnownKeys().none {
+                    current.accessKeys(entry).none {
                         it.sessionProfile() != owner || sprint.isPhysicalSessionDenied(owner, it.rawSessionId())
                     }
             }
@@ -15574,6 +15685,7 @@ internal fun Root(
                 currentRoom = currentRoom,
                 canEdit = ::canShareInto,
                 canUseEntry = ::canShareEntry,
+                currentDirectory = ::shareDirectory,
                 canDisplayProfile = ::allowedRecipient,
                 newDrafts =
                     (listOfNotNull(nextRoute()) + profiles.directory?.profiles.orEmpty())
@@ -15600,15 +15712,18 @@ internal fun Root(
                 onLocal = ::placePrivate,
                 onRemote = { entry, batch ->
                     if (entry in state.directory.sessions() && canShareEntry(entry)) {
-                        val target = directorySession(entry)
+                        val index = shareDirectory().index
+                        val canonical = index.canonicalKey(entry)
+                        val routed = index.normalizedForRouting(entry)
+                        val target = directorySession(routed)
                         place(target, batch, {
                             entry in state.directory.sessions() &&
                                 canShareEntry(entry) &&
                                 target.botProfile == entry.sessionId.sessionProfile() &&
-                                directoryRouter.identityIndex().findLocalSession(entry, state.sessions.values) === target
+                                shareDirectory().matches(entry, canonical, target, routed)
                         }) {
                             revealDestinationChat()
-                            selectDirectorySession(entry)
+                            selectDirectorySession(routed)
                         }
                     }
                 },
@@ -16100,18 +16215,17 @@ internal fun Root(
             webDraft = webDraft,
             onUseExample = use@{ destination, text ->
                 if (!state.logged || parity.activeRoute != ParityRoute.OnboardingReplay) {
-                    return@use "账号已变更。请重新打开使用指南。"
+                    return@use AppStringKey.GUIDE_SIGN_IN_CHANGED
                 }
                 val current = state.current
                 val profile = current.botProfile ?: profiles.directory?.defaultProfile
                 val grant = profile?.takeIf(profiles::canStartChat)?.let { profiles.profileGrant(it) }
-                destination.rejection(current, state.authGeneration, profile.orEmpty(), grant, canEditTarget(current))?.let {
-                    return@use it
-                }
+                val editable = canEditTarget(current) && !crossesForkBoundary(current)
+                destination.rejection(current, state.authGeneration, profile.orEmpty(), grant, editable)?.let { return@use it }
                 if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
-                    return@use "请先完成当前修改。"
+                    return@use AppStringKey.GUIDE_PENDING_EDIT
                 }
-                if (!current.appendToDraft(text)) return@use "未能保存草稿。请检查手机存储后重试。"
+                if (!current.appendToDraft(text)) return@use AppStringKey.GUIDE_SAVE_DRAFT
                 revealDestinationChat()
                 null
             },

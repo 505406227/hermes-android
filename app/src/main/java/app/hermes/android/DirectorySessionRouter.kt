@@ -77,7 +77,12 @@ internal fun sessionForkChildKeys(
 ): Set<String> =
     buildSet {
         val entryList = entries.toList()
-        val linkChildIds = links.mapNotNullTo(linkedSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
+        val linkChildIds =
+            links.mapNotNullTo(linkedSetOf()) { link ->
+                val child = link.childSessionId.takeIf(String::isNotBlank)
+                val parent = link.parentSessionId.takeIf(String::isNotBlank)
+                if (child != null && parent != null && child != parent) child else null
+            }
         val forkParentsByChild = sessionForkParentMap(entryList.asSequence(), links)
         val nonForkStoredIds =
             entryList
@@ -153,58 +158,83 @@ internal fun DirectorySession.declaredForkParents(forkParentsByChild: Map<String
         }
     }
 
+private inline fun crossesKnownFork(
+    qKeys: Collection<String>,
+    forkChildKeys: Set<String>,
+    shareRow: (String, String) -> Boolean,
+): Boolean {
+    if (qKeys.size < 2 || forkChildKeys.isEmpty()) return false
+    val distinct = qKeys.filter(String::isNotBlank).distinct()
+    if (distinct.size < 2 || distinct.none { it in forkChildKeys }) return false
+    // A single row can only own its logical and stored IDs. At least one is already a known fork key.
+    return distinct.size > 2 || !shareRow(distinct[0], distinct[1])
+}
+
+private fun Map<String, DirectorySession>.sharesRow(
+    a: String,
+    b: String,
+): Boolean = this[a]?.sessionId == b || this[b]?.sessionId == a
+
 internal fun sessionCrossesForkBoundary(
     qKeys: Collection<String>,
     forkChildKeys: Set<String>,
     entries: Iterable<DirectorySession>,
     forkParentsByChild: Map<String, Set<String>> = emptyMap(),
-): Boolean {
-    val distinct = qKeys.filter(String::isNotBlank).distinct()
-    if (distinct.size <= 1) return false
-    if (distinct.none { it in forkChildKeys }) return false
-    val effectiveParents =
-        if (forkParentsByChild.isEmpty()) sessionForkParentMap(entries.asSequence(), emptyList()) else forkParentsByChild
-    val merged = LinkedHashMap<String, DirectorySession>()
-    val unkeyed = mutableListOf<DirectorySession>()
-    for (entry in entries) {
-        val normalized = entry.normalizedForForks(forkChildKeys, effectiveParents)
-        val key = normalized.storedSessionId
-        if (key.isBlank()) {
-            unkeyed += normalized
-        } else {
-            val prev = merged[key]
-            merged[key] =
-                if (prev == null) {
-                    normalized
+): Boolean =
+    crossesKnownFork(qKeys, forkChildKeys) { a, b ->
+        // Parent discovery needs the whole directory. Only the two possible physical rows need merging.
+        val rows = if (forkParentsByChild.isEmpty() && entries !is Collection<*>) entries.toList() else entries
+        val parents = forkParentsByChild.ifEmpty { sessionForkParentMap(rows.asSequence(), emptyList()) }
+        val pair = mutableMapOf<String, DirectorySession>()
+        for (row in rows) {
+            if (row.storedSessionId != a && row.storedSessionId != b) continue
+            val entry = row.normalizedForForks(forkChildKeys, parents)
+            val stored = entry.storedSessionId
+            val previous = pair[stored]
+            pair[stored] =
+                if (previous == null) {
+                    entry
                 } else {
-                    mergeDuplicateStoredEntry(prev, normalized, forkChildKeys, effectiveParents)
+                    mergeDuplicateStoredEntry(previous, entry, forkChildKeys, parents)
                 }
         }
+        pair.sharesRow(a, b)
     }
-    val sameForkRow =
-        (merged.values + unkeyed).any { entry ->
-            entry.isRealFork(forkChildKeys) &&
-                distinct.all { it == entry.sessionId || it == entry.storedSessionId }
-        }
-    return !sameForkRow
+
+private fun SessionState.forkBoundaryKeys(): Set<String> {
+    val known = knownSessionKeys()
+    val history = historySessionId?.takeIf(String::isNotBlank) ?: return known
+    val key = if (history.sessionProfile() != null) history else profileSessionKey(botProfile, history)
+    return if (key in known) known else known + key
+}
+
+private inline fun SessionState.checkForkBoundary(check: (Set<String>) -> Boolean): Boolean {
+    if (placeholderSid) return false
+    if (forkQuarantined) return true
+    val keys = forkBoundaryKeys()
+    return keys.size > 1 && check(keys)
 }
 
 internal fun SessionState.crossesForkBoundary(
     forkChildKeys: Set<String>,
     entries: Iterable<DirectorySession>,
     forkParentsByChild: Map<String, Set<String>> = emptyMap(),
-): Boolean {
-    if (placeholderSid) return false
-    if (forkQuarantined) return true
-    val qKeys =
-        buildSet {
-            addAll(knownSessionKeys())
-            historySessionId?.takeIf(String::isNotBlank)?.let {
-                add(if (it.sessionProfile() != null) it else profileSessionKey(botProfile, it))
-            }
-        }
-    return sessionCrossesForkBoundary(qKeys, forkChildKeys, entries, forkParentsByChild)
-}
+): Boolean = checkForkBoundary { keys -> sessionCrossesForkBoundary(keys, forkChildKeys, entries, forkParentsByChild) }
+
+internal fun SessionState.crossesForkBoundary(
+    state: ChatState,
+    archivedEntries: () -> Collection<DirectorySession>,
+): Boolean =
+    checkForkBoundary { keys ->
+        // Resolve both sources once per decision. A single verified identity never needs a directory scan.
+        val combined = state.directory.sessions() + archivedEntries()
+        val entries = combined.asSequence()
+        val links = state.knownForkLinks
+        val children = sessionForkChildKeys(entries, links)
+        if (keys.none { it in children }) return@checkForkBoundary false
+        if (keys.size > 2) return@checkForkBoundary true
+        sessionCrossesForkBoundary(keys, children, combined, sessionForkParentMap(entries, links))
+    }
 
 /** The keys that can identify this row. Deletion and revocation still review the full set of aliases. */
 internal fun DirectorySession.routingKeys(
@@ -408,10 +438,13 @@ internal class SessionIdentityIndex private constructor(
     private val ambiguousKeys: Set<String>,
     val forkChildKeys: Set<String>,
     private val forkCanonicalKeys: Set<String>,
-    private val archivedStoredIds: Set<String> = emptySet(),
-    private val allMergedEntries: Collection<DirectorySession> = emptyList(),
-    private val forkParentsByChild: Map<String, Set<String>> = emptyMap(),
+    private val archivedStoredIds: Set<String>,
+    private val entriesByStoredId: Map<String, DirectorySession>,
+    val forkParentsByChild: Map<String, Set<String>>,
 ) {
+    private fun crossesForkBoundary(keys: Collection<String>): Boolean =
+        crossesKnownFork(keys, forkChildKeys) { a, b -> entriesByStoredId.sharesRow(a, b) }
+
     fun isArchived(session: SessionState): Boolean {
         if (session.placeholderSid) return false
         val profile = session.botProfile ?: return false
@@ -431,11 +464,11 @@ internal class SessionIdentityIndex private constructor(
             qualifiedKey in archivedStoredIds -> true
             qualifiedKey in canonicalByEntryStored && qualifiedKey !in ambiguousKeys ->
                 entryByCanonical[canonicalByEntryStored[qualifiedKey]]?.archived == true
-            else -> allMergedEntries.any { it.archived && qualifiedKey in it.routingKeys(forkChildKeys, forkParentsByChild) }
+            else -> entriesByStoredId.values.any { it.archived && qualifiedKey in it.routingKeys(forkChildKeys, forkParentsByChild) }
         }
 
     fun entriesMatching(qualifiedKey: String): List<DirectorySession> =
-        allMergedEntries.filter { it.sessionId == qualifiedKey || it.storedSessionId == qualifiedKey }
+        entriesByStoredId.values.filter { it.sessionId == qualifiedKey || it.storedSessionId == qualifiedKey }
 
     fun canonicalKey(
         profile: String?,
@@ -460,7 +493,7 @@ internal class SessionIdentityIndex private constructor(
     fun mergedArchivedEntries(archivedEntries: Collection<DirectorySession>): List<DirectorySession> {
         val requestedCanonical = archivedEntries.mapTo(linkedSetOf()) { canonicalKey(it) }
         val byCanonical = LinkedHashMap<String, DirectorySession>()
-        allMergedEntries
+        entriesByStoredId.values
             .asSequence()
             .filter { it.archived && canonicalKey(it) in requestedCanonical }
             .forEach { entry ->
@@ -476,21 +509,7 @@ internal class SessionIdentityIndex private constructor(
         return byCanonical.values.sortedByDescending { it.lastActiveAt }
     }
 
-    fun crossesForkBoundary(session: SessionState): Boolean {
-        if (session.placeholderSid) return false
-        if (session.forkQuarantined) return true
-        val profile = session.botProfile
-        val qKeys =
-            buildList {
-                session.storedSessionId?.takeIf(String::isNotBlank)?.let { add(profileSessionKey(profile, it)) }
-                session.sessionId?.takeIf(String::isNotBlank)?.let { add(profileSessionKey(profile, it)) }
-                session.confirmedRealSid?.takeIf(String::isNotBlank)?.let { add(profileSessionKey(profile, it)) }
-                session.historySessionId?.takeIf(String::isNotBlank)?.let {
-                    add(if (it.sessionProfile() != null) it else profileSessionKey(profile, it))
-                }
-            }.distinct()
-        return sessionCrossesForkBoundary(qKeys, forkChildKeys, allMergedEntries, forkParentsByChild)
-    }
+    fun crossesForkBoundary(session: SessionState): Boolean = session.checkForkBoundary { keys -> crossesForkBoundary(keys) }
 
     fun wouldCrossForkBoundary(
         session: SessionState,
@@ -500,15 +519,7 @@ internal class SessionIdentityIndex private constructor(
         if (session.forkQuarantined || crossesForkBoundary(session)) return true
         val target = candidateStoredId?.takeIf(String::isNotBlank) ?: return false
         val qualified = if (target.sessionProfile() != null) target else profileSessionKey(session.botProfile, target)
-        val qKeys =
-            buildSet {
-                addAll(session.knownSessionKeys())
-                session.historySessionId?.takeIf(String::isNotBlank)?.let {
-                    add(if (it.sessionProfile() != null) it else profileSessionKey(session.botProfile, it))
-                }
-                add(qualified)
-            }
-        return sessionCrossesForkBoundary(qKeys, forkChildKeys, allMergedEntries, forkParentsByChild)
+        return crossesForkBoundary(session.forkBoundaryKeys() + qualified)
     }
 
     fun sessionActivity(
@@ -545,7 +556,7 @@ internal class SessionIdentityIndex private constructor(
             }.distinct()
         if (qKeys.isEmpty()) return null
         if (qKeys.any { it in ambiguousKeys }) return null
-        if (sessionCrossesForkBoundary(qKeys, forkChildKeys, allMergedEntries, forkParentsByChild)) return null
+        if (crossesForkBoundary(qKeys)) return null
         val known = qKeys.mapNotNull { canonicalByQualifiedKey[it] }.distinct()
         return when {
             known.size > 1 -> null
@@ -711,7 +722,7 @@ internal class SessionIdentityIndex private constructor(
                 forkChildKeys = forkChildKeys,
                 forkCanonicalKeys = forkCanonicalKeys,
                 archivedStoredIds = archivedStoredIds,
-                allMergedEntries = allEntries.values,
+                entriesByStoredId = allEntries,
                 forkParentsByChild = forkParentsByChild,
             )
         }

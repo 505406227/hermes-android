@@ -1845,6 +1845,8 @@ class Wave4CCoordinatorEdgeTest {
             )
         val childLocal = state.trackSession("child", "alpha").apply { sourceChannel = "gateway" }
         val parentLocal = state.trackSession("parent", "alpha").apply { sourceChannel = "gateway" }
+        assertFalse(forkIndex.isArchivedKey(parentKey))
+        assertTrue(forkIndex.isArchivedKey(childKey))
         assertEquals(
             SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived),
             resolveSessionWritePolicy(childLocal, forkIndex, emptyMap()),
@@ -1868,6 +1870,9 @@ class Wave4CCoordinatorEdgeTest {
             )
         val tipLocal = state.trackSession("tip", "alpha").apply { sourceChannel = "gateway" }
         val rootLocal = state.trackSession("root", "alpha").apply { sourceChannel = "gateway" }
+        // Canonical archive state covers both segments even if the active root is newer.
+        assertTrue(lineageIndex.isArchivedKey(rootKey))
+        assertTrue(lineageIndex.isArchivedKey(tipKey))
         assertEquals(
             SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived),
             resolveSessionWritePolicy(tipLocal, lineageIndex, emptyMap()),
@@ -1877,6 +1882,8 @@ class Wave4CCoordinatorEdgeTest {
             resolveSessionWritePolicy(rootLocal, lineageIndex, emptyMap()),
         )
         val refreshedIndex = SessionIdentityIndex.from(directory = SessionDirectory(stored = listOf(newerRoot)))
+        assertFalse(refreshedIndex.isArchivedKey(rootKey))
+        assertFalse(refreshedIndex.isArchivedKey(tipKey))
         assertEquals(SessionWritePolicy.Writable, resolveSessionWritePolicy(rootLocal, refreshedIndex, emptyMap()))
         assertEquals(SessionWritePolicy.Writable, resolveSessionWritePolicy(tipLocal, refreshedIndex, emptyMap()))
     }
@@ -1913,6 +1920,8 @@ class Wave4CCoordinatorEdgeTest {
         )) {
             val index = SessionIdentityIndex.from(SessionDirectory(stored = activeList), archived = archivedList)
             val merged = requireNotNull(index.findDirectoryEntry(tipLocal))
+            assertTrue(index.isArchivedKey(rootKey))
+            assertTrue(index.isArchivedKey(tipKey))
             assertEquals(true, merged.archived)
             assertEquals(setOf(rootKey, tipKey), merged.deletionLineage)
             assertEquals(
@@ -2511,6 +2520,11 @@ class Wave4CCoordinatorEdgeTest {
         assertNull(ambiguousIndex.canonicalKey("alpha", "old"))
         assertNull(ambiguousIndex.findDirectoryEntry("alpha", "old"))
 
+        val conflictingArchive = two.copy(archived = true, aliases = two.aliases + one.storedSessionId)
+        val conflict = SessionIdentityIndex.from(SessionDirectory(stored = listOf(one)), archived = listOf(conflictingArchive))
+        assertNull(conflict.canonicalKey("alpha", "one"))
+        assertTrue(conflict.isArchivedKey(one.storedSessionId))
+
         val archParentKey = profileSessionKey("alpha", "parent")
         val childKey = profileSessionKey("alpha", "child")
         val archLinear =
@@ -2546,6 +2560,69 @@ class Wave4CCoordinatorEdgeTest {
         val brandNewKey = profileSessionKey("alpha", "brand-new")
         assertEquals("raw:$brandNewKey", idx.canonicalKey("alpha", "brand-new"))
         assertFalse(idx.isArchivedKey(brandNewKey))
+    }
+
+    @Test
+    fun rejectingALogicalRootRemovesOnlyItsFreshPhysicalSlot() {
+        val root = profileSessionKey("alpha", "root")
+        val tip = profileSessionKey("alpha", "tip")
+        val linear = DirectorySession(root, setOf(root, tip), "Linear", 10L, false, storedSessionId = tip, source = "gateway")
+        state.directory = SessionDirectory(stored = listOf(linear))
+        val router =
+            DirectorySessionRouter(
+                state,
+                archivedEntries = { emptyList() },
+                forkLinks = { emptyList() },
+                routinesSnapshots = { emptyMap() },
+                isProfileActive = { true },
+                canListSessions = { true },
+                isSessionDenied = { false },
+                isPhysicalDenied = { _, _ -> false },
+            )
+        val keys = state.sessions.keys.toSet()
+        val order = state.order.toList()
+        val rejected = mutableListOf<String?>()
+        val reject: (SessionState, DirectorySession?) -> Boolean = { session, entry ->
+            assertEquals(tip, entry?.storedSessionId)
+            rejected += session.sessionId
+            false
+        }
+        assertNull(router.planWorkspaceOpen("root", "alpha", beforeOpen = reject))
+        assertEquals(listOf("tip"), rejected)
+        assertEquals(keys, state.sessions.keys)
+        assertEquals(order, state.order.toList())
+
+        val existing = state.trackSession("tip", "alpha", exactSlotOnly = true)
+        assertNull(router.planWorkspaceOpen("root", "alpha", beforeOpen = reject))
+        assertEquals(listOf("tip", "tip"), rejected)
+        assertSame(existing, state.sessions[existing.key])
+        assertTrue(existing.key in state.order)
+    }
+
+    @Test
+    fun failedSubmitDiscardsOnlyAnUntouchedSlotWithTheExpectedBinding() {
+        val slot = state.trackSession("root", "alpha", exactSlotOnly = true).apply { storedSessionId = "tip" }
+
+        fun discard() = state.discardUnusedFreshSession(slot, "root", "alpha", expectedStoredId = "tip")
+
+        state.currentKey = slot.key
+        assertFalse(discard())
+        assertEquals("tip", slot.storedSessionId)
+        state.currentKey = state.composer.key
+        slot.storedSessionId = "new-tip"
+        assertFalse(discard())
+        assertEquals("new-tip", slot.storedSessionId)
+        slot.storedSessionId = "tip"
+        slot.input = "keep this"
+        assertFalse(discard())
+        assertEquals("tip", slot.storedSessionId)
+        assertEquals("keep this", slot.input)
+        assertSame(slot, state.sessions[slot.key])
+        assertTrue(slot.key in state.order)
+        slot.input = ""
+        assertTrue(discard())
+        assertNull(state.sessions[slot.key])
+        assertFalse(slot.key in state.order)
     }
 
     @Test fun discardUnusedFreshSessionOnlyRemovesIdleUnselectedUnboundSlot() {
@@ -3228,6 +3305,74 @@ class Wave4CCoordinatorEdgeTest {
             assertTrue(mergedBA.isExternalChannel)
         } finally {
             state.dispose()
+        }
+    }
+
+    @Test
+    fun forkBoundaryChecksOnlyPairsThatCouldDescribeOneRow() {
+        val child = profileSessionKey("alpha", "child")
+        val alias = profileSessionKey("alpha", "alias")
+        val other = profileSessionKey("alpha", "other")
+        val children = setOf(alias, child)
+        val skipRows = Iterable<DirectorySession> { error("A single directory row can only own two identifiers") }
+        assertTrue(sessionCrossesForkBoundary(listOf(" ", alias, other, alias, child), children, skipRows))
+        assertFalse(sessionCrossesForkBoundary(listOf(child, child, ""), children, skipRows))
+        assertFalse(sessionCrossesForkBoundary(listOf(alias, child, other), emptySet(), skipRows))
+
+        val branch =
+            DirectorySession(alias, setOf(alias, child), "Fork", 1L, false, storedSessionId = child, branchedFrom = "root")
+        val rows = listOf(branch.copy(sessionId = "", storedSessionId = ""), branch)
+        val index = SessionIdentityIndex.from(SessionDirectory(stored = rows))
+        for ((first, second) in listOf("alias" to "child", "child" to "alias")) {
+            val local =
+                SessionState("local").apply {
+                    botProfile = "alpha"
+                    sessionId = first
+                    storedSessionId = second
+                }
+            assertFalse(local.crossesForkBoundary(children, rows))
+            assertFalse(index.crossesForkBoundary(local))
+            assertFalse(index.wouldCrossForkBoundary(local, first))
+            assertTrue(index.wouldCrossForkBoundary(local, "other"))
+            assertTrue(index.wouldCrossForkBoundary(local, profileSessionKey("beta", second)))
+        }
+
+        val stale = branch.copy(sessionId = other, aliases = setOf(other, child), branchedFrom = null)
+        val link = SessionForkLink(other, child, "Parent", "Child")
+        val local =
+            SessionState("mixed").apply {
+                botProfile = "alpha"
+                sessionId = "other"
+                storedSessionId = "child"
+            }
+        for (links in listOf(listOf(link), emptyList())) {
+            val row = if (links.isEmpty()) stale.copy(branchedFrom = "other") else stale
+            val visible = listOf(row)
+            val parents = sessionForkParentMap(visible.asSequence(), links)
+            val known = sessionForkChildKeys(visible.asSequence(), links)
+            assertTrue(local.crossesForkBoundary(known, visible, parents))
+            if (links.isEmpty()) assertTrue(local.crossesForkBoundary(known, visible))
+            val byId = SessionIdentityIndex.from(SessionDirectory(stored = visible), forkLinks = links)
+            assertTrue(byId.crossesForkBoundary(local))
+            assertNull(byId.canonicalKey(local))
+        }
+
+        // A third stored row can identify a parent even when the fork only carries a row number.
+        // With tied duplicates, omitting that parent changes which logical ID wins the merge.
+        val physical = profileSessionKey("alpha", "a-child")
+        val candidate = profileSessionKey("alpha", "m-alias")
+        val prior = profileSessionKey("alpha", "z-parent")
+        val separate = DirectorySession(prior, setOf(prior), "Parent", 1L, false)
+        val withAlias =
+            DirectorySession(candidate, setOf(candidate, physical), "Fork", 1L, false, storedSessionId = physical, forkAfterRowId = 9L)
+        val withParent = withAlias.copy(sessionId = prior, aliases = setOf(prior, physical))
+        val selected = listOf(physical, candidate)
+        for (tied in listOf(listOf(withParent, withAlias, separate), listOf(separate, withAlias, withParent))) {
+            val flags = sessionForkChildKeys(tied.asSequence(), emptyList())
+            val parents = sessionForkParentMap(tied.asSequence(), emptyList())
+            assertEquals(setOf(prior), parents[physical])
+            assertTrue(sessionCrossesForkBoundary(selected, flags, tied, parents))
+            assertTrue(sessionCrossesForkBoundary(selected, flags, tied.asSequence().constrainOnce().asIterable()))
         }
     }
 

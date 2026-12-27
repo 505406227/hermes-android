@@ -70,6 +70,103 @@ class SessionRoutingContinuityTest {
     }
 
     @Test
+    fun onlyTheDisplayedBranchCanOpenAndItsOriginalPermissionsAreCheckedAgainAtTheTap() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        val link = SessionForkLink(root, tip, parent.title, entry.title)
+        state.directory = SessionDirectory(stored = listOf(entry, parent))
+        val opened = mutableListOf<String>()
+        val branch =
+            sessionSidebarItems(state, {}, { opened += it.storedSessionId }, forkLinks = listOf(link))
+                .single { it.directoryEntry?.storedSessionId == tip }
+        val blocked = mutableSetOf<String>()
+        val denied: (String?, String?) -> Boolean = { bot, id -> bot == "alpha" && id != null && id in blocked }
+        val rendered = requireNotNull(branch.guardedForDrawer(state, denied))
+        assertEquals(setOf(tip), rendered.sessionIds)
+        assertEquals(setOf(root), rendered.deletionAliases)
+        assertEquals(setOf(tip), rendered.accessReviewKeys())
+        assertFalse(rendered.matchesPendingApproval(setOf(root)))
+
+        blocked += "root"
+        rendered.onSelect()
+        assertEquals(listOf(tip), opened)
+        opened.clear()
+        blocked += "tip"
+        rendered.onSelect()
+        assertTrue(opened.isEmpty())
+        assertNull(branch.guardedForDrawer(state, denied))
+        blocked.clear()
+        state.authGeneration++
+        rendered.onSelect()
+        assertTrue(opened.isEmpty())
+        val currentRow = requireNotNull(branch.guardedForDrawer(state, denied))
+        currentRow.onSelect()
+        assertEquals(listOf(tip), opened)
+        state.logged = false
+        currentRow.onSelect()
+        state.logged = true
+        state.dispose()
+        currentRow.onSelect()
+        assertEquals(listOf(tip), opened)
+        assertSeparate()
+    }
+
+    @Test
+    fun mergingArchivedAndMissingCopiesKeepsEveryReviewAliasOutOfTheNavigationKeys() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        state.directory = SessionDirectory(stored = listOf(entry, parent))
+        val link = SessionForkLink(root, tip, parent.title, entry.title)
+        val recent = sessionSidebarItems(state, {}, {}, listOf(link)).single { it.directoryEntry?.storedSessionId == tip }
+        val earlier = profileSessionKey("alpha", "earlier")
+        val archivedAlias = profileSessionKey("alpha", "archived")
+        val missing = recent.copy(reviewAliases = setOf(earlier))
+        val archived =
+            recent.copy(
+                directoryEntry = requireNotNull(recent.directoryEntry).copy(archived = true),
+                cloudArchived = true,
+                reviewAliases = emptySet(),
+                selected = false,
+            )
+        val alternate = archived.copy(reviewAliases = setOf(archivedAlias))
+        for (copies in listOf(listOf(archived, alternate), listOf(alternate, archived))) {
+            val merged = mergeSidebarAllItems(listOf(recent), listOf(missing), copies, setOf(tip)).single()
+            assertTrue(merged.cloudArchived)
+            assertEquals(setOf(tip), merged.sessionIds)
+            assertEquals(setOf(tip, earlier, archivedAlias), merged.accessReviewKeys())
+            assertEquals(setOf(root, tip, earlier, archivedAlias), merged.deletionReviewKeys())
+            assertTrue(merged.allowsSessionAccess("alpha") { _, id -> id == "root" })
+            assertFalse(merged.matchesPendingApproval(setOf(root)))
+            for (alias in listOf(earlier, archivedAlias)) {
+                assertFalse(merged.matchesPendingApproval(setOf(alias)))
+                assertFalse(merged.allowsSessionAccess("alpha") { _, id -> id == alias.rawSessionId() })
+            }
+            assertTrue(merged.matchesPendingApproval(setOf(tip)))
+        }
+        assertSeparate()
+    }
+
+    @Test
+    fun archivedForkReviewUsesBothRawSourcesButNotAnUnrelatedParentOrDeletionOnlySegment() {
+        val activeAlias = profileSessionKey("alpha", "active")
+        val archivedAlias = profileSessionKey("alpha", "archived")
+        val other = profileSessionKey("alpha", "other")
+        val segment = profileSessionKey("alpha", "deletion")
+        val parent = DirectorySession(root, setOf(root, other), "Parent", 4L, false, source = "desktop")
+        val active = entry.copy(aliases = entry.aliases + activeAlias, branchedFrom = "root")
+        val saved = entry.copy(aliases = entry.aliases + archivedAlias, archived = true, deletionLineage = setOf(segment))
+        val directory = SessionDirectory(stored = listOf(parent, active))
+        val index = SessionIdentityIndex.from(directory, listOf(saved))
+        val merged = index.mergedArchivedEntries(listOf(saved)).single()
+        val review = index.archiveReviewKeys(directory, listOf(saved))
+        assertEquals(setOf(tip), index.normalizedForRouting(merged).routingKeys(index.forkChildKeys))
+        val target = review.getValue(index.canonicalKey(merged))
+        assertEquals(setOf(tip, activeAlias, archivedAlias), target.access)
+        assertEquals(setOf(root, tip, activeAlias, archivedAlias, segment), target.deletion)
+        assertTrue(segment in merged.deletionLineage)
+        assertTrue(index.archiveReviewKeys(directory, emptyList()).isEmpty())
+        assertSeparate()
+    }
+
+    @Test
     fun unsentEditorsRemainReachableFromBothRecentAndAllUntilTheyAreMerged() {
         val opened = mutableListOf<String>()
         val rows =
@@ -334,6 +431,87 @@ class SessionRoutingContinuityTest {
     }
 
     @Test
+    fun theFirstQuestionKeepsTheExactForkAndInvalidatesWhenItsIdentityChanges() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        state.directory = SessionDirectory(stored = listOf(parent, entry))
+        state.knownForkLinks = listOf(SessionForkLink(root, tip, "Parent", entry.title))
+        val initial = ShareDirectorySnapshot(state)
+        val childId = initial.index.canonicalKey(entry)
+        val rootId = initial.index.canonicalKey(parent)
+        assertTrue(initial.matches(parent, rootId, old))
+        assertTrue(initial.matches(entry, childId, current))
+        assertFalse(initial.matches(entry, childId, old))
+        assertFalse(initial.matches(entry, rootId, current))
+        state.knownForkLinks = emptyList()
+        val changed = ShareDirectorySnapshot(state)
+        assertFalse(changed.matches(entry, childId, current))
+        assertFalse(changed.matches(entry, childId, null))
+        state.directory = SessionDirectory(stored = listOf(parent, entry.copy(forkAfterRowId = 1L)))
+        assertFalse(ShareDirectorySnapshot(state).matches(entry, childId, current))
+        assertSeparate()
+    }
+
+    @Test
+    fun anArchiveDuringDraftSelectionBlocksOnlyTheAffectedBranch() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        val child = entry.copy(branchedFrom = "root")
+        state.directory = SessionDirectory(stored = listOf(parent, child))
+        val initial = ShareDirectorySnapshot(state)
+        val parentKey = initial.index.canonicalKey(parent)
+        val childKey = initial.index.canonicalKey(child)
+        assertTrue(initial.matches(child, childKey, current))
+        assertTrue(initial.matches(parent, parentKey, old))
+        val lost = ShareDirectorySnapshot(state, listOf(entry.copy(archived = true)))
+        assertFalse(lost.isOpen(current))
+        assertFalse(lost.matches(child, childKey, current))
+        assertTrue(lost.isOpen(old))
+        assertTrue(lost.matches(parent, parentKey, old))
+        val archivedParent = ShareDirectorySnapshot(state, listOf(parent.copy(archived = true)))
+        assertFalse(archivedParent.matches(parent, parentKey, old))
+        assertTrue(archivedParent.matches(child, childKey, current))
+        current.archivedKnown = true
+        current.writePolicy = SessionWritePolicy.PendingSourceVerification
+        assertFalse(archivedParent.isOpen(current))
+        assertFalse(archivedParent.matches(child, childKey, current))
+        assertTrue(lost.isOpen(old))
+        assertSeparate()
+    }
+
+    @Test
+    fun aShareRetainsTheOriginalReviewAndRechecksTheProjectedForkEvenWhenItsCanonicalKeyDidNotChange() {
+        val raw = entry.copy(sessionId = root, storedSessionId = tip)
+        val link = SessionForkLink(root, tip, "Parent", "Branch")
+        state.directory = SessionDirectory(stored = listOf(raw))
+        state.knownForkLinks = listOf(link)
+        val snapshot = ShareDirectorySnapshot(state)
+        val display = snapshot.index.normalizedForRouting(raw)
+        val canonical = snapshot.index.canonicalKey(raw)
+        assertEquals(tip, display.sessionId)
+        assertEquals(raw, snapshot.originalFor(display))
+        assertEquals(setOf(tip), snapshot.accessKeys(raw))
+        val earlier = profileSessionKey("alpha", "earlier")
+        val held = raw.copy(aliases = raw.aliases + earlier)
+        assertEquals(setOf(tip, earlier), snapshot.accessKeys(held))
+        assertTrue(snapshot.matches(raw, canonical, current, display))
+        assertFalse(snapshot.matches(raw, canonical, old, display))
+        val archived = ShareDirectorySnapshot(state, listOf(raw.copy(archived = true)))
+        assertTrue(archived.isOpen(old))
+        assertFalse(archived.isOpen(current))
+        assertFalse(archived.matches(raw, canonical, current, display))
+
+        state.knownForkLinks = listOf(SessionForkLink(profileSessionKey("alpha", "different"), tip, "Other", "Branch"))
+        val reassigned = ShareDirectorySnapshot(state)
+        assertEquals(canonical, reassigned.index.canonicalKey(raw))
+        assertNull(reassigned.originalFor(display))
+        assertEquals(setOf(root, tip), reassigned.accessKeys(raw))
+        assertFalse(reassigned.matches(raw, canonical, current, display))
+        state.knownForkLinks = listOf(link)
+        state.directory = SessionDirectory(stored = listOf(raw, raw.copy(title = "Conflicting copy")))
+        assertNull(ShareDirectorySnapshot(state).originalFor(display))
+        assertSeparate()
+    }
+
+    @Test
     fun aBubbleOnlyDraftCannotBeOrphanedWhenTheMainComposerIsEmpty() {
         assertTrue(old.saveComposer(ComposerQueue(), "", emptyList()))
         val bubble = drafts.bubble("alpha", "root")
@@ -499,5 +677,391 @@ class SessionRoutingContinuityTest {
         current.queueIdleConfirmed = false
         assertTrue(current.saveComposer(held))
         assertNull(current.queueDispatch(true, NativeSessionActivity.Idle))
+    }
+
+    @Test
+    fun cachedParentCannotClaimTheChildWhenItWasMoreRecentlyActive() {
+        val link = SessionForkLink(root, tip, "Parent", "Child")
+        for (time in listOf(4L, 1L)) {
+            val parent = DirectorySession(root, setOf(root, tip), "Parent", time, false, source = "desktop")
+            val child = entry.copy(lastActiveAt = 2L)
+            for (stored in listOf(listOf(parent, child), listOf(child, parent))) {
+                state.directory = SessionDirectory(stored = stored)
+                val rows = sessionSidebarItems(state, {}, {}, forkLinks = listOf(link), includeCached = true)
+                val branch = rows.single { it.directoryEntry?.storedSessionId == tip }
+                assertEquals(2, mergeSidebarAllItems(rows, emptyList(), emptyList()).size)
+                assertTrue(branch.isFork)
+                assertEquals(1, branch.forkDepth)
+                assertEquals(setOf(tip), branch.sessionIds)
+                assertEquals(setOf(root), rows.single { it.selected }.sessionIds)
+                assertTrue(tip in rows.single { it.selected }.deletionReviewKeys())
+                assertSeparate()
+            }
+        }
+    }
+
+    @Test
+    fun serverOnlyForkDoesNotGiveTheParentItsStatusOrApprovalBadge() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        for (branch in listOf(entry.copy(branchedFrom = "root"), entry.copy(forkAfterRowId = 4L))) {
+            state.directory =
+                SessionDirectory(stored = listOf(parent, branch), activities = mapOf(tip to NativeSessionActivity.Waiting))
+            val rows = sessionSidebarItems(state, {}, {}, includeCached = true)
+            val child = rows.single { it.directoryEntry?.storedSessionId == tip }
+            val selected = rows.single { it.selected }
+            assertEquals(SessionDisplayStatus.NeedsConfirmation, child.displayStatus)
+            assertEquals(SessionDisplayStatus.Idle, selected.displayStatus)
+            assertFalse(selected.matchesPendingApproval(setOf(tip)))
+            assertFalse(child.matchesPendingApproval(setOf(root)))
+            assertTrue(child.matchesPendingApproval(setOf(tip)))
+            assertTrue(selected.matchesPendingApproval(setOf(root)))
+            val sibling = SessionForkLink(root, profileSessionKey("alpha", "other"), "Parent", "Other")
+            val projected = sessionSidebarItems(state, {}, {}, forkLinks = listOf(sibling), includeCached = true)
+            assertTrue(projected.single { it.directoryEntry?.storedSessionId == tip }.isFork)
+            assertSeparate()
+        }
+    }
+
+    @Test
+    fun aHiddenBotCannotReturnThroughLocalForkPlaceholders() {
+        val denied = SessionForkLink(root, tip, "Parent", "Child")
+        val allowed =
+            SessionForkLink(profileSessionKey("beta", "root"), profileSessionKey("beta", "tip"), "Visible", "Branch")
+        val opened = mutableListOf<String>()
+        val visible =
+            sessionSidebarItems(
+                state,
+                onLocal = { error("Hidden local editor") },
+                onRemote = { opened += it.storedSessionId },
+                forkLinks = listOf(denied, allowed),
+                canDisplayProfile = { it == "beta" },
+                includeCached = true,
+            )
+        assertEquals(listOf("Visible", "Branch"), visible.map { it.title })
+        visible.forEach { it.onSelect() }
+        assertEquals(listOf(allowed.parentSessionId, allowed.childSessionId), opened)
+        assertSeparate()
+    }
+
+    @Test
+    fun aForkSearchHitKeepsItsOwnRowTitleAndMenuTargetInEitherOrder() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        val link = SessionForkLink(root, tip, "Parent", "Child")
+        state.directory = SessionDirectory(stored = listOf(parent, entry))
+        val rows = sessionSidebarItems(state, {}, {}, forkLinks = listOf(link), includeCached = true)
+        val hits = listOf(parent, entry)
+        val cached = hits.map { LocalSessionSearchHit(it, "found", 9L) }
+        val cloud =
+            hits.map {
+                RemoteSessionSearchHit(it.storedSessionId.rawSessionId(), "root", "alpha", it.title, "found", "desktop")
+            }
+        for (visible in listOf(rows, rows.reversed())) {
+            for (remote in listOf(true, false)) {
+                val opened = mutableListOf<String>()
+                val result =
+                    mergeSidebarSearchResults(
+                        visible = visible,
+                        localHits = if (remote) emptyList() else cached,
+                        remoteHits = if (remote) cloud else emptyList(),
+                        terms = listOf("found"),
+                        onRemoteHit = { opened += it.sessionId },
+                        onLocalHit = { opened += it.entry.storedSessionId.rawSessionId() },
+                    )
+                assertEquals(2, result.size)
+                for (target in hits) {
+                    val row = result.single { it.item.title == target.title }.item
+                    val id = target.storedSessionId.rawSessionId()
+                    assertEquals("alpha" to id, resolveSidebarPhysicalSessionId(row))
+                    assertEquals(target.storedSessionId, row.directoryEntry?.storedSessionId)
+                    assertEquals(id == "tip", row.isFork)
+                    row.onSelect()
+                    assertEquals(id, opened.last())
+                }
+                assertSeparate()
+            }
+        }
+    }
+
+    @Test
+    fun relatedActivityStillBlocksSingleAndBulkDeletionWithoutMislabelingTheOtherRow() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        val items = listOf(parent, entry.copy(branchedFrom = "root"))
+        for (busy in listOf(root, tip)) {
+            for (activity in listOf(null, NativeSessionActivity.Waiting, NativeSessionActivity.Working)) {
+                val activities = if (activity == null) emptyMap() else mapOf(busy to activity)
+                state.directory = SessionDirectory(stored = items, activities = activities)
+                val visible = sessionSidebarItems(state, {}, {}, includeCached = true)
+                val rows = if (activity == null) applyPendingApprovalFlags(visible, setOf(busy)) else visible
+                val other = rows.single { it.directoryEntry?.storedSessionId != busy }.copy(hasLocalDraft = false)
+                assertFalse(other.hasPendingApproval)
+                assertEquals(SessionDisplayStatus.Idle, other.displayStatus)
+                assertFalse(assessSessionDelete(other, null).canDelete)
+                assertFalse(assessBulkDeleteEligibility(other, null).selectable)
+                assertTrue(selectAllBulkDeleteKeys(listOf(other)).isEmpty())
+            }
+        }
+        assertSeparate()
+    }
+
+    @Test
+    fun anOrdinaryCompressionChainStillSharesStatusSearchAndHistory() {
+        state.directory =
+            SessionDirectory(stored = listOf(entry), activities = mapOf(root to NativeSessionActivity.Working))
+        val listed = sessionSidebarItems(state, {}, {}, includeCached = true).single { it.directoryEntry != null }
+        assertFalse(listed.isFork)
+        assertEquals(setOf(root, tip), listed.sessionIds)
+        assertTrue(listed.matchesPendingApproval(setOf(root)))
+        assertTrue(listed.matchesPendingApproval(setOf(tip)))
+        assertEquals(SessionDisplayStatus.Thinking, listed.displayStatus)
+        assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(listed))
+        val oldHit = RemoteSessionSearchHit("root", "root", "alpha", "Earlier", "found", "desktop")
+        val older = mergeSidebarSearchResults(listOf(listed), emptyList(), listOf(oldHit), listOf("found")).single().item
+        assertEquals(listed.key, older.key)
+        assertNull(resolveSidebarPhysicalSessionId(older))
+        assertSeparate()
+    }
+
+    @Test
+    fun anArchivedBranchCannotCaptureOrHideTheActiveParentOrNarrowItsDeletionReview() {
+        val segment = profileSessionKey("alpha", "deletion-only")
+        val parent =
+            DirectorySession(root, setOf(root, tip), "Parent", 20L, false, source = "desktop")
+                .copy(deletionLineage = setOf(segment))
+        val branch = entry.copy(archived = true, branchedFrom = "root")
+        state.directory =
+            SessionDirectory(stored = listOf(parent), activities = mapOf(tip to NativeSessionActivity.Waiting))
+        val index = SessionIdentityIndex.from(state.directory, listOf(branch))
+        val rows = sessionSidebarItems(state, {}, {}, includeCached = true, index = index)
+        val active = rows.single { it.selected }
+        assertEquals(setOf(root), active.sessionIds)
+        assertEquals(SessionDisplayStatus.Idle, active.displayStatus)
+        assertFalse(active.matchesPendingApproval(setOf(tip)))
+        assertEquals(setOf(root, tip, segment), active.deletionReviewKeys())
+        assertTrue(active.allowsSessionAccess("alpha") { bot, id -> bot == "alpha" && id == "tip" })
+        assertFalse(active.allowsSessionAccess("alpha") { _, id -> id == "root" })
+        assertFalse(active.allowsSessionAccess("beta") { _, _ -> false })
+        assertTrue(active.allowsSessionAccess("alpha") { _, id -> id == "deletion-only" })
+        val archived =
+            active.copy(
+                key = "session:$tip",
+                selected = false,
+                directoryEntry = branch,
+                sessionIds = branch.routingKeys(index.forkChildKeys),
+                localHistoryKey = tip,
+                cloudArchived = true,
+                isFork = true,
+            )
+        val all = mergeSidebarAllItems(rows, emptyList(), listOf(archived))
+        assertEquals(2, all.size)
+        assertSame(active, all.single { it.selected })
+        assertTrue(all.single { it.isFork }.cloudArchived)
+        assertSeparate()
+    }
+
+    @Test
+    fun aMixedDraftIsLocalOnlyWhenBothDirectoryRowsReturn() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 6L, false, source = "desktop")
+        val child = entry.copy(branchedFrom = "root")
+        state.directory = SessionDirectory(stored = listOf(parent, child))
+        old.storedSessionId = "tip"
+        old.sourceChannel = "desktop"
+        val opened = mutableListOf<String>()
+        val rows =
+            sessionSidebarItems(
+                state,
+                { opened += it },
+                { error("Draft must not open a cloud alias") },
+                includeCached = true,
+            )
+        val all = mergeSidebarAllItems(rows, emptyList(), emptyList())
+        assertEquals(3, all.size)
+        val local = all.single { it.selected }
+        assertEquals("local:${old.key}", local.key)
+        assertTrue(local.hasLocalDraft)
+        assertNull(resolveSidebarPhysicalSessionId(local))
+        assertTrue(local.sessionIds.isEmpty())
+        assertNull(ArchiveTarget.from(local))
+        assertEquals(setOf(root, tip), local.accessReviewKeys())
+        assertFalse(local.allowsSessionAccess("alpha") { _, id -> id == "tip" })
+        assertFalse(local.matchesPendingApproval(setOf(tip)))
+        assertFalse(local.matchesPendingApproval(setOf(root)))
+        local.onSelect()
+        assertEquals(listOf(old.key), opened)
+        for (key in listOf("root", "tip")) {
+            val filtered = sessionSidebarItems(state, {}, {}, includeCached = true, denied = { _, id -> id == key })
+            assertFalse(filtered.any { it.key == local.key })
+        }
+        assertTrue(all.single { it.isFork }.hasLocalDraft)
+        assertSeparate()
+    }
+
+    @Test
+    fun aLocalSearchHitCanProveAForkBeforeItAppearsInTheDirectory() {
+        val parent = DirectorySession(root, setOf(root), "Parent", 6L, false, source = "desktop")
+        val child = entry.copy(branchedFrom = "root")
+        state.directory = SessionDirectory(stored = listOf(parent))
+        val shown = sessionSidebarItems(state, {}, {}).filter { it.directoryEntry != null }
+        val hits = listOf(parent, child).map { LocalSessionSearchHit(it, "match", 14L) }
+        val results = mergeSidebarSearchResults(shown, hits, emptyList(), listOf("match"))
+        assertEquals(2, results.size)
+        val branch = results.single { it.item.isFork }.item
+        assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(branch))
+        assertEquals(setOf(tip), branch.sessionIds)
+        assertTrue(root in branch.deletionReviewKeys())
+        assertSeparate()
+    }
+
+    @Test
+    fun aRemoteForkOutsideTheVisiblePageDoesNotReplaceItsParent() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 6L, false, source = "desktop")
+        state.directory = SessionDirectory(stored = listOf(parent))
+        val visible = sessionSidebarItems(state, {}, {}).filter { it.directoryEntry != null }
+        val a = RemoteSessionSearchHit("root", "root", "alpha", "Parent", "match", "desktop")
+        val b = RemoteSessionSearchHit("tip", "root", "alpha", "Child", "match", "desktop")
+        for (hits in listOf(listOf(a, b), listOf(b, a))) {
+            val matches = mergeSidebarSearchResults(visible, emptyList(), hits, listOf("match"), forkChildKeys = setOf(tip))
+            assertEquals(2, matches.size)
+            val branch = matches.single { it.item.isFork }.item
+            assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(branch))
+            assertEquals(setOf(tip), branch.sessionIds)
+            assertTrue(root in branch.deletionReviewKeys())
+        }
+        assertSeparate()
+    }
+
+    @Test
+    fun normalizedRowsKeepReviewAliasesOutOfBothDirectionsOfApprovalRouting() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 4L, false, source = "desktop")
+        val link = SessionForkLink(root, tip, parent.title, entry.title)
+        state.directory = SessionDirectory(stored = listOf(entry, parent))
+        val rows = sessionSidebarItems(state, {}, {}, forkLinks = listOf(link))
+        for ((self, other) in listOf(root to tip, tip to root)) {
+            val row = rows.single { it.directoryEntry?.storedSessionId == self }
+            assertEquals(self, row.directoryEntry?.lineageRootId)
+            assertEquals(setOf(self), row.sessionIds)
+            assertEquals(setOf(other), row.deletionAliases)
+            assertEquals(setOf(self), row.accessReviewKeys())
+            assertTrue(row.matchesPendingApproval(setOf(self)))
+            assertFalse(row.matchesPendingApproval(setOf(other)))
+            val guarded = row.withActivityGuards(setOf(other))
+            assertFalse(guarded.hasPendingApproval)
+            assertFalse(guarded.deletionBlockedReason.isNullOrEmpty())
+            assertEquals(setOf(root, tip), guarded.deletionReviewKeys())
+            assertTrue(guarded.allowsSessionAccess("alpha") { _, id -> id == other.rawSessionId() })
+            assertFalse(guarded.allowsSessionAccess("alpha") { _, id -> id == self.rawSessionId() })
+            assertEquals(self.rawSessionId(), ArchiveTarget.from(row)?.id)
+            val foreign = row.copy(reviewAliases = setOf(profileSessionKey("beta", other.rawSessionId())))
+            assertNull(ArchiveTarget.from(foreign))
+            assertFalse(foreign.allowsSessionAccess("alpha") { _, _ -> false })
+        }
+        assertSeparate()
+    }
+
+    @Test
+    fun localAndUnnormalizedApprovalRowsKeepTheirPhysicalOwnerDuringDisplay() {
+        val childKeys = setOf(tip)
+        val local =
+            SessionSidebarItem(
+                key = "local:${current.key}",
+                title = "Child",
+                status = null,
+                selected = false,
+                lastActiveAt = 5L,
+                onSelect = {},
+                localHistoryKey = tip,
+                sessionIds = setOf(root, tip),
+            )
+        val remote =
+            local.copy(
+                key = "session:$tip",
+                directoryEntry = entry,
+                localHistoryKey = null,
+            )
+        val legacy = remote.copy(directoryEntry = entry.copy(sessionId = root, storedSessionId = tip))
+        for (row in listOf(local, remote, legacy, remote.copy(sessionIds = setOf(tip)))) {
+            val plain = SidebarRow(row.key, row.title, null)
+            val pending = applyPendingApprovalFlags(listOf(row), setOf(root), childKeys).single()
+            assertFalse(pending.hasPendingApproval)
+            assertNull(resolveSidebarRowDisplayStatus(plain, pending, setOf(root), childKeys))
+            assertEquals(
+                SessionDisplayStatus.NeedsConfirmation.label,
+                resolveSidebarRowDisplayStatus(plain, row, childKeys, childKeys),
+            )
+        }
+        assertTrue(local.matchesPendingApproval(setOf(current.key), childKeys))
+        assertFalse(local.copy(isQuarantined = true).matchesPendingApproval(setOf(current.key), childKeys))
+        assertTrue(remote.matchesPendingApproval(setOf(root)))
+    }
+
+    @Test
+    fun quarantineKeepsApprovalsLocalAfterARefreshOmitsTheForkLink() {
+        val compressed = SessionIdentityIndex.from(SessionDirectory(stored = listOf(entry)))
+        val verified = SessionIdentityIndex.from(SessionDirectory(stored = listOf(entry.copy(branchedFrom = "root"))))
+        old.storedSessionId = "tip"
+        assertEquals(setOf(old.key, root, tip), old.pendingApprovalKeys(compressed))
+        assertEquals(setOf(old.key), old.pendingApprovalKeys(verified))
+        old.applyQuarantinedWritePolicy()
+        assertEquals(setOf(old.key), old.pendingApprovalKeys(compressed))
+        assertEquals(setOf(current.key, tip), current.pendingApprovalKeys(verified))
+    }
+
+    @Test
+    fun aLocalSearchResultUsesTheLinkedChildEvenWhenOnlyItsParentIsVisible() {
+        val child = entry.copy(sessionId = root, storedSessionId = tip, title = "Child")
+        val link = SessionForkLink(root, tip, "Parent", "Child")
+        val parent = DirectorySession(root, setOf(root), "Parent", 30L, false, source = "desktop")
+        state.directory = SessionDirectory(stored = listOf(parent))
+        val index = SessionIdentityIndex.from(state.directory, forkLinks = listOf(link))
+        val visible =
+            sessionSidebarItems(state, {}, {}, index = index)
+                .filter { it.directoryEntry?.storedSessionId == root }
+        assertEquals(1, visible.size)
+        val hit = LocalSessionSearchHit(child, "Text match", 42L)
+        var clicked: LocalSessionSearchHit? = null
+        val match =
+            mergeSidebarSearchResults(
+                visible = visible,
+                localHits = listOf(hit),
+                remoteHits = emptyList(),
+                terms = listOf("match"),
+                forkIndex = index,
+                onLocalHit = { clicked = it },
+            ).single().item
+        assertEquals("Child", match.title)
+        assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(match))
+        assertEquals(setOf(tip), match.sessionIds)
+        assertFalse(match.matchesPendingApproval(setOf(root)))
+        assertTrue(root in match.deletionReviewKeys())
+        assertTrue(match.allowsSessionAccess("alpha") { _, id -> id == "root" })
+        assertFalse(match.allowsSessionAccess("alpha") { _, id -> id == "tip" })
+        match.onSelect()
+        assertEquals(hit, clicked)
+        assertEquals(tip, index.normalizedForRouting(requireNotNull(clicked).entry).sessionId)
+        assertSeparate()
+    }
+
+    @Test
+    fun permissionReviewKeepsUnresolvedAndForeignAliasesButSeparatesConfirmedBranches() {
+        val alias = profileSessionKey("alpha", "older")
+        val foreign = profileSessionKey("beta", "tip")
+        val parent = DirectorySession(root, setOf(root, tip, alias), "Parent", 4L, false)
+        val child = entry.copy(sessionId = root, aliases = setOf(root, tip, alias), branchedFrom = "root")
+        val link = SessionForkLink(root, tip, "Parent", "Child")
+        state.directory = SessionDirectory(stored = listOf(parent, child))
+        val index = SessionIdentityIndex.from(state.directory, forkLinks = listOf(link))
+        for ((row, self, other) in listOf(Triple(parent, root, tip), Triple(child, tip, root))) {
+            val routed = index.normalizedForRouting(row)
+            assertEquals(setOf(self, alias), row.branchAccessKeys(routed, index.forkChildKeys))
+            val mixed = row.copy(aliases = row.aliases + foreign)
+            assertTrue(foreign in mixed.branchAccessKeys(index.normalizedForRouting(mixed), index.forkChildKeys))
+            val shown = sessionSidebarItems(state, {}, {}, index = index).single { it.directoryEntry?.storedSessionId == self }
+            assertEquals(setOf(self, alias), shown.accessReviewKeys())
+            assertTrue(shown.allowsSessionAccess("alpha") { _, id -> id == other.rawSessionId() })
+            assertFalse(shown.allowsSessionAccess("alpha") { _, id -> id == "older" })
+            assertEquals(setOf(root, tip, alias), shown.deletionReviewKeys())
+        }
+        val ordinary = entry.copy(aliases = entry.aliases + alias)
+        assertEquals(setOf(root, tip, alias), ordinary.branchAccessKeys(ordinary, emptySet()))
+        assertSeparate()
     }
 }

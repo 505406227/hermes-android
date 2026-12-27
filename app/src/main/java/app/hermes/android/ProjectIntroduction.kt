@@ -155,6 +155,7 @@ internal fun ConnectionGuide(
 ) {
     val focus = LocalFocusManager.current
     var expanded by remember(local) { mutableStateOf(false) }
+    val expansion = hermesString(if (expanded) AppStringKey.SETUP_EXPANDED else AppStringKey.SETUP_COLLAPSED)
     BackHandler(enabled = expanded) { expanded = false }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(
@@ -170,17 +171,13 @@ internal fun ConnectionGuide(
                     .fillMaxWidth()
                     .heightIn(min = HermesDesign.dimens.sizes.minTouchTarget)
                     .testTag("connection-guide")
-                    .semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+                    .semantics { stateDescription = expansion },
         ) {
-            Text(if (expanded) "收起入门指南" else "入门指南")
+            Text(hermesString(if (expanded) AppStringKey.START_HIDE else AppStringKey.START_INTRO))
         }
         if (expanded) {
             Text(
-                if (local) {
-                    "在「本地」选择模型服务，再选择或填写模型名。连接失败时，先核对服务地址和认证方式。"
-                } else {
-                    "输入 Hermes 服务器地址，点「连接」后按提示登录。连接失败时，先核对地址和网络。"
-                },
+                hermesString(if (local) AppStringKey.START_LOCAL_HELP else AppStringKey.START_SERVER_HELP),
                 modifier = Modifier.testTag(if (local) "connection-guide-local" else "connection-guide-remote"),
                 style = HermesDesign.typography.bodyMedium,
             )
@@ -228,10 +225,10 @@ private fun WelcomeConnections(
     val space = HermesDesign.dimens.spacing
     val sizes = HermesDesign.dimens.sizes
     val type = HermesDesign.typography
-    val localTitle = "在这台手机上运行"
-    val localDetail = "选择模型服务"
-    val remoteTitle = "连接已有服务器"
-    val remoteDetail = "输入 Hermes 地址"
+    val localTitle = hermesString(AppStringKey.START_LOCAL_CHOICE)
+    val localDetail = hermesString(AppStringKey.START_LOCAL_DETAIL)
+    val remoteTitle = hermesString(AppStringKey.START_SERVER_CHOICE)
+    val remoteDetail = hermesString(AppStringKey.START_SERVER_DETAIL)
     val text = rememberTextMeasurer()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Measure the actual typeface and scale, including Android's non-linear large-text sizes.
@@ -396,7 +393,7 @@ internal fun ProjectWelcome(
             Column(verticalArrangement = Arrangement.spacedBy(if (compactHeight) space.xs else space.sm)) {
                 ProjectIdentity(welcome = true)
                 Text(
-                    if (compactHeight) "独立开发的 Hermes Agent 非官方客户端" else "独立开发的非官方客户端，基于 Hermes Agent。",
+                    hermesString(if (compactHeight) AppStringKey.START_UNOFFICIAL_SHORT else AppStringKey.START_UNOFFICIAL),
                     modifier = Modifier.testTag("project-disclosure"),
                     style = styles.bodyLarge,
                 )
@@ -404,7 +401,7 @@ internal fun ProjectWelcome(
             WelcomeConnections(compactHeight, onContinue)
             if (sharedCount > 0) {
                 Text(
-                    "有 $sharedCount 项分享。连接后可加入草稿。",
+                    hermesString(AppStringKey.START_SHARED_COUNT, sharedCount),
                     modifier = Modifier.fillMaxWidth(),
                     style = styles.bodyMedium,
                     color = colors.onSurfaceVariant,
@@ -416,13 +413,13 @@ internal fun ProjectWelcome(
             ) {
                 ProjectMark()
                 Text(
-                    "感谢 Nous Research 和贡献者",
+                    hermesString(AppStringKey.START_CREDIT),
                     modifier = Modifier.fillMaxWidth().semantics { heading() },
                     style = styles.titleMedium,
                     color = colors.onSurface,
                 )
                 Text(
-                    "Hermes Agent 已有官方移动应用。",
+                    hermesString(AppStringKey.START_OFFICIAL),
                     style = styles.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
@@ -433,7 +430,7 @@ internal fun ProjectWelcome(
                 onClick = { about = true },
                 modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = HermesDesign.dimens.sizes.minTouchTarget),
             ) {
-                Text("关于 Hermes")
+                Text(hermesString(AppStringKey.SETUP_ABOUT))
             }
         }
     }

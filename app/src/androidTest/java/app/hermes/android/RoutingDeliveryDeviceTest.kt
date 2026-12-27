@@ -365,6 +365,7 @@ class RoutingDeliveryDeviceTest {
     private fun showShare(
         f: RoutingSession,
         inbox: SharedContentInbox = f.inbox,
+        onDirectory: ((DirectorySession, SharedContentBatch) -> Unit)? = null,
     ) {
         ui.setContent {
             if (f.showing.value) {
@@ -378,7 +379,7 @@ class RoutingDeliveryDeviceTest {
                         currentRoom = null,
                         canEdit = { true },
                         canDisplayProfile = { p -> p != null && f.access.owner(p) != null },
-                        canUseEntry = { false },
+                        canUseEntry = { onDirectory != null },
                         newDrafts = emptyList(),
                         access = f.access,
                         intake = f.intake,
@@ -386,12 +387,84 @@ class RoutingDeliveryDeviceTest {
                         server = "测试实例",
                         onNew = { _, _ -> error("No new editor") },
                         onLocal = { target, batch -> assertTrue(inbox.place(batch, f.state, target)) },
-                        onRemote = { _, _ -> error("No directory read") },
+                        onRemote = onDirectory ?: { _, _ -> error("No directory read") },
                         onGroup = { _, _ -> error("No workgroups") },
                     )
                 }
             }
         }
+    }
+
+    private fun firstQuestionOnBranch(loseLink: Boolean) {
+        RoutingSession().use { f ->
+            val parentKey = profileSessionKey("rose", "same")
+            val childKey = profileSessionKey("rose", "tip")
+            val ids = setOf(parentKey, childKey)
+            val parent = DirectorySession(parentKey, ids, "原对话", 4L, false)
+            val child = DirectorySession(childKey, ids, "独立分支", 2L, false, lineageRootId = parentKey)
+            val link = SessionForkLink(parentKey, childKey, parent.title, child.title)
+            val editor =
+                ui.runOnIdle {
+                    val target = f.state.trackSession("tip", "rose", fromNativeCreate = true, exactSlotOnly = true)
+                    assertTrue(f.first.appendToDraft("父草稿"))
+                    assertTrue(target.appendToDraft("子草稿"))
+                    f.state.directory = SessionDirectory(stored = listOf(parent, child))
+                    f.state.knownForkLinks = listOf(link)
+                    assertTrue(f.inbox.saveFirstQuestion(null, "第一次提问"))
+                    target
+                }
+            val pending = requireNotNull(f.inbox.firstQuestion)
+            val opened = mutableListOf<String>()
+            showShare(f) { row, batch ->
+                assertEquals(child, row)
+                assertEquals(pending, batch)
+                opened += row.storedSessionId
+                assertTrue(f.inbox.place(batch, f.state, editor))
+            }
+            val save = ui.onNodeWithText("加入草稿")
+            save.assertIsNotEnabled()
+            ui.onNodeWithText("独立分支").performScrollTo().performClick()
+            save.assertIsEnabled()
+            if (loseLink) {
+                ui.runOnIdle { f.state.knownForkLinks = emptyList() }
+                ui.onNodeWithText("原目标已变化。请重新选择。").performScrollTo().assertIsDisplayed()
+                save.assertIsNotEnabled()
+                ui.runOnIdle {
+                    assertEquals(pending, f.inbox.firstQuestion)
+                    assertEquals("父草稿", f.first.input)
+                    assertEquals("子草稿", editor.input)
+                    assertTrue(opened.isEmpty())
+                    f.state.knownForkLinks = listOf(link)
+                }
+                save.assertIsNotEnabled()
+                ui.onNodeWithText("独立分支").performScrollTo().performClick()
+            }
+            save.assertIsEnabled().performClick()
+            ui.runOnIdle {
+                assertEquals(listOf(childKey), opened)
+                assertNull(f.inbox.firstQuestion)
+                assertTrue(SharedContentLedger.read(f.prefs).batches.isEmpty())
+                assertEquals("父草稿", f.first.input)
+                assertEquals("父草稿", f.drafts.read(f.first.composerSlot))
+                assertEquals("子草稿\n第一次提问", editor.input)
+                assertEquals(editor.input, f.drafts.read(editor.composerSlot))
+                assertEquals("", f.other.input)
+                for (target in listOf(f.first, f.other, editor)) {
+                    assertNull(target.live)
+                    assertTrue(target.queue.entries.isEmpty())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun firstQuestionOnlyAppendsToTheExplicitlyChosenFork() {
+        firstQuestionOnBranch(loseLink = false)
+    }
+
+    @Test
+    fun aLostForkLinkRequiresASecondChoiceEvenIfTheSameBranchReturns() {
+        firstQuestionOnBranch(loseLink = true)
     }
 
     /** Model an already imported Android share. No synthetic read grant is issued. */

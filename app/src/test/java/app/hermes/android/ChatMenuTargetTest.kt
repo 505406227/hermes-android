@@ -437,4 +437,141 @@ class ChatMenuTargetTest {
         checkDelete(true)
         assertTrue(writes.isEmpty())
     }
+
+    @Test
+    fun hiddenConversationTitlesCannotFallBackToTheOpeningMessageInTheToolsSheet() {
+        val session = SessionState("private")
+        val locale = HermesLocale.EN
+        session.messages = listOf(ChatMsg("user", listOf(Part.Text("Secret first turn"))))
+        assertEquals("Secret first turn", session.visiblePrivateTitle(true, locale))
+        assertEquals("Chat unavailable", session.visiblePrivateTitle(false, locale))
+        session.title = "Secret server title"
+        assertEquals("Secret server title", session.visiblePrivateTitle(true, locale))
+        assertEquals("Chat unavailable", session.visiblePrivateTitle(false, locale))
+        session.previewUnavailable = true
+        assertEquals("Chat unavailable", session.visiblePrivateTitle(true, locale))
+        session.previewUnavailable = false
+        session.forkQuarantined = true
+        assertEquals("المحادثة غير متاحة حاليا", session.visiblePrivateTitle(true, HermesLocale.AR))
+        assertEquals("Secret server title", session.title)
+    }
+
+    @Test
+    fun reviewActionsFollowOnlyTheReadersThatCanOpen() {
+        val session = SessionState("review")
+        val readers = listOf(ChatReviewAction.Timeline, ChatReviewAction.Input, ChatReviewAction.Results)
+        val destinations = listOf(ParityChatOverlay.Timeline, ParityChatOverlay.InputHistory, ParityChatOverlay.ArtifactDiscovery)
+        for (mask in 0..7) {
+            val review =
+                ChatReview(
+                    session,
+                    current = { true },
+                    timeline = { mask and 1 != 0 },
+                    input = { mask and 2 != 0 },
+                    results = { mask and 4 != 0 },
+                )
+            val expected = readers.indices.filter { mask and (1 shl it) != 0 }
+            assertEquals(expected.map(readers::get), ChatReviewAction.entries.filter(review::allows))
+            val opened = mutableListOf<ParityChatOverlay>()
+            readers.forEach { action -> review.open(action) { opened += it } }
+            assertEquals(expected.map(destinations::get), opened)
+        }
+        session.hostedRoomKey = "group:5:alpha:a"
+        val group = ChatReview(session, { true }, { true }, { true }, { true })
+        assertTrue(ChatReviewAction.entries.none(group::allows))
+    }
+
+    @Test
+    fun aVisibleReviewActionCannotFollowAChangedHistoryOrGrant() {
+        val session =
+            SessionState("review").apply {
+                botProfile = "alpha"
+                sessionId = "original"
+            }
+        var sameLogin = true
+        var inputGrant = 4
+        val menu = ChatReview(session, { sameLogin }, { true }, { inputGrant == 4 }, { true })
+        val visited = mutableListOf<ParityChatOverlay>()
+        val snapshot = ChatReviewAction.entries.filter(menu::allows)
+        assertEquals(3, snapshot.size)
+        inputGrant++
+        snapshot.forEach { action -> menu.open(action) { visited += it } }
+        assertEquals(listOf(ParityChatOverlay.Timeline, ParityChatOverlay.ArtifactDiscovery), visited)
+        sameLogin = false
+        assertTrue(snapshot.none(menu::allows))
+        sameLogin = true
+        session.sessionId = "different"
+        assertTrue(snapshot.none(menu::allows))
+        session.sessionId = "original"
+        session.holdForAccessLoss()
+        snapshot.forEach { action -> menu.open(action) { error("Stale review must not navigate") } }
+    }
+
+    @Test
+    fun groupTaskHistoryMatchesKindProfileAndRoomAndRetiresOnRevocation() {
+        val room = HostedGroupRoom("alpha", "room-1", "Demo", listOf(HostedGroupMember("alpha")), true, 0L)
+        var granted = true
+        val review = RoomResultReview(room) { granted }
+
+        fun result(
+            kind: ResultKind = ResultKind.Group,
+            owner: String = room.key,
+            profile: String? = "alpha",
+            id: String = "one",
+        ) = TaskResult(ResultSource(kind, profile, owner, id, "Sample"), 1L, "Done", "Sample")
+
+        val first = result()
+        val second = result(id = "two").copy(unread = false)
+        val rows =
+            listOf(
+                result(ResultKind.Native),
+                first,
+                result(ResultKind.Legacy),
+                result(owner = room.copy(id = "other").key),
+                result(profile = "beta"),
+                result(profile = null),
+                second,
+                result(ResultKind.Schedule),
+            )
+        assertEquals(listOf(first, second), review.entries(rows))
+        assertTrue(RoomResultReview(room.copy(created = false)) { true }.entries(rows).isEmpty())
+        assertTrue(RoomResultReview(room.copy(members = emptyList())) { true }.entries(rows).isEmpty())
+        granted = false
+        assertTrue(review.entries(rows).isEmpty())
+    }
+
+    @Test
+    fun aFindOrShareActionUsesTheOriginalTranscriptAndCannotReplaceAnOpenRequest() {
+        val original = SessionState("chat")
+        val other = SessionState("chat")
+        var allowed = true
+        val target = ConversationTranscriptTarget(original, null) { allowed }
+        var request: TranscriptRequest? = null
+
+        fun activate(
+            session: SessionState = original,
+            tool: TranscriptTool = TranscriptTool.Search,
+        ) = target.open(session, request, tool) { request = it }
+
+        assertFalse(activate(other))
+        assertTrue(activate())
+        assertFalse(activate(tool = TranscriptTool.Share))
+        assertEquals(TranscriptRequest(TranscriptTool.Search), request)
+        request = null
+        allowed = false
+        assertFalse(activate())
+        allowed = true
+        original.hostedRoomKey = "group:5:alpha:one"
+        assertFalse(activate())
+        val group = ConversationTranscriptTarget(original, original.hostedRoomKey) { true }
+        assertTrue(group.open(original, null, TranscriptTool.Share) { request = it })
+        assertEquals(TranscriptRequest(TranscriptTool.Share), request)
+        original.hostedRoomKey = "group:5:alpha:two"
+        assertFalse(group.open(original, null, TranscriptTool.Search) { error("Changed group") })
+        original.hostedRoomKey = null
+        original.holdForAccessLoss()
+        request = null
+        assertFalse(activate())
+        assertNull(request)
+    }
 }

@@ -467,4 +467,250 @@ class ShelfSourceTest {
         assertFalse(shelf.change(quarantinedRow, null))
         assertFalse(shelf.change(quarantinedGroupRow, SessionShelf.Archived))
     }
+
+    @Test
+    fun aReopenedParentOnTheShelfDoesNotAdvertiseItsForksApproval() {
+        val parent = direct.copy(directoryEntry = entry.copy(storedSessionId = root), localHistoryKey = root)
+        val child =
+            direct.copy(
+                key = "session:$tip",
+                directoryEntry = entry.copy(sessionId = tip, branchedFrom = "root"),
+                sessionIds = setOf(tip),
+                isFork = true,
+            )
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val shelf = SessionOrganization(prefs)
+        assertTrue(shelf.change(parent, SessionShelf.Archived))
+        assertTrue(shelf.change(child, SessionShelf.Pinned))
+        val reopened = SessionOrganization(prefs)
+        val onlyParent = reopened.entries.filter { it.id == key }
+        val fromServer = child.copy(isFork = false)
+        val fromLocal = child.copy(directoryEntry = null)
+        val cases =
+            listOf(
+                reopened.entries to emptyList(),
+                onlyParent to listOf(fromServer),
+                onlyParent to listOf(fromLocal),
+            )
+        for ((saved, visible) in cases) {
+            var opened: DirectorySession? = null
+            val restored = saved.missingRows(visible, { true }) { opened = it }.single { it.key == key }
+            restored.onSelect()
+            assertEquals(setOf(root), requireNotNull(opened).allKnownKeys())
+            assertTrue(restored.allowsSessionAccess("writer") { _, id -> id == "tip" })
+            assertFalse(restored.allowsSessionAccess("writer") { _, id -> id == "root" })
+            assertEquals("writer" to "root", resolveSidebarPhysicalSessionId(restored))
+            assertEquals(setOf(root), restored.sessionIds)
+            assertFalse(restored.matchesPendingApproval(setOf(tip)))
+            assertTrue(restored.matchesPendingApproval(setOf(root)))
+            assertTrue(tip in restored.deletionReviewKeys())
+        }
+    }
+
+    @Test
+    fun aReopenedCompressionWithoutEvidenceOfAForkKeepsBothIds() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        assertTrue(SessionOrganization(prefs).change(direct, SessionShelf.Pinned))
+        val foreign = profileSessionKey("other", "tip")
+        val unrelated =
+            direct.copy(
+                key = "session:$foreign",
+                isFork = true,
+                profileName = "other",
+                sessionIds = setOf(foreign),
+                localHistoryKey = foreign,
+            )
+        val restored = SessionOrganization(prefs).entries.missingRows(listOf(unrelated), { true }) {}.single()
+        assertEquals(setOf(root, tip), restored.sessionIds)
+        assertTrue(restored.matchesPendingApproval(setOf(tip)))
+        assertTrue(restored.matchesPendingApproval(setOf(root)))
+        assertEquals("writer" to "tip", resolveSidebarPhysicalSessionId(restored))
+    }
+
+    @Test
+    fun anOldArchiveFollowsThePhysicalChildAsSoonAsForkEvidenceArrives() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val old = ShelvedSession(key, entry.title, SessionShelf.Archived, entry)
+        assertTrue(prefs.edit().putString(key, old.encode()).commit())
+        val children = androidx.compose.runtime.mutableStateOf(emptySet<String>())
+        val shelf = SessionOrganization(prefs) { children.value }
+        val parent =
+            direct.copy(
+                directoryEntry = entry.copy(storedSessionId = root, aliases = setOf(root)),
+                localHistoryKey = root,
+                sessionIds = setOf(root),
+            )
+        val child = direct.copy(key = "session:$tip", isFork = true, sessionIds = setOf(tip))
+        assertTrue(shelf.entries.single().matches(parent))
+        children.value = setOf(tip)
+        assertFalse(shelf.entries.single().matches(parent))
+        assertTrue(shelf.entries.single().matches(child))
+        val rows = listOf(parent, child)
+        assertEquals(listOf(parent), filterSidebarItems(rows, "writer", true, false, shelf.entries))
+        assertEquals(listOf(child), filterSidebarItems(rows, "writer", true, true, shelf.entries))
+        assertFalse(shelf.change(parent, SessionShelf.Pinned))
+        assertTrue(shelf.change(parent, null))
+        shelf.forget(root)
+        assertEquals(old.encode(), prefs.getString(key, null))
+        val reopened = SessionOrganization(prefs) { children.value }
+        assertFalse(reopened.entries.single().matches(parent))
+        assertTrue(reopened.change(child, null))
+        assertTrue(SessionOrganization(prefs).entries.isEmpty())
+    }
+
+    @Test
+    fun aMissingLegacyForkUsesItsPhysicalKeyEvenWhenItsSavedKeyBelongsToTheParent() {
+        val old = ShelvedSession(key, entry.title, SessionShelf.Pinned, entry)
+        val parent = direct.copy(localHistoryKey = root, sessionIds = setOf(root))
+        var opened: DirectorySession? = null
+        val row = listOf(old).missingRows(listOf(parent), { true }, setOf(tip)) { opened = it }.single()
+        row.onSelect()
+        assertEquals("session:$tip", row.key)
+        assertEquals(setOf(tip), row.sessionIds)
+        assertEquals(setOf(tip), requireNotNull(opened).allKnownKeys())
+        assertTrue(row.isFork)
+        assertTrue(root in row.deletionReviewKeys())
+        assertTrue(row.allowsSessionAccess("writer") { _, id -> id == "root" })
+        assertFalse(row.allowsSessionAccess("writer") { _, id -> id == "tip" })
+        assertFalse(row.matchesPendingApproval(setOf(root)))
+        assertTrue(row.matchesPendingApproval(setOf(tip)))
+        assertEquals("writer" to "tip", resolveSidebarPhysicalSessionId(row))
+    }
+
+    @Test
+    fun aShelfRoundTripRetainsPermissionAndDeletionChecksButNeverTurnsThemIntoTargets() {
+        val alias = profileSessionKey("writer", "review")
+        val old = profileSessionKey("writer", "old")
+        val linked = profileSessionKey("writer", "branch")
+        val forks = setOf(tip, linked)
+        val branch =
+            entry.copy(
+                sessionId = linked,
+                aliases = setOf(tip, linked),
+                lineageRootId = tip,
+                branchedFrom = "root",
+            )
+        val shown =
+            direct.copy(
+                key = "session:$tip",
+                directoryEntry = branch,
+                sessionIds = forks,
+                isFork = true,
+                reviewAliases = setOf(alias),
+                deletionAliases = setOf(root, old),
+            )
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val shelf = SessionOrganization(prefs) { forks }
+        assertTrue(shelf.change(shown, SessionShelf.Pinned))
+        var opened: DirectorySession? = null
+
+        fun reopen(): SessionSidebarItem {
+            val stored = SessionOrganization(prefs) { forks }
+            return stored.entries.missingRows(emptyList(), { true }) { opened = it }.single()
+        }
+        val pinned = reopen()
+        assertEquals(setOf(tip), pinned.sessionIds)
+        assertEquals(setOf(tip, linked, alias), pinned.accessReviewKeys())
+        assertEquals(setOf(tip, linked, alias, old, root), pinned.deletionReviewKeys())
+        assertTrue(SessionOrganization(prefs) { forks }.change(pinned, SessionShelf.Archived))
+        val archived = reopen()
+        assertEquals(pinned.accessReviewKeys(), archived.accessReviewKeys())
+        assertEquals(pinned.deletionReviewKeys(), archived.deletionReviewKeys())
+        assertFalse(archived.allowsSessionAccess("writer") { _, id -> id == "branch" })
+        assertFalse(archived.allowsSessionAccess("writer") { _, id -> id == "review" })
+        assertTrue(archived.allowsSessionAccess("writer") { _, id -> id == "root" || id == "old" })
+        assertFalse(archived.matchesPendingApproval(setOf(linked, alias, old, root)))
+        archived.onSelect()
+        assertEquals(setOf(tip), requireNotNull(opened).allKnownKeys())
+    }
+
+    @Test
+    fun aKnownIndependentChildStopsBlockingItsParentAfterAnOfflineReload() {
+        val extra = profileSessionKey("writer", "extra")
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val parent =
+            direct.copy(
+                localHistoryKey = root,
+                sessionIds = setOf(root),
+                reviewAliases = setOf(extra),
+            )
+        assertTrue(SessionOrganization(prefs).change(parent, SessionShelf.Pinned))
+
+        fun row(children: Set<String>): SessionSidebarItem =
+            SessionOrganization(prefs) { children }.entries.missingRows(emptyList(), { true }) {}.single()
+        val unknown = row(emptySet())
+        assertFalse(unknown.allowsSessionAccess("writer") { _, id -> id == "extra" })
+        val confirmed = row(setOf(extra))
+        assertTrue(confirmed.allowsSessionAccess("writer") { _, id -> id == "extra" })
+        assertTrue(extra in confirmed.deletionReviewKeys())
+        assertEquals(setOf(root), confirmed.sessionIds)
+        assertFalse(confirmed.matchesPendingApproval(setOf(extra)))
+    }
+
+    @Test
+    fun nestedLinkOnlyForkExcludesConfirmedParentAndKeepsUnresolvedNonSessionAlias() {
+        val grand = profileSessionKey("writer", "grand")
+        val unresolved = profileSessionKey("writer", "unresolved")
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val forks = setOf(root, tip)
+        val parents = mapOf(root to setOf(grand), tip to setOf(root))
+        val childEntry =
+            DirectorySession(
+                sessionId = tip,
+                aliases = setOf(tip, root, unresolved),
+                title = "Child",
+                startedAt = 20L,
+                running = false,
+                storedSessionId = tip,
+                lineageRootId = grand,
+                source = "cli",
+            )
+        val shown =
+            direct.copy(
+                key = "session:$tip",
+                directoryEntry = childEntry,
+                sessionIds = setOf(tip, root, unresolved),
+                isFork = true,
+            )
+        val shelf = SessionOrganization(prefs) { forks }
+        assertTrue(shelf.change(shown, SessionShelf.Pinned, forks, parents))
+        val reopened =
+            SessionOrganization(prefs) { forks }
+                .entries
+                .missingRows(emptyList(), { true }, forks, parents) {}
+                .single()
+        assertTrue(reopened.allowsSessionAccess("writer") { _, id -> id == "root" })
+        assertFalse(reopened.allowsSessionAccess("writer") { _, id -> id == "unresolved" })
+        assertFalse(reopened.allowsSessionAccess("writer") { _, id -> id == "tip" })
+    }
+
+    @Test
+    fun postDiscoveryEmptyParentsMapKeepsUnprovenAliasAndMalformedLinksAreIgnored() {
+        val denied = profileSessionKey("writer", "denied")
+        val legacyEntry =
+            DirectorySession(
+                sessionId = denied,
+                aliases = setOf(denied, tip),
+                title = "Legacy",
+                startedAt = 10L,
+                running = false,
+                storedSessionId = tip,
+                lineageRootId = denied,
+            )
+        val saved = ShelvedSession("session:$denied", "Legacy", SessionShelf.Pinned, legacyEntry)
+        val postDiscovery =
+            listOf(saved)
+                .missingRows(emptyList(), { true }, setOf(tip), forkParentsByChild = emptyMap()) {}
+                .single()
+        assertFalse(postDiscovery.allowsSessionAccess("writer") { _, id -> id == "denied" })
+        assertTrue(
+            sessionForkChildKeys(
+                emptySequence(),
+                listOf(
+                    SessionForkLink("", tip, "Blank", "Child"),
+                    SessionForkLink(tip, tip, "Self", "Child"),
+                ),
+            ).isEmpty(),
+        )
+    }
 }

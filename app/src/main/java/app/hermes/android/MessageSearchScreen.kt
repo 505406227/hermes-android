@@ -115,6 +115,8 @@ internal fun buildMessageSearchSections(
         val hits = sections.getOrPut(label) { mutableListOf() }
         if (hits.none { it.id == id }) hits.add(HomeSearchHit(id, title, description, open))
     }
+    val index = search.searchIndex
+    val children = index?.forkChildKeys.orEmpty()
     val known = mutableSetOf<String>()
     for (row in rows) {
         val profile = row.profile ?: continue
@@ -127,34 +129,37 @@ internal fun buildMessageSearchSections(
                     known.add(if (key.sessionProfile() == null) profileSessionKey(profile, key) else key)
                 }
             }
-            row.item.directoryEntry?.allKnownKeys()?.forEach { key ->
-                if (key.sessionProfile() == null || key.sessionProfile() == profile) {
-                    known.add(if (key.sessionProfile() == null) profileSessionKey(profile, key) else key)
+            row.item.directoryEntry
+                ?.let { entry ->
+                    (index?.normalizedForRouting(entry) ?: entry).routingKeys(children)
+                }?.forEach { key ->
+                    if (key.sessionProfile() == null || key.sessionProfile() == profile) {
+                        known.add(if (key.sessionProfile() == null) profileSessionKey(profile, key) else key)
+                    }
                 }
-            }
         }
         add(section, "$profile:${row.key}", row.item.title, botDisplay(profile)) { onConversation(row) }
     }
-    val authorizedLocal =
-        cached.filter { hit ->
-            val entry = hit.entry
-            val profile = entry.sessionId.sessionProfile() ?: return@filter false
-            profile in accessible &&
-                search.canRead(hit) &&
-                isVerifiedDirectSource(entry.source) &&
-                entry.allKnownKeys().none { denied(profile, it.rawSessionId()) }
-        }
+
+    fun readable(hit: LocalSessionSearchHit): Boolean {
+        val profile = hit.entry.sessionId.sessionProfile() ?: return false
+        return profile in accessible &&
+            search.canRead(hit) &&
+            isVerifiedDirectSource(hit.entry.source) &&
+            hit.canReadPhysicalHit(search.searchIndex) { id -> !denied(profile, id) }
+    }
+    val authorizedLocal = cached.filter(::readable)
     val multiHistoryLineages =
         authorizedLocal
             .filter(LocalSessionSearchHit::isMessageHit)
-            .groupBy { "${it.entry.sessionId.sessionProfile().orEmpty()}\u0000${it.entry.lineageRootId}" }
+            .groupBy { it.entry.searchLineage(children) }
             .filterValues { hits -> hits.map { it.entry.storedSessionId }.distinct().size > 1 }
             .keys
     for (hit in authorizedLocal) {
         val entry = hit.entry
         val profile = entry.sessionId.sessionProfile() ?: continue
         if (hit.isMessageHit()) {
-            val lineageKey = "$profile\u0000${entry.lineageRootId}"
+            val lineageKey = entry.searchLineage(children)
             val physicalTag =
                 if (lineageKey in multiHistoryLineages) {
                     "历史 ${entry.storedSessionId.rawSessionId().takeLast(6)}"
@@ -176,29 +181,30 @@ internal fun buildMessageSearchSections(
                     "已归档".takeIf { entry.archived },
                     "仅本机".takeIf { hit.messageId == null },
                 ).joinToString(" · ")
-            add("消息", hit.stableKey(), hit.snippet ?: entry.title, summary) { onLocal(hit) }
+            add("消息", hit.stableKey(), hit.snippet ?: entry.title, summary) { if (readable(hit)) onLocal(hit) }
         } else {
+            val routed = index?.normalizedForRouting(entry) ?: entry
             val scopedKeys =
-                entry.allKnownKeys().map { key ->
+                routed.routingKeys(children).map { key ->
                     if (key.sessionProfile() == null) profileSessionKey(profile, key) else key
                 }
             if (scopedKeys.none { it in known }) {
                 known.addAll(scopedKeys)
                 val info = listOfNotNull(botDisplay(profile), "已归档".takeIf { entry.archived }).joinToString(" · ")
-                add("会话", "$profile:${entry.lineageRootId}", entry.title, info) { onLocal(hit) }
+                add("会话", "$profile:${entry.searchAnchor(children)}", entry.title, info) { if (readable(hit)) onLocal(hit) }
             }
         }
     }
+
+    fun readableRemote(hit: RemoteSessionSearchHit): Boolean =
+        hit.profile in verified &&
+            search.canRead(hit) &&
+            !denied(hit.profile, hit.sessionId) &&
+            !denied(hit.profile, hit.lineageRootId)
     for (hit in matches) {
-        if (hit.profile !in verified ||
-            !search.canRead(hit) ||
-            denied(hit.profile, hit.sessionId) ||
-            denied(hit.profile, hit.lineageRootId)
-        ) {
-            continue
-        }
+        if (!readableRemote(hit)) continue
         val id = profileSessionKey(hit.profile, hit.sessionId)
-        val root = profileSessionKey(hit.profile, hit.lineageRootId)
+        val root = hit.searchAnchor(children)
         if (id !in known && root !in known) {
             val info =
                 listOfNotNull(
@@ -207,7 +213,7 @@ internal fun buildMessageSearchSections(
                     "实例摘要".takeIf { hit.snippet.isNotBlank() },
                     hit.snippet.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
-            add("会话", root, hit.title.ifBlank { "未命名对话" }, info) { onRemote(hit) }
+            add("会话", root, hit.title.ifBlank { "未命名对话" }, info) { if (readableRemote(hit)) onRemote(hit) }
         }
     }
     for (profile in roster) {
@@ -350,8 +356,9 @@ internal fun MessageSearchContent(
     }
     val requested = requestedTerm == term && queryAllowed && verified.isNotEmpty()
     val revision by local.revision.collectAsState()
-    var cached by remember(local, search, roster, term) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
-    var cachedRevision by remember(local, search, roster, term) { mutableStateOf<Long?>(null) }
+    val localBranches = search.searchIndex?.forkChildKeys.orEmpty()
+    var cached by remember(local, search, roster, term, localBranches) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
+    var cachedRevision by remember(local, search, roster, term, localBranches) { mutableStateOf<Long?>(null) }
     var matches by remember(search, verified, term) { mutableStateOf(emptyList<RemoteSessionSearchHit>()) }
     var failed by remember(search, verified, term) { mutableIntStateOf(0) }
     var localError by remember(local, term) { mutableStateOf(false) }
@@ -360,7 +367,7 @@ internal fun MessageSearchContent(
     val indexPosition = rememberLazyListState()
     val expandedPosition = rememberLazyListState()
 
-    LaunchedEffect(local, term, search, roster, revision, localAttempt) {
+    LaunchedEffect(local, term, search, roster, revision, localAttempt, localBranches) {
         if (term.isEmpty()) {
             localGuard.invalidate()
             cached = emptyList()
@@ -375,7 +382,7 @@ internal fun MessageSearchContent(
         delay(150)
         if (!localGuard.isCurrent(token, term, scopeKey)) return@LaunchedEffect
         try {
-            val results = local.search(term)
+            val results = local.search(term, localBranches)
             coroutineContext.ensureActive()
             if (!localGuard.isCurrent(token, term, scopeKey)) return@LaunchedEffect
             cached = results
