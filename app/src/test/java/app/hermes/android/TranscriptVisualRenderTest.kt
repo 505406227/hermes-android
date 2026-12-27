@@ -131,6 +131,15 @@ class TranscriptVisualRenderTest {
     }
 
     @Test
+    fun previewFailureLabelsFollowTheWritingDirectionAndStayInsideTheirInset() {
+        for (locale in HermesLocale.entries) {
+            val expected = if (locale.isRtl) 172f else 12f
+            assertEquals(locale.name, expected, TranscriptInk.fallbackTextX(locale, 240f, 56f, 12f), 0f)
+            assertEquals(locale.name, 16f, TranscriptInk.fallbackTextX(locale, 40f, 68f, 16f), 0f)
+        }
+    }
+
+    @Test
     fun documentFailureNamesTheCorrectFormatInEveryAppLanguage() {
         val expected =
             mapOf(

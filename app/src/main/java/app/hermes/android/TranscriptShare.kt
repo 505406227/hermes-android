@@ -368,25 +368,18 @@ internal fun ShareMessage(
                                 ) {
                                     drawIntoCanvas { canvas ->
                                         val native = canvas.nativeCanvas
-                                        val saveCount = native.save()
-                                        try {
-                                            svg.renderToCanvas(
-                                                native,
-                                                RenderOptions.create().viewPort(0f, 0f, size.width, size.height),
-                                            )
-                                        } catch (_: Exception) {
-                                            native.restoreToCount(saveCount)
+                                        val rendered =
+                                            TranscriptInk.renderDocument(native) {
+                                                svg.renderToCanvas(
+                                                    native,
+                                                    RenderOptions.create().viewPort(0f, 0f, size.width, size.height),
+                                                )
+                                            }
+                                        if (!rendered) {
                                             val label = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
                                             val paint = TranscriptInk.font(28, TranscriptInk.secondary, weight = true)
-                                            val tx =
-                                                if (locale == HermesLocale.AR) {
-                                                    (size.width - 12f - paint.measureText(label)).coerceAtLeast(12f)
-                                                } else {
-                                                    12f
-                                                }
+                                            val tx = TranscriptInk.fallbackTextX(locale, size.width, paint.measureText(label), 12f)
                                             native.drawText(label, tx, size.height / 2f + 10f, paint)
-                                        } finally {
-                                            native.restoreToCount(saveCount)
                                         }
                                     }
                                 }

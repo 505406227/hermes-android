@@ -194,6 +194,29 @@ internal object TranscriptInk {
         return result
     }
 
+    internal fun fallbackTextX(
+        locale: HermesLocale,
+        width: Float,
+        textWidth: Float,
+        inset: Float,
+    ): Float = if (locale.isRtl) (width - inset - textWidth).coerceAtLeast(inset) else inset
+
+    /** Restore the caller's clip and translation before drawing any error label. */
+    internal inline fun renderDocument(
+        canvas: Canvas,
+        draw: () -> Unit,
+    ): Boolean {
+        val count = canvas.save()
+        return try {
+            draw()
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            canvas.restoreToCount(count)
+        }
+    }
+
     internal fun svgPiece(
         svg: SVG,
         width: Int,
@@ -219,20 +242,13 @@ internal object TranscriptInk {
             withSave {
                 translate(pad.toFloat(), pad.toFloat())
                 clipRect(0, 0, drawW, drawH)
-                val saveCount = save()
-                try {
-                    svg.renderToCanvas(this, RenderOptions.create().viewPort(0f, 0f, drawW.toFloat(), drawH.toFloat()))
-                } catch (_: Exception) {
-                    restoreToCount(saveCount)
-                    val tx =
-                        if (locale == HermesLocale.AR) {
-                            (drawW - 16f - fallbackPaint.measureText(fallbackLabel)).coerceAtLeast(16f)
-                        } else {
-                            16f
-                        }
+                val rendered =
+                    renderDocument(this) {
+                        svg.renderToCanvas(this, RenderOptions.create().viewPort(0f, 0f, drawW.toFloat(), drawH.toFloat()))
+                    }
+                if (!rendered) {
+                    val tx = fallbackTextX(locale, drawW.toFloat(), fallbackPaint.measureText(fallbackLabel), 16f)
                     drawText(fallbackLabel, tx, drawH / 2f + 11f, fallbackPaint)
-                } finally {
-                    restoreToCount(saveCount)
                 }
             }
         }
@@ -294,12 +310,7 @@ internal object TranscriptInk {
                 style = Paint.Style.STROKE
                 strokeWidth = 2f
             }
-        val textX =
-            if (locale == HermesLocale.AR) {
-                (width - 32f - paint.measureText(label)).coerceAtLeast(32f)
-            } else {
-                32f
-            }
+        val textX = fallbackTextX(locale, width.toFloat(), paint.measureText(label), 32f)
         return TranscriptPiece(height + PARAGRAPH_GAP) {
             val rect = RectF(0f, 0f, width.toFloat(), height.toFloat())
             drawRoundRect(rect, 22f, 22f, cardBg)

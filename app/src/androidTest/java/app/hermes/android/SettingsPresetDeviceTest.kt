@@ -95,6 +95,7 @@ class SettingsPresetDeviceTest {
     private var serverEntry by mutableStateOf<SettingsServerEntry?>(null)
     private var overviewTheme by mutableStateOf(HermesThemePackSpec())
     private var wide by mutableStateOf(false)
+    private var compactWidth by mutableStateOf(360.dp)
     private var short by mutableStateOf(false)
     private var minimal by mutableStateOf(false)
     private var storage by mutableStateOf(true)
@@ -132,7 +133,7 @@ class SettingsPresetDeviceTest {
                             when {
                                 wide -> 760.dp
                                 largeType -> 300.dp
-                                else -> 360.dp
+                                else -> compactWidth
                             }
                         Box(Modifier.size(width, if (short) 300.dp else 520.dp)) {
                             when (screen) {
@@ -1220,6 +1221,31 @@ class SettingsPresetDeviceTest {
     }
 
     @Test
+    fun compactAdvancedSummaryKeepsItsLastShortDestinationTogether() {
+        mount()
+
+        fun label(key: AppStringKey) = AppStrings.resolve(HermesLocale.ZH_CN, key)
+        val last = label(AppStringKey.SETUP_SYSTEM)
+        val text =
+            listOf(label(AppStringKey.SETUP_MEMORY), label(AppStringKey.SETUP_CHANNELS), last)
+                .joinToString(HermesLocale.ZH_CN.listSeparator())
+
+        // The 360 dp preview has an 8 dp inset on both sides.
+        for (width in listOf(344.dp, 320.dp, 360.dp)) {
+            ui.runOnIdle { compactWidth = width }
+            val layouts = mutableListOf<TextLayoutResult>()
+            ui
+                .onNodeWithText(text, useUnmergedTree = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            val layout = layouts.single()
+            assertFalse(width.toString(), layout.hasVisualOverflow)
+            assertEquals(width.toString(), layout.lineCount - 1, layout.getLineForOffset(text.length - last.length))
+        }
+    }
+
+    @Test
     fun largeTypeShowsTheActiveLayoutAndEveryAdvancedDestinationWithoutAnEllipsis() {
         locale = HermesLocale.EN
         serverEntry =
@@ -1551,6 +1577,19 @@ class SettingsPresetDeviceTest {
         ui.runOnIdle {
             assertEquals(listOf(HomeTab.Activity), opened)
             keyboardOnly = true
+        }
+        search("键")
+        ui.onNodeWithText("Show keyboard shortcuts").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Find in this chat").assertDoesNotExist()
+        ui.runOnIdle { locale = HermesLocale.AR }
+        assertEquals("键", input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.onNodeWithText("عرض اختصارات لوحة المفاتيح").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("البحث في هذه المحادثة").assertDoesNotExist()
+        search("快捷键")
+        ui.onNodeWithText("البحث في هذه المحادثة").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(listOf(HomeTab.Activity), opened)
+            locale = HermesLocale.EN
         }
         search("Ctrl+0")
         ui.onNodeWithText("No matching features.").performScrollTo().assertIsDisplayed()

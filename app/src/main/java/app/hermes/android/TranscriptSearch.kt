@@ -58,9 +58,9 @@ import kotlin.math.roundToInt
 internal fun TranscriptSearch(
     entries: List<TranscriptEntry>,
     onReveal: (TranscriptEntry) -> Unit,
+    modifier: Modifier = Modifier,
     initialQuery: String = "",
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
 ) {
     var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }

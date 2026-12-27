@@ -38,13 +38,25 @@ internal class MenuPressSide {
     var onRight = false
         private set
 
-    fun track(): Modifier =
-        Modifier.pointerInput(this) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                onRight = down.position.x > size.width / 2f
-            }
+    fun recordDown(
+        x: Float,
+        width: Int,
+    ) {
+        onRight = x > width / 2f
+    }
+}
+
+internal fun Modifier.trackMenuPress(
+    side: MenuPressSide,
+    enabled: Boolean = true,
+): Modifier {
+    if (!enabled) return this
+    return pointerInput(side) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            side.recordDown(down.position.x, size.width)
         }
+    }
 }
 
 /** Use a narrow anchor on the pressed side without affecting the row measurement. */

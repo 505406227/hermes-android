@@ -2,8 +2,8 @@
 """Full-app UI copy scanner and declutter gate for Hermes Android.
 
 Scans:
-1. app/src/main/res/values{,-en,-ar}/strings*.xml (all XML string resources)
-2. app/src/main/java/app/hermes/android/**/*.kt (hardcoded UI CJK strings)
+1. app/src/main/res/values{,-en,-ar}/*.xml (direct <string> resources)
+2. app/src/main/java/app/hermes/android/**/*.kt (Han text inventory and flagged Chinese, English and Arabic literals)
 3. Verifies retired meta-info XML keys stay unreferenced in app/src/main Kotlin code.
 
 Modes:
@@ -36,9 +36,162 @@ SKIP_KT_FILES = {
     "AboutHermes.kt",
 }
 
-REGEX_LINE_RE = re.compile(r"Regex\(|\(\?i\)")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-STR_RE = re.compile(r'"((?:\\.|[^"\\\n]){4,})"')
+REGEX_PREFIX = re.compile(r"\bRegex\(\s*$")
+
+
+def _scan_kotlin(body: str) -> tuple[str, list[tuple[int, int, str]]]:
+    """Single-pass linear Kotlin lexer tracking nested comments, quotes, and ${...} interpolations.
+
+    Returns:
+      - code_only: same length as body with comments, char literals, and string prose replaced by spaces
+      - literals: list of (open_offset, start_line, prose_text) for every string literal (including nested)
+    """
+    n = len(body)
+    code_chars = list(body)
+    literals: list[tuple[int, int, str]] = []
+    # Stack frames:
+    #   ("str", open_offset, start_line, is_raw, parts_list)
+    #   ("interp", brace_depth)
+    stack: list[list] = []
+    i = 0
+    line = 1
+
+    def mask(start: int, end: int) -> None:
+        for k in range(start, end):
+            if code_chars[k] != "\n":
+                code_chars[k] = " "
+
+    def emit_str(frame: list) -> None:
+        literals.append((frame[1], frame[2], "".join(frame[4])))
+
+    while i < n:
+        top = stack[-1] if stack else None
+        if top is not None and top[0] == "str":
+            is_raw = top[3]
+            ch = body[i]
+            if is_raw:
+                if body.startswith('"""', i):
+                    q_end = i
+                    while q_end < n and body[q_end] == '"':
+                        q_end += 1
+                    extra = q_end - i - 3
+                    if extra > 0:
+                        top[4].append('"' * extra)
+                    mask(i, q_end)
+                    emit_str(stack.pop())
+                    i = q_end
+                    continue
+                if body.startswith("${", i):
+                    stack.append(["interp", 1])
+                    i += 2
+                    continue
+                top[4].append(ch)
+                if ch == "\n":
+                    line += 1
+                else:
+                    code_chars[i] = " "
+                i += 1
+                continue
+            # Regular double-quoted string
+            if ch == "\\":
+                end = min(n, i + 2)
+                if i + 1 < n and body[i + 1] == "\n":
+                    top[4].append("\\")
+                    code_chars[i] = " "
+                    i += 1
+                    continue
+                top[4].append(body[i:end])
+                mask(i, end)
+                i = end
+                continue
+            if ch == '"':
+                code_chars[i] = " "
+                emit_str(stack.pop())
+                i += 1
+                continue
+            if ch == "\n":
+                emit_str(stack.pop())
+                line += 1
+                i += 1
+                continue
+            if body.startswith("${", i):
+                stack.append(["interp", 1])
+                i += 2
+                continue
+            top[4].append(ch)
+            code_chars[i] = " "
+            i += 1
+            continue
+
+        # Code mode (top-level or inside ${...})
+        ch = body[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if body.startswith("//", i):
+            j = body.find("\n", i)
+            end = n if j == -1 else j
+            mask(i, end)
+            i = end
+            continue
+        if body.startswith("/*", i):
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if body.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif body.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    if body[j] == "\n":
+                        line += 1
+                    j += 1
+            mask(i, j)
+            i = j
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if body[j] == "\\":
+                    j = min(n, j + 2)
+                    continue
+                if body[j] == "'":
+                    j += 1
+                    break
+                if body[j] == "\n":
+                    break
+                j += 1
+            mask(i, j)
+            i = j
+            continue
+        if body.startswith('"""', i):
+            mask(i, i + 3)
+            stack.append(["str", i, line, True, []])
+            i += 3
+            continue
+        if ch == '"':
+            code_chars[i] = " "
+            stack.append(["str", i, line, False, []])
+            i += 1
+            continue
+        if top is not None and top[0] == "interp":
+            if ch == "{":
+                top[1] += 1
+            elif ch == "}":
+                top[1] -= 1
+                if top[1] == 0:
+                    stack.pop()
+        i += 1
+
+    while stack:
+        frame = stack.pop()
+        if frame[0] == "str":
+            emit_str(frame)
+    return "".join(code_chars), literals
 
 # Phrases that indicate meta-info disclaimers, lecturing, or tech-spec bragging.
 # Note: mandatory safety/privacy reminders (e.g. "请勿输入敏感信息", "正文与文件名保持原样")
@@ -131,27 +284,36 @@ def is_allowed_kt(filename: str, text: str) -> bool:
 
 def check_retired_keys_unused() -> list[dict]:
     hits = []
-    kt_texts = {}
+    needles = [
+        (
+            xml_name,
+            key,
+            re.compile(rf"\bAppStringKey\s*\.\s*{re.escape(key)}\b|\bR\s*\.\s*string\s*\.\s*{re.escape(xml_name)}\b"),
+        )
+        for xml_name, key in sorted(RETIRED_XML_TO_KEY.items())
+    ]
+
     for path in sorted(KT_DIR.rglob("*.kt")):
         if path.name == "AppStrings.kt":
             continue
-        kt_texts[str(path.relative_to(KT_DIR)).replace("\\", "/")] = path.read_text(encoding="utf-8")
-
-    for xml_name, enum_name in sorted(RETIRED_XML_TO_KEY.items()):
-        needle_re = re.compile(rf"\bAppStringKey\.{re.escape(enum_name)}\b|\bR\.string\.{re.escape(xml_name)}\b")
-        for rel, body in kt_texts.items():
-            for idx, line in enumerate(body.splitlines(), 1):
-                if needle_re.search(line):
-                    hits.append(
-                        {
-                            "source": rel,
-                            "loc": f"L{idx}",
-                            "text": f"Retired key {xml_name} ({enum_name}) is referenced again: {line.strip()}",
-                            "length": len(line.strip()),
-                            "flagged": True,
-                            "long": False,
-                        }
-                    )
+        raw = path.read_text(encoding="utf-8")
+        if not any(xml_name in raw or key in raw for xml_name, key, _ in needles):
+            continue
+        body, _ = _scan_kotlin(raw)
+        for xml_name, enum_name, pattern in needles:
+            for match in pattern.finditer(body):
+                idx = 1 + body.count("\n", 0, match.start())
+                reference = " ".join(match[0].split())
+                hits.append(
+                    {
+                        "source": path.relative_to(KT_DIR).as_posix(),
+                        "loc": f"L{idx}",
+                        "text": f"Retired key {xml_name} ({enum_name}) is referenced again: {reference}",
+                        "length": len(reference),
+                        "flagged": True,
+                        "long": False,
+                    }
+                )
     return hits
 
 
@@ -162,7 +324,7 @@ def collect_xml_entries() -> list[dict]:
             continue
         is_zh = xml_dir.name == "values"
         pattern = ZH_DECLUTTER_RE if is_zh else EN_AR_DECLUTTER_RE
-        for path in sorted(xml_dir.glob("strings*.xml")):
+        for path in sorted(xml_dir.glob("*.xml")):
             root = ET.parse(path).getroot()
             for elem in root.findall("string"):
                 name = elem.attrib.get("name", "")
@@ -188,29 +350,26 @@ def collect_kt_entries() -> list[dict]:
     for path in sorted(KT_DIR.rglob("*.kt")):
         if path.name in SKIP_KT_FILES:
             continue
-        rel = str(path.relative_to(KT_DIR)).replace("\\", "/")
-        for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("/*"):
+        rel = path.relative_to(KT_DIR).as_posix()
+        body = path.read_text(encoding="utf-8")
+        _, literals = _scan_kotlin(body)
+        for start, line, text in literals:
+            if len(text) < 4 or "(?i)" in text or REGEX_PREFIX.search(body, max(0, start - 64), start):
                 continue
-            if REGEX_LINE_RE.search(line):
-                continue
-            for match in STR_RE.finditer(line):
-                text = match.group(1)
-                if not CJK_RE.search(text):
-                    continue
-                flagged = bool(ZH_DECLUTTER_RE.search(text)) and not is_allowed_kt(path.name, text)
-                if flagged or len(text) >= 18:
-                    entries.append(
-                        {
-                            "source": rel,
-                            "loc": f"L{idx}",
-                            "text": text,
-                            "length": len(text),
-                            "flagged": flagged,
-                            "long": len(text) >= 28,
-                        }
-                    )
+            cjk = bool(CJK_RE.search(text))
+            match = (cjk and ZH_DECLUTTER_RE.search(text)) or EN_AR_DECLUTTER_RE.search(text)
+            flagged = bool(match) and not is_allowed_kt(path.name, text)
+            if flagged or (cjk and len(text) >= 18):
+                entries.append(
+                    {
+                        "source": rel,
+                        "loc": f"L{line}",
+                        "text": text,
+                        "length": len(text),
+                        "flagged": flagged,
+                        "long": cjk and len(text) >= 28,
+                    }
+                )
     return entries
 
 
@@ -225,7 +384,7 @@ def write_dump(entries: list[dict], out_path: pathlib.Path) -> None:
     lines = [
         "# Hermes Android UI 文案全量巡检清单",
         "",
-        f"- 扫描总条目（三语 XML 全部 + Kotlin ≥18 字/命中项 + 已退役键复查）：`{len(entries)}`",
+        f"- 扫描总条目（三语 XML 字符串 + Kotlin 中含汉字且 ≥18 字的字符串或三语命中项 + 已退役键复查）：`{len(entries)}`",
         f"- **拦截项（命中废话/免责声明/技术炫耀或已退役键复活）**：`{len(flagged)}`",
         f"- 较长提示项（仅供人工抽查，非阻断）：`{len(long_items)}`",
         "",

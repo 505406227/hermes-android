@@ -3,7 +3,10 @@ package app.hermes.android
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertHasClickAction
@@ -32,6 +36,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -45,10 +50,12 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.After
@@ -294,6 +301,39 @@ class ChatMenuPresetDeviceTest {
             assertEquals("Advanced", prefs.getString("standard_menu_preset", null))
             assertTrue(events.isEmpty())
         }
+    }
+
+    @Test
+    fun pressSideKeepsPhysicalCoordinatesAndNeverConsumesTheUnderlyingClick() {
+        val side = MenuPressSide()
+        val received = mutableListOf<Boolean>()
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        var tracking by mutableStateOf(true)
+        ui.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                Box(
+                    Modifier
+                        .size(180.dp, 72.dp)
+                        .testTag("press-row")
+                        .trackMenuPress(side, enabled = tracking)
+                        .clickable { received += side.onRight },
+                )
+            }
+        }
+
+        fun press(fraction: Float) {
+            ui.onNodeWithTag("press-row").performTouchInput { click(center.copy(x = width * fraction)) }
+        }
+
+        press(0.8f)
+        press(0.2f)
+        ui.runOnIdle { direction = LayoutDirection.Rtl }
+        press(0.8f)
+        ui.runOnIdle { tracking = false }
+        press(0.2f)
+        ui.runOnIdle { tracking = true }
+        press(0.2f)
+        ui.runOnIdle { assertEquals(listOf(true, false, true, true, false), received) }
     }
 
     @Test

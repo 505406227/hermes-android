@@ -42,6 +42,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -346,6 +347,44 @@ class TranscriptVisualRenderDeviceTest {
         ui.onNodeWithText("\\boxed", substring = true, useUnmergedTree = true).assertDoesNotExist()
         ui.onNodeWithText("$$", substring = true, useUnmergedTree = true).assertDoesNotExist()
         captureNode("share_picker_rendered.png", ui.onNodeWithTag("share-picker-root"))
+    }
+
+    @Test
+    fun documentPreviewRestoresTheOriginalClipExactlyOnceBeforeDrawingAFailureLabel() {
+        val image = createBitmap(32, 24)
+        try {
+            val canvas =
+                object : Canvas(image) {
+                    var restores = 0
+
+                    override fun restoreToCount(saveCount: Int) {
+                        restores++
+                        super.restoreToCount(saveCount)
+                    }
+                }
+            canvas.clipRect(0, 0, 24, 24)
+            val before = canvas.saveCount
+            val rendered =
+                TranscriptInk.renderDocument(canvas) {
+                    canvas.save()
+                    canvas.translate(12f, 8f)
+                    canvas.clipRect(0, 0, 1, 1)
+                    error("synthetic rendering failure")
+                }
+            assertFalse(rendered)
+            assertEquals(1, canvas.restores)
+            assertEquals(before, canvas.saveCount)
+            canvas.drawColor(Color.BLUE)
+            assertEquals(Color.BLUE, image.getPixel(1, 1))
+            assertEquals(Color.TRANSPARENT, image.getPixel(28, 1))
+            assertTrue(TranscriptInk.renderDocument(canvas) { canvas.drawColor(Color.GREEN) })
+            assertEquals(2, canvas.restores)
+            assertEquals(before, canvas.saveCount)
+            assertEquals(Color.GREEN, image.getPixel(1, 1))
+            assertEquals(Color.TRANSPARENT, image.getPixel(28, 1))
+        } finally {
+            image.recycle()
+        }
     }
 
     @Test

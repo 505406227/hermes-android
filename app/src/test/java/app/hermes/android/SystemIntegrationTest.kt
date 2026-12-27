@@ -683,6 +683,25 @@ class SystemIntegrationTest {
     }
 
     @Test
+    fun shortcutHelpExpandsWholeHeadingsAndFiltersShortFragmentsByAction() {
+        val all = ExternalKeyboardShortcutRegistry.bindings
+        val headings = listOf("键盘", "快捷键", "Ｋｅｙｂｏａｒｄ", "shortcuts", "단축키", "ショートカット", "clavier", "teclado", "لوحة المفاتيح")
+        for (term in headings) {
+            assertEquals(term, all, keyboardHelpBindings(term))
+        }
+        for (fragment in listOf("键", "z", "de", "or", "at", "키", "キ", "ة")) {
+            val expected =
+                all.filter { binding ->
+                    HermesLocale.explicitLocales.any { locale ->
+                        binding.action.shortcutTitle(locale).contains(fragment, ignoreCase = true)
+                    }
+                }
+            assertTrue(fragment, expected.size < all.size)
+            assertEquals(fragment, expected, keyboardHelpBindings(fragment))
+        }
+    }
+
+    @Test
     fun directoryCanFindEachDisplayedKeyAndMainTabWithoutDispatchingIt() {
         val bindings = ExternalKeyboardShortcutRegistry.bindings
         assertEquals(bindings, keyboardHelpBindings(""))

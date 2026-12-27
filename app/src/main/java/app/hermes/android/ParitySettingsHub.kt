@@ -45,7 +45,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -216,8 +218,7 @@ private class DirectorySearchItem<T>(
     private val titles = HermesLocale.entries.associateWith { CommandPaletteSearchEngine.normalizeText(AppStrings.resolve(it, titleKey)) }
     private val terms =
         (titles.values + aliases + HermesLocale.entries.flatMap(details))
-            .distinct()
-            .map { CommandPaletteSearchEngine.normalizeText(it) }
+            .mapTo(linkedSetOf()) { CommandPaletteSearchEngine.normalizeText(it) }
 
     fun matches(query: String): Boolean = terms.any { query in it }
 
@@ -1027,7 +1028,10 @@ internal fun ManagementOverview(
                 ProfileSettingsRow(
                     title = hermesString(AppStringKey.SETUP_ADVANCED),
                     supportingContent = {
-                        SettingsDetailText(advancedGroups.joinToString(separator) { it.localizedTitle(locale) })
+                        SettingsDetailText(
+                            text = advancedGroups.joinToString(separator) { it.localizedTitle(locale) },
+                            style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
+                        )
                     },
                     iconRes = HermesIcon.Settings.drawableRes,
                     modifier = Modifier.testTag("advanced-settings"),
@@ -1248,12 +1252,15 @@ private fun SettingsSubgroupPage(
 }
 
 @Composable
-internal fun SettingsDetailText(text: String) {
+internal fun SettingsDetailText(
+    text: String,
+    style: TextStyle = MaterialTheme.typography.bodySmall,
+) {
     Text(
         text = text,
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
+        style = style,
     )
 }
 
