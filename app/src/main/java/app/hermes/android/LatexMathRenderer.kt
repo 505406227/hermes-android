@@ -1159,45 +1159,85 @@ private fun splitTopLevelLatexRows(raw: String): List<String> {
     return rows
 }
 
-internal fun LatexNode.flattenPlain(): String =
+internal fun LatexNode.flattenPlain(): String = flattenPlain(picker = false)
+
+// Flat text has no raised glyphs to show where an exponent ends. Use the parsed
+// groups, never a search/replace on the user's prose or the source TeX.
+internal fun List<LatexNode>.pickerFormula(): String = plainSequence(picker = true)
+
+private fun LatexNode.namedFunction(): Boolean =
+    when (this) {
+        is LatexNode.TextRun -> text in UPRIGHT_FUNCTIONS
+        is LatexNode.Script -> base.namedFunction()
+        is LatexNode.Group -> children.singleOrNull()?.namedFunction() == true
+        is LatexNode.Styled -> body.namedFunction()
+        is LatexNode.Boxed -> body.namedFunction()
+        else -> false
+    }
+
+private fun List<LatexNode>.plainSequence(picker: Boolean): String =
+    buildString {
+        var afterWord = false
+        for (node in this@plainSequence) {
+            val word = node.flattenPlain(picker)
+            if (word.isEmpty()) continue
+            val function = picker && node.namedFunction()
+            if (isNotEmpty()) {
+                val separateLeft = function && (last().isLetterOrDigit() || last() in ")]}")
+                val separateRight = afterWord && word.first().isLetterOrDigit()
+                if (separateLeft || separateRight) append(' ')
+            }
+            append(word)
+            afterWord = function || (picker && node is LatexNode.Script)
+        }
+    }
+
+private fun LatexNode.scriptPart(picker: Boolean): String {
+    val value = flattenPlain(picker)
+    if (!picker || value.codePointCount(0, value.length) <= 1 || value.all(Char::isDigit)) return value
+    if (this is LatexNode.TextRun && namedFunction()) return value
+    return "($value)"
+}
+
+private fun LatexNode.flattenPlain(picker: Boolean): String =
     when (this) {
         is LatexNode.Symbol -> text
         is LatexNode.TextRun -> text
-        is LatexNode.Group -> children.joinToString("") { it.flattenPlain() }
+        is LatexNode.Group -> children.plainSequence(picker)
         is LatexNode.Script ->
             buildString {
-                append(base.flattenPlain())
-                sub?.let { append("_").append(it.flattenPlain()) }
-                sup?.let { append("^").append(it.flattenPlain()) }
+                append(base.scriptPart(picker))
+                sub?.let { append("_").append(it.scriptPart(picker)) }
+                sup?.let { append("^").append(it.scriptPart(picker)) }
             }
-        is LatexNode.Fraction -> "(${numerator.flattenPlain()})/(${denominator.flattenPlain()})"
-        is LatexNode.Binom -> "C(${top.flattenPlain()}, ${bottom.flattenPlain()})"
+        is LatexNode.Fraction -> "(${numerator.flattenPlain(picker)})/(${denominator.flattenPlain(picker)})"
+        is LatexNode.Binom -> "C(${top.flattenPlain(picker)}, ${bottom.flattenPlain(picker)})"
         is LatexNode.Sqrt ->
             if (index != null) {
-                "${index.flattenPlain()}√(${radicand.flattenPlain()})"
+                "${index.flattenPlain(picker)}√(${radicand.flattenPlain(picker)})"
             } else {
-                "√(${radicand.flattenPlain()})"
+                "√(${radicand.flattenPlain(picker)})"
             }
         is LatexNode.BigOp ->
             buildString {
                 append(symbol)
-                lower?.let { append("_(").append(it.flattenPlain()).append(")") }
-                upper?.let { append("^(").append(it.flattenPlain()).append(")") }
+                lower?.let { append("_(").append(it.flattenPlain(picker)).append(")") }
+                upper?.let { append("^(").append(it.flattenPlain(picker)).append(")") }
             }
-        is LatexNode.Accent -> body.flattenPlain() + mark
+        is LatexNode.Accent -> body.flattenPlain(picker) + mark
         is LatexNode.Matrix ->
-            rows.joinToString("; ") { row -> row.joinToString(", ") { it.flattenPlain() } }
-        is LatexNode.Boxed -> body.flattenPlain()
-        is LatexNode.Styled -> body.flattenPlain()
+            rows.joinToString("; ") { row -> row.joinToString(", ") { it.flattenPlain(picker) } }
+        is LatexNode.Boxed -> body.flattenPlain(picker)
+        is LatexNode.Styled -> body.flattenPlain(picker)
         is LatexNode.Stack ->
             buildString {
-                append(base.flattenPlain())
-                under?.let { append("_(").append(it.flattenPlain()).append(")") }
-                over?.let { append("^(").append(it.flattenPlain()).append(")") }
+                append(base.flattenPlain(picker))
+                under?.let { append("_(").append(it.flattenPlain(picker)).append(")") }
+                over?.let { append("^(").append(it.flattenPlain(picker)).append(")") }
             }
         is LatexNode.Cancel ->
-            if (to != null) "${body.flattenPlain()}→${to.flattenPlain()}" else body.flattenPlain()
-        is LatexNode.Tag -> "(${label.flattenPlain()})"
+            if (to != null) "${body.flattenPlain(picker)}→${to.flattenPlain(picker)}" else body.flattenPlain(picker)
+        is LatexNode.Tag -> "(${label.flattenPlain(picker)})"
     }
 
 internal fun AnnotatedString.Builder.appendInlineLatex(

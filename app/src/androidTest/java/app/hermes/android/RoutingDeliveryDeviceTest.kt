@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -365,8 +366,10 @@ class RoutingDeliveryDeviceTest {
     private fun showShare(
         f: RoutingSession,
         inbox: SharedContentInbox = f.inbox,
+        onSnapshot: (ShareDirectorySnapshot) -> Unit = {},
         onDirectory: ((DirectorySession, SharedContentBatch) -> Unit)? = null,
     ) {
+        var latest: ShareDirectorySnapshot? = null
         ui.setContent {
             if (f.showing.value) {
                 HermesTheme {
@@ -377,9 +380,21 @@ class RoutingDeliveryDeviceTest {
                         store = f.files,
                         rooms = emptyList(),
                         currentRoom = null,
-                        canEdit = { true },
+                        currentDirectory = {
+                            ShareDirectorySnapshot(f.state).also {
+                                latest = it
+                                onSnapshot(it)
+                            }
+                        },
+                        canEdit = { _, snapshot ->
+                            assertSame(latest, snapshot)
+                            true
+                        },
                         canDisplayProfile = { p -> p != null && f.access.owner(p) != null },
-                        canUseEntry = { onDirectory != null },
+                        canUseEntry = { _, snapshot ->
+                            assertSame(latest, snapshot)
+                            onDirectory != null
+                        },
                         newDrafts = emptyList(),
                         access = f.access,
                         intake = f.intake,
@@ -392,6 +407,38 @@ class RoutingDeliveryDeviceTest {
                     )
                 }
             }
+        }
+    }
+
+    @Test
+    fun sharingChecksOneFreshDirectoryAtConfirmationEvenBeforeTheRowsRecompose() {
+        RoutingSession().use { f ->
+            val targets =
+                List(6) { i ->
+                    val key = profileSessionKey("rose", "other-$i")
+                    DirectorySession(key, setOf(key), "目标 $i", 8L - i, false, source = "cli")
+                }
+            ui.runOnIdle {
+                f.state.directory = SessionDirectory(stored = targets)
+                assertTrue(f.inbox.saveFirstQuestion(null, "暂存问题"))
+            }
+            val pending = requireNotNull(f.inbox.firstQuestion)
+            val snapshots = mutableListOf<ShareDirectorySnapshot>()
+            showShare(f, onSnapshot = { snapshots += it }) { _, _ -> error("Archived before confirmation") }
+            ui.onNodeWithText("目标 0").performScrollTo().performClick()
+            val confirm = ui.onNodeWithText("加入草稿").assertIsEnabled()
+            val click = requireNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            ui.runOnIdle {
+                val last = snapshots.last()
+                snapshots.clear()
+                f.state.directory = SessionDirectory(stored = listOf(targets.first().copy(archived = true)) + targets.drop(1))
+                assertTrue(click())
+                assertFalse(last === snapshots.single())
+                assertEquals(pending, f.inbox.firstQuestion)
+                assertTrue(f.first.input.isEmpty())
+            }
+            ui.onNodeWithText("原目标已变化。请重新选择。").performScrollTo().assertIsDisplayed()
+            confirm.assertIsNotEnabled()
         }
     }
 

@@ -664,7 +664,7 @@ internal fun TelegramQuickSetupSheet(
             when {
                 currentSession == null -> {
                     Text(
-                        text = "无需手动向 BotFather 复制粘贴 Token：点击开始后，可直接在本机打开 Telegram 或使用另一台设备扫码完成创建与授权。",
+                        text = "在本机打开 Telegram 或扫码完成绑定",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

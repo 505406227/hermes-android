@@ -3,7 +3,6 @@ package app.hermes.android
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,13 +44,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
@@ -145,45 +142,6 @@ internal fun ProjectHeading(
         style = HermesDesign.typography.titleLarge,
         color = HermesDesign.colors.onSurface,
     )
-}
-
-/** Inline help stays with this form. It never replays the welcome screen or changes connection state. */
-@Composable
-internal fun ConnectionGuide(
-    local: Boolean,
-    onOpen: () -> Unit,
-) {
-    val focus = LocalFocusManager.current
-    var expanded by remember(local) { mutableStateOf(false) }
-    val expansion = hermesString(if (expanded) AppStringKey.SETUP_EXPANDED else AppStringKey.SETUP_COLLAPSED)
-    BackHandler(enabled = expanded) { expanded = false }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(
-            onClick = {
-                if (!expanded) {
-                    onOpen()
-                    focus.clearFocus()
-                }
-                expanded = !expanded
-            },
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = HermesDesign.dimens.sizes.minTouchTarget)
-                    .testTag("connection-guide")
-                    .semantics { stateDescription = expansion },
-        ) {
-            Text(hermesString(if (expanded) AppStringKey.START_HIDE else AppStringKey.START_INTRO))
-        }
-        if (expanded) {
-            Text(
-                hermesString(if (local) AppStringKey.START_LOCAL_HELP else AppStringKey.START_SERVER_HELP),
-                modifier = Modifier.testTag(if (local) "connection-guide-local" else "connection-guide-remote"),
-                style = HermesDesign.typography.bodyMedium,
-            )
-            QuickStartGuide()
-        }
-    }
 }
 
 @Composable
@@ -352,7 +310,6 @@ internal fun ProjectWelcome(
     val scroll = rememberScrollState()
     val largeText = HermesDesign.windowProfile.metrics.isLargeFont
     var about by rememberSaveable { mutableStateOf(false) }
-    var guideExpanded by rememberSaveable { mutableStateOf(false) }
     BoxWithConstraints(
         Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding(),
         contentAlignment = Alignment.TopCenter,
@@ -425,7 +382,6 @@ internal fun ProjectWelcome(
                 )
                 OfficialMobileLink(links)
             }
-            WelcomeQuickStart(guideExpanded) { guideExpanded = !guideExpanded }
             TextButton(
                 onClick = { about = true },
                 modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = HermesDesign.dimens.sizes.minTouchTarget),

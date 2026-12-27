@@ -1027,7 +1027,7 @@ internal fun CrossDeviceInputHistorySheet(
                         title = "记录本机提问",
                         checked = options.local,
                         onCheckedChange = { history.set(options.copy(local = it)) },
-                        supporting = "在本机保存此 Bot 已接收的纯文字提问和读取的跨端记录。关闭后保留已有记录。聊天和草稿不变。",
+                        supporting = "保存在本机，供搜索与补全（关闭后保留已有记录）",
                     )
                 }
                 item {
@@ -1037,8 +1037,8 @@ internal fun CrossDeviceInputHistorySheet(
                         enabled = options.local && (options.share || history.online() && shareIssue == null),
                         onCheckedChange = { history.set(options.copy(share = it)) },
                         supporting =
-                            "新提问会明文写入此 Bot 的 .hermes_history 文件。桌面端和命令行可读取。打开列表时自动读取跨端记录。不会补传旧记录。" +
-                                (shareIssue?.let { " 暂停上传。" + it } ?: ""),
+                            "新提问明文写入此 Bot 的 .hermes_history（桌面端/命令行可读；打开列表时自动读取，不补传旧记录）" +
+                                (shareIssue?.let { " · 暂停上传：$it" } ?: ""),
                     )
                 }
                 item {
@@ -1046,12 +1046,12 @@ internal fun CrossDeviceInputHistorySheet(
                         title = "使用历史补全",
                         checked = options.suggest,
                         onCheckedChange = { history.set(options.copy(suggest = it)) },
-                        supporting = "输入时可看到这个 Bot 在其他会话的提问。按 Ctrl + ↑ 或 ↓ 预览，Ctrl + → 追加。",
+                        supporting = "Ctrl + ↑/↓ 预览，Ctrl + → 追加",
                     )
                 }
                 item {
                     Text(
-                        "本机保留最近 1,000 条不同的提问。每次跨端读取也最多 1,000 条。超过 2,000 字或疑似含密钥的文字会跳过。请勿输入敏感信息。",
+                        "上限 1,000 条，超 2,000 字或疑似含密钥会跳过；请勿输入敏感信息",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )

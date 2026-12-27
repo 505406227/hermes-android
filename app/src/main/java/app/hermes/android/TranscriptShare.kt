@@ -340,14 +340,9 @@ internal fun ShareMessage(
                         remember(doc.format, doc.source) {
                             if (doc.format == WebFormat.SVG) parseAssistantSvg(doc.source, darkInk = null) else null
                         }
+                    val docLabel = TranscriptInk.documentLabel(doc.format, locale)
                     if (svg != null) {
                         val ratio = remember(svg) { svg.aspectRatio().takeIf { it.isFinite() && it > 0f } ?: 1.6f }
-                        val svgDesc =
-                            when (locale) {
-                                HermesLocale.EN -> "SVG graphic"
-                                HermesLocale.AR -> "رسم SVG"
-                                else -> "SVG 图"
-                            }
                         BoxWithConstraints(
                             Modifier
                                 .fillMaxWidth()
@@ -359,57 +354,58 @@ internal fun ShareMessage(
                         ) {
                             val targetHeight = (maxWidth / ratio).coerceIn(56.dp, 128.dp)
                             val targetWidth = (targetHeight * ratio).coerceAtMost(maxWidth)
-                            Canvas(
-                                Modifier
-                                    .align(Alignment.Center)
-                                    .width(targetWidth)
-                                    .height(targetHeight)
-                                    .clipToBounds()
-                                    .semantics { contentDescription = svgDesc },
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                drawIntoCanvas { canvas ->
-                                    val native = canvas.nativeCanvas
-                                    val saveCount = native.save()
-                                    try {
-                                        svg.renderToCanvas(
-                                            native,
-                                            RenderOptions.create().viewPort(0f, 0f, size.width, size.height),
-                                        )
-                                    } catch (_: Exception) {
-                                        native.restoreToCount(saveCount)
-                                        val label = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
-                                        val paint = TranscriptInk.font(28, TranscriptInk.secondary, weight = true)
-                                        val tx =
-                                            if (locale == HermesLocale.AR) {
-                                                (size.width - 12f - paint.measureText(label)).coerceAtLeast(12f)
-                                            } else {
-                                                12f
-                                            }
-                                        native.drawText(label, tx, size.height / 2f + 10f, paint)
-                                    } finally {
-                                        native.restoreToCount(saveCount)
+                                Canvas(
+                                    Modifier
+                                        .width(targetWidth)
+                                        .height(targetHeight)
+                                        .clipToBounds()
+                                        .semantics { contentDescription = docLabel },
+                                ) {
+                                    drawIntoCanvas { canvas ->
+                                        val native = canvas.nativeCanvas
+                                        val saveCount = native.save()
+                                        try {
+                                            svg.renderToCanvas(
+                                                native,
+                                                RenderOptions.create().viewPort(0f, 0f, size.width, size.height),
+                                            )
+                                        } catch (_: Exception) {
+                                            native.restoreToCount(saveCount)
+                                            val label = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
+                                            val paint = TranscriptInk.font(28, TranscriptInk.secondary, weight = true)
+                                            val tx =
+                                                if (locale == HermesLocale.AR) {
+                                                    (size.width - 12f - paint.measureText(label)).coerceAtLeast(12f)
+                                                } else {
+                                                    12f
+                                                }
+                                            native.drawText(label, tx, size.height / 2f + 10f, paint)
+                                        } finally {
+                                            native.restoreToCount(saveCount)
+                                        }
                                     }
                                 }
+                                Text(
+                                    "SVG",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF475569),
+                                    modifier =
+                                        Modifier
+                                            .align(Alignment.End)
+                                            .testTag("share-picker-badge-$index")
+                                            .clearAndSetSemantics {}
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFFF1F3F7))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
                             }
-                            Text(
-                                "SVG",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF475569),
-                                modifier =
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(0xFFF1F3F7))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
                         }
                     } else {
-                        val docLabel =
-                            when (locale) {
-                                HermesLocale.EN -> if (doc.format == WebFormat.SVG) "SVG graphic" else "HTML preview"
-                                HermesLocale.AR -> if (doc.format == WebFormat.SVG) "رسم SVG" else "معاينة HTML"
-                                else -> if (doc.format == WebFormat.SVG) "SVG 图" else "HTML 网页预览"
-                            }
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -437,7 +433,6 @@ internal fun ShareMessage(
                 }
             }
             if (more && interactive) {
-                Text(hermesString(AppStringKey.SHARE_COMPLETE), style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = {
                     if (pick.allowed() && pick.flow.preview == null) reading = true
                 }) { Text(hermesString(AppStringKey.SHARE_READ_ALL)) }

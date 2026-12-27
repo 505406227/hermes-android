@@ -8,13 +8,18 @@ internal class ConversationTranscriptTarget(
 ) {
     private val original = TimelineLocation(session.key, null).boundTo(session)
 
+    fun canOpen(
+        current: SessionState,
+        pending: TranscriptRequest?,
+    ): Boolean = pending == null && current.hostedRoomKey == roomKey && original.belongsTo(current) && canRead()
+
     fun open(
         current: SessionState,
         pending: TranscriptRequest?,
         tool: TranscriptTool,
         accept: (TranscriptRequest) -> Unit,
     ): Boolean {
-        if (pending != null || current.hostedRoomKey != roomKey || !original.belongsTo(current) || !canRead()) return false
+        if (!canOpen(current, pending)) return false
         accept(TranscriptRequest(tool))
         return true
     }

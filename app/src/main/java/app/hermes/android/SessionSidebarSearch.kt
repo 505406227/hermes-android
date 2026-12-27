@@ -153,6 +153,34 @@ private fun SessionSidebarItem.physicalForkKey(): String? =
 private fun SessionSidebarItem.isForkRow(children: Set<String>): Boolean =
     isFork || directoryEntry?.isRealFork(children) == true || physicalForkKey() in children
 
+/** Archive labels are presentation only. A lineage root, a title or a different Bot is never an exact match. */
+private fun searchArchiveLabels(
+    visible: List<SessionSidebarItem>,
+    remoteHits: List<RemoteSessionSearchHit>,
+    includeExternalChannels: Boolean,
+): Map<String, Boolean> =
+    buildMap {
+        for (row in visible) {
+            if (!includeExternalChannels && row.isExternalChannelItem()) continue
+            val id = row.physicalForkKey() ?: continue
+            if (id.sessionProfile() == null || row.resolvedProfileName() != id.sessionProfile()) continue
+            if (row.cloudArchived || row.directoryEntry?.archived == true) {
+                put(id, true)
+            } else if (row.directoryEntry != null) {
+                putIfAbsent(id, false)
+            }
+        }
+        for (hit in remoteHits) {
+            // Some servers omit the flag. A missing positive signal does not undo an archive.
+            if (hit.archived && (includeExternalChannels || !isExternalChannelSource(hit.source))) {
+                put(profileSessionKey(hit.profile, hit.sessionId), true)
+            }
+        }
+    }
+
+private fun DirectorySession.searchArchived(labels: Map<String, Boolean>): Boolean =
+    if (storedSessionId.sessionProfile() == sessionId.sessionProfile()) labels[storedSessionId] ?: archived else archived
+
 internal fun mergeSidebarSearchResults(
     visible: List<SessionSidebarItem>,
     localHits: List<LocalSessionSearchHit>,
@@ -164,6 +192,7 @@ internal fun mergeSidebarSearchResults(
     forkChildKeys: Set<String> = emptySet(),
     forkIndex: SessionIdentityIndex? = null,
     forkParentsByChild: Map<String, Set<String>> = emptyMap(),
+    archiveLabels: Map<String, Boolean> = searchArchiveLabels(visible, remoteHits, includeExternalChannels),
     onLocalHit: (LocalSessionSearchHit) -> Unit = {},
     onRemoteHit: (RemoteSessionSearchHit) -> Unit = {},
 ): List<SidebarSearchMatchRow> {
@@ -305,7 +334,11 @@ internal fun mergeSidebarSearchResults(
                         title = hit.title.ifBlank { known.title },
                         onSelect = { onRemoteHit(hit) },
                         directoryEntry = entry,
-                        sessionIds = known.sessionIds,
+                        sessionIds =
+                            known.sessionIds
+                                .filterNot { it in children && it != compositeId }
+                                .toSet()
+                                .ifEmpty { setOf(compositeId) },
                         reviewAliases = known.reviewAliases,
                         deletionAliases = known.deletionAliases,
                         isFork = known.isFork,
@@ -352,7 +385,7 @@ internal fun mergeSidebarSearchResults(
                 item = item,
                 snippet = hit.snippet.takeIf(String::isNotBlank),
                 fromCloud = true,
-                archived = hit.archived,
+                archived = archiveLabels[compositeId] ?: hit.archived,
             ),
         )
     }
@@ -444,7 +477,11 @@ internal fun mergeSidebarSearchResults(
                     known.copy(
                         title = verifiedTitle ?: known.title,
                         onSelect = { onLocalHit(hit) },
-                        sessionIds = known.sessionIds,
+                        sessionIds =
+                            known.sessionIds
+                                .filterNot { it in children && it != entry.storedSessionId }
+                                .toSet()
+                                .ifEmpty { keys },
                         reviewAliases = known.reviewAliases,
                         deletionAliases = known.deletionAliases,
                         isFork = known.isFork,
@@ -488,8 +525,14 @@ internal fun mergeSidebarSearchResults(
                 }
             val current = localIndexed[item.key]
             if (current == null || priority > current.first) {
-                localIndexed[item.key] =
-                    priority to SidebarSearchMatchRow(item = item, snippet = hit.snippet, fromCloud = false, archived = item.cloudArchived)
+                val match =
+                    SidebarSearchMatchRow(
+                        item = item,
+                        snippet = hit.snippet,
+                        fromCloud = false,
+                        archived = original.searchArchived(archiveLabels),
+                    )
+                localIndexed[item.key] = priority to match
             }
         }
     }
@@ -505,7 +548,8 @@ internal fun mergeSidebarSearchResults(
                 add(stored)
                 seenKeys.add(item.key)
             } else if (terms.isNotEmpty() && terms.all(foldSessionSearchText(item.title)::contains)) {
-                add(SidebarSearchMatchRow(item = item, snippet = null, fromCloud = false, archived = item.cloudArchived))
+                val archived = item.directoryEntry?.searchArchived(archiveLabels) ?: item.cloudArchived
+                add(SidebarSearchMatchRow(item = item, snippet = null, fromCloud = false, archived = archived))
                 seenKeys.add(item.key)
             }
         }
@@ -774,6 +818,10 @@ internal fun SidebarSearchResults(
     }
     val readableLocal = localHits.filter { remoteSearch?.canRead(it) != false }.map(titles::current)
     val readableRemote = remoteHits.filter { remoteSearch?.canRead(it) == true }.map(titles::current)
+    val archiveLabels =
+        remember(visible, readableRemote, includeExternalChannels) {
+            searchArchiveLabels(visible, readableRemote, includeExternalChannels)
+        }
     val confirmedTitles = titles.confirmed.toMap()
     val matched =
         remember(
@@ -788,6 +836,7 @@ internal fun SidebarSearchResults(
             searchChildren,
             effectiveForkIndex,
             mergedForkParents,
+            archiveLabels,
         ) {
             mergeSidebarSearchResults(
                 visible = visible,
@@ -800,6 +849,7 @@ internal fun SidebarSearchResults(
                 forkChildKeys = searchChildren,
                 forkIndex = effectiveForkIndex,
                 forkParentsByChild = mergedForkParents,
+                archiveLabels = archiveLabels,
                 onLocalHit = { if (remoteSearch?.canRead(it) != false) onHit(it) },
                 onRemoteHit = { hit ->
                     if (remoteSearch?.canRead(hit) != true) return@mergeSidebarSearchResults
@@ -1026,7 +1076,7 @@ internal fun SidebarSearchResults(
                         botDisplay,
                         hit.entry.title.takeIf(String::isNotBlank),
                         physicalTag,
-                        "已归档".takeIf { hit.entry.archived },
+                        "已归档".takeIf { hit.entry.searchArchived(archiveLabels) },
                         "仅本机".takeIf { hit.messageId == null },
                     ).joinToString(" · ")
                 val snippetText = hit.snippet ?: hit.entry.title

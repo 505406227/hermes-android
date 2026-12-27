@@ -101,12 +101,27 @@ internal sealed interface ExternalShortcutAction {
     ) : ExternalShortcutAction
 }
 
+internal fun ExternalShortcutAction.shortcutTitle(locale: HermesLocale): String =
+    when (this) {
+        ExternalShortcutAction.OpenCommandPalette -> AppStrings.resolve(locale, AppStringKey.SETUP_SEARCH)
+        ExternalShortcutAction.NewChat -> AppStrings.resolve(locale, AppStringKey.CHAT_NEW)
+        ExternalShortcutAction.SendMessage -> AppStrings.resolve(locale, AppStringKey.KEYS_SEND)
+        ExternalShortcutAction.DismissOrStop -> AppStrings.resolve(locale, AppStringKey.KEYS_CLOSE)
+        ExternalShortcutAction.SearchInConversation -> AppStrings.resolve(locale, AppStringKey.FIND_TITLE)
+        ExternalShortcutAction.ToggleSidebar -> AppStrings.resolve(locale, AppStringKey.KEYS_SIDEBAR)
+        ExternalShortcutAction.OpenWorkspaceFiles -> AppStrings.resolve(locale, AppStringKey.KEYS_FILES)
+        ExternalShortcutAction.OpenLiveVoice -> AppStrings.resolve(locale, AppStringKey.MENU_VOICE)
+        ExternalShortcutAction.OpenSettings -> AppStrings.resolve(locale, AppStringKey.NAV_SETTINGS)
+        ExternalShortcutAction.ToggleShortcutCheatsheet -> AppStrings.resolve(locale, AppStringKey.KEYS_HELP)
+        ExternalShortcutAction.PreviousConversation -> AppStrings.resolve(locale, AppStringKey.KEYS_PREVIOUS)
+        ExternalShortcutAction.NextConversation -> AppStrings.resolve(locale, AppStringKey.KEYS_NEXT)
+        is ExternalShortcutAction.SwitchBotIndex -> AppStrings.resolve(locale, AppStringKey.KEYS_BOT, index + 1)
+    }
+
 @Immutable
 internal data class ExternalShortcutBinding(
     val chord: KeyChord,
     val action: ExternalShortcutAction,
-    val label: String,
-    val category: String,
 )
 
 /**
@@ -118,74 +133,50 @@ internal object ExternalKeyboardShortcutRegistry {
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.K, primaryModifier = true),
                 action = ExternalShortcutAction.OpenCommandPalette,
-                label = "搜索对话和功能",
-                category = "导航",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.N, primaryModifier = true),
                 action = ExternalShortcutAction.NewChat,
-                label = "新建对话",
-                category = "对话",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.ENTER, primaryModifier = true),
                 action = ExternalShortcutAction.SendMessage,
-                label = "发送输入框中的内容",
-                category = "对话",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.ESCAPE),
                 action = ExternalShortcutAction.DismissOrStop,
-                label = "关闭浮层或选择停止方式",
-                category = "对话",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.F, primaryModifier = true),
                 action = ExternalShortcutAction.SearchInConversation,
-                label = "搜索消息",
-                category = "导航",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.B, primaryModifier = true),
                 action = ExternalShortcutAction.ToggleSidebar,
-                label = "展开/收起侧边栏",
-                category = "导航",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.F, primaryModifier = true, shift = true),
                 action = ExternalShortcutAction.OpenWorkspaceFiles,
-                label = "打开工作区文件",
-                category = "工具",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.V, primaryModifier = true, shift = true),
                 action = ExternalShortcutAction.OpenLiveVoice,
-                label = "进入实时语音",
-                category = "工具",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.COMMA, primaryModifier = true),
                 action = ExternalShortcutAction.OpenSettings,
-                label = "打开设置",
-                category = "导航",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.SLASH, primaryModifier = true),
                 action = ExternalShortcutAction.ToggleShortcutCheatsheet,
-                label = "快捷键说明",
-                category = "帮助",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.ARROW_UP, alt = true),
                 action = ExternalShortcutAction.PreviousConversation,
-                label = "上一个对话",
-                category = "导航",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.ARROW_DOWN, alt = true),
                 action = ExternalShortcutAction.NextConversation,
-                label = "下一个对话",
-                category = "导航",
             ),
         ) +
             listOf(
@@ -202,8 +193,6 @@ internal object ExternalKeyboardShortcutRegistry {
                 ExternalShortcutBinding(
                     chord = KeyChord(digit, primaryModifier = true),
                     action = ExternalShortcutAction.SwitchBotIndex(idx),
-                    label = "切换到第 ${idx + 1} 个伙伴",
-                    category = "伙伴",
                 )
             }
 
@@ -301,3 +290,59 @@ internal fun List<MessageFeedRow>.adjacentConversation(
     val index = rows.indices.singleOrNull { rows[it].namesDestination(session) } ?: return null
     return rows.getOrNull(index + step)
 }
+
+private fun compactKeyChord(text: String): String =
+    CommandPaletteSearchEngine
+        .normalizeText(text)
+        .filterNot { it.isWhitespace() || it == '+' }
+        .replace("ctrl/⌘", "ctrl")
+        .replace("control", "ctrl")
+        .replace("command", "ctrl")
+        .replace("cmd", "ctrl")
+        .replace("⌘", "ctrl")
+        .replace("⇧", "shift")
+        .replace("⌥", "alt")
+
+internal fun KeyChord.matchesDisplayQuery(query: String): Boolean = compactKeyChord(displayLabel()) == compactKeyChord(query)
+
+private val shortcutsByChord by lazy {
+    ExternalKeyboardShortcutRegistry.bindings.associateBy { compactKeyChord(it.chord.displayLabel()) }
+}
+
+private val shortcutHeadings by lazy {
+    HermesLocale.entries.map { CommandPaletteSearchEngine.normalizeText(AppStrings.resolve(it, AppStringKey.SETUP_SHORTCUTS)) }.distinct()
+}
+
+private val shortcutCaptions by lazy {
+    ExternalKeyboardShortcutRegistry.bindings.associateWith { binding ->
+        HermesLocale.entries.map { CommandPaletteSearchEngine.normalizeText(binding.action.shortcutTitle(it)) }.distinct()
+    }
+}
+
+/** Lookup only. In particular, searching for a send or stop shortcut must never run it. */
+internal fun keyboardHelpBindings(query: String): List<ExternalShortcutBinding> {
+    val clean = CommandPaletteSearchEngine.normalizeText(query)
+    val bindings = ExternalKeyboardShortcutRegistry.bindings
+    if (clean.isEmpty() || shortcutHeadings.any { clean in it }) return bindings
+    val exact = shortcutsByChord[compactKeyChord(clean)]
+    if (exact != null) return listOf(exact)
+    return bindings.filter { binding -> shortcutCaptions.getValue(binding).any { clean in it } }
+}
+
+/** A dialog must not resolve an old number to whoever occupies that slot at confirmation time. */
+internal fun ExternalShortcutAction.shortcutIssue(
+    selected: TaskOwner?,
+    profiles: List<String>,
+    availableOwner: (String) -> TaskOwner?,
+    canOpenSearch: () -> Boolean,
+): AppStringKey? =
+    when (this) {
+        is ExternalShortcutAction.SwitchBotIndex ->
+            if (selected == null || profiles.getOrNull(index) != selected.profile || availableOwner(selected.profile) != selected) {
+                AppStringKey.START_UNAVAILABLE
+            } else {
+                null
+            }
+        ExternalShortcutAction.SearchInConversation -> if (canOpenSearch()) null else AppStringKey.TOOLS_UNAVAILABLE
+        else -> null
+    }

@@ -177,7 +177,6 @@ internal fun ConnectionHeader(
     local: Boolean,
     enabled: Boolean,
     onAbout: (() -> Unit)?,
-    onGuideOpen: () -> Unit = {},
     switch: (() -> Unit)?,
 ) {
     val dimens = HermesDesign.dimens
@@ -285,7 +284,6 @@ internal fun ConnectionHeader(
                 large = true,
             )
         }
-        if (enabled) ConnectionGuide(local, onGuideOpen)
     }
 }
 
@@ -1287,34 +1285,14 @@ internal fun phoneStartupStatusNote(
     readyForChat: Boolean,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String =
-    when (locale) {
-        HermesLocale.EN ->
-            when {
-                readyForChat -> "Going back keeps your setup and chats."
-                phase == PhoneStartupPhase.UNPACK && !resuming -> "First launch takes longer. Canceling keeps your setup and chats."
-                phase == PhoneStartupPhase.CONFIGURE -> "Local service starts right after saving."
-                phase == PhoneStartupPhase.FORGET -> "Local chat history will be kept."
-                phase == PhoneStartupPhase.CANCEL -> "Your setup and chats stay on this phone."
-                else -> "Canceling keeps your setup and chats."
-            }
-        HermesLocale.AR ->
-            when {
-                readyForChat -> "العودة تحتفظ بالإعداد والمحادثات."
-                phase == PhoneStartupPhase.UNPACK && !resuming -> "التشغيل الأول يستغرق وقتًا أطول. الإلغاء يحتفظ بالإعداد والمحادثات."
-                phase == PhoneStartupPhase.CONFIGURE -> "تبدأ الخدمة المحلية فور الحفظ."
-                phase == PhoneStartupPhase.FORGET -> "سيتم الاحتفاظ بسجل المحادثات المحلية."
-                phase == PhoneStartupPhase.CANCEL -> "تبقى إعداداتك ومحادثاتك على هذا الهاتف."
-                else -> "الإلغاء يحتفظ بالإعداد والمحادثات."
-            }
-        else ->
-            when {
-                readyForChat -> "返回仍保留配置和会话。"
-                phase == PhoneStartupPhase.UNPACK && !resuming -> "首次启动较慢，取消保留配置和会话。"
-                phase == PhoneStartupPhase.CONFIGURE -> "保存后将立即启动本机服务。"
-                phase == PhoneStartupPhase.FORGET -> "本机会话记录会保留。"
-                phase == PhoneStartupPhase.CANCEL -> "配置和会话会保留在本机。"
-                else -> "取消后会保留配置和会话。"
-            }
+    if (!readyForChat && phase == PhoneStartupPhase.UNPACK && !resuming) {
+        when (locale) {
+            HermesLocale.EN -> "First run takes a moment"
+            HermesLocale.AR -> "يستغرق التشغيل الأول لحظة"
+            else -> "首次运行需准备环境"
+        }
+    } else {
+        ""
     }
 
 @Composable
@@ -1367,12 +1345,14 @@ internal fun PhoneStartupStatus(
                         fontWeight = FontWeight.SemiBold,
                         color = if (readyForChat) colors.primary else colors.onSurface,
                     )
-                    Text(
-                        note,
-                        Modifier.testTag("local-progress-note"),
-                        style = styles.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
+                    if (note.isNotBlank()) {
+                        Text(
+                            note,
+                            Modifier.testTag("local-progress-note"),
+                            style = styles.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
                 }
                 if (showCancel) {
                     TextButton(

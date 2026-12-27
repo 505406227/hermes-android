@@ -659,4 +659,55 @@ class SystemIntegrationTest {
             },
         )
     }
+
+    @Test
+    fun everyKeyboardHelpRowUsesTheCurrentLanguageAndTheRegisteredAction() {
+        val bindings = ExternalKeyboardShortcutRegistry.bindings
+        assertTrue(bindings.isNotEmpty())
+        assertEquals(bindings.size, bindings.map { it.chord }.distinct().size)
+        for (binding in bindings) {
+            assertEquals(binding.action, ExternalKeyboardShortcutRegistry.resolve(binding.chord, composerFocused = true))
+            val chinese = binding.action.shortcutTitle(HermesLocale.ZH_CN)
+            assertTrue(chinese.isNotBlank())
+            for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+                val label = binding.action.shortcutTitle(locale)
+                assertTrue(label.isNotBlank())
+                assertFalse(label, label.any { it in '一'..'龥' } || '%' in label)
+                if (locale.isRtl) assertTrue(label, label.any { it in '\u0600'..'\u06ff' })
+            }
+        }
+        assertEquals("Find in this chat", ExternalShortcutAction.SearchInConversation.shortcutTitle(HermesLocale.EN))
+        assertEquals("Search chats and features", ExternalShortcutAction.OpenCommandPalette.shortcutTitle(HermesLocale.EN))
+        val numbers = bindings.map { it.action }.filterIsInstance<ExternalShortcutAction.SwitchBotIndex>()
+        assertEquals((1..9).map { "Switch to assistant $it" }, numbers.map { it.shortcutTitle(HermesLocale.EN) })
+    }
+
+    @Test
+    fun directoryCanFindEachDisplayedKeyAndMainTabWithoutDispatchingIt() {
+        val bindings = ExternalKeyboardShortcutRegistry.bindings
+        assertEquals(bindings, keyboardHelpBindings(""))
+        for (binding in bindings) {
+            val label = binding.chord.displayLabel()
+            assertEquals(label, listOf(binding), keyboardHelpBindings("  $label "))
+        }
+        for (language in HermesLocale.entries) {
+            val heading = AppStrings.resolve(language, AppStringKey.SETUP_SHORTCUTS)
+            assertEquals(heading, bindings, keyboardHelpBindings(heading))
+            for (tab in HomeTab.entries) {
+                val title = AppStrings.resolve(language, tab.titleKey)
+                assertTrue(title, tab in directoryTabs(title))
+            }
+        }
+        val find = bindings.single { it.action == ExternalShortcutAction.SearchInConversation }
+        val files = bindings.single { it.action == ExternalShortcutAction.OpenWorkspaceFiles }
+        for (query in listOf("CTRL+F", "⌘F", "Command F", "Ｃｔｒｌ＋Ｆ", "Ctrl/⌘ + F", "查找当前会话")) {
+            assertEquals(query, listOf(find), keyboardHelpBindings(query))
+        }
+        for (query in listOf("Ctrl+Shift+F", "Cmd Shift F", "⌘⇧F", "Open workspace files")) {
+            assertEquals(query, listOf(files), keyboardHelpBindings(query))
+        }
+        for (query in listOf("Ctrl+Alt+F", "Ctrl+0", "Ctrl+10", "快捷设置", "full menu", "☁")) {
+            assertTrue(query, keyboardHelpBindings(query).isEmpty())
+        }
+    }
 }

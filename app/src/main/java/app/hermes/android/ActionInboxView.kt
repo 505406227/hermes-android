@@ -136,10 +136,10 @@ internal fun StandardModeRequest(
     onContinue: () -> Unit,
 ) {
     HermesConfirmDialog(
-        title = "在标准模式中查看",
+        title = hermesString(AppStringKey.MODE_REVIEW_TITLE),
         impact = message,
-        confirmLabel = "切回标准并继续",
-        cancelLabel = "取消",
+        confirmLabel = hermesString(AppStringKey.MODE_REVIEW_ACCEPT),
+        cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
         onConfirm = onContinue,
         onDismiss = onCancel,
     )

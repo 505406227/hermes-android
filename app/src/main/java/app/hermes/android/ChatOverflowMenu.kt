@@ -75,15 +75,7 @@ internal fun MinimalConversationMenu(
 }
 
 @Composable
-internal fun HomeTab.localizedTitle(): String =
-    hermesString(
-        when (this) {
-            HomeTab.Conversations -> AppStringKey.NAV_CHATS
-            HomeTab.Activity -> AppStringKey.MENU_ACTIVITY
-            HomeTab.Resources -> AppStringKey.MENU_RESOURCES
-            HomeTab.Management -> AppStringKey.MENU_MANAGE
-        },
-    )
+internal fun HomeTab.localizedTitle(): String = hermesString(titleKey)
 
 @Composable
 private fun shelfLabel(
@@ -364,6 +356,8 @@ internal fun ChatOverflowMenu(
     val expanded = shown != null
     val mode = rememberInterfaceMode()
     var showAll by remember(mode) { mutableStateOf(false) }
+    val currentMode by rememberUpdatedState(mode)
+    val collapsed = mode != InterfaceMode.Full && !showAll
     var showLayout by rememberSaveable { mutableStateOf(false) }
     var showTools by remember { mutableStateOf(false) }
     var showBrowser by remember { mutableStateOf(false) }
@@ -442,11 +436,29 @@ internal fun ChatOverflowMenu(
                 }
             }
             HorizontalDivider()
-            if (mode == InterfaceMode.Simple && !showAll) {
-                ContextActionItem(hermesString(AppStringKey.MENU_SHOW_ALL), simpleIcon(AppIconName.ChevronDown)) {
-                    if (shown != null && opening === shown) showAll = true
+            // Keep one menu item mounted when the disclosure changes to a layout shortcut.
+            // A repeat of the same click before the next frame can only expand it.
+            val layoutItem: @Composable () -> Unit = {
+                val label =
+                    when {
+                        !collapsed -> mode.layoutValue()
+                        mode == InterfaceMode.Simple -> hermesString(AppStringKey.MENU_SHOW_ALL)
+                        else -> hermesString(AppStringKey.MENU_ORGANIZE)
+                    }
+                val icon = if (collapsed) simpleIcon(AppIconName.ChevronDown) else HermesIcon.Mode.drawableRes
+                ContextActionItem(label, icon) {
+                    if (shown != null && opening === shown && currentMode == mode) {
+                        if (collapsed) {
+                            showAll = true
+                        } else if (consume()) {
+                            showLayout = true
+                        }
+                    }
                 }
-                return@ContextActionMenu
+            }
+            if (mode != InterfaceMode.Advanced) {
+                layoutItem()
+                if (collapsed) return@ContextActionMenu
             }
             for (action in focused) {
                 val label =
@@ -469,11 +481,9 @@ internal fun ChatOverflowMenu(
                     if (consume()) onBubble()
                 }
             }
-            if (mode == InterfaceMode.Advanced && !showAll) {
-                ContextActionItem(hermesString(AppStringKey.MENU_ORGANIZE), simpleIcon(AppIconName.ChevronDown)) {
-                    if (shown != null && opening === shown) showAll = true
-                }
-                return@ContextActionMenu
+            if (mode == InterfaceMode.Advanced) {
+                layoutItem()
+                if (collapsed) return@ContextActionMenu
             }
             if (policy.canRename) {
                 ContextActionItem(hermesString(AppStringKey.MENU_RENAME), R.drawable.ic_edit) {
@@ -506,9 +516,6 @@ internal fun ChatOverflowMenu(
             }
             ContextActionItem(hermesString(AppStringKey.MENU_DIRECTORY), simpleIcon(AppIconName.Menu)) {
                 if (consume()) onDirectory()
-            }
-            ContextActionItem(mode.layoutValue(), HermesIcon.Mode.drawableRes) {
-                if (consume()) showLayout = true
             }
             if (policy.canDelete) {
                 HorizontalDivider()

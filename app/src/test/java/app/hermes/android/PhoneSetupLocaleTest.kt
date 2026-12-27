@@ -30,10 +30,12 @@ class PhoneSetupLocaleTest {
                 assertNoCjk("phase.${phase.name}($locale)", phase.label(locale))
                 for (resuming in listOf(false, true)) {
                     for (ready in listOf(false, true)) {
-                        assertNoCjk(
-                            "note.${phase.name}($locale,$resuming,$ready)",
-                            phoneStartupStatusNote(phase, resuming, ready, locale),
-                        )
+                        val note = phoneStartupStatusNote(phase, resuming, ready, locale)
+                        if (phase == PhoneStartupPhase.UNPACK && !resuming && !ready) {
+                            assertNoCjk("note.${phase.name}($locale,$resuming,$ready)", note)
+                        } else {
+                            assertEquals("note.${phase.name}($locale,$resuming,$ready) should stay blank", "", note)
+                        }
                     }
                 }
             }

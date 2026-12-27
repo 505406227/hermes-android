@@ -7,7 +7,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -28,21 +27,10 @@ class ConnectionGuideDeviceTest {
     @get:Rule
     val ui = createComposeRule()
 
-    private fun openGuide(mode: String) {
-        ui.onNodeWithText("选择连接方式").assertDoesNotExist()
-        ui
-            .onNodeWithTag("connection-guide")
-            .performScrollTo()
-            .assertIsEnabled()
-            .performClick()
-        ui.onNodeWithTag("connection-guide-$mode").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("按需开启手机能力").performScrollTo().assertIsDisplayed()
+    private fun assertGuideDecluttered() {
+        ui.onNodeWithTag("connection-guide").assertDoesNotExist()
         ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
-    }
-
-    private fun closeGuide() {
-        ui.onNodeWithText("收起入门指南").performScrollTo().performClick()
-        ui.onNodeWithText("按需开启手机能力").assertDoesNotExist()
+        ui.onNodeWithText("选择连接方式").assertDoesNotExist()
     }
 
     @Test
@@ -87,27 +75,22 @@ class ConnectionGuideDeviceTest {
         ui.onNodeWithTag("welcome-remote").performScrollTo().performClick()
         val address = ui.onNodeWithTag("login-address")
         address.performScrollTo().performTextReplacement("https://guide.invalid")
-        openGuide("remote")
+        assertGuideDecluttered()
         restoration.emulateSavedInstanceStateRestore()
         address.performScrollTo().assertTextContains("https://guide.invalid")
         ui.runOnIdle { assertTrue(discoveries.isEmpty()) }
-        openGuide("remote")
-        closeGuide()
+        assertGuideDecluttered()
         ui.onNodeWithTag("login-continue").performScrollTo().performClick()
         val retry = ui.onNodeWithTag("login-retry")
         retry.performScrollTo().assertIsEnabled()
-        openGuide("remote")
-        closeGuide()
+        assertGuideDecluttered()
         ui.runOnIdle { assertEquals(listOf("https://guide.invalid/"), discoveries) }
         retry.performScrollTo().performClick()
         ui.onNodeWithTag("login-username").performScrollTo().performTextReplacement("fixture")
         ui.onNodeWithTag("login-password").performScrollTo().performTextReplacement("synthetic")
         ui.onNodeWithText("显示").performScrollTo().performClick()
         ui.onNodeWithText("隐藏").assertExists()
-        openGuide("remote")
-        ui.onNodeWithText("显示").assertExists()
-        ui.runOnIdle { dispatcher.onBackPressed() }
-        ui.onNodeWithTag("connection-guide-remote").assertDoesNotExist()
+        assertGuideDecluttered()
         ui.onNodeWithTag("login-username").performScrollTo().assertTextContains("fixture")
         ui.runOnIdle {
             assertEquals(List(2) { "https://guide.invalid/" }, discoveries)
@@ -119,9 +102,6 @@ class ConnectionGuideDeviceTest {
             assertTrue(matched)
             assertEquals(1, attempts)
         }
-        openGuide("remote")
-        ui.runOnIdle { dispatcher.onBackPressed() }
-        ui.onNodeWithText("模拟登录失败").assertExists()
         ui.runOnIdle { dispatcher.onBackPressed() }
         address.performScrollTo().assertTextContains("https://guide.invalid")
         ui.onNodeWithTag("login-password").assertDoesNotExist()
@@ -146,13 +126,11 @@ class ConnectionGuideDeviceTest {
         }
         val model = ui.onNodeWithTag("local-model")
         model.performScrollTo().performTextReplacement("fixture")
-        openGuide("local")
+        assertGuideDecluttered()
         ui.onNodeWithText("服务器").performScrollTo().performClick()
-        ui.onNodeWithTag("connection-guide-local").assertDoesNotExist()
-        ui.onNodeWithTag("connection-guide-remote").assertDoesNotExist()
-        openGuide("remote")
+        assertGuideDecluttered()
         ui.onNodeWithText("本地").performScrollTo().performClick()
-        ui.onNodeWithTag("connection-guide-remote").assertDoesNotExist()
+        assertGuideDecluttered()
         model.performScrollTo().assertTextContains("fixture")
         ui.runOnIdle { assertEquals(2, switches) }
     }
@@ -193,17 +171,15 @@ class ConnectionGuideDeviceTest {
         }
         ui.onNodeWithTag("welcome-local").performScrollTo().performClick()
         ui.onNodeWithTag("local-error").performScrollTo().assertIsDisplayed()
-        openGuide("local")
+        assertGuideDecluttered()
         restoration.emulateSavedInstanceStateRestore()
-        openGuide("local")
-        closeGuide()
+        assertGuideDecluttered()
         ui.onNodeWithTag("local-error").performScrollTo().assertIsDisplayed()
         ui.runOnIdle { assertEquals(0, retries) }
         ui.onNodeWithText("重新连接").performScrollTo().performClick()
         val model = ui.onNodeWithTag("local-model")
         model.performScrollTo().performTextReplacement("fixture-model")
-        openGuide("local")
-        closeGuide()
+        assertGuideDecluttered()
         model.performScrollTo().assertTextContains("fixture-model")
         ui.runOnIdle { assertEquals(1, retries) }
     }
@@ -236,20 +212,12 @@ class ConnectionGuideDeviceTest {
             }
         }
         val address = ui.onNodeWithTag("login-address")
-        val toggle = ui.onNodeWithTag("connection-guide")
-        val hint = ui.onNodeWithTag("connection-guide-remote")
-        assertEquals("Collapsed", toggle.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        assertGuideDecluttered()
         address.performScrollTo().performTextReplacement("https://guide.invalid")
-        toggle.performScrollTo().performClick()
-        hint.performScrollTo().assertTextContains("Tap Connect", substring = true)
         ui.runOnIdle { language = HermesLocale.AR }
-        assertEquals("موسع", toggle.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
-        hint.performScrollTo().assertTextContains("أدخل عنوان خادم Hermes", substring = true)
-        ui.onNodeWithText("اختر طريقة الاتصال").performScrollTo().assertIsDisplayed()
+        assertGuideDecluttered()
         address.performScrollTo().assertTextContains("https://guide.invalid")
         ui.runOnIdle { assertTrue(discoveries.isEmpty()) }
-        toggle.performScrollTo().performClick()
-        hint.assertDoesNotExist()
         ui
             .onNodeWithTag("login-continue")
             .performScrollTo()
@@ -259,11 +227,10 @@ class ConnectionGuideDeviceTest {
         ui.onNodeWithTag("login-password").performScrollTo().performTextReplacement("synthetic")
         ui.onNodeWithText("إظهار").performScrollTo().performClick()
         ui.onNodeWithText("إخفاء").assertExists()
-        toggle.performScrollTo().performClick()
-        ui.onNodeWithText("إظهار").assertExists()
+        assertGuideDecluttered()
         ui.runOnIdle { language = HermesLocale.EN }
-        ui.onNodeWithText("Show").assertExists()
-        ui.onNodeWithText("Hide").assertDoesNotExist()
+        ui.onNodeWithText("Hide").assertExists()
+        ui.onNodeWithText("Show").assertDoesNotExist()
         ui.onNodeWithTag("login-username").performScrollTo().assertTextContains("fixture")
         ui.runOnIdle { assertEquals(listOf("https://guide.invalid/"), discoveries) }
     }
@@ -284,15 +251,11 @@ class ConnectionGuideDeviceTest {
         }
         val field = ui.onNodeWithTag("local-model")
         field.performScrollTo().performTextReplacement("fixture-model")
-        val toggle = ui.onNodeWithTag("connection-guide")
-        toggle.performScrollTo().assertTextContains("دليل البدء").performClick()
-        ui.onNodeWithTag("connection-guide-local").performScrollTo().assertTextContains("اختر مزوّد النموذج", substring = true)
+        assertGuideDecluttered()
         ui.runOnIdle { language = HermesLocale.EN }
-        ui.onNodeWithTag("connection-guide-remote").assertDoesNotExist()
-        ui.onNodeWithTag("connection-guide-local").performScrollTo().assertTextContains("Choose a model provider", substring = true)
+        assertGuideDecluttered()
         ui.onNodeWithText("Local").assertExists()
         ui.onNodeWithText("Server").assertExists()
-        toggle.performScrollTo().assertTextContains("Hide quick start").performClick()
         field.performScrollTo().assertTextContains("fixture-model")
         ui.runOnIdle { assertEquals("fixture-model", model) }
     }

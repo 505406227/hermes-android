@@ -70,18 +70,10 @@ internal fun LanguageSettingsSheet(
             systemResolved.nativeName,
         )
     val rtlBadge = AppStrings.resolve(effectiveLocale, AppStringKey.LANGUAGE_RTL_BADGE)
-    val nativeNote = AppStrings.resolve(effectiveLocale, AppStringKey.LANGUAGE_NATIVE_NOTE)
     val openSystemSettingsLabel = AppStrings.resolve(effectiveLocale, AppStringKey.LANGUAGE_OPEN_SYSTEM_SETTINGS)
     val totalCount = 1 + HermesLocale.explicitLocales.size
 
     ProfileSettingsLayout(title = title, onBack = onDismiss) {
-        Text(
-            text = nativeNote,
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-
         SettingsSegmentedGroup {
             LanguageOptionRow(
                 title = systemTitle,

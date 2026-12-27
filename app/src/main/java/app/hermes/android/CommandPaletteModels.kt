@@ -101,7 +101,7 @@ internal enum class CommandPaletteSettingRoute(
 /** The feature directory and command palette should resolve the same words to the same destinations. */
 internal object InterfaceSearchTerms {
     private fun labels(vararg keys: AppStringKey): List<String> =
-        listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)
+        HermesLocale.explicitLocales
             .flatMap { locale -> keys.map { AppStrings.resolve(locale, it) } }
             .distinct()
 
@@ -111,11 +111,33 @@ internal object InterfaceSearchTerms {
             "会话菜单",
             "界面预设",
             "会话右上角菜单",
+            "会话内的右上角菜单",
+            "会话内右上角菜单",
             "右上角菜单",
             "聊天菜单",
             "新手模式",
+            "简洁模式",
             "进阶模式",
+            "完整模式",
+            "新手设置",
+            "入门设置",
+            "进阶设置",
+            "完整设置",
             "完整功能设置",
+            "新手布局",
+            "简洁布局",
+            "进阶布局",
+            "完整布局",
+            "完整菜单",
+            "beginner settings",
+            "simple layout",
+            "advanced layout",
+            "full layout",
+            "full menu",
+            "إعدادات المبتدئين",
+            "تخطيط مبسط",
+            "تخطيط متقدم",
+            "القائمة الكاملة",
             "quick settings",
             "menu layout",
             "interface preset",
@@ -139,6 +161,10 @@ internal object InterfaceSearchTerms {
     val guide =
         listOf(
             "新手教程",
+            "首次进入教程",
+            "首进入教程",
+            "首次使用教程",
+            "新手引导",
             "首次使用",
             "入门指南",
             "第一次使用",

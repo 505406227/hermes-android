@@ -690,18 +690,26 @@ internal fun ParityChatInlineBanners(
     }
 }
 
+internal fun MobileNavigation.openDirectoryTab(
+    destination: HomeTab,
+    accountKey: String,
+    uiAuth: Int,
+    onNavigate: (HomeTab) -> Unit,
+): Boolean {
+    if (owner != accountKey || generation != uiAuth || overlay != NavigationOverlay.Directory) return false
+    // Only selectTab can dismiss the directory. A rejected change keeps the query and the current page.
+    onNavigate(destination)
+    return overlay == null && tab == destination
+}
+
 internal fun MobileNavigation.openDirectorySetting(
     localPage: String,
     accountKey: String,
     uiAuth: Int,
     onNavigate: (HomeTab) -> Unit,
 ) {
-    if (owner != accountKey || generation != uiAuth || overlay != NavigationOverlay.Directory) return
     if (LOCAL_SETTINGS_SEARCH_ENTRIES.none { it.localPage == localPage }) return
-    // Only successful tab selection clears the directory and initializes the settings workspace.
-    // A rejected navigation must preserve both the search and any previous settings page.
-    onNavigate(HomeTab.Management)
-    if (owner == accountKey && generation == uiAuth && overlay == null && workspace is HermesWorkspace.Settings) {
+    if (openDirectoryTab(HomeTab.Management, accountKey, uiAuth, onNavigate) && workspace is HermesWorkspace.Settings) {
         managementPage.value = localPage
     }
 }
@@ -767,6 +775,7 @@ internal fun ParityRootOverlaysHost(
     onCheckUpdates: () -> Unit = {},
     onOpenScheduledTasks: (profile: String?) -> Unit,
     onOpenLibrary: (profile: String?) -> Unit,
+    canChangeTab: () -> Boolean,
     onNavigate: (HomeTab) -> Unit,
     onSelectBot: (String) -> Unit,
     onContinueRoutineInChat: (profile: String, sessionId: String, reply: String) -> Unit,
@@ -1586,10 +1595,8 @@ internal fun ParityRootOverlaysHost(
         WorkspaceDialog(onClose = { parity.directoryOpen = false }) {
             WorkspaceIndex(
                 keyboardHelp = parity.navigation.overlay == NavigationOverlay.Shortcuts,
-                onNavigate = {
-                    parity.directoryOpen = false
-                    onNavigate(it)
-                },
+                canChangeTab = canChangeTab(),
+                onNavigate = { parity.navigation.openDirectoryTab(it, accountKey, uiAuth, onNavigate) },
                 onOpenRoute = { parity.openRoute(it) },
                 onOpenCommandPalette = {
                     parity.directoryOpen = false

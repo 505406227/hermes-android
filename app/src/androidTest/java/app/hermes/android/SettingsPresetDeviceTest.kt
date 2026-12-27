@@ -11,29 +11,41 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -41,9 +53,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -187,8 +201,8 @@ class SettingsPresetDeviceTest {
     private fun choose(mode: InterfaceMode) {
         tap("interface-preset")
         tap("preset-${mode.name}")
-        ui.onNodeWithText("菜单布局").assertDoesNotExist()
-        ui.onNodeWithText("菜单布局 · ${AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)}").assertExists()
+        ui.onNodeWithTag("preset-Simple").assertDoesNotExist()
+        ui.onNodeWithTag("interface-preset").assert(hasText(AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)))
         ui.runOnIdle { assertEquals(mapOf("standard_menu_preset" to mode.name), prefs.all) }
     }
 
@@ -219,12 +233,12 @@ class SettingsPresetDeviceTest {
         mount()
         ui.onNodeWithText("General settings").assertExists()
         tap("interface-preset")
-        ui.onNodeWithTag("preset-Simple").assertIsSelected().assert(hasText("Show all actions", substring = true))
+        ui.onNodeWithTag("preset-Simple").assertIsSelected().assert(hasText("Essentials only", substring = true))
         ui.runOnIdle { locale = HermesLocale.AR }
-        ui.onNodeWithText("تخطيط القائمة").assertExists()
-        ui.onNodeWithTag("preset-Simple").assertIsSelected().assert(hasText("عرض كل الإجراءات", substring = true))
+        ui.onNode(hasText("تخطيط القائمة") and isHeading()).assertExists()
+        ui.onNodeWithTag("preset-Simple").assertIsSelected().assert(hasText("الأساسيات فقط", substring = true))
         tap("preset-Advanced")
-        ui.onNodeWithText("تخطيط القائمة · متقدم").assertExists()
+        ui.onNodeWithTag("interface-preset").assert(hasText("متقدم"))
         ui.onNodeWithText("الذاكرة والمهارات").assertExists()
         tap("advanced-settings")
         ui.onNodeWithText("ربط تطبيقات المراسلة").assertExists()
@@ -233,7 +247,7 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithText("Advanced settings").assertExists()
         ui.onNodeWithText("Chat integrations").assertExists()
         back()
-        ui.onNodeWithText("Menu layout · Advanced").assertExists()
+        ui.onNodeWithTag("interface-preset").assert(hasText("Advanced"))
         ui.runOnIdle { assertEquals(mapOf("standard_menu_preset" to "Advanced"), prefs.all) }
     }
 
@@ -242,17 +256,12 @@ class SettingsPresetDeviceTest {
         screen = Screen.Welcome
         locale = HermesLocale.EN
         mount()
-        val toggle = ui.onNodeWithTag("welcome-tutorial")
-        assertEquals("Collapsed", toggle.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
-        tap("welcome-tutorial")
-        ui.onNodeWithText("Choose a connection").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
+        ui.onNodeWithTag("interface-preset").assertDoesNotExist()
+        ui.onNodeWithTag("project-disclosure").assert(hasText("unofficial", substring = true))
         ui.runOnIdle { locale = HermesLocale.AR }
-        assertEquals("موسع", toggle.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
-        ui.onNodeWithText("اختر طريقة الاتصال").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("اسمح بالوصول إلى الهاتف عند الحاجة").performScrollTo().assertIsDisplayed()
-        tap("welcome-tutorial")
-        ui.onNodeWithText("اختر طريقة الاتصال").assertDoesNotExist()
-        assertEquals("مطوي", toggle.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        ui.onNodeWithTag("project-disclosure").assert(hasText("غير رسمي", substring = true))
+        ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
         ui.runOnIdle {
             assertTrue(prefs.all.isEmpty())
             assertTrue(visits.isEmpty())
@@ -368,6 +377,59 @@ class SettingsPresetDeviceTest {
     }
 
     @Test
+    fun everyExplicitLanguageCanPreviewAllLayoutsAndCancelWithoutChangingSettings() {
+        mount(largeType = true)
+        tap("interface-preset")
+        for (language in HermesLocale.explicitLocales) {
+            ui.runOnIdle { locale = language }
+            val title = AppStrings.resolve(language, AppStringKey.PRESET_LAYOUT)
+            ui.onNode(hasText(title) and isHeading()).performScrollTo().assertIsDisplayed()
+            for (mode in InterfaceMode.entries) {
+                val row = ui.onNodeWithTag("preset-${mode.name}").performScrollTo().assertIsDisplayed()
+                row.assert(hasText(AppStrings.resolve(language, mode.labelKey)))
+                row.assert(hasText(AppStrings.resolve(language, mode.descriptionKey)))
+                if (mode == InterfaceMode.Simple) row.assertIsSelected() else row.assertIsNotSelected()
+            }
+        }
+        ui.onNodeWithText(AppStrings.resolve(locale, AppStringKey.ACTION_CANCEL)).assertIsDisplayed().performClick()
+        ui.runOnIdle { assertTrue(prefs.all.isEmpty()) }
+    }
+
+    @Test
+    fun extraLanguagesUpdateBothBackButtonsWithoutChangingTheirActions() {
+        var workspace by mutableStateOf(false)
+        var presses = 0
+        ui.setContent {
+            ProvideHermesLocaleLayoutDirection(locale) {
+                HermesTheme(overviewTheme) {
+                    val title = hermesString(AppStringKey.NAV_SETTINGS)
+                    if (workspace) {
+                        WorkspaceHeader(title, null, { presses++ }, { error("Back must not open search") })
+                    } else {
+                        HermesPageTopBar(title, { presses++ })
+                    }
+                }
+            }
+        }
+        var expected = 0
+        for (language in listOf(HermesLocale.JA, HermesLocale.KO, HermesLocale.DE, HermesLocale.FR, HermesLocale.ES, HermesLocale.PT_BR)) {
+            for (directory in listOf(false, true)) {
+                ui.runOnIdle {
+                    locale = language
+                    workspace = directory
+                }
+                val back = AppStrings.resolve(language, AppStringKey.TOP_BACK)
+                if (directory) {
+                    ui.onNodeWithContentDescription(AppStrings.resolve(language, AppStringKey.SETUP_SEARCH)).assertIsDisplayed()
+                }
+                ui.onNodeWithContentDescription(back).assertIsDisplayed().performClick()
+                expected++
+                ui.runOnIdle { assertEquals(expected, presses) }
+            }
+        }
+    }
+
+    @Test
     fun cancelAndAllThreePresetsChangeOnlyLayoutAndNeverGrantAccess() {
         mount()
         ui.onNodeWithText("常规设置").assertExists()
@@ -379,10 +441,10 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithTag("preset-Simple").assertIsSelected()
         ui.onNodeWithTag("preset-Advanced").assertIsNotSelected()
         ui.onNodeWithTag("preset-Full").assertIsNotSelected()
-        ui.onNodeWithText("本机所有账号", substring = true).assertExists()
-        ui.onNodeWithTag("preset-Simple").assert(hasText("「展开全部操作」", substring = true))
-        ui.onNodeWithTag("preset-Advanced").assert(hasText("「整理与更多操作」", substring = true))
-        ui.onNodeWithTag("preset-Full").assert(hasText("「对话工具」", substring = true))
+        ui.onNodeWithText("本机所有账号", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("preset-Simple").assert(hasText("仅显示常用操作", substring = true))
+        ui.onNodeWithTag("preset-Advanced").assert(hasText("常用操作与记忆、技能", substring = true))
+        ui.onNodeWithTag("preset-Full").assert(hasText("展开全部操作与设置分组", substring = true))
         for (mode in InterfaceMode.entries) {
             val option = ui.onNodeWithTag("preset-${mode.name}").performScrollTo().assertIsDisplayed()
             option.assert(hasText(AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)))
@@ -390,7 +452,7 @@ class SettingsPresetDeviceTest {
             assertEquals(Role.RadioButton, option.fetchSemanticsNode().config[SemanticsProperties.Role])
         }
         ui.onNodeWithText("取消").performClick()
-        ui.onNodeWithText("菜单布局").assertDoesNotExist()
+        ui.onNodeWithTag("preset-Simple").assertDoesNotExist()
         ui.runOnIdle { assertTrue(prefs.all.isEmpty()) }
         tap("advanced-settings")
         ui.onNodeWithText("记忆关系图").assertExists()
@@ -463,8 +525,8 @@ class SettingsPresetDeviceTest {
                 }
             }
         }
-        choose(InterfaceMode.Advanced)
-        tap("welcome-tutorial")
+        ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
+        ui.onNodeWithTag("interface-preset").assertDoesNotExist()
         repeat(2) { visit ->
             val about = ui.onNodeWithText("关于 Hermes").performScrollTo().assertIsDisplayed()
             val top = about.fetchSemanticsNode().boundsInRoot.top
@@ -480,14 +542,10 @@ class SettingsPresetDeviceTest {
             // Do not scroll until the restored position has been checked.
             val returned = ui.onNodeWithText("关于 Hermes").assertIsDisplayed()
             assertEquals(top, returned.fetchSemanticsNode().boundsInRoot.top, 1f)
-            ui.onNodeWithText("收起入门指南").assertExists()
-            ui.onNodeWithText("试着聊一句").assertExists()
-            ui.onNodeWithText("按需开启手机能力").assertExists()
-            ui.onNodeWithText("菜单布局 · 进阶").assertExists()
-            ui.runOnIdle { assertEquals(mapOf("standard_menu_preset" to "Advanced"), prefs.all) }
+            ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
+            ui.onNodeWithTag("interface-preset").assertDoesNotExist()
+            ui.runOnIdle { assertTrue(prefs.all.isEmpty()) }
         }
-        tap("welcome-tutorial")
-        ui.onNodeWithText("试着聊一句").assertDoesNotExist()
     }
 
     @Test
@@ -497,22 +555,14 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithTag("project-disclosure").assertExists()
         ui.onNodeWithTag("official-mobile").assertExists()
         ui.onNodeWithText("感谢 Nous Research 和贡献者").assertExists()
+        ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
+        ui.onNodeWithTag("interface-preset").assertDoesNotExist()
         ui.onNodeWithText("试着聊一句").assertDoesNotExist()
-        repeat(2) {
-            tap("welcome-tutorial")
-            ui.onNodeWithText("试着聊一句").performScrollTo().assertIsDisplayed()
-            val heading = ui.onNodeWithText("按需开启手机能力").performScrollTo().assertIsDisplayed()
-            assertTrue(heading.fetchSemanticsNode().config.contains(SemanticsProperties.Heading))
-            ui
-                .onNodeWithText("在标准界面打开「设置」里的「使用指南」，点「重看操作提示」", substring = true)
-                .performScrollTo()
-                .assertIsDisplayed()
-            tap("welcome-tutorial")
-            ui.onNodeWithText("试着聊一句").assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(prefs.all.isEmpty())
+            screen = Screen.Home
         }
-        ui.runOnIdle { assertTrue(prefs.all.isEmpty()) }
         choose(InterfaceMode.Advanced)
-        ui.runOnIdle { screen = Screen.Home }
         checkRows(memory = true, channels = false, system = false)
         repeat(2) {
             ui.onNodeWithText("使用指南").performScrollTo().performClick()
@@ -522,7 +572,7 @@ class SettingsPresetDeviceTest {
             ui.onNodeWithText("按需开启手机能力").performScrollTo().assertIsDisplayed()
             ui.onNodeWithText("发送前检查").performScrollTo().assertIsDisplayed()
             ui.onNodeWithText("收起操作提示").performScrollTo().performClick()
-            if (it == 0) choose(InterfaceMode.Full) else ui.onNodeWithText("菜单布局 · 完整").assertExists()
+            if (it == 0) choose(InterfaceMode.Full) else ui.onNodeWithTag("interface-preset").assert(hasText("完整"))
             back()
             checkRows(memory = true, channels = true, system = true)
         }
@@ -544,14 +594,14 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithText("Shared items (1). Connect to add them to a draft.").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Thanks to Nous Research and the Hermes Agent contributors").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Copy official app link").performScrollTo().assertIsDisplayed()
-        tap("welcome-tutorial")
+        ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
         ui.runOnIdle { locale = HermesLocale.AR }
         ui.onNodeWithTag("project-disclosure").assert(hasText("غير رسمي", substring = true))
         ui.onNodeWithTag("welcome-local").performScrollTo().assert(hasText("تشغيل على هذا الهاتف"))
         ui.onNodeWithTag("welcome-remote").performScrollTo().assert(hasText("اتصل بخادم موجود"))
         ui.onNodeWithText("يتوفر تطبيق رسمي للهواتف من Hermes Agent.").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("نسخ رابط التطبيق الرسمي").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("اختر طريقة الاتصال").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("welcome-tutorial").assertDoesNotExist()
         ui.runOnIdle {
             assertTrue(visits.isEmpty())
             assertTrue(prefs.all.isEmpty())
@@ -648,7 +698,7 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithTag("advanced-settings").assertDoesNotExist()
         checkRows(memory = false, channels = false, system = false)
         ui.runOnIdle { minimal = false }
-        ui.onNodeWithText("菜单布局 · 完整").assertExists()
+        ui.onNodeWithTag("interface-preset").assert(hasText("完整"))
         checkRows(memory = true, channels = false, system = true)
         ui.runOnIdle { assertTrue(visits.isEmpty()) }
     }
@@ -779,7 +829,7 @@ class SettingsPresetDeviceTest {
         for (mode in listOf(InterfaceMode.Advanced, InterfaceMode.Full, InterfaceMode.Simple)) {
             ui.onNodeWithTag("interface-preset").assertIsDisplayed().performClick()
             tap("preset-${mode.name}")
-            ui.onNodeWithText("菜单布局 · ${AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)}").assertIsDisplayed()
+            ui.onNodeWithTag("interface-preset").assertIsDisplayed().assert(hasText(AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)))
             ui.onNodeWithText("常规设置").assertIsDisplayed()
             ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
             ui.runOnIdle { assertEquals("settings-detail", page.value) }
@@ -987,6 +1037,13 @@ class SettingsPresetDeviceTest {
         search("تثبيت المهارات")
         ui.onNodeWithContentDescription("مسح حقل البحث").assertExists()
         ui.onNodeWithText("تثبيت المهارات وإدارتها").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { locale = HermesLocale.EN }
+        assertEquals("تثبيت المهارات", input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.onNodeWithText("Install and manage skills").performScrollTo().assertIsDisplayed()
+        search("Chats and alerts")
+        ui.runOnIdle { locale = HermesLocale.AR }
+        assertEquals("Chats and alerts", input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.onNodeWithText("المحادثات والتنبيهات").performScrollTo().assertIsDisplayed()
         search("安装和管理技能")
         ui.onNodeWithText("تثبيت المهارات وإدارتها").performScrollTo().assertIsDisplayed()
         ui.runOnIdle { locale = HermesLocale.EN }
@@ -1011,7 +1068,7 @@ class SettingsPresetDeviceTest {
             assertEquals(listOf(ParityRoute.SkillCurator), visits)
             assertTrue(pages.isEmpty())
         }
-        ui.onNodeWithText("Quick settings").performScrollTo().performClick()
+        ui.onNode(hasText("Menu layout") and !hasTestTag("directory-search")).performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(listOf("preset"), pages)
             assertEquals(listOf(ParityRoute.SkillCurator), visits)
@@ -1051,13 +1108,13 @@ class SettingsPresetDeviceTest {
         input.performImeAction()
         input.assertIsNotFocused()
         ui.runOnIdle { assertEquals(NavigationOverlay.Directory, nav.overlay) }
-        ui.onNodeWithText("快捷设置").performScrollTo().performClick()
+        ui.onNodeWithText("菜单布局").performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(NavigationOverlay.Directory, nav.overlay)
             assertTrue(nav.managementPage.value.isEmpty())
             allow = true
         }
-        ui.onNodeWithText("快捷设置").performScrollTo().performClick()
+        ui.onNodeWithText("菜单布局").performScrollTo().performClick()
         ui.onNodeWithTag("preset-Simple").assertIsSelected()
         ui.runOnIdle {
             assertEquals(HermesWorkspace.Settings("alpha"), nav.workspace)
@@ -1100,7 +1157,7 @@ class SettingsPresetDeviceTest {
         checkRows(memory = true, channels = true, system = true)
         ui.runOnIdle { host = GuidanceHost(other, { false }) }
         ui.onNodeWithText("使用指南").performScrollTo().performClick()
-        ui.onNodeWithText("菜单布局 · 完整").assertExists()
+        ui.onNodeWithTag("interface-preset").assert(hasText("完整"))
         ui.onNodeWithTag("guide-enabled").assertIsOn()
         ui.onNodeWithText("收起操作提示").assertDoesNotExist()
         ui.onNodeWithText("收起版本说明").assertDoesNotExist()
@@ -1109,7 +1166,7 @@ class SettingsPresetDeviceTest {
         back()
         ui.runOnIdle { host = GuidanceHost(OnboardingStore(prefs, "synthetic"), { false }) }
         ui.onNodeWithText("使用指南").performScrollTo().performClick()
-        ui.onNodeWithText("菜单布局 · 进阶").assertExists()
+        ui.onNodeWithTag("interface-preset").assert(hasText("进阶"))
         ui.onNodeWithTag("guide-enabled").assertIsOff()
         ui.onNodeWithText("收起操作提示").assertDoesNotExist()
         ui.onNodeWithText("收起版本说明").assertDoesNotExist()
@@ -1144,7 +1201,7 @@ class SettingsPresetDeviceTest {
             ui.onNodeWithTag("preset-Full").assertIsSelected()
             ui.onNodeWithTag("preset-Simple").assertIsNotSelected()
             ui.onNodeWithText("取消").performClick()
-            ui.onNodeWithText("菜单布局 · 完整").assertExists()
+            ui.onNodeWithTag("interface-preset").assert(hasText("完整"))
             ui.runOnIdle {
                 assertEquals(fromPeer, guide.state.value)
                 assertEquals(newerVersion, guide.state.value.lastSeenVersionCode)
@@ -1203,28 +1260,74 @@ class SettingsPresetDeviceTest {
                     name(AppStringKey.SITE_ONLINE),
                 )
             checkLabel(prior, multiline = true)
-            checkLabel(name(AppStringKey.SETUP_SWITCH))
-            checkLabel(name(AppStringKey.SETUP_GRANTS_HINT), multiline = true)
-            checkLabel(name(AppStringKey.SETUP_SCREEN_HINT), multiline = true)
-            checkLabel(AppStrings.resolve(language, AppStringKey.PRESET_LAYOUT_VALUE, name(AppStringKey.PRESET_SIMPLE)))
-            checkLabel(name(AppStringKey.SETUP_ALERTS))
-            checkLabel(name(AppStringKey.SETUP_USAGE_HINT))
+            checkLabel(name(AppStringKey.PRESET_LAYOUT))
+            checkLabel(name(AppStringKey.PRESET_SIMPLE))
             val system = name(AppStringKey.SETUP_MODE_SYSTEM)
             val preset = name(AppStringKey.SETUP_PACK_WINDOW)
-            checkLabel(AppStrings.resolve(language, AppStringKey.SETUP_FONT_VALUE, "$preset · $system"))
+            checkLabel("$preset · $system")
             val custom = name(AppStringKey.SETUP_FONT) + " · 100%"
             ui.runOnIdle { overviewTheme = overviewTheme.copy(name = custom) }
             val nameAndMode = "${language.isolateTitle(custom)} · $system"
-            checkLabel(AppStrings.resolve(language, AppStringKey.SETUP_FONT_VALUE, nameAndMode), multiline = true)
+            checkLabel(nameAndMode, multiline = true)
             ui.runOnIdle { overviewTheme = HermesThemePackSpec() }
-            checkLabel(name(AppStringKey.SETUP_VOICE_HINT))
-            checkLabel(name(AppStringKey.SETUP_MODE_HINT))
+            checkLabel(name(AppStringKey.SETUP_MODE))
+            checkLabel(name(AppStringKey.SETUP_STANDARD))
             val groups = listOf(AppStringKey.SETUP_MEMORY, AppStringKey.SETUP_CHANNELS, AppStringKey.SETUP_SYSTEM)
             checkLabel(groups.joinToString(language.listSeparator(), transform = ::name), multiline = true)
         }
         ui.runOnIdle {
             assertTrue(visits.isEmpty())
             assertTrue(prefs.all.isEmpty())
+        }
+    }
+
+    @Test
+    fun messagesMenuDismissesTheCurrentServerButAlwaysRoutesThePhoneAndOtherServers() {
+        val visits = mutableListOf<String>()
+        var local by mutableStateOf(false)
+        var refreshes = 0
+        ui.setContent {
+            ProvideHermesLocaleLayoutDirection(HermesLocale.EN) {
+                HermesTheme {
+                    val sites =
+                        ServerSwitcher(
+                            servers =
+                                listOf(
+                                    SidebarServerQuickOption("remote", "Lab", isCurrent = !local),
+                                    SidebarServerQuickOption("local", "Phone", isCurrent = local, isLocal = true),
+                                ),
+                            select = { visits += it },
+                            manage = { visits += "settings" },
+                            refresh = { refreshes++ },
+                        )
+                    MessageHeading(sites, compact = true)
+                }
+            }
+        }
+
+        fun select(label: String) {
+            ui.onNodeWithTag("messages-servers").performClick()
+            ui.onNodeWithTag("messages-server-list").assertIsDisplayed()
+            ui
+                .onNodeWithText(label)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            ui.onNodeWithTag("messages-server-list").assertDoesNotExist()
+        }
+        select("Lab")
+        ui.runOnIdle { assertTrue(visits.isEmpty()) }
+        select("Phone")
+        ui.runOnIdle {
+            assertEquals(listOf("local"), visits)
+            local = true
+        }
+        select("Phone")
+        select("Lab")
+        select("Server settings")
+        ui.runOnIdle {
+            assertEquals(listOf("local", "local", "remote", "settings"), visits)
+            assertEquals(5, refreshes)
         }
     }
 
@@ -1310,5 +1413,394 @@ class SettingsPresetDeviceTest {
         select("Server settings")
         select("Lab 1")
         ui.runOnIdle { assertEquals(listOf("site-11", "settings", "site-0"), visits) }
+    }
+
+    @Test
+    fun narrowKeyboardHelpShowsFullKeyChordsAndSwitchesLanguageWithoutFiringActions() {
+        locale = HermesLocale.EN
+        ui.setContent {
+            val density = LocalDensity.current
+            val direction = if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            CompositionLocalProvider(
+                LocalHermesLocale provides locale,
+                LocalLayoutDirection provides direction,
+                LocalDensity provides Density(density.density, fontScale = 1.8f),
+            ) {
+                HermesTheme {
+                    Column(Modifier.size(280.dp, 360.dp).verticalScroll(rememberScrollState())) {
+                        KeyboardHelp()
+                    }
+                }
+            }
+        }
+
+        fun visible(label: String) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            ui
+                .onNodeWithText(label, useUnmergedTree = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            assertFalse(label, layouts.single().hasVisualOverflow)
+        }
+        for (language in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            ui.runOnIdle { locale = language }
+            for (action in listOf(ExternalShortcutAction.SearchInConversation, ExternalShortcutAction.OpenWorkspaceFiles)) {
+                val title = action.shortcutTitle(language)
+                val chord =
+                    ExternalKeyboardShortcutRegistry.bindings
+                        .single { it.action == action }
+                        .chord
+                        .displayLabel()
+                visible(title)
+                visible(chord)
+                ui.onNode(hasText(title) and hasText(chord)).assertExists()
+            }
+        }
+        ui.runOnIdle { assertTrue(prefs.all.isEmpty()) }
+    }
+
+    @Test
+    fun translatingTheStandardModeQuestionKeepsTheDestinationAndCancelLeavesTheDraftAlone() {
+        val session = SessionState("keyboard")
+        assertTrue(session.appendToDraft("已有草稿"))
+        var cancelled = 0
+        val target =
+            StandardModeDestination(ExternalShortcutAction.SearchInConversation::shortcutTitle, session, null) {
+                error("Changing languages must not open a tool")
+            }
+        locale = HermesLocale.EN
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalHermesLocale provides locale,
+                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+            ) {
+                HermesTheme {
+                    StandardModeRequest(
+                        message = target.message(LocalHermesLocale.current),
+                        onCancel = { cancelled++ },
+                        onContinue = { error("No confirmation") },
+                    )
+                }
+            }
+        }
+        for (language in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            ui.runOnIdle { locale = language }
+            ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.MODE_REVIEW_TITLE)).assertIsDisplayed()
+            ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.FIND_TITLE), substring = true).assertIsDisplayed()
+            ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.MODE_REVIEW_ACCEPT)).assertIsDisplayed()
+            ui.runOnIdle { assertEquals(0, cancelled) }
+        }
+        ui.onNodeWithText("Switch and continue").assertDoesNotExist()
+        ui.onNodeWithText(AppStrings.resolve(HermesLocale.AR, AppStringKey.ACTION_CANCEL)).performClick()
+        ui.runOnIdle {
+            assertEquals(1, cancelled)
+            assertEquals("已有草稿", session.input)
+            assertTrue(prefs.all.isEmpty())
+        }
+    }
+
+    @Test
+    fun directoryKeepsKeyLookupReadOnlyAndNavigatesOnlyAfterAnExplicitTabTap() {
+        var keyboardOnly by mutableStateOf(false)
+        locale = HermesLocale.EN
+        val opened = mutableListOf<HomeTab>()
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalHermesLocale provides locale,
+                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+            ) {
+                HermesTheme {
+                    WorkspaceIndex(
+                        keyboardHelp = keyboardOnly,
+                        onOpenRoute = { error("Unexpected module") },
+                        onOpenCommandPalette = { error("Unexpected palette") },
+                        onBack = { error("Unexpected dismissal") },
+                        onNavigate = { opened += it },
+                        onOpenLocal = { error("Unexpected settings change") },
+                    )
+                }
+            }
+        }
+        val input = ui.onNodeWithTag("directory-search")
+
+        fun search(query: String) {
+            input.performScrollTo().performClick().performTextReplacement(query)
+            input.performImeAction()
+            input.assertIsNotFocused()
+        }
+        search("⌘F")
+        ui.onNodeWithText("Ctrl/⌘ + F").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Find in this chat").assertExists()
+        ui.onNodeWithText("Open workspace files").assertDoesNotExist()
+        ui.runOnIdle { locale = HermesLocale.AR }
+        assertEquals("⌘F", input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.onNodeWithText("البحث في هذه المحادثة").performScrollTo().assertIsDisplayed()
+        search("Ctrl+Shift+F")
+        ui.onNodeWithText("فتح ملفات مساحة العمل").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Ctrl/⌘ + F").assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(opened.isEmpty())
+            locale = HermesLocale.EN
+        }
+        search("聊天菜单")
+        ui.onNodeWithText("Menu layout").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Keyboard shortcuts").assertDoesNotExist()
+        search("动态")
+        ui.onNodeWithTag("index-Activity").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(HomeTab.Activity), opened)
+            keyboardOnly = true
+        }
+        search("Ctrl+0")
+        ui.onNodeWithText("No matching features.").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Clear search").performScrollTo().performClick()
+        ui.onNodeWithText("Switch to assistant 9").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("index-Activity").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf(HomeTab.Activity), opened)
+            assertTrue(prefs.all.isEmpty())
+        }
+    }
+
+    @Test
+    fun aPendingScheduleWriteKeepsTheDirectoryQueryWithoutReplayingNavigationAfterSave() {
+        var saving by mutableStateOf(true)
+        val opened = mutableListOf<String>()
+        locale = HermesLocale.EN
+        ui.setContent {
+            CompositionLocalProvider(LocalHermesLocale provides locale) {
+                HermesTheme {
+                    WorkspaceIndex(
+                        keyboardHelp = false,
+                        onOpenRoute = { error("Unexpected module") },
+                        onOpenCommandPalette = { error("Unexpected palette") },
+                        onBack = { error("Unexpected dismissal") },
+                        onNavigate = { opened += it.name },
+                        onOpenLocal = { opened += it },
+                        canChangeTab = !saving,
+                    )
+                }
+            }
+        }
+        val input = ui.onNodeWithTag("directory-search")
+        val activity = ui.onNodeWithTag("index-Activity")
+        val notice = ui.onNodeWithText(AppStrings.resolve(locale, AppStringKey.SETUP_SCHEDULE_BUSY))
+        activity.performScrollTo().assertIsNotEnabled()
+        notice.performScrollTo().assertIsDisplayed()
+        input.performScrollTo().performClick().performTextReplacement("Ctrl+F")
+        input.performImeAction()
+        ui.onNodeWithText("Ctrl/⌘ + F").performScrollTo().assertIsDisplayed()
+        notice.assertDoesNotExist()
+        input.performScrollTo().performClick().performTextReplacement("进阶布局")
+        input.performImeAction()
+        val layout = ui.onNodeWithText("Menu layout")
+        layout.performScrollTo().assertIsNotEnabled()
+        notice.performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { saving = false }
+        notice.assertDoesNotExist()
+        assertEquals("进阶布局", input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        layout.performScrollTo().assertIsEnabled()
+        ui.runOnIdle { assertTrue(opened.isEmpty()) }
+        layout.performClick()
+        ui.runOnIdle { assertEquals(listOf("preset"), opened) }
+    }
+
+    @Test
+    fun shortWindowsKeepEveryLayoutAndCancelReachableWithLargeTextInEachLanguage() {
+        var compact by mutableStateOf(false)
+        var dismissals = 0
+        assertTrue(prefs.edit().putString("unrelated", "keep").commit())
+        ui.setContent {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scale = minOf(constraints.maxWidth / 300f, constraints.maxHeight / 220f)
+                CompositionLocalProvider(
+                    LocalInterfacePreferences provides prefs,
+                    LocalHermesLocale provides locale,
+                    LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                    LocalDensity provides Density(scale, 2f),
+                ) {
+                    HermesTheme {
+                        Box(Modifier.size(300.dp, if (compact) 112.dp else 220.dp)) {
+                            InterfacePresetPanel(rememberPresetResponse { dismissals++ })
+                        }
+                    }
+                }
+            }
+        }
+        var expected = 0
+        for (language in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            ui.runOnIdle { locale = language }
+            for (small in listOf(false, true)) {
+                ui.runOnIdle { compact = small }
+                val cancel = ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.ACTION_CANCEL))
+                ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.PRESET_LAYOUT)).performScrollTo().assertIsDisplayed()
+                for (choice in listOf(InterfaceMode.Full, InterfaceMode.Simple, InterfaceMode.Advanced)) {
+                    val row = ui.onNodeWithTag("preset-${choice.name}")
+                    row.performScrollTo().assertIsDisplayed()
+                    if (!small) cancel.assertIsDisplayed()
+                    row.performClick()
+                    row.assertIsSelected()
+                    expected++
+                    ui.runOnIdle {
+                        assertEquals(expected, dismissals)
+                        assertEquals(choice.name, prefs.getString("standard_menu_preset", null))
+                    }
+                }
+                val beforeCancel = ui.runOnIdle { prefs.all }
+                if (small) cancel.performScrollTo()
+                cancel.assertIsDisplayed().performClick()
+                expected++
+                ui.runOnIdle {
+                    assertEquals(expected, dismissals)
+                    assertEquals(beforeCancel, prefs.all)
+                    assertEquals("keep", prefs.getString("unrelated", null))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun keyboardStartsAtTheCurrentPresetAndKeepsTheRadioBesideTheVisibleTitle() {
+        val preference = "standard_menu_preset"
+        assertTrue(
+            prefs
+                .edit()
+                .putString(preference, "Full")
+                .putString("unrelated", "keep")
+                .commit(),
+        )
+        var visible by mutableStateOf(false)
+        var dismissed = 0
+        lateinit var input: InputModeManager
+        ui.setContent {
+            val manager = LocalInputModeManager.current
+            SideEffect { input = manager }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scale = minOf(constraints.maxWidth / 300f, constraints.maxHeight / 220f)
+                CompositionLocalProvider(
+                    LocalInterfacePreferences provides prefs,
+                    LocalHermesLocale provides HermesLocale.ZH_CN,
+                    LocalDensity provides Density(scale, 2f),
+                ) {
+                    HermesTheme {
+                        Box(Modifier.size(300.dp, 220.dp)) {
+                            if (visible) {
+                                val finish =
+                                    rememberPresetResponse {
+                                        dismissed++
+                                        visible = false
+                                    }
+                                InterfacePresetPanel(finish)
+                            } else {
+                                TextButton(onClick = { visible = true }) { Text("open") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fun assertFocus(choice: InterfaceMode) {
+            ui.onNodeWithTag("preset-${choice.name}").assertIsDisplayed().assertIsFocused()
+            val label = AppStrings.resolve(HermesLocale.ZH_CN, choice.labelKey)
+            val name =
+                ui
+                    .onNodeWithText(label, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .fetchSemanticsNode()
+                    .boundsInRoot
+            val mark =
+                ui
+                    .onNodeWithTag("preset-mark-${choice.name}", useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .fetchSemanticsNode()
+                    .boundsInRoot
+            assertEquals(name.center.y, mark.center.y, 1f)
+        }
+
+        ui.runOnIdle {
+            assertTrue(input.requestInputMode(InputMode.Keyboard))
+            visible = true
+        }
+        val full = ui.onNodeWithTag("preset-Full")
+        val advanced = ui.onNodeWithTag("preset-Advanced")
+        assertFocus(InterfaceMode.Full)
+        full.assertIsSelected().performKeyInput {
+            keyDown(Key.DirectionUp)
+            keyUp(Key.DirectionUp)
+        }
+        assertFocus(InterfaceMode.Advanced)
+        full.assertIsSelected()
+        advanced.assertIsNotSelected()
+        ui.runOnIdle {
+            assertEquals(0, dismissed)
+            assertEquals("Full", prefs.getString(preference, null))
+        }
+        advanced.performKeyInput {
+            keyDown(Key.Enter)
+            keyUp(Key.Enter)
+        }
+        advanced.assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(1, dismissed)
+            assertEquals("Advanced", prefs.getString(preference, null))
+            assertEquals("keep", prefs.getString("unrelated", null))
+        }
+    }
+
+    private fun invokeDetached(action: () -> Boolean) {
+        val result = runCatching(action)
+        val error = result.exceptionOrNull()
+        if (error != null) {
+            assertTrue(
+                "Unexpected error: $error",
+                error is IllegalStateException && error.message?.contains("not currently attached") == true,
+            )
+        } else {
+            assertTrue(result.getOrThrow())
+        }
+    }
+
+    @Test
+    fun aDismissedChooserIgnoresQueuedOptionsAndConsumesOnlyOneChoicePerOpening() {
+        val preference = "standard_menu_preset"
+        assertTrue(prefs.edit().putString(preference, "Advanced").commit())
+        ui.setContent {
+            CompositionLocalProvider(LocalInterfacePreferences provides prefs, LocalHermesLocale provides HermesLocale.ZH_CN) {
+                HermesTheme { InterfacePresetRow() }
+            }
+        }
+        val open = ui.onNodeWithTag("interface-preset")
+        val full = ui.onNodeWithTag("preset-Full")
+        val simple = ui.onNodeWithTag("preset-Simple")
+        val cancel = ui.onNodeWithText(AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.ACTION_CANCEL))
+        open.performTouchInput { click() }
+        ui.onNode(hasText(AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PRESET_LAYOUT)) and isHeading()).assertIsDisplayed()
+        full.assertIsNotFocused()
+        val discarded = requireNotNull(full.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val close = requireNotNull(cancel.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.runOnIdle {
+            assertTrue(close())
+            assertTrue(discarded())
+            assertEquals("Advanced", prefs.getString(preference, null))
+        }
+        full.assertDoesNotExist()
+        open.performClick()
+        val first = requireNotNull(simple.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val second = requireNotNull(full.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.runOnIdle {
+            invokeDetached(discarded)
+            assertEquals("Advanced", prefs.getString(preference, null))
+            assertTrue(first())
+            assertTrue(second())
+            invokeDetached(close)
+            assertEquals("Simple", prefs.getString(preference, null))
+        }
+        full.assertDoesNotExist()
+        ui.runOnIdle {
+            invokeDetached(second)
+            assertEquals("Simple", prefs.getString(preference, null))
+        }
     }
 }

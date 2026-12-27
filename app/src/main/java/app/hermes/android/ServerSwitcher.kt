@@ -185,6 +185,7 @@ internal fun MessageHeading(
                         opened = false
                         sites.manage()
                     },
+                    onDismiss = { opened = false },
                 )
             }
         }

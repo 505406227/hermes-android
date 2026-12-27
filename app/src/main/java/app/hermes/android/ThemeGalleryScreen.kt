@@ -476,7 +476,7 @@ internal fun ThemeGalleryScreen(
     pendingRemove?.let { target ->
         SettingsConfirmDialog(
             title = "移除正在使用的主题",
-            impact = "移除「${target.spec.displayName}」后，配色将切回「窗光（默认）」，你的字号、字体、动效与壁纸偏好会保留。移除后可点击「撤销」恢复。",
+            impact = "移除「${target.spec.displayName}」并切回窗光？",
             confirmLabel = "移除并切回窗光",
             destructive = true,
             onConfirm = {

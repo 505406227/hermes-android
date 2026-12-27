@@ -24,13 +24,13 @@ internal typealias UsageMode = app.hermes.android.designsystem.HermesUsageMode
 internal enum class HomePage { Messages, Chat, Search, CreateBot, CreateGroup, Templates, Projects, History, Archived }
 
 internal enum class HomeTab(
-    val label: String,
+    val titleKey: AppStringKey,
     val icon: HermesIcon,
 ) {
-    Conversations("对话", HermesIcon.Chat),
-    Activity("动态", HermesIcon.Inbox),
-    Resources("资料", HermesIcon.Folder),
-    Management("管理", HermesIcon.Settings),
+    Conversations(AppStringKey.NAV_CHATS, HermesIcon.Chat),
+    Activity(AppStringKey.MENU_ACTIVITY, HermesIcon.Inbox),
+    Resources(AppStringKey.MENU_RESOURCES, HermesIcon.Folder),
+    Management(AppStringKey.MENU_MANAGE, HermesIcon.Settings),
 }
 
 internal enum class ConversationFilter(
@@ -43,10 +43,31 @@ internal enum class ConversationFilter(
 }
 
 internal class StandardModeDestination(
-    val label: String,
-    val source: SessionState,
-    val open: () -> Unit,
-)
+    private val label: (HermesLocale) -> String,
+    private val source: SessionState,
+    private val shortcutOrigin: NavigationOrigin?,
+    private val ready: () -> Boolean = { true },
+    private val open: () -> Unit,
+) {
+    private var consumed = false
+
+    fun message(locale: HermesLocale): String = AppStrings.resolve(locale, AppStringKey.MODE_REVIEW_ITEM, label(locale))
+
+    fun continueOnce(
+        navigation: MobileNavigation,
+        current: SessionState,
+        switchMode: () -> Unit,
+    ) {
+        if (consumed) return
+        consumed = true
+        if (source !== current) return
+        // Switching mode itself changes the return path and may save the reading position.
+        if (shortcutOrigin != null && !navigation.isCurrentOrigin(shortcutOrigin, current)) return
+        if (!ready()) return
+        switchMode()
+        open()
+    }
+}
 
 internal sealed interface NavigationOverlay {
     /** A second opening, even of the same destination, owns different callbacks and editors. */

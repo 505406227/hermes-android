@@ -16,6 +16,22 @@
     <string name="parity_nav_settings">الإعدادات</string>
     <string name="parity_nav_search_palette">البحث الشامل ولوحة الأوامر</string>
 
+    <string name="parity_keys_send">إرسال المسودة</string>
+    <string name="parity_keys_close">إغلاق النافذة أو اختيار طريقة الإيقاف</string>
+    <string name="parity_keys_sidebar">إظهار الشريط الجانبي أو إخفاؤه</string>
+    <string name="parity_keys_files">فتح ملفات مساحة العمل</string>
+    <string name="parity_keys_help">عرض اختصارات لوحة المفاتيح</string>
+    <string name="parity_keys_previous">المحادثة السابقة</string>
+    <string name="parity_keys_next">المحادثة التالية</string>
+    <string name="parity_keys_bot">التبديل إلى المساعد رقم %1$d</string>
+    <string name="parity_mode_review_title">هل تريد التبديل إلى الوضع القياسي؟</string>
+    <string name="parity_mode_review_accept">تبديل ومتابعة</string>
+    <string name="parity_mode_review_item">يتطلب «%1$s» الوضع القياسي. ستبقى المحادثة الخاصة والمسودة محفوظتين.</string>
+    <string name="parity_mode_review_group">هذا الإشعار من محادثة جماعية. ستبقى مسودة المحادثة الخاصة محفوظة.</string>
+    <string name="parity_mode_review_task">هذا الإشعار من مهمة مجدولة. ستبقى مسودة المحادثة الخاصة محفوظة.</string>
+    <string name="parity_mode_review_room">افتح «%1$s» لمراجعة العناصر المعلقة. ستبقى مسودة المحادثة الخاصة محفوظة.</string>
+    <string name="parity_mode_review_rooms">افتح المحادثات الجماعية لمراجعة العناصر المعلقة. ستبقى مسودة المحادثة الخاصة محفوظة.</string>
+
     <string name="parity_tools_unavailable">المحادثة غير متاحة حاليا</string>
     <string name="parity_tools_together">التعاون مع روبوتات أخرى</string>
     <string name="parity_tools_group_manage">إدارة المجموعة</string>
@@ -376,7 +392,7 @@
     <string name="parity_hint_activity">اسحب قليلًا إلى اليسار لفتح نشاط المحادثة.</string>
     <string name="parity_language_title">لغة التطبيق</string>
     <string name="parity_language_system">لغة النظام الافتراضية</string>
-    <string name="parity_language_system_desc">يتبع لغة نظام Android (حاليًا: %1$s)</string>
+    <string name="parity_language_system_desc">الحالية: %1$s</string>
     <string name="parity_language_rtl_badge">RTL من اليمين إلى اليسار</string>
     <string name="parity_language_native_note">يستخدم ميزة لغة التطبيق الأصلية في Android 14+ مع تحديث فوري للتخطيط دون إعادة تشغيل العملية.</string>
     <string name="parity_language_open_system_settings">إعدادات لغة التطبيق في Android</string>
@@ -387,9 +403,9 @@
     <string name="parity_preset_simple">مبسط</string>
     <string name="parity_preset_advanced">متقدم</string>
     <string name="parity_preset_full">كامل</string>
-    <string name="parity_preset_simple_hint">تعرض قائمة المحادثة الإجراءات الشائعة أولا. اضغط على «عرض كل الإجراءات» للمزيد. ستجد الذاكرة والمهارات في الإعدادات المتقدمة.</string>
-    <string name="parity_preset_advanced_hint">تظهر الفروع والعرض المنقسم عند توفرهما. اضغط على «تنظيم والمزيد» لبقية الإجراءات. تنتقل الذاكرة والمهارات إلى صفحة الإعدادات الرئيسية.</string>
-    <string name="parity_preset_full_hint">نظّم المحادثات من القائمة مباشرة. تبقى الأدوات الأخرى ضمن «أدوات المحادثة». تظهر الميزات المتقدمة في مجموعات على صفحة الإعدادات الرئيسية.</string>
+    <string name="parity_preset_simple_hint">الأساسيات فقط</string>
+    <string name="parity_preset_advanced_hint">الإجراءات اليومية والذاكرة والمهارات</string>
+    <string name="parity_preset_full_hint">إظهار جميع الإجراءات والإعدادات</string>
     <string name="parity_preset_scope">يسري اختيارك فورا على الواجهة القياسية لكل الحسابات على هذا الجهاز. لن تتغير الأذونات أو النماذج أو الإشعارات.</string>
     <string name="parity_preset_summary">تخطيط القائمة · مبسط، متقدم، كامل</string>
     <string name="parity_start_hide">إخفاء دليل البدء</string>
@@ -493,6 +509,7 @@
     <string name="parity_setup_search">البحث في المحادثات والميزات</string>
     <string name="parity_setup_not_found">لم يتم العثور على ميزة مطابقة.</string>
     <string name="parity_setup_clear_search">مسح البحث</string>
+    <string name="parity_setup_schedule_busy">أكّد تعديلاتك في الجدول أو انتظر اكتمال الحفظ.</string>
     <string name="parity_setup_shortcuts">اختصارات لوحة المفاتيح</string>
     <string name="parity_setup_switch">التبديل بين التشغيل المحلي والبعيد</string>
     <string name="parity_setup_read">صوت القراءة</string>

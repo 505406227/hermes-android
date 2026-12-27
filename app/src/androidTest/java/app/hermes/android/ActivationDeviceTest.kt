@@ -385,7 +385,9 @@ class ActivationDeviceTest {
             }
         }
 
-        ui.onNodeWithText("取消后会保留配置和会话。").assertIsDisplayed()
+        ui.onNodeWithText("正在打开本机对话").assertIsDisplayed()
+        ui.onNodeWithText("取消后会保留配置和会话。").assertDoesNotExist()
+        ui.onNodeWithTag("local-progress-note").assertDoesNotExist()
         val initialDraftBounds = ui.onNodeWithTag("draft-anchor").fetchSemanticsNode().boundsInRoot
         val stageBounds = ui.onNodeWithTag("local-stage-start").fetchSemanticsNode().boundsInRoot
         val cancelBounds = ui.onNodeWithTag("local-cancel").fetchSemanticsNode().boundsInRoot
@@ -407,9 +409,18 @@ class ActivationDeviceTest {
             ui.runOnIdle { phase.value = next }
             assertEquals(next.name, initialDraftBounds, ui.onNodeWithTag("draft-anchor").fetchSemanticsNode().boundsInRoot)
         }
-        ui.runOnIdle { ready.value = true }
+        ui.runOnIdle {
+            phase.value = PhoneStartupPhase.UNPACK
+            resuming.value = false
+        }
+        ui.onNodeWithText("首次运行需准备环境").assertIsDisplayed()
+        ui.runOnIdle {
+            resuming.value = true
+            ready.value = true
+        }
         ui.onNodeWithText("本机已就绪").assertIsDisplayed()
-        ui.onNodeWithText("返回仍保留配置和会话。").assertIsDisplayed()
+        ui.onNodeWithText("返回仍保留配置和会话。").assertDoesNotExist()
+        ui.onNodeWithTag("local-progress-note").assertDoesNotExist()
         assertEquals(initialDraftBounds, ui.onNodeWithTag("draft-anchor").fetchSemanticsNode().boundsInRoot)
 
         val backBounds =

@@ -225,10 +225,10 @@ internal fun WorkspaceLayer(
             BackHandler(onBack = onClose)
             val title =
                 when (page) {
-                    is HermesWorkspace.Settings -> "管理"
-                    is HermesWorkspace.Directory -> page.tab.label
-                    is HermesWorkspace.Schedule -> "定时任务"
-                    is HermesWorkspace.Library -> "成果"
+                    is HermesWorkspace.Settings -> HomeTab.Management.localizedTitle()
+                    is HermesWorkspace.Directory -> page.tab.localizedTitle()
+                    is HermesWorkspace.Schedule -> hermesString(AppStringKey.NAV_ROUTINES)
+                    is HermesWorkspace.Library -> hermesString(AppStringKey.NAV_FILES)
                 }
             // Root tabs switch in place. Keep pointer input out of the covered chat or drawer.
             WorkspaceSurface(Modifier.clipToBounds().pointerInput(Unit) {}.semantics { paneTitle = title }) {

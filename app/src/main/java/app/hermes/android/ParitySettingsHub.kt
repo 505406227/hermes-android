@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,7 +44,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
@@ -79,8 +85,15 @@ internal val SettingsSectionLink.titleKey: AppStringKey
 internal val SettingsSectionLink.summaryKey: AppStringKey
     get() = if (this == SettingsSectionLink.General) AppStringKey.SETUP_GENERAL_HINT else AppStringKey.SETUP_ADVANCED_HINT
 
+private val sectionSearchTitles by lazy {
+    SettingsSectionLink.entries.associateWith { section ->
+        val labels = HermesLocale.explicitLocales.map { AppStrings.resolve(it, section.titleKey) }
+        (listOf(section.title, section.english) + labels).distinctBy { CommandPaletteSearchEngine.normalizeText(it) }
+    }
+}
+
 internal val SettingsSectionLink.searchTitles: List<String>
-    get() = listOf(title, english, AppStrings.resolve(HermesLocale.AR, titleKey))
+    get() = sectionSearchTitles.getValue(this)
 
 internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
     listOf(
@@ -126,7 +139,7 @@ internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
         ),
         LocalSettingsSearchEntry(
             localPage = "preset",
-            titleKey = AppStringKey.PRESET_QUICK,
+            titleKey = AppStringKey.PRESET_LAYOUT,
             subtitleKey = AppStringKey.PRESET_SUMMARY,
             groupLabelKey = AppStringKey.SETUP_GENERAL,
             icon = HermesIcon.Mode,
@@ -192,32 +205,70 @@ internal val LOCAL_SETTINGS_SEARCH_ENTRIES: List<LocalSettingsSearchEntry> =
             )
         }
 
+// Keep the same destinations when the user changes language with a query still in the field.
+// Only static screen labels and aliases are indexed. No account or conversation text belongs here.
+private class DirectorySearchItem<T>(
+    val item: T,
+    titleKey: AppStringKey,
+    aliases: List<String>,
+    details: (HermesLocale) -> List<String>,
+) {
+    private val titles = HermesLocale.entries.associateWith { CommandPaletteSearchEngine.normalizeText(AppStrings.resolve(it, titleKey)) }
+    private val terms =
+        (titles.values + aliases + HermesLocale.entries.flatMap(details))
+            .distinct()
+            .map { CommandPaletteSearchEngine.normalizeText(it) }
+
+    fun matches(query: String): Boolean = terms.any { query in it }
+
+    fun priority(
+        query: String,
+        locale: HermesLocale,
+    ): Int =
+        when (query) {
+            titles[locale] -> 2
+            in titles.values -> 1
+            else -> 0
+        }
+}
+
+private val localDirectoryIndex by lazy {
+    LOCAL_SETTINGS_SEARCH_ENTRIES.map { entry ->
+        DirectorySearchItem(entry, entry.titleKey, entry.keywords) { language ->
+            listOf(AppStrings.resolve(language, entry.subtitleKey), AppStrings.resolve(language, entry.groupLabelKey))
+        }
+    }
+}
+
+private val moduleDirectoryIndex by lazy {
+    val entries =
+        if (PARITY_ROUTE_CATALOG.any { it.route is ParityRoute.BotDistribution }) {
+            PARITY_ROUTE_CATALOG
+        } else {
+            PARITY_ROUTE_CATALOG + BOT_DISTRIBUTION_FALLBACK_ENTRY
+        }
+    entries.map { entry ->
+        val display = entry.route.placement()
+        val aliases = entry.keywords + listOf(entry.title, entry.subtitle, entry.group.title)
+        DirectorySearchItem(entry, display.titleKey, aliases) { language ->
+            buildList {
+                display.group?.let { add(it.localizedTitle(language)) }
+                if (entry.route == ParityRoute.OnboardingReplay) add(AppStrings.resolve(language, AppStringKey.SETUP_GUIDE_HINT))
+            }
+        }
+    }
+}
+
 internal fun filterLocalSettingsEntries(
     query: String,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<LocalSettingsSearchEntry> {
-    val clean = query.trim().lowercase()
+    val clean = CommandPaletteSearchEngine.normalizeText(query)
     if (clean.isEmpty()) return emptyList()
-
-    fun LocalSettingsSearchEntry.matchesLabel(): Boolean =
-        title.lowercase().contains(clean) ||
-            subtitle.lowercase().contains(clean) ||
-            groupLabel.lowercase().contains(clean)
-
-    return LOCAL_SETTINGS_SEARCH_ENTRIES
-        .mapNotNull { entry ->
-            val local = if (locale == entry.locale) entry else entry.copy(locale = locale)
-            local.takeIf {
-                it.matchesLabel() ||
-                    (it !== entry && entry.matchesLabel()) ||
-                    entry.keywords.any { word -> word.lowercase().contains(clean) }
-            }
-        }.sortedByDescending { result ->
-            result.title.equals(clean, ignoreCase = true) ||
-                SettingsSectionLink.entries.any { section ->
-                    result.localPage == section.page && section.searchTitles.any { it.equals(clean, ignoreCase = true) }
-                }
-        }
+    return localDirectoryIndex
+        .filter { it.matches(clean) }
+        .sortedByDescending { it.priority(clean, locale) }
+        .map { if (it.item.locale == locale) it.item else it.item.copy(locale = locale) }
 }
 
 internal fun filterParityRouteCatalog(
@@ -225,32 +276,11 @@ internal fun filterParityRouteCatalog(
     group: ParityRouteGroup? = null,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<ParityRouteCatalogEntry> {
-    val clean = query.trim().lowercase()
-    val entries =
-        if (PARITY_ROUTE_CATALOG.any { it.route is ParityRoute.BotDistribution }) {
-            PARITY_ROUTE_CATALOG
-        } else {
-            PARITY_ROUTE_CATALOG + BOT_DISTRIBUTION_FALLBACK_ENTRY
-        }
-    return entries.filter { entry ->
-        if (group != null && entry.group != group) return@filter false
-        if (clean.isEmpty()) return@filter true
-        val display = entry.route.placement()
-        val guide = entry.route == ParityRoute.OnboardingReplay
-        display.localizedTitle(locale).lowercase().contains(clean) ||
-            display.group
-                ?.localizedTitle(locale)
-                ?.lowercase()
-                ?.contains(clean) == true ||
-            display.title.lowercase().contains(clean) ||
-            entry.title.lowercase().contains(clean) ||
-            entry.subtitle.lowercase().contains(clean) ||
-            (guide && AppStrings.resolve(locale, AppStringKey.SETUP_GUIDE_HINT).lowercase().contains(clean)) ||
-            entry.group.title
-                .lowercase()
-                .contains(clean) ||
-            entry.keywords.any { it.lowercase().contains(clean) }
-    }
+    val clean = CommandPaletteSearchEngine.normalizeText(query)
+    return moduleDirectoryIndex
+        .filter { (group == null || it.item.group == group) && (clean.isEmpty() || it.matches(clean)) }
+        .sortedByDescending { it.priority(clean, locale) }
+        .map { it.item }
 }
 
 internal enum class ManagementGroup(
@@ -461,19 +491,8 @@ internal fun ManagementOverview(
     fun text(key: AppStringKey) = AppStrings.resolve(locale, key)
 
     val currentAppearance = LocalHermesAppearance.current
-    val baseAppearance = appearanceSummary.ifBlank { currentAppearance.settingsAppearance(locale) }
-    val resolvedAppearance =
-        if (baseAppearance.endsWith(" · ${text(AppStringKey.SETUP_FONT)}")) {
-            baseAppearance
-        } else {
-            hermesString(AppStringKey.SETUP_FONT_VALUE, baseAppearance)
-        }
-    val resolvedConversationSubtitle =
-        if (conversationSummary.isNotBlank()) {
-            hermesString(AppStringKey.SETUP_ALERTS_VALUE, conversationSummary)
-        } else {
-            hermesString(AppStringKey.SETUP_ALERTS)
-        }
+    val resolvedAppearance = appearanceSummary.ifBlank { currentAppearance.settingsAppearance(locale) }
+    val resolvedConversationSubtitle = conversationSummary
     val updates = rememberAppUpdates()
     val updateState = updates?.state?.collectAsState()?.value
 
@@ -484,7 +503,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_READ),
-                            subtitle = text(AppStringKey.SETUP_READ_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Speaker,
                             onClick = { onOpenLocal("voice") },
                         ),
@@ -493,7 +512,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_LANGUAGE),
-                                subtitle = text(AppStringKey.SETUP_LANGUAGE_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Translate,
                                 onClick = { onOpenModule(ParityRoute.LanguageSettings) },
                             ),
@@ -506,7 +525,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_AUTO_ARCHIVE),
-                                subtitle = text(AppStringKey.SETUP_AUTO_ARCHIVE_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Clock,
                                 onClick = { onOpenModule(ParityRoute.AutoArchive) },
                             ),
@@ -527,7 +546,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_CURRENT_BOT),
-                            subtitle = text(AppStringKey.SETUP_CURRENT_BOT_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Account,
                             trailing = profile,
                             onClick = { onOpenLocal("bot") },
@@ -536,7 +555,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_BOTS),
-                            subtitle = text(AppStringKey.SETUP_BOTS_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Bot,
                             onClick = { onOpenLocal("bots") },
                         ),
@@ -544,7 +563,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_PROMPT),
-                            subtitle = text(AppStringKey.SETUP_PROMPT_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Prompt,
                             onClick = { onOpenLocal("phone") },
                         ),
@@ -553,7 +572,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_CAPABILITIES),
-                                subtitle = text(AppStringKey.SETUP_CAPABILITIES_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Tool,
                                 onClick = { onOpenLocal("capabilities") },
                             ),
@@ -563,7 +582,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_TRANSFER),
-                                subtitle = text(AppStringKey.SETUP_TRANSFER_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Share,
                                 onClick = { onOpenModule(ParityRoute.BotDistribution(importing = false)) },
                             ),
@@ -577,19 +596,19 @@ internal fun ManagementOverview(
                     listOf(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_PROVIDERS),
-                            subtitle = text(AppStringKey.SETUP_PROVIDERS_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Cloud,
                             onClick = { onOpenModule(ParityRoute.Providers) },
                         ),
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_REASONING),
-                            subtitle = text(AppStringKey.SETUP_REASONING_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Spark,
                             onClick = { onOpenModule(ParityRoute.ModelAdvanced) },
                         ),
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_LOCAL),
-                            subtitle = text(AppStringKey.SETUP_LOCAL_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Phone,
                             onClick = { onOpenModule(ParityRoute.LocalModels) },
                         ),
@@ -600,7 +619,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_SAVED),
-                            subtitle = text(AppStringKey.SETUP_SAVED_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Edit,
                             onClick = {
                                 if (onOpenModule != null) {
@@ -614,7 +633,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_GRAPH),
-                            subtitle = text(AppStringKey.SETUP_GRAPH_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Spark,
                             onClick = {
                                 if (onOpenModule != null) {
@@ -629,7 +648,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_SKILLS),
-                                subtitle = text(AppStringKey.SETUP_SKILLS_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Skills,
                                 onClick = { onOpenModule(ParityRoute.SkillCurator) },
                             ),
@@ -637,7 +656,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_PLUGINS),
-                                subtitle = text(AppStringKey.SETUP_PLUGINS_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Tool,
                                 onClick = { onOpenModule(ParityRoute.Plugins) },
                             ),
@@ -645,7 +664,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_EXTERNAL),
-                                subtitle = text(AppStringKey.SETUP_EXTERNAL_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Mcp,
                                 onClick = { onOpenModule(ParityRoute.HostedConnectors) },
                             ),
@@ -659,13 +678,13 @@ internal fun ManagementOverview(
                     listOf(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_TELEGRAM),
-                            subtitle = text(AppStringKey.SETUP_TELEGRAM_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Chat,
                             onClick = { onOpenModule(ParityRoute.TelegramQuickSetup) },
                         ),
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_OTHER_CHANNELS),
-                            subtitle = text(AppStringKey.SETUP_OTHER_CHANNELS_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Comment,
                             onClick = { onOpenModule(ParityRoute.MessagingChannels) },
                         ),
@@ -677,7 +696,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_STORAGE),
-                                subtitle = text(AppStringKey.SETUP_STORAGE_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Storage,
                                 onClick = { onOpenLocal("storage") },
                             ),
@@ -687,7 +706,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_DIAGNOSTICS),
-                                subtitle = text(AppStringKey.SETUP_DIAGNOSTICS_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Review,
                                 onClick = { onOpenModule(ParityRoute.SystemDiagnostics) },
                             ),
@@ -695,7 +714,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_LOGS),
-                                subtitle = text(AppStringKey.SETUP_LOGS_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.File,
                                 onClick = { onOpenModule(ParityRoute.LogsViewer) },
                             ),
@@ -703,7 +722,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_ENVIRONMENT),
-                                subtitle = text(AppStringKey.SETUP_ENVIRONMENT_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Lock,
                                 onClick = { onOpenModule(ParityRoute.VaultAndConfig()) },
                             ),
@@ -783,7 +802,6 @@ internal fun ManagementOverview(
                         color = scheme.onSurface,
                     )
                     status()
-                    SettingsDetailText(text(AppStringKey.SETUP_SWITCH))
                 }
                 HermesIconGlyph(
                     icon = HermesIcon.ChevronRight,
@@ -817,7 +835,12 @@ internal fun ManagementOverview(
             )
             ProfileSettingsRow(
                 title = text(AppStringKey.SETUP_CHATS),
-                supportingContent = { SettingsDetailText(resolvedConversationSubtitle) },
+                supportingContent =
+                    if (resolvedConversationSubtitle.isNotBlank()) {
+                        { SettingsDetailText(resolvedConversationSubtitle) }
+                    } else {
+                        null
+                    },
                 iconRes = HermesIcon.Chat.drawableRes,
                 index = 1,
                 count = regularCount,
@@ -826,9 +849,6 @@ internal fun ManagementOverview(
             if (archive) {
                 ProfileSettingsRow(
                     title = text(AppStringKey.SETUP_ARCHIVE),
-                    supportingContent = {
-                        SettingsDetailText(subgroupRows(ManagementGroup.ConversationArchive).joinToString(separator) { it.title })
-                    },
                     iconRes = HermesIcon.Archive.drawableRes,
                     index = 2,
                     count = regularCount,
@@ -838,7 +858,6 @@ internal fun ManagementOverview(
             }
             ProfileSettingsRow(
                 title = text(AppStringKey.SETUP_VOICE),
-                supportingContent = { SettingsDetailText(text(AppStringKey.SETUP_VOICE_HINT)) },
                 iconRes = HermesIcon.Speaker.drawableRes,
                 index = if (archive) 3 else 2,
                 count = regularCount,
@@ -846,12 +865,12 @@ internal fun ManagementOverview(
                 onClick = { selectGroup(ManagementGroup.VoiceAndLanguage) },
             )
             if (changeMode) {
-                ProfileSettingsRow(
+                SettingsHomeRow(
                     title = text(AppStringKey.SETUP_MODE),
-                    supportingContent = { SettingsDetailText(text(AppStringKey.SETUP_MODE_HINT)) },
-                    iconRes = HermesIcon.PanelsVertical.drawableRes,
+                    icon = HermesIcon.PanelsVertical.drawableRes,
                     index = regularCount - 1,
                     count = regularCount,
+                    value = mode.localizedTitle(),
                     modifier = Modifier.testTag("manage-mode"),
                     onClick = { onOpenLocal("mode") },
                 )
@@ -881,7 +900,6 @@ internal fun ManagementOverview(
                 if (onOpenModule != null) {
                     ProfileSettingsRow(
                         title = text(AppStringKey.SETUP_GRANTS),
-                        supportingContent = { SettingsDetailText(text(AppStringKey.SETUP_GRANTS_HINT)) },
                         iconRes = HermesIcon.Shield.drawableRes,
                         index = 1,
                         count = group1Count,
@@ -891,7 +909,6 @@ internal fun ManagementOverview(
                 }
                 ProfileSettingsRow(
                     title = text(AppStringKey.SETUP_SCREEN),
-                    supportingContent = { SettingsDetailText(text(AppStringKey.SETUP_SCREEN_HINT)) },
                     iconRes = HermesIcon.Folder.drawableRes,
                     index = group1Count - 1,
                     count = group1Count,
@@ -936,6 +953,7 @@ internal fun ManagementOverview(
                     index = rowIndex,
                     count = minimalRows,
                     value = "v$appVersion",
+                    valueLtr = true,
                 ) { onOpenLocal("about") }
             }
         }
@@ -948,7 +966,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_ASSISTANTS),
-                            subtitle = text(AppStringKey.SETUP_ASSISTANTS_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Bot,
                             trailing = if (showTrailingMeta) profile else "",
                             tag = "manage-Assistants",
@@ -959,7 +977,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_MODELS),
-                                subtitle = text(AppStringKey.SETUP_MODELS_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Cloud,
                                 trailing = if (showTrailingMeta) modelSummary else "",
                                 tag = "manage-Models",
@@ -970,7 +988,7 @@ internal fun ManagementOverview(
                     add(
                         SettingsSubgroupRow(
                             title = text(AppStringKey.SETUP_MEMORY),
-                            subtitle = text(AppStringKey.SETUP_MEMORY_HINT),
+                            subtitle = "",
                             icon = HermesIcon.Skills,
                             tag = "manage-MemoryAndSkills",
                             onClick = { selectGroup(ManagementGroup.MemoryAndSkills) },
@@ -980,7 +998,7 @@ internal fun ManagementOverview(
                         add(
                             SettingsSubgroupRow(
                                 title = text(AppStringKey.SETUP_CHANNELS),
-                                subtitle = text(AppStringKey.SETUP_CHANNELS_HINT),
+                                subtitle = "",
                                 icon = HermesIcon.Comment,
                                 tag = "manage-Channels",
                                 onClick = { selectGroup(ManagementGroup.Channels) },
@@ -1001,9 +1019,6 @@ internal fun ManagementOverview(
             if (preset == InterfaceMode.Full && (showStorage || onOpenModule != null)) {
                 ProfileSettingsRow(
                     title = text(AppStringKey.SETUP_SYSTEM),
-                    supportingContent = {
-                        SettingsDetailText(subgroupRows(ManagementGroup.SystemAndData).joinToString(separator) { it.title })
-                    },
                     iconRes = HermesIcon.Settings.drawableRes,
                     modifier = Modifier.testTag("manage-SystemAndData"),
                     onClick = { selectGroup(ManagementGroup.SystemAndData) },
@@ -1036,7 +1051,6 @@ internal fun ManagementOverview(
                 if (showUsageRow) {
                     ProfileSettingsRow(
                         title = text(AppStringKey.SETUP_USAGE),
-                        supportingContent = { SettingsDetailText(text(AppStringKey.SETUP_USAGE_HINT)) },
                         iconRes = HermesIcon.Chart.drawableRes,
                         index = footerIdx++,
                         count = footerRows.size,
@@ -1068,12 +1082,13 @@ internal fun ManagementOverview(
                         onClick = { onOpenModule(ParityRoute.OnboardingReplay) },
                     )
                 }
-                ProfileSettingsRow(
+                SettingsHomeRow(
                     title = text(AppStringKey.SETUP_ABOUT),
-                    iconRes = HermesIcon.Info.drawableRes,
+                    icon = HermesIcon.Info.drawableRes,
                     index = footerIdx,
                     count = footerRows.size,
-                    supportingContent = { SettingsDetailText("v$appVersion") },
+                    value = "v$appVersion",
+                    valueLtr = true,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = { onOpenLocal("about") },
                 )
@@ -1251,10 +1266,15 @@ private fun SettingsRows(entries: List<SettingsSubgroupRow>) {
                 iconRes = row.icon.drawableRes,
                 index = idx,
                 count = entries.size,
-                supportingContent = {
-                    if (row.subtitle.isNotBlank()) SettingsDetailText(row.subtitle)
-                    if (row.trailing.isNotBlank()) SettingsDetailText(row.trailing)
-                },
+                supportingContent =
+                    if (row.subtitle.isNotBlank() || row.trailing.isNotBlank()) {
+                        {
+                            if (row.subtitle.isNotBlank()) SettingsDetailText(row.subtitle)
+                            if (row.trailing.isNotBlank()) SettingsDetailText(row.trailing)
+                        }
+                    } else {
+                        null
+                    },
                 modifier = row.tag?.let { Modifier.testTag(it) } ?: Modifier,
                 onClick = row.onClick,
             )
@@ -1325,6 +1345,15 @@ private fun SettingsUpdateOverviewRow(
     )
 }
 
+private val tabDirectoryIndex by lazy {
+    HomeTab.entries.map { tab -> DirectorySearchItem(tab, tab.titleKey, emptyList()) { emptyList() } }
+}
+
+internal fun directoryTabs(query: String): List<HomeTab> {
+    val clean = CommandPaletteSearchEngine.normalizeText(query)
+    return tabDirectoryIndex.filter { it.matches(clean) }.map { it.item }
+}
+
 @Composable
 internal fun WorkspaceIndex(
     keyboardHelp: Boolean,
@@ -1333,9 +1362,10 @@ internal fun WorkspaceIndex(
     onBack: () -> Unit,
     onNavigate: (HomeTab) -> Unit,
     onOpenLocal: ((String) -> Unit)? = null,
+    canChangeTab: Boolean = true,
 ) {
-    var search by remember { mutableStateOf("") }
-    var showKeys by remember { mutableStateOf(false) }
+    var search by remember(keyboardHelp) { mutableStateOf("") }
+    var showKeys by remember(keyboardHelp) { mutableStateOf(false) }
     ProfileSettingsLayout(
         title = hermesString(if (keyboardHelp) AppStringKey.SETUP_SHORTCUTS else AppStringKey.SETUP_DIRECTORY),
         onBack = onBack,
@@ -1343,10 +1373,6 @@ internal fun WorkspaceIndex(
             HermesIconButton(AppIconName.Search, hermesString(AppStringKey.SETUP_SEARCH), onOpenCommandPalette)
         },
     ) {
-        if (keyboardHelp) {
-            KeyboardHelp()
-            return@ProfileSettingsLayout
-        }
         val focus = LocalFocusManager.current
         CatalogSearchBar(
             query = search,
@@ -1355,46 +1381,62 @@ internal fun WorkspaceIndex(
             inputModifier = Modifier.testTag("directory-search"),
             onSearch = { focus.clearFocus() },
         )
-        if (search.isBlank()) {
-            for (tab in HomeTab.entries) {
-                DirectoryRow(tab.localizedTitle(), tab.icon, tag = "index-${tab.name}") { onNavigate(tab) }
+        val locale = LocalHermesLocale.current
+        val tabs = remember(search, keyboardHelp) { if (keyboardHelp) emptyList() else directoryTabs(search) }
+        val shortcuts = remember(search) { keyboardHelpBindings(search) }
+        val matches =
+            remember(search, locale, keyboardHelp) {
+                if (keyboardHelp || search.isBlank()) emptyList() else filterParityRouteCatalog(search, locale = locale)
             }
-            DirectoryRow(hermesString(AppStringKey.SETUP_SHORTCUTS), HermesIcon.Keyboard, expanded = showKeys) { showKeys = !showKeys }
-            if (showKeys) KeyboardHelp()
-        } else {
-            val locale = LocalHermesLocale.current
-            val matches = filterParityRouteCatalog(search, locale = locale)
-            val localMatches = filterLocalSettingsEntries(search, locale)
-            if (matches.isEmpty() && localMatches.isEmpty()) {
-                Text(hermesString(AppStringKey.SETUP_NOT_FOUND), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(hermesString(AppStringKey.SETUP_CLEAR_SEARCH))
+        val localMatches =
+            remember(search, locale, keyboardHelp) {
+                if (keyboardHelp) emptyList() else filterLocalSettingsEntries(search, locale)
+            }
+        if (tabs.isEmpty() && matches.isEmpty() && localMatches.isEmpty() && shortcuts.isEmpty()) {
+            Text(hermesString(AppStringKey.SETUP_NOT_FOUND), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(hermesString(AppStringKey.SETUP_CLEAR_SEARCH))
+            }
+        }
+        if (!canChangeTab && (tabs.isNotEmpty() || localMatches.isNotEmpty())) {
+            Text(hermesString(AppStringKey.SETUP_SCHEDULE_BUSY), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        for (tab in tabs) {
+            DirectoryRow(tab.localizedTitle(), tab.icon, tag = "index-${tab.name}", enabled = canChangeTab) { onNavigate(tab) }
+        }
+        for (match in matches) {
+            val display = match.route.placement()
+            val detail =
+                if (match.route == ParityRoute.OnboardingReplay) {
+                    hermesString(AppStringKey.SETUP_GUIDE_HINT)
+                } else {
+                    display.group?.localizedTitle(locale)
                 }
+            DirectoryRow(display.localizedTitle(locale), display.icon, detail) { onOpenRoute(match.route) }
+        }
+        for (local in localMatches) {
+            DirectoryRow(local.title, local.icon, local.groupLabel, enabled = canChangeTab) {
+                if (onOpenLocal != null) onOpenLocal(local.localPage) else onOpenCommandPalette()
+            }
+        }
+        if (shortcuts.isNotEmpty()) {
+            if (keyboardHelp || shortcuts.singleOrNull()?.chord?.matchesDisplayQuery(search) == true) {
+                KeyboardHelp(shortcuts)
             } else {
-                for (match in matches) {
-                    val display = match.route.placement()
-                    val detail =
-                        if (match.route == ParityRoute.OnboardingReplay) {
-                            hermesString(AppStringKey.SETUP_GUIDE_HINT)
-                        } else {
-                            display.group?.localizedTitle(locale)
-                        }
-                    DirectoryRow(display.localizedTitle(locale), display.icon, detail) {
-                        onOpenRoute(match.route)
-                    }
+                DirectoryRow(hermesString(AppStringKey.SETUP_SHORTCUTS), HermesIcon.Keyboard, expanded = showKeys) {
+                    showKeys = !showKeys
                 }
-                for (local in localMatches) {
-                    DirectoryRow(local.title, local.icon, local.groupLabel) {
-                        if (onOpenLocal != null) onOpenLocal(local.localPage) else onOpenCommandPalette()
-                    }
-                }
+                if (showKeys) KeyboardHelp(shortcuts)
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyboardHelp() {
+internal fun KeyboardHelp(bindings: List<ExternalShortcutBinding> = ExternalKeyboardShortcutRegistry.bindings) {
+    val locale = LocalHermesLocale.current
+    val colors = MaterialTheme.colorScheme
     Column(
         modifier =
             Modifier
@@ -1403,14 +1445,28 @@ private fun KeyboardHelp() {
                 .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for (binding in ExternalKeyboardShortcutRegistry.bindings) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+        for (binding in bindings) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(binding.label, style = MaterialTheme.typography.bodyMedium)
-                HermesTonalBadge(text = binding.chord.displayLabel(), tone = HermesBadgeTone.Neutral, tabular = false)
+                Text(
+                    binding.action.shortcutTitle(locale),
+                    modifier = Modifier.align(Alignment.CenterVertically).padding(end = 8.dp).width(IntrinsicSize.Max),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    binding.chord.displayLabel(),
+                    modifier =
+                        Modifier
+                            .align(Alignment.CenterVertically)
+                            .background(colors.secondaryContainer, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .width(IntrinsicSize.Max),
+                    color = colors.onSecondaryContainer,
+                    style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Ltr),
+                )
             }
         }
     }

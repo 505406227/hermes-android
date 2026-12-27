@@ -238,15 +238,47 @@ internal object TranscriptInk {
         }
     }
 
+    internal fun documentLabel(
+        format: WebFormat,
+        locale: HermesLocale,
+    ): String {
+        if (format.bitmap) return format.name
+        val svg = format == WebFormat.SVG
+        return when (locale) {
+            HermesLocale.SYSTEM, HermesLocale.ZH_CN -> if (svg) "SVG 图" else "HTML 网页预览"
+            HermesLocale.EN -> if (svg) "SVG graphic" else "HTML preview"
+            HermesLocale.AR -> if (svg) "رسم SVG" else "معاينة HTML"
+            HermesLocale.JA -> if (svg) "SVG 画像" else "HTML プレビュー"
+            HermesLocale.KO -> if (svg) "SVG 이미지" else "HTML 미리보기"
+            HermesLocale.DE -> if (svg) "SVG-Grafik" else "HTML-Vorschau"
+            HermesLocale.FR -> if (svg) "Image SVG" else "Aperçu HTML"
+            HermesLocale.ES -> if (svg) "Imagen SVG" else "Vista previa HTML"
+            HermesLocale.PT_BR -> if (svg) "Imagem SVG" else "Prévia de HTML"
+        }
+    }
+
     internal fun documentFallbackLabel(
         format: WebFormat,
         locale: HermesLocale = HermesLocale.ZH_CN,
-    ): String =
-        when (locale) {
-            HermesLocale.EN -> if (format == WebFormat.SVG) "SVG preview unavailable" else "HTML preview unavailable"
-            HermesLocale.AR -> if (format == WebFormat.SVG) "تعذّر عرض معاينة SVG" else "تعذّر عرض معاينة HTML"
-            else -> if (format == WebFormat.SVG) "SVG 图预览暂不可用" else "HTML 网页预览暂不可用"
+    ): String {
+        val type = format.name
+        return when (locale) {
+            HermesLocale.SYSTEM, HermesLocale.ZH_CN ->
+                when (format) {
+                    WebFormat.SVG -> "SVG 图预览暂不可用"
+                    WebFormat.HTML -> "HTML 网页预览暂不可用"
+                    else -> "$type 图片预览暂不可用"
+                }
+            HermesLocale.EN -> "$type preview unavailable"
+            HermesLocale.AR -> "تعذّر عرض معاينة $type"
+            HermesLocale.JA -> "$type をプレビューできません"
+            HermesLocale.KO -> "$type 미리보기를 표시할 수 없습니다"
+            HermesLocale.DE -> "$type-Vorschau nicht verfügbar"
+            HermesLocale.FR -> "Aperçu $type indisponible"
+            HermesLocale.ES -> "Vista previa $type no disponible"
+            HermesLocale.PT_BR -> "Prévia de $type indisponível"
         }
+    }
 
     internal fun documentFallbackPiece(
         format: WebFormat,

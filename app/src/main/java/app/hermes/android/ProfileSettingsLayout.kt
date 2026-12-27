@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -341,28 +344,69 @@ internal fun SettingsHomeRow(
     index: Int = 0,
     count: Int = 1,
     value: String = "",
+    modifier: Modifier = Modifier,
+    valueLtr: Boolean = false,
     status: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val largeFont = LocalDensity.current.fontScale >= 1.3f
+    val valueStyle =
+        if (valueLtr) {
+            MaterialTheme.typography.bodyMedium.copy(
+                textDirection = TextDirection.Ltr,
+            )
+        } else {
+            MaterialTheme.typography.bodyMedium
+        }
     ProfileSettingsRow(
         title = title,
         iconRes = icon,
         index = index,
         count = count,
-        trailing = {
-            status?.invoke()
-            if (value.isNotBlank()) {
-                Text(
-                    value,
-                    Modifier.widthIn(max = 108.dp),
-                    color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
+        modifier = modifier,
+        supportingContent =
+            if (largeFont && value.isNotBlank()) {
+                {
+                    if (valueLtr) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                            Text(
+                                value,
+                                Modifier.width(IntrinsicSize.Max),
+                                color = scheme.onSurfaceVariant,
+                                style = valueStyle,
+                            )
+                        }
+                    } else {
+                        Text(
+                            value,
+                            Modifier.fillMaxWidth(),
+                            color = scheme.onSurfaceVariant,
+                            style = valueStyle,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+        trailing =
+            if (status != null || (!largeFont && value.isNotBlank())) {
+                {
+                    status?.invoke()
+                    if (!largeFont && value.isNotBlank()) {
+                        Text(
+                            value,
+                            Modifier.widthIn(max = 108.dp),
+                            color = scheme.onSurfaceVariant,
+                            style = valueStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
         onClick = onClick,
     )
 }
