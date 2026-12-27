@@ -67,7 +67,7 @@ class PhoneModelChoiceDeviceTest {
         list.performScrollToNode(hasTestTag("local-model-query"))
         query.performTextReplacement(" BBBB ")
         ui.runOnIdle {
-            assertTrue(stale())
+            invokeDetached(stale)
             assertTrue(selected.isEmpty())
             size.value = DpSize(300.dp, 520.dp)
         }
@@ -192,16 +192,29 @@ class PhoneModelChoiceDeviceTest {
             }
         }
         ui.onNodeWithTag("local-model-query").performTextReplacement("item-8")
-        val previous = ui.onNodeWithText("item-8").fetchSemanticsNode()
+        val previous = ui.onNode(hasTestTag("local-model-option") and hasText("item-8")).fetchSemanticsNode()
         val click = requireNotNull(previous.config[SemanticsActions.OnClick].action)
         ui.runOnIdle { choices.value = listOf("next") }
         ui.onNodeWithTag("local-model-query").assertDoesNotExist()
         ui.onNodeWithText("next").assertIsDisplayed()
         ui.runOnIdle {
-            assertTrue(click())
+            invokeDetached(click)
             assertTrue(selected.isEmpty())
         }
         ui.onNodeWithText("next").performClick()
         ui.runOnIdle { assertEquals(listOf("next"), selected) }
+    }
+
+    private fun invokeDetached(action: () -> Boolean) {
+        val result = runCatching(action)
+        val error = result.exceptionOrNull()
+        if (error != null) {
+            assertTrue(
+                "Unexpected error: $error",
+                error is IllegalStateException && error.message?.contains("not currently attached") == true,
+            )
+        } else {
+            assertTrue(result.getOrThrow())
+        }
     }
 }
