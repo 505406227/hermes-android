@@ -219,6 +219,23 @@ internal class TaskAccess(
         }
     }
 
+    private fun crossesForkBoundary(session: SessionState): Boolean {
+        if (session.placeholderSid) return false
+        if (session.forkQuarantined) return true
+        val keys =
+            buildSet {
+                addAll(session.knownSessionKeys())
+                session.historySessionId?.takeIf(String::isNotBlank)?.let {
+                    add(if (it.sessionProfile() != null) it else profileSessionKey(session.botProfile, it))
+                }
+            }
+        if (keys.size <= 1) return false
+        val combined = state.directory.sessions() + sprint.archivedEntries.values.flatten()
+        val forkChildKeys = sessionForkChildKeys(combined.asSequence(), state.knownForkLinks)
+        val forkParents = sessionForkParentMap(combined.asSequence(), state.knownForkLinks)
+        return session.crossesForkBoundary(forkChildKeys, combined, forkParents)
+    }
+
     fun session(key: String): SessionState? = state.sessions[key] ?: state.composer.takeIf { it.key == key }
 
     fun locate(session: SessionState?): TaskLocation? {
@@ -249,7 +266,8 @@ internal class TaskAccess(
             state.sessions.values.singleOrNull {
                 it.botProfile == profile &&
                     !it.placeholderSid &&
-                    (it.sessionId == id || it.historySessionId == id || it.confirmedRealSid == id)
+                    (it.sessionId == id || it.historySessionId == id || it.confirmedRealSid == id) &&
+                    !crossesForkBoundary(it)
             },
         )
     }
@@ -260,6 +278,7 @@ internal class TaskAccess(
     ): SessionState? {
         if (!active || target == null) return null
         val current = session(target.sessionKey) ?: return null
+        if (crossesForkBoundary(current)) return null
         if (!target.retains(current, api, login, profiles, sprint) || sameTurn && !target.sameTurn(current)) return null
         return current
     }
@@ -296,8 +315,15 @@ internal class TaskAccess(
     fun maySubmit(target: TaskLocation): Boolean {
         val session = actionable(target) ?: return false
         if (!profiles.canStartChat(target.owner.profile) || session.placeholderSid) return false
-        val known = session.knownSessionKeys()
-        return state.directory.sessions().none { it.archived && it.allKnownKeys().any(known::contains) }
+        val index =
+            SessionIdentityIndex.from(
+                state.directory,
+                archived = sprint.archivedEntries.values.flatten(),
+                forkLinks = state.knownForkLinks,
+            )
+        return !index.crossesForkBoundary(session) &&
+            !index.isArchived(session) &&
+            index.findDirectoryEntry(session)?.archived != true
     }
 
     fun actionable(target: TaskLocation?): SessionState? = resolve(target, sameTurn = true)?.takeUnless { it.directoryViewOnly }

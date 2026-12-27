@@ -68,7 +68,7 @@ class SessionEditRowsTest {
         state.directory = SessionDirectory(stored = emptyList())
         val editor = SessionEditRows(state, archives, emptyList()) { true }
         val prior = ShelvedSession("session:$root", previous.title, SessionShelf.Pinned, previous)
-        val missing = listOf(prior).missingRows(emptyList(), { true }, {}).single()
+        val missing = listOf(prior).missingRows(emptyList(), { true }) {}.single()
         val cloud = RemoteSessionSearchHit("tip", "root", "alpha", previous.title, "命中", "gateway")
         val cached = LocalSessionSearchHit(previous, "命中", 1L)
         val updates = SearchTitleUpdates()
@@ -272,5 +272,219 @@ class SessionEditRowsTest {
         assertTrue(assessSessionDelete(current(), null).canDelete)
         local.storedSessionId = "tip-2"
         assertNull(review.current(shown))
+    }
+
+    @Test
+    fun localForkLinkSeparatesCachedAliasesWithoutShrinkingDeleteReview() {
+        val parent = DirectorySession(root, setOf(root, tip), "Parent", 5L, false, archived = true, source = "gateway")
+        val child = previous.copy(sessionId = tip, lineageRootId = root, deletionLineage = setOf(root, tip))
+        state.knownForkLinks = listOf(SessionForkLink(root, tip, "Parent", child.title))
+        val activity = mapOf(root to NativeSessionActivity.Waiting)
+        state.directory = SessionDirectory(stored = listOf(child), activities = activity)
+        state.currentKey = state.trackSession("tip", "alpha").key
+        archives["alpha"] = listOf(parent)
+        val selected = sessionSidebarItems(state, {}, {}, forkLinks = state.knownForkLinks).single { it.selected }
+        val rows = SessionEditRows(state, archives, emptyList()) { it == "alpha" }
+        val checked = requireNotNull(rows.current(selected))
+        assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(checked))
+        assertEquals(setOf(tip), checked.sessionIds)
+        assertNull(checked.status)
+        assertTrue(root in checked.deletionReviewKeys())
+        assertFalse(assessSessionDelete(checked, null).canDelete)
+        val localOnly = selected.copy(directoryEntry = null, sessionIds = setOf(root, tip), isFork = false)
+        val resolved = requireNotNull(rows.current(localOnly))
+        assertEquals(setOf(tip), resolved.sessionIds)
+        assertTrue(resolved.isFork)
+        state.knownForkLinks = emptyList()
+        assertNull(rows.current(selected))
+        state.directory = state.directory.copy(stored = listOf(child.copy(branchedFrom = "root")))
+        assertEquals(setOf(tip), rows.current(selected)?.sessionIds)
+        // When live == null (absent from active directory and archives), ambiguous localHistoryKey stays rejected,
+        // while an explicit localHistoryKey resolves with stale parent aliases still excluded.
+        state.directory = SessionDirectory()
+        archives.clear()
+        val offlineRows = SessionEditRows(state, archives, emptyList()) { it == "alpha" }
+        val offlineAmbiguous = selected.copy(directoryEntry = null, sessionIds = setOf(root, tip), isFork = false, localHistoryKey = null)
+        state.knownForkLinks = listOf(SessionForkLink(root, tip, "Parent", child.title))
+        assertNull(offlineRows.current(offlineAmbiguous))
+        val offlineExplicit = offlineAmbiguous.copy(localHistoryKey = tip)
+        assertEquals(setOf(tip), offlineRows.current(offlineExplicit)?.sessionIds)
+        // Offline shown.isFork == true keeps stale parent aliases excluded even without knownForkLinks.
+        state.knownForkLinks = emptyList()
+        val offlineFork = offlineExplicit.copy(isFork = true)
+        assertEquals(setOf(tip), offlineRows.current(offlineFork)?.sessionIds)
+        val mixed =
+            SessionState("mixed-offline").apply {
+                botProfile = "alpha"
+                sessionId = "root"
+                storedSessionId = "tip"
+            }
+        state.sessions[mixed.key] = mixed
+        assertNull(offlineRows.current(offlineFork))
+
+        // Live entry without branchedFrom or knownForkLinks still keeps shown.isFork isolation.
+        state.sessions.remove(mixed.key)
+        state.knownForkLinks = emptyList()
+        val unrefreshedLive =
+            DirectorySession(tip, setOf(root, tip), child.title, 12L, false, storedSessionId = tip, source = "gateway")
+        state.directory = SessionDirectory(stored = listOf(unrefreshedLive))
+        val liveRows = SessionEditRows(state, emptyMap(), emptyList()) { it == "alpha" }
+        val liveFork = selected.copy(directoryEntry = null, sessionIds = setOf(root, tip), isFork = true, localHistoryKey = tip)
+        assertEquals(setOf(tip), liveRows.current(liveFork)?.sessionIds)
+        state.sessions[mixed.key] = mixed
+        assertNull(liveRows.current(liveFork))
+
+        // Unrefreshed live entry where sessionId still holds root and storedSessionId holds tip (no branchedFrom).
+        val unrefreshedLiveRoot =
+            DirectorySession(root, setOf(root, tip), child.title, 12L, false, storedSessionId = tip, source = "gateway")
+        state.directory = SessionDirectory(stored = listOf(unrefreshedLiveRoot), activities = mapOf(root to NativeSessionActivity.Waiting))
+        val liveRootRows = SessionEditRows(state, emptyMap(), emptyList()) { it == "alpha" }
+        assertNull(liveRootRows.current(liveFork))
+        // Unmasked check: remove tipEditor so only mixed remains (locals.size == 1) and crossesForkBoundary rejects it.
+        val savedTipKey = state.currentKey
+        val savedTipSession = state.sessions.remove(savedTipKey)
+        try {
+            assertNull(liveRootRows.current(liveFork))
+        } finally {
+            if (savedTipSession != null) state.sessions[savedTipKey] = savedTipSession
+        }
+        state.sessions.remove(mixed.key)
+        val parentOnly =
+            SessionState("parent-only").apply {
+                botProfile = "alpha"
+                sessionId = "root"
+                storedSessionId = "root"
+            }
+        state.sessions[parentOnly.key] = parentOnly
+        val resolvedWithParent = requireNotNull(liveRootRows.current(liveFork))
+        assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(resolvedWithParent))
+        assertEquals(setOf(tip), resolvedWithParent.sessionIds)
+        assertFalse(root in resolvedWithParent.sessionIds)
+        assertNull(resolvedWithParent.status)
+        assertFalse(resolvedWithParent.matchesPendingApproval(setOf(root)))
+        state.sessions.remove(parentOnly.key)
+        val resolvedRoot = requireNotNull(liveRootRows.current(liveFork))
+        assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(resolvedRoot))
+        assertEquals(setOf(tip), resolvedRoot.sessionIds)
+        assertEquals(setOf(tip), resolvedRoot.directoryEntry?.aliases)
+        assertTrue(root in resolvedRoot.directoryEntry?.deletionLineage.orEmpty())
+        assertFalse(root in resolvedRoot.sessionIds)
+        assertNull(resolvedRoot.status)
+        assertFalse(resolvedRoot.matchesPendingApproval(setOf(root)))
+
+        // L8: cloudArchived does not exempt non-Archived read-only policies.
+        val archivedShown = shown.copy(cloudArchived = true, directoryEntry = child.copy(archived = true))
+        val archivedDir = SessionDirectory(stored = emptyList())
+        val archivedRows = SessionEditRows(state, mapOf("alpha" to listOf(child.copy(archived = true))), emptyList()) { it == "alpha" }
+        state.directory = archivedDir
+        val nonArchivePolicies =
+            listOf(
+                SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable),
+                SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly),
+                SessionWritePolicy.ReadOnly(ReadOnlyReason.ProfileMissing),
+            )
+        for (policy in nonArchivePolicies) {
+            val ro =
+                SessionState("ro-${policy.reason}").apply {
+                    botProfile = "alpha"
+                    sessionId = "tip"
+                    storedSessionId = "tip"
+                    writePolicy = policy
+                }
+            state.sessions[ro.key] = ro
+            assertNull(archivedRows.current(archivedShown))
+            state.sessions.remove(ro.key)
+        }
+    }
+
+    @Test
+    fun offlineForkMenuDoesNotBorrowItsSavedParentIdForActivityOrApproval() {
+        state.directory = SessionDirectory(activities = mapOf(root to NativeSessionActivity.Waiting))
+        val tipEditor = state.trackSession("tip", "alpha")
+        state.currentKey = tipEditor.key
+        val saved =
+            shown.copy(
+                key = "session:$tip",
+                selected = true,
+                directoryEntry = previous,
+                sessionIds = setOf(tip),
+                localHistoryKey = tip,
+                isFork = true,
+                status = null,
+            )
+        val offline = SessionEditRows(state, emptyMap(), emptyList()) { it == "alpha" }
+
+        fun checkTarget() {
+            val checked = requireNotNull(saved.withCurrentChatStatus(offline))
+            assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(checked))
+            assertEquals(setOf(tip), checked.sessionIds)
+            assertNull(checked.status)
+            assertFalse(checked.matchesPendingApproval(setOf(root)))
+            assertTrue(checked.matchesPendingApproval(setOf(tip)))
+            assertTrue(root in checked.deletionReviewKeys())
+            assertFalse(assessSessionDelete(checked, null).canDelete)
+        }
+
+        checkTarget()
+        val parent = state.trackSession("root", "alpha")
+        assertTrue(parent !== tipEditor)
+        checkTarget()
+        state.knownForkLinks = listOf(SessionForkLink(root, tip, "Parent", "Branch"))
+        checkTarget()
+        assertEquals(tipEditor.key, state.currentKey)
+    }
+
+    @Test
+    fun aDeclaredParentCannotOwnTheChildRowOrItsSelectionBeforeOpeningAnEditor() {
+        val link = SessionForkLink(root, tip, "Parent", "Child")
+        for (links in listOf(listOf(link), emptyList())) {
+            val entry = if (links.isEmpty()) previous.copy(branchedFrom = "root") else previous
+            state.knownForkLinks = links
+            state.directory = SessionDirectory(stored = listOf(entry), activities = mapOf(root to NativeSessionActivity.Waiting))
+            var opened: DirectorySession? = null
+
+            fun child(): SessionSidebarItem =
+                sessionSidebarItems(
+                    state,
+                    onLocal = { error("no local editor") },
+                    onRemote = { opened = it },
+                    forkLinks = links,
+                ).single { it.directoryEntry?.storedSessionId == tip }
+
+            val row = child()
+            assertTrue(row.isFork)
+            assertEquals(setOf(tip), row.sessionIds)
+            assertEquals(SessionDisplayStatus.Idle, row.displayStatus)
+            assertFalse(row.matchesPendingApproval(setOf(root)))
+            assertTrue(row.matchesPendingApproval(setOf(tip)))
+            assertTrue(root in row.deletionReviewKeys())
+            assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(row))
+            row.onSelect()
+            assertEquals(tip, opened?.sessionId)
+            assertEquals(tip, opened?.storedSessionId)
+            assertTrue(state.sessions.isEmpty())
+
+            state.directory = state.directory.copy(activities = mapOf(tip to NativeSessionActivity.Waiting))
+            assertEquals(SessionDisplayStatus.NeedsConfirmation, child().displayStatus)
+        }
+    }
+
+    @Test
+    fun firstPhoneInputBlocksDeletionAndDetachedArchivedReceiptShellRejected() {
+        val local =
+            state.trackSession("tip", "alpha").apply {
+                firstPhoneInput = FirstPhoneInput.created("acct", "alpha", "tip", "ck-1")
+            }
+        val rows = SessionEditRows(state, emptyMap(), emptyList()) { it == "alpha" }
+        val checked = requireNotNull(rows.current(shown))
+        assertEquals("请先核对尚未确认的回复", checked.deletionBlockedReason)
+
+        local.firstPhoneInput = null
+        local.receiptEditorKey = "owner-1"
+        local.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        val archivedEntry = previous.copy(archived = true)
+        val archivedShown = shown.copy(cloudArchived = true, directoryEntry = archivedEntry)
+        val archivedRows = SessionEditRows(state, mapOf("alpha" to listOf(archivedEntry)), emptyList()) { it == "alpha" }
+        assertNull(archivedRows.current(archivedShown))
     }
 }

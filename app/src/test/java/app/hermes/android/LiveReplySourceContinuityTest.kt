@@ -252,4 +252,52 @@ class LiveReplySourceContinuityTest {
         assertNull(row())
         assertNull(row(expected = newOwner))
     }
+
+    private fun introduceFork() {
+        val root = profileSessionKey(profile, "before")
+        val row = DirectorySession(history, setOf(root, history), "Child", 12L, false, branchedFrom = "before")
+        state.directory = SessionDirectory(stored = listOf(row))
+        assertTrue(sessionCrossesForkBoundary(session.knownSessionKeys(), setOf(history), listOf(row)))
+    }
+
+    @Test
+    fun searchMustNotExposeAParentTranscriptUnderItsNewlyConfirmedChild() {
+        session.storedSessionId = "stored"
+        session.messages = listOf(answer)
+        assertEquals(listOf(answer), access.paletteHistories().single().messages)
+        introduceFork()
+        assertTrue(access.paletteHistories().isEmpty())
+        assertEquals(listOf(answer), session.messages)
+    }
+
+    @Test
+    fun anAlreadyVisibleSearchResultLosesItsNavigationTargetWhenAForkAppears() {
+        session.storedSessionId = "stored"
+        session.messages = listOf(answer)
+        val selected = access.paletteHistories().single()
+        assertEquals(session, selected.resolve(access))
+        introduceFork()
+        assertNull(selected.resolve(access))
+    }
+
+    @Test
+    fun locatingAChildMustNotReturnTheOriginalMixedEditor() {
+        session.storedSessionId = "stored"
+        assertEquals(session, access.locate(profile, "stored")?.let { access.resolve(it) })
+        introduceFork()
+        assertNull(access.locate(profile, "stored"))
+    }
+
+    @Test
+    fun aVerifiedPairBelongingToOnePhysicalForkRemainsSearchable() {
+        session.storedSessionId = "stored"
+        session.messages = listOf(answer)
+        val runtime = profileSessionKey(profile, "before")
+        val row =
+            DirectorySession(runtime, setOf(runtime, history), "Child", 12L, false, storedSessionId = history, branchedFrom = "ancestor")
+        state.directory = SessionDirectory(stored = listOf(row))
+        val selected = access.paletteHistories().single()
+        assertEquals(listOf(answer), selected.messages)
+        assertEquals(session, selected.resolve(access))
+    }
 }

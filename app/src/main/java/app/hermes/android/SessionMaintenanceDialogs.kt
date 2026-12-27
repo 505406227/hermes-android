@@ -166,11 +166,13 @@ internal fun selectAllBulkDeleteKeys(
     items: List<SessionSidebarItem>,
     localShelves: List<ShelvedSession> = emptyList(),
     maxCount: Int = MAX_BULK_DELETE_BATCH,
+    forkChildKeys: Set<String> = emptySet(),
 ): Set<String> {
+    val allForkKeys = forkChildKeys + localShelves.mapNotNull { it.entry?.storedSessionId?.takeIf { _ -> it.isFork } }
     val result = LinkedHashSet<String>()
     for (item in items) {
         if (result.size >= maxCount) break
-        val shelf = localShelves.firstOrNull { it.matches(item) }?.shelf
+        val shelf = localShelves.firstOrNull { it.matches(item, allForkKeys) }?.shelf
         val eligibility = assessBulkDeleteEligibility(item, shelf)
         if (eligibility.selectable && eligibility.defaultSelectOnSelectAll) {
             result.add(item.key)

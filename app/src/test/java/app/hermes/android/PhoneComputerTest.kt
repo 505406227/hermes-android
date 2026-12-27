@@ -11,6 +11,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
+import java.util.Locale
 
 class PhoneComputerTest {
     private val socket = "/tmp/hcua-0123456789.sock"
@@ -433,6 +434,8 @@ class PhoneComputerTest {
         assertNull(pixels.fromImage(40, -1))
         val encodedJson = first.encode("shop", null, "ax")
         assertFalse(encodedJson.optBoolean("truncated", false))
+        assertFalse(encodedJson.has("screenshot_width"))
+        assertFalse(encodedJson.has("screenshot_height"))
         val encoded = encodedJson.getJSONArray("elements")
         assertEquals("AXButton", encoded.getJSONObject(0).getString("role"))
         assertEquals("AXCheckBox", encoded.getJSONObject(1).getString("role"))
@@ -482,10 +485,20 @@ class PhoneComputerTest {
                 JSONObject(discoveryCall.execute(toolsCmd, null, """{"method":"tools/list"}""", 10).getString("output"))
                     .getJSONObject("result")
                     .getJSONArray("tools")
-            val toolNames = (0 until toolsJson.length()).map { toolsJson.getJSONObject(it).getString("name") }.toSet()
-            assertTrue("right_click" in toolNames)
-            assertTrue("double_click" in toolNames)
-            assertTrue("drag" in toolNames)
+            val toolList = (0 until toolsJson.length()).map { toolsJson.getJSONObject(it) }
+            val toolNameList = toolList.map { it.getString("name") }
+            assertEquals(1, toolNameList.count { it == "click" })
+            assertFalse("right_click" in toolNameList)
+            assertTrue("double_click" in toolNameList)
+            assertTrue("drag" in toolNameList)
+            val buttonEnum =
+                toolList
+                    .single { it.getString("name") == "click" }
+                    .getJSONObject("inputSchema")
+                    .getJSONObject("properties")
+                    .getJSONObject("button")
+                    .getJSONArray("enum")
+            assertEquals(setOf("left", "right"), setOf(buttonEnum.getString(0), buttonEnum.getString(1)))
 
             // Keys: home, recents, overview, enter, return, back, esc.
             for (key in listOf("home", "recents", "overview", "enter", "return", "back", "escape", "esc")) {
@@ -575,7 +588,10 @@ class PhoneComputerTest {
             reqWithoutAmount3.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down"}"""))
             assertEquals(3, defaultScrollCalls)
 
-            // right_click & click(button="right") & double_click.
+            // right_click (v1.1.1 routes through click + button="right") & click(button="right") & double_click.
+            assertNull(
+                phoneComputerExecution("""{"action":"right_click","element":2,"button":"left"}""", { true }) { JSONObject() },
+            )
             var rightClickCalls = 0
             val rightClick =
                 requireNotNull(
@@ -584,7 +600,24 @@ class PhoneComputerTest {
                         JSONObject().put("ok", true)
                     },
                 )
-            rightClick.run(script("right_click", """{"session":"hermes-0123456789ab","element_index":2}"""))
+            assertTrue(
+                rightClick
+                    .run(script("right_click", """{"session":"hermes-0123456789ab","element_index":2}"""))
+                    .getString("output")
+                    .contains("isError"),
+            )
+            assertTrue(
+                rightClick
+                    .run(script("click", """{"session":"hermes-0123456789ab","element_index":2,"button":"left"}"""))
+                    .getString("output")
+                    .contains("isError"),
+            )
+            assertFalse(
+                rightClick
+                    .run(script("click", """{"session":"hermes-0123456789ab","element_index":2,"button":"right"}"""))
+                    .getString("output")
+                    .contains("isError"),
+            )
             assertEquals(1, rightClickCalls)
 
             var clickRightCalls = 0
@@ -598,6 +631,9 @@ class PhoneComputerTest {
             clickRight.run(script("click", """{"session":"hermes-0123456789ab","element_index":2,"button":"right"}"""))
             assertEquals(1, clickRightCalls)
 
+            assertNull(
+                phoneComputerExecution("""{"action":"double_click","coordinate":[40,80],"button":"right"}""", { true }) { JSONObject() },
+            )
             var doubleClickCalls = 0
             val doubleClick =
                 requireNotNull(
@@ -606,7 +642,18 @@ class PhoneComputerTest {
                         JSONObject().put("ok", true)
                     },
                 )
-            doubleClick.run(script("double_click", """{"session":"hermes-0123456789ab","x":40,"y":80}"""))
+            assertTrue(
+                doubleClick
+                    .run(script("double_click", """{"session":"hermes-0123456789ab","x":40,"y":80,"button":"right"}"""))
+                    .getString("output")
+                    .contains("isError"),
+            )
+            assertFalse(
+                doubleClick
+                    .run(script("double_click", """{"session":"hermes-0123456789ab","x":40,"y":80}"""))
+                    .getString("output")
+                    .contains("isError"),
+            )
             assertEquals(1, doubleClickCalls)
 
             // drag by elements and by coordinates; mismatched coordinates rejected.
@@ -673,5 +720,713 @@ class PhoneComputerTest {
             call.run(click.replace(" --socket", " && foo --socket"))
             call.run("echo " + click.replace("\n", " "))
             assertEquals(0, calls)
+        }
+
+    @Test fun preReadVerificationAndDeliveryModeContractMatchV111() =
+        runBlocking {
+            val fgClick =
+                script(
+                    "click",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,""" +
+                        """"element_index":1,"button":"left","delivery_mode":"foreground"}""",
+                )
+            val seen = mutableListOf<Pair<String, Boolean>>()
+            val clickAfter =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"delivery_mode":"foreground","capture_after":true}""",
+                        { true },
+                    ) {
+                        seen += it.name to it.after
+                        JSONObject().put("ok", true)
+                    },
+                )
+            // Bounded pre-read succeeds once for foreground indexed click without consuming capture_after.
+            val desktop = script("get_desktop_state", """{"session":"hermes-0123456789ab"}""")
+            assertTrue(clickAfter.run(desktop).getString("output").contains("isError"))
+            assertFalse(clickAfter.run(get).getString("output").contains("isError"))
+            assertTrue(clickAfter.run(get).getString("output").contains("isError"))
+            assertFalse(clickAfter.run(fgClick).getString("output").contains("isError"))
+            assertFalse(clickAfter.run(get).getString("output").contains("isError"))
+            assertTrue(clickAfter.run(get).getString("output").contains("isError"))
+            assertEquals(
+                listOf("get_window_state" to false, "click" to false, "get_window_state" to true),
+                seen,
+            )
+
+            // Non-eligible actions refuse pre-read get_window_state.
+            for (nonEligible in listOf(
+                """{"action":"click","element":1}""",
+                """{"action":"click","element":1,"delivery_mode":"background"}""",
+                """{"action":"click","coordinate":[10,20],"delivery_mode":"foreground"}""",
+                """{"action":"type","text":"hi","delivery_mode":"foreground"}""",
+                """{"action":"key","keys":"enter","delivery_mode":"foreground"}""",
+                """{"action":"scroll","direction":"down","delivery_mode":"foreground"}""",
+            )) {
+                var preReadHits = 0
+                val exec =
+                    requireNotNull(
+                        phoneComputerExecution(nonEligible, { true }) {
+                            preReadHits++
+                            JSONObject().put("ok", true)
+                        },
+                    )
+                assertTrue(nonEligible, exec.run(get).getString("output").contains("isError"))
+                assertEquals(nonEligible, 0, preReadHits)
+            }
+
+            // Foreground indexed drag allows 1 pre-read then matching drag.
+            val dragSeen = mutableListOf<String>()
+            val fgDrag =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"drag","from_element":1,"to_element":2,"delivery_mode":"foreground"}""",
+                        { true },
+                    ) {
+                        dragSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(fgDrag.run(get).getString("output").contains("isError"))
+            assertTrue(fgDrag.run(get).getString("output").contains("isError"))
+            val dragPayload =
+                """{"session":"hermes-0123456789ab","from_element":1,"to_element":2,"delivery_mode":"foreground"}"""
+            assertFalse(fgDrag.run(script("drag", dragPayload)).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state", "drag"), dragSeen)
+
+            // Failed, throwing, and oversized pre-reads each seal subsequent writes on single action and run_steps.
+            for (batch in listOf(false, true)) {
+                val spec =
+                    if (batch) {
+                        """{"action":"run_steps","delivery_mode":"foreground","steps":[{"action":"click","element":1}]}"""
+                    } else {
+                        """{"action":"click","element":1,"delivery_mode":"foreground"}"""
+                    }
+                val failSeen = mutableListOf<String>()
+                val failExec =
+                    requireNotNull(
+                        phoneComputerExecution(spec, { true }) {
+                            failSeen += it.name
+                            JSONObject().put("ok", false).put("isError", true)
+                        },
+                    )
+                val failOut = failExec.run(get).getString("output")
+                assertTrue(JSONObject(failOut).optBoolean("isError"))
+                assertTrue(failExec.run(fgClick).getString("output").contains("isError"))
+                assertEquals(listOf("get_window_state"), failSeen)
+
+                val throwSeen = mutableListOf<String>()
+                val throwExec =
+                    requireNotNull(
+                        phoneComputerExecution(spec, { true }) {
+                            throwSeen += it.name
+                            error("boom")
+                        },
+                    )
+                assertTrue(runCatching { throwExec.run(get) }.isFailure)
+                assertTrue(throwExec.run(fgClick).getString("output").contains("isError"))
+                assertEquals(listOf("get_window_state"), throwSeen)
+
+                val hugeSeen = mutableListOf<String>()
+                val hugeExec =
+                    requireNotNull(
+                        phoneComputerExecution(spec, { true }) {
+                            hugeSeen += it.name
+                            JSONObject().put("ok", true).put("blob", "x".repeat(1_048_577))
+                        },
+                    )
+                assertTrue(hugeExec.run(get).getString("output").contains("isError"))
+                assertTrue(hugeExec.run(fgClick).getString("output").contains("isError"))
+                assertEquals(listOf("get_window_state"), hugeSeen)
+            }
+
+            // run_steps accepts top-level delivery_mode, inherits to all steps, and rejects per-step override.
+            assertNull(
+                phoneComputerExecution(
+                    """{"action":"run_steps","steps":[{"action":"click","element":1,"delivery_mode":"foreground"}]}""",
+                    { true },
+                ) { JSONObject() },
+            )
+            assertNull(
+                phoneComputerExecution(
+                    """{"action":"run_steps","delivery_mode":"bogus","steps":[{"action":"click","element":1}]}""",
+                    { true },
+                ) { JSONObject() },
+            )
+            val skipBatchSeen = mutableListOf<String>()
+            val skipBatch =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","delivery_mode":"foreground","steps":[""" +
+                            """{"action":"click","element":1},{"action":"type","text":"hi"}]}""",
+                        { true },
+                    ) {
+                        skipBatchSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            // Step 0 click skips pre-read; step 1 type still refuses pre-read and requires inherited foreground mode.
+            assertFalse(skipBatch.run(fgClick).getString("output").contains("isError"))
+            assertTrue(skipBatch.run(get).getString("output").contains("isError"))
+            val typeBg = script("type_text", """{"session":"hermes-0123456789ab","text":"hi"}""")
+            val typeFg = script("type_text", """{"session":"hermes-0123456789ab","text":"hi","delivery_mode":"foreground"}""")
+            assertTrue(skipBatch.run(typeBg).getString("output").contains("isError"))
+            assertEquals(listOf("click"), skipBatchSeen)
+            val batchOkSeen = mutableListOf<String>()
+            val batchOk =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","delivery_mode":"foreground","steps":[""" +
+                            """{"action":"click","element":1},{"action":"type","text":"hi"}]}""",
+                        { true },
+                    ) {
+                        batchOkSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(batchOk.run(get).getString("output").contains("isError"))
+            assertFalse(batchOk.run(fgClick).getString("output").contains("isError"))
+            assertTrue(batchOk.run(get).getString("output").contains("isError"))
+            assertFalse(batchOk.run(typeFg).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state", "click", "type_text"), batchOkSeen)
+
+            // driverTools advertises delivery_mode enum on control actions.
+            val mcpList = "source snapshot\neval 'cua-driver mcp --socket $socket\n__hermes_rc=0'\nexit 0"
+            val toolsOut =
+                clickAfter.execute(
+                    mcpList,
+                    null,
+                    """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""",
+                    20,
+                )
+            val tools = JSONObject(toolsOut.getString("output")).getJSONObject("result").getJSONArray("tools")
+            val clickSchema =
+                (0 until tools.length())
+                    .map { tools.getJSONObject(it) }
+                    .single { it.getString("name") == "click" }
+                    .getJSONObject("inputSchema")
+                    .getJSONObject("properties")
+                    .getJSONObject("delivery_mode")
+                    .getJSONArray("enum")
+            assertEquals(setOf("background", "foreground"), setOf(clickSchema.getString(0), clickSchema.getString(1)))
+
+            // Symmetric delivery_mode matching for foreground and background/omitted.
+            var fgCalls = 0
+            val fgReq =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"click","element":1,"delivery_mode":"foreground"}""", { true }) {
+                        fgCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            val badMode = script("click", """{"session":"hermes-0123456789ab","element_index":1,"delivery_mode":"other"}""")
+            val wrongMode = script("click", """{"session":"hermes-0123456789ab","element_index":1,"delivery_mode":"background"}""")
+            assertTrue(fgReq.run(badMode).getString("output").contains("isError"))
+            assertTrue(fgReq.run(wrongMode).getString("output").contains("isError"))
+            assertTrue(fgReq.run(click).getString("output").contains("isError"))
+            assertFalse(fgReq.run(fgClick).getString("output").contains("isError"))
+            assertEquals(1, fgCalls)
+
+            for (bgSpec in listOf(
+                """{"action":"click","element":1}""",
+                """{"action":"click","element":1,"delivery_mode":"background"}""",
+            )) {
+                var bgCalls = 0
+                val bgReq =
+                    requireNotNull(
+                        phoneComputerExecution(bgSpec, { true }) {
+                            bgCalls++
+                            JSONObject().put("ok", true)
+                        },
+                    )
+                assertTrue(bgSpec, bgReq.run(fgClick).getString("output").contains("isError"))
+                assertFalse(bgSpec, bgReq.run(click).getString("output").contains("isError"))
+                assertEquals(bgSpec, 1, bgCalls)
+            }
+            assertNull(
+                phoneComputerExecution("""{"action":"click","element":1,"delivery_mode":"bogus"}""", { true }) { JSONObject() },
+            )
+        }
+
+    @Test fun nextScrollStepEnforcesSameWindowContainerAndHaltsOnFailure() =
+        runBlocking {
+            val primary =
+                PhoneElement(
+                    path = "0.0",
+                    role = PhoneRole.Scroll,
+                    label = "页面",
+                    bounds = "0 100 1080 900",
+                    steps = setOf(PhoneStep.Forward),
+                )
+            val secondary =
+                PhoneElement(
+                    path = "0.1",
+                    role = PhoneRole.Scroll,
+                    label = "页面",
+                    bounds = "0 1000 1080 1800",
+                    steps = setOf(PhoneStep.Forward),
+                )
+            val initial =
+                PhoneFrame(
+                    window = 1,
+                    display = 0,
+                    rotation = 0,
+                    elements = listOf(primary, secondary),
+                    truncated = false,
+                    packageName = "com.example.shop",
+                )
+            val continued = decideNextScrollStep(initial, primary, PhoneStep.Forward, initial, live = true, permitted = true)
+            assertTrue(continued is NextScrollDecision.Continue)
+            assertEquals(primary.path, (continued as NextScrollDecision.Continue).target.path)
+
+            val primaryAtEdge = primary.copy(steps = setOf(PhoneStep.Backward))
+            val edgeFrame = initial.copy(elements = listOf(primaryAtEdge, secondary))
+            assertSame(
+                NextScrollDecision.ReachedEdge,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, edgeFrame, live = true, permitted = true),
+            )
+
+            // Disabled or indeterminate container with no opposite direction fails stale instead of reached_edge.
+            val disabledFrame = initial.copy(elements = listOf(primary.copy(steps = emptySet()), secondary))
+            assertSame(
+                NextScrollDecision.Stale,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, disabledFrame, live = true, permitted = true),
+            )
+
+            // Missing bounds on either anchor or refreshed match fails closed to stale.
+            val missingBoxFrame = initial.copy(elements = listOf(primary.copy(bounds = ""), secondary))
+            assertSame(
+                NextScrollDecision.Stale,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, missingBoxFrame, live = true, permitted = true),
+            )
+
+            // Disjoint second "页面" container must not be hijacked if primary disappears.
+            val onlySecondary = initial.copy(elements = listOf(secondary))
+            assertSame(
+                NextScrollDecision.Stale,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, onlySecondary, live = true, permitted = true),
+            )
+
+            // Window or package switch fails stale even while permitted.
+            assertSame(
+                NextScrollDecision.Stale,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, initial.copy(window = 2), live = true, permitted = true),
+            )
+            assertSame(
+                NextScrollDecision.Stale,
+                decideNextScrollStep(
+                    initial,
+                    primary,
+                    PhoneStep.Forward,
+                    initial.copy(packageName = "com.other.app"),
+                    live = true,
+                    permitted = true,
+                ),
+            )
+            assertSame(
+                NextScrollDecision.Stale,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, null, live = true, permitted = true),
+            )
+            assertSame(
+                NextScrollDecision.Restricted,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, initial, live = false, permitted = true),
+            )
+            assertSame(
+                NextScrollDecision.Restricted,
+                decideNextScrollStep(initial, primary, PhoneStep.Forward, initial, live = true, permitted = false),
+            )
+
+            // Any scroll error code seals subsequent steps in run_steps.
+            val scrollCmd =
+                script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":2}""")
+            val typeCmd = script("type_text", """{"session":"hermes-0123456789ab","text":"hi"}""")
+            for (errCode in listOf("stale_element", "not_allowed", "timeout_outcome_unknown")) {
+                val calls = mutableListOf<String>()
+                val batch =
+                    requireNotNull(
+                        phoneComputerExecution(
+                            """{"action":"run_steps","steps":[{"action":"scroll","direction":"down","amount":2},""" +
+                                """{"action":"type","text":"hi"}]}""",
+                            { true },
+                        ) {
+                            calls += it.name
+                            JSONObject()
+                                .put("isError", true)
+                                .put("ok", false)
+                                .put("code", errCode)
+                                .put("steps_executed", 1)
+                        },
+                    )
+                assertTrue(errCode, batch.run(scrollCmd).getString("output").contains(errCode))
+                assertTrue(errCode, batch.run(typeCmd).getString("output").contains("isError"))
+                assertEquals(errCode, listOf("scroll"), calls)
+            }
+        }
+
+    @Test fun boundedReadAttemptsRetriesOnlyTransientMutationsAndFailsClosed() {
+        var transientCalls = 0
+        val recovered =
+            runBoundedReadAttempts { idx ->
+                transientCalls++
+                if (idx == 0) ReadAttemptResult.Retry else ReadAttemptResult.Done("ok")
+            }
+        assertEquals("ok", recovered)
+        assertEquals(2, transientCalls)
+
+        var securityCalls = 0
+        val denied =
+            runBoundedReadAttempts<String> {
+                securityCalls++
+                ReadAttemptResult.Done(null)
+            }
+        assertNull(denied)
+        assertEquals(1, securityCalls)
+
+        var retryCalls = 0
+        val exhausted =
+            runBoundedReadAttempts<String>(maxAttempts = 3) {
+                retryCalls++
+                ReadAttemptResult.Retry
+            }
+        assertNull(exhausted)
+        assertEquals(3, retryCalls)
+    }
+
+    @Test fun setValuePreReadMatchesV111WithoutDeliveryMode() =
+        runBlocking {
+            val setNoMode =
+                script(
+                    "set_value",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"element_index":1,"value":"abc"}""",
+                )
+            val setFgMode =
+                script(
+                    "set_value",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,""" +
+                        """"element_index":1,"value":"abc","delivery_mode":"foreground"}""",
+                )
+
+            // Default/background set_value allows 1 pre-read; refusing delivery_mode seals the execution.
+            val singleSeen = mutableListOf<String>()
+            val single =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"set_value","element":1,"value":"abc"}""", { true }) {
+                        singleSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(single.run(get).getString("output").contains("isError"))
+            assertTrue(single.run(get).getString("output").contains("isError"))
+            assertTrue(single.run(setFgMode).getString("output").contains("isError"))
+            assertTrue(single.run(setNoMode).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state"), singleSeen)
+
+            // Clean pre-read followed by set_value without delivery_mode succeeds once.
+            val cleanSeen = mutableListOf<String>()
+            val cleanSingle =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"set_value","element":1,"value":"abc"}""", { true }) {
+                        cleanSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(cleanSingle.run(get).getString("output").contains("isError"))
+            assertFalse(cleanSingle.run(setNoMode).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state", "set_value"), cleanSeen)
+
+            // get_desktop_state is strictly vision-only and must be refused under ax/som/default capture modes.
+            val desktop = script("get_desktop_state", """{"session":"hermes-0123456789ab"}""")
+            for (deniedSpec in listOf(
+                """{"action":"capture","mode":"ax"}""",
+                """{"action":"capture","mode":"som"}""",
+                """{"action":"capture"}""",
+            )) {
+                val exec = requireNotNull(phoneComputerExecution(deniedSpec, { true }) { error("must refuse $deniedSpec") })
+                assertTrue(exec.run(desktop).getString("output").contains("isError"))
+            }
+            val visionModes = mutableListOf<String>()
+            val visionExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"capture","mode":"vision"}""", { true }) {
+                        visionModes += it.mode
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(visionExec.run(desktop).getString("output").contains("isError"))
+            assertEquals(listOf("vision"), visionModes)
+
+            // Failed pre-read before set_value seals the subsequent write.
+            val failSeen = mutableListOf<String>()
+            val failExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"set_value","element":1,"value":"abc"}""", { true }) {
+                        failSeen += it.name
+                        JSONObject().put("ok", false).put("isError", true)
+                    },
+                )
+            val failOut = failExec.run(get).getString("output")
+            assertTrue(JSONObject(failOut).optBoolean("isError"))
+            assertTrue(failExec.run(setNoMode).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state"), failSeen)
+
+            // Foreground run_steps: wrong set_value delivery_mode seals the batch after pre-read.
+            val batchSpec =
+                """{"action":"run_steps","delivery_mode":"foreground","steps":[""" +
+                    """{"action":"set_value","element":1,"value":"abc"},{"action":"key","keys":"enter"}]}"""
+            val keyNoMode = script("press_key", """{"session":"hermes-0123456789ab","key":"enter"}""")
+            val keyFgMode =
+                script("press_key", """{"session":"hermes-0123456789ab","key":"enter","delivery_mode":"foreground"}""")
+
+            val badSetSeen = mutableListOf<String>()
+            val badSetBatch =
+                requireNotNull(
+                    phoneComputerExecution(batchSpec, { true }) {
+                        badSetSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(badSetBatch.run(get).getString("output").contains("isError"))
+            assertTrue(badSetBatch.run(setFgMode).getString("output").contains("isError"))
+            assertTrue(badSetBatch.run(setNoMode).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state"), badSetSeen)
+
+            // Foreground run_steps: valid set_value followed by omitted key delivery_mode seals the batch.
+            val badKeySeen = mutableListOf<String>()
+            val badKeyBatch =
+                requireNotNull(
+                    phoneComputerExecution(batchSpec, { true }) {
+                        badKeySeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(badKeyBatch.run(get).getString("output").contains("isError"))
+            assertFalse(badKeyBatch.run(setNoMode).getString("output").contains("isError"))
+            assertTrue(badKeyBatch.run(keyNoMode).getString("output").contains("isError"))
+            assertTrue(badKeyBatch.run(keyFgMode).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state", "set_value"), badKeySeen)
+
+            // Foreground run_steps: happy path runs pre-read, set_value without mode, then foreground press_key.
+            val batchSeen = mutableListOf<String>()
+            val batch =
+                requireNotNull(
+                    phoneComputerExecution(batchSpec, { true }) {
+                        batchSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(batch.run(get).getString("output").contains("isError"))
+            assertFalse(batch.run(setNoMode).getString("output").contains("isError"))
+            assertFalse(batch.run(keyFgMode).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state", "set_value", "press_key"), batchSeen)
+
+            // driverTools does not advertise delivery_mode on set_value.
+            val mcpList = "source snapshot\neval 'cua-driver mcp --socket $socket\n__hermes_rc=0'\nexit 0"
+            val toolsOut =
+                single.execute(
+                    mcpList,
+                    null,
+                    """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""",
+                    20,
+                )
+            val tools = JSONObject(toolsOut.getString("output")).getJSONObject("result").getJSONArray("tools")
+            val setValueProps =
+                (0 until tools.length())
+                    .map { tools.getJSONObject(it) }
+                    .single { it.getString("name") == "set_value" }
+                    .getJSONObject("inputSchema")
+                    .getJSONObject("properties")
+            assertFalse(setValueProps.has("delivery_mode"))
+        }
+
+    @Test fun preReadPreservesAxModeAndFlagsIsPreRead() =
+        runBlocking {
+            val recorded = mutableListOf<Triple<String, String, Boolean>>()
+            val exec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"delivery_mode":"foreground","capture_after":true}""",
+                        { true },
+                    ) {
+                        recorded += Triple(it.name, it.mode, it.isPreRead)
+                        JSONObject().put("ok", true)
+                    },
+                )
+            val preAx = script("get_window_state", """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"include_screenshot":false}""")
+            val fgClick =
+                script(
+                    "click",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,""" +
+                        """"element_index":1,"button":"left","delivery_mode":"foreground"}""",
+                )
+            assertFalse(exec.run(preAx).getString("output").contains("isError"))
+            assertFalse(exec.run(fgClick).getString("output").contains("isError"))
+            assertFalse(exec.run(get).getString("output").contains("isError"))
+            assertEquals(
+                listOf(
+                    Triple("get_window_state", "som", true),
+                    Triple("click", "som", false),
+                    Triple("get_window_state", "som", false),
+                ),
+                recorded,
+            )
+
+            val axRecorded = mutableListOf<Triple<String, String, Boolean>>()
+            val axExec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"mode":"ax","delivery_mode":"foreground"}""",
+                        { true },
+                    ) {
+                        axRecorded += Triple(it.name, it.mode, it.isPreRead)
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(axExec.run(preAx).getString("output").contains("isError"))
+            assertEquals(listOf(Triple("get_window_state", "ax", true)), axRecorded)
+
+            assertEquals("som", resolvePreReadMode("som"))
+            assertEquals("ax", resolvePreReadMode("ax"))
+            assertEquals("vision", resolvePreReadMode("vision"))
+            assertNull(
+                phoneComputerExecution(
+                    """{"action":"click","element":1,"mode":"vision","delivery_mode":"foreground"}""",
+                    { true },
+                ) { JSONObject().put("ok", true) },
+            )
+            assertNull(
+                phoneComputerExecution(
+                    """{"action":"run_steps","mode":"vision","steps":[{"action":"click","element":1,"delivery_mode":"foreground"}]}""",
+                    { true },
+                ) { JSONObject().put("ok", true) },
+            )
+            assertNotNull(
+                phoneComputerExecution(
+                    """{"action":"click","coordinate":[100,200],"mode":"vision","capture_after":true}""",
+                    { true },
+                ) { JSONObject().put("ok", true) },
+            )
+
+            assertTrue(shouldCaptureVisualSafetyPixels("som", canCapture = true))
+            assertFalse(shouldIncludeWireScreenshot("som", includeScreenshotArg = false))
+            assertTrue(shouldIncludeWireScreenshot("som", includeScreenshotArg = true))
+            assertFalse(shouldCaptureVisualSafetyPixels("ax", canCapture = true))
+            assertFalse(shouldIncludeWireScreenshot("ax", includeScreenshotArg = true))
+            assertFalse(shouldCaptureVisualSafetyPixels("som", canCapture = false))
+
+            val rowA = PhoneElement("0.1", PhoneRole.Button, "Item 1", "10 100 300 160")
+            val rowB = PhoneElement("0.1", PhoneRole.Button, "Item 1", "10 40 300 100")
+            val clockA = PhoneElement("0.2", PhoneRole.Button, "12:00", "10 10 120 30")
+            val clockB = PhoneElement("0.2", PhoneRole.Button, "12:01", "10 10 120 30")
+            val container = GuideVisualBox(0, 50, 400, 500)
+            val frameA = PhoneFrame(1, 0, 0, listOf(rowA, clockA), packageName = "com.example.app")
+            val frameClockTick = PhoneFrame(1, 0, 0, listOf(rowA, clockB), packageName = "com.example.app")
+            val frameMoved = PhoneFrame(1, 0, 0, listOf(rowB, clockA), packageName = "com.example.app")
+            val nextContainer = GuideVisualBox(0, 30, 400, 500)
+            val shiftedRow = PhoneElement("0.1", PhoneRole.Button, "Item 1", "10 35 300 45")
+            val frameShifted = PhoneFrame(1, 0, 0, listOf(shiftedRow), packageName = "com.example.app")
+            assertFalse(didAxScrollProgress(frameA, frameA, container))
+            assertFalse(didAxScrollProgress(frameA, frameClockTick, container))
+            assertTrue(didAxScrollProgress(frameA, frameMoved, container))
+            assertTrue(didAxScrollProgress(frameA, frameShifted, container, nextContainer))
+
+            assertNull(
+                phoneComputerExecution(
+                    """{"action":"set_value","element":1,"value":"hi","delivery_mode":"foreground"}""",
+                    { true },
+                ) { error("must reject standalone set_value with delivery_mode") },
+            )
+            val view = PhoneComputerView(frameA, pid = 3)
+            assertNull(view.locate(1L, null))
+            assertNull(view.locate(1L, "wrong-token"))
+            assertSame(rowA, view.locate(1L, view.elementToken(1)))
+            val noPixelsEl = view.encode("Title", png = null, mode = "som").getJSONArray("elements").getJSONObject(0)
+            assertTrue(noPixelsEl.has("frame"))
+            assertFalse(noPixelsEl.has("screenshot_frame"))
+
+            val pixels = PhonePixels(GuideVisualBox(0, 0, 400, 500), 400, 500, "d", emptyList())
+            val pixelView = PhoneComputerView(frameA, pid = 3, pixels = pixels)
+            val noPngJson = pixelView.encode("Title", png = null, mode = "som")
+            val noPngEl = noPngJson.getJSONArray("elements").getJSONObject(0)
+            assertTrue(noPngEl.has("frame"))
+            assertFalse(noPngEl.has("screenshot_frame"))
+            assertTrue(noPngJson.has("screenshot_width"))
+            assertTrue(noPngJson.has("screenshot_height"))
+            assertFalse(noPngJson.has("screenshot_png_b64"))
+            val withPngEl = pixelView.encode("Title", png = "abc", mode = "som").getJSONArray("elements").getJSONObject(0)
+            assertTrue(withPngEl.has("screenshot_frame"))
+
+            val singleSealExec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"delivery_mode":"foreground"}""",
+                        { true },
+                    ) { JSONObject().put("ok", true) },
+                )
+            val wrongClick =
+                script(
+                    "click",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,""" +
+                        """"element_index":2,"button":"left","delivery_mode":"foreground"}""",
+                )
+            assertFalse(singleSealExec.run(preAx).getString("output").contains("isError"))
+            assertTrue(singleSealExec.run(wrongClick).getString("output").contains("isError"))
+            assertTrue(singleSealExec.run(fgClick).getString("output").contains("isError"))
+
+            val prevLocale = Locale.getDefault()
+            try {
+                Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+                val scrollExec =
+                    requireNotNull(
+                        phoneComputerExecution(
+                            """{"action":"scroll","element":1,"direction":"RIGHT","delivery_mode":"foreground"}""",
+                            { true },
+                        ) { JSONObject().put("ok", true) },
+                    )
+                val scrollCall =
+                    script(
+                        "scroll",
+                        """{"session":"hermes-0123456789ab","window_id":2,"pid":3,""" +
+                            """"element_index":1,"direction":"right","delivery_mode":"foreground"}""",
+                    )
+                assertFalse(scrollExec.run(preAx).getString("output").contains("isError"))
+                assertFalse(scrollExec.run(scrollCall).getString("output").contains("isError"))
+            } finally {
+                Locale.setDefault(prevLocale)
+            }
+
+            assertNull(
+                phoneComputerExecution(
+                    """{"action":"run_steps","delivery_mode":"foreground","steps":[""" +
+                        """{"action":"set_value","element":1,"value":"hi"},""" +
+                        """{"action":"click","element":1}]}""",
+                    { true },
+                ) { error("second step must not use element index") },
+            )
+            val batchRequests = mutableListOf<Pair<String, JSONObject>>()
+            val batchExec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","delivery_mode":"foreground","steps":[""" +
+                            """{"action":"set_value","element":1,"value":"hi"},""" +
+                            """{"action":"type","text":"hi"}]}""",
+                        { true },
+                    ) {
+                        batchRequests += it.name to it.request
+                        JSONObject().put("ok", true)
+                    },
+                )
+            val setCall =
+                script(
+                    "set_value",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"element_index":1,"value":"hi"}""",
+                )
+            val typeFg = script("type_text", """{"session":"hermes-0123456789ab","text":"hi","delivery_mode":"foreground"}""")
+            assertFalse(batchExec.run(preAx).getString("output").contains("isError"))
+            assertFalse(batchExec.run(setCall).getString("output").contains("isError"))
+            assertFalse(batchExec.run(typeFg).getString("output").contains("isError"))
+            val setReq = batchRequests.single { it.first == "set_value" }.second
+            val typeReq = batchRequests.single { it.first == "type_text" }.second
+            assertFalse(setReq.has("delivery_mode"))
+            assertEquals("foreground", typeReq.optString("delivery_mode"))
         }
 }

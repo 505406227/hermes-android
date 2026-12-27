@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,16 +84,21 @@ internal fun collectUnavailableSessionKeys(
     directory: SessionDirectory,
     sid: String,
     forkChildKeys: Set<String> = emptySet(),
+    archivedEntries: Collection<DirectorySession> = emptyList(),
+    forkParentsByChild: Map<String, Set<String>> = emptyMap(),
 ): Set<String> {
     val targetProfile = sid.sessionProfile()
+    val allEntries = directory.sessions() + archivedEntries
+    val effectiveParents =
+        if (forkParentsByChild.isEmpty()) sessionForkParentMap(allEntries.asSequence(), emptyList()) else forkParentsByChild
     val keys = linkedSetOf<String>()
     if (sid.isNotBlank()) keys.add(sid)
     var grew = true
     while (grew) {
         grew = false
-        for (entry in directory.sessions()) {
+        for (entry in allEntries) {
             if (entry.sessionId.sessionProfile() != targetProfile) continue
-            val entryKeys = entry.normalizedForForks(forkChildKeys).allKnownKeys()
+            val entryKeys = entry.routingKeys(forkChildKeys, effectiveParents)
             if (entryKeys.any { it in keys } && keys.addAll(entryKeys)) {
                 grew = true
             }
@@ -100,8 +106,11 @@ internal fun collectUnavailableSessionKeys(
         for (session in sessions) {
             if (session.botProfile != targetProfile) continue
             val sessionKeys = session.knownSessionKeys()
-            if (sessionKeys.any { it in keys } && keys.addAll(sessionKeys)) {
-                grew = true
+            if (sessionKeys.any { it in keys }) {
+                if (session.crossesForkBoundary(forkChildKeys, allEntries, effectiveParents)) continue
+                if (keys.addAll(sessionKeys)) {
+                    grew = true
+                }
             }
         }
     }
@@ -128,7 +137,7 @@ internal fun SessionState.holdPendingIfDenied(denied: Boolean): Boolean {
 internal fun SessionState.clearUnavailableHistory() {
     historyEpoch++
     holdForAccessLoss()
-    attachmentState = AttachmentState.Detached
+    if (attachmentState != AttachmentState.Unattachable) attachmentState = AttachmentState.Detached
     subagentWatchJob?.cancel()
     subagentWatchJob = null
     retainedSubagents = emptyList()
@@ -151,8 +160,9 @@ internal fun purgeUnavailableReadingPositions(
     sid: String,
     directory: SessionDirectory = SessionDirectory(),
     forkChildKeys: Set<String> = emptySet(),
+    archivedEntries: Collection<DirectorySession> = emptyList(),
 ) {
-    val keys = collectUnavailableSessionKeys(sessions, directory, sid, forkChildKeys)
+    val keys = collectUnavailableSessionKeys(sessions, directory, sid, forkChildKeys, archivedEntries)
     for (key in keys) {
         store.remove(key.sessionProfile(), key.rawSessionId())
     }
@@ -252,6 +262,7 @@ internal class SessionHistoryLoader(
     private val onAfterHistorySync: (SessionState) -> Unit = {},
     private val readGrant: (String) -> Long? = { 0L },
     private val sourceOwner: ((String) -> String?)? = null,
+    private val archivedEntries: () -> Collection<DirectorySession> = { emptyList() },
 ) {
     @Volatile
     private var localSearch: SessionHistorySearch = localSearch
@@ -312,15 +323,24 @@ internal class SessionHistoryLoader(
                     !row.matchesArtifactSource(key, owner)
             }
 
+    private val lastUnavailableEvictionEpoch = HashMap<String, Long>()
+
     fun isProfileAllowed(profile: String?): Boolean = canDisplayProfile(profile)
 
     fun evictRevokedProfiles() {
         transcripts.evictWhere { !canDisplayProfile(it.sessionProfile()) }
+        lastUnavailableEvictionEpoch.keys.removeAll { key ->
+            val session = state.sessions[key]
+            session == null || !canDisplayProfile(session.botProfile)
+        }
     }
 
     fun evictSessions(keys: Set<String>) {
         if (keys.isEmpty()) return
         transcripts.evictWhere { it in keys }
+        lastUnavailableEvictionEpoch.keys.removeAll { key ->
+            key in keys || state.sessions[key]?.let { session -> keys.any(session::matchesSessionKey) } != false
+        }
     }
 
     fun invalidateSessionReads(keys: Set<String>) {
@@ -345,13 +365,81 @@ internal class SessionHistoryLoader(
             },
         )
 
-    private fun historyEntry(id: String): DirectorySession? {
-        val forkChildKeys = state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
-        return state.directory
-            .sessions()
-            .map { it.normalizedForForks(forkChildKeys) }
-            .singleOrNull { it.storedSessionId.sessionProfile() == id.sessionProfile() && id in it.allKnownKeys() }
+    private inline fun <T> withReadSnapshot(block: () -> T): T {
+        val snapshot = Snapshot.takeSnapshot()
+        return try {
+            snapshot.enter(block)
+        } finally {
+            snapshot.dispose()
+        }
     }
+
+    internal fun crossesForkBoundary(s: SessionState): Boolean =
+        withReadSnapshot {
+            s.crossesForkBoundary(
+                currentForkChildKeys(),
+                state.directory.sessions() + archivedEntries(),
+                currentForkParentMap(),
+            )
+        }
+
+    private fun currentForkChildKeys(): Set<String> =
+        sessionForkChildKeys(
+            state.directory.sessions().asSequence() + archivedEntries().asSequence(),
+            state.knownForkLinks,
+        )
+
+    private fun currentForkParentMap(): Map<String, Set<String>> =
+        sessionForkParentMap(
+            state.directory.sessions().asSequence() + archivedEntries().asSequence(),
+            state.knownForkLinks,
+        )
+
+    private fun mergeByStoredId(
+        entries: Iterable<DirectorySession>,
+        forkChildKeys: Set<String>,
+        forkParentsByChild: Map<String, Set<String>>,
+    ): List<DirectorySession> {
+        val merged = LinkedHashMap<String, DirectorySession>()
+        val unkeyed = mutableListOf<DirectorySession>()
+        for (entry in entries) {
+            val normalized = entry.normalizedForForks(forkChildKeys, forkParentsByChild)
+            val key = normalized.storedSessionId
+            if (key.isBlank()) {
+                unkeyed += normalized
+            } else {
+                val prev = merged[key]
+                merged[key] =
+                    if (prev == null) {
+                        normalized
+                    } else {
+                        mergeDuplicateStoredEntry(prev, normalized, forkChildKeys, forkParentsByChild)
+                    }
+            }
+        }
+        return merged.values.toList() + unkeyed
+    }
+
+    private fun historyEntry(id: String): DirectorySession? =
+        withReadSnapshot {
+            val forkChildKeys = currentForkChildKeys()
+            val forkParents = currentForkParentMap()
+            val mergedAll = mergeByStoredId(archivedEntries() + state.directory.sessions(), forkChildKeys, forkParents)
+            val exactMatches = mergedAll.filter { it.storedSessionId == id }
+            if (exactMatches.isNotEmpty()) {
+                return@withReadSnapshot exactMatches.singleOrNull()
+            }
+            val aliasMatches =
+                mergedAll.filter {
+                    it.storedSessionId.sessionProfile() == id.sessionProfile() &&
+                        id in it.routingKeys(forkChildKeys, forkParents)
+                }
+            val archivedAliasMatches = aliasMatches.filter { it.archived }
+            if (archivedAliasMatches.isNotEmpty()) {
+                return@withReadSnapshot archivedAliasMatches.singleOrNull()
+            }
+            aliasMatches.singleOrNull()
+        }
 
     fun fingerprint(id: String): TranscriptFingerprint =
         historyEntry(id)?.transcriptFingerprint()
@@ -365,6 +453,7 @@ internal class SessionHistoryLoader(
         clearConfirmedOnEmpty: Boolean = false,
     ) {
         if (s.placeholderSid || s.botProfile == null) return
+        if (crossesForkBoundary(s)) return
         if (!matchesCurrentOwner(s.botProfile, version.transcriptId, page)) return
         s.applyLatestPage(
             page,
@@ -442,7 +531,7 @@ internal class SessionHistoryLoader(
         val callerJob = coroutineContext[Job]
         val startUnavailable = unavailableVersion(sid)
         val profile = sid.sessionProfile() ?: return SessionMessagesOutcome.Failure("本地旧记录缺少 Bot 身份", retryable = false)
-        if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure(REVOKED_BOT_HISTORY_ERROR, false, 403)
+        if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure(REVOKED_BOT_HISTORY_ERROR, false)
         val search = localSearch
         val resolved = if (exactPhysical) sid else (historyEntry(sid)?.storedSessionId ?: sid)
         val read = search.beginHistoryRead(resolved, offset)
@@ -456,15 +545,17 @@ internal class SessionHistoryLoader(
             }
 
         fun changedTranscript() = SessionMessagesOutcome.Failure("会话已压缩续接，请刷新后重试", retryable = true)
+
+        fun unavailableRace() = SessionMessagesOutcome.Failure("会话状态已变化，请刷新后查看", retryable = false)
         val grant =
             readGrant(profile)
                 ?: return SessionMessagesOutcome.Failure("请先确认此 Bot 的访问权限。", false)
         if (expectedGrant != null && grant != expectedGrant) {
-            return SessionMessagesOutcome.Failure("此 Bot 的访问权限已变化，请重新选择。", false, 403)
+            return SessionMessagesOutcome.Failure("此 Bot 的访问权限已变化，请重新选择。", false)
         }
         val capturedOwner = sourceAt(profile)
         if (checkExpectedOwner && capturedOwner != expectedOwner) {
-            return SessionMessagesOutcome.Failure("会话归属已变化，请重新选择。", false, 403)
+            return SessionMessagesOutcome.Failure("会话归属已变化，请重新选择。", false)
         }
         val authenticated = api.nativeGateway.authenticationGeneration
         val endpoint = api.services.rest("/api/sessions/${resolved.rawSessionId()}/messages", profile = profile)
@@ -506,20 +597,35 @@ internal class SessionHistoryLoader(
                             ) {
                                 return@withContext false
                             }
-                            val forkChildKeys =
-                                state.knownForkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
-                            val unavailableKeys = collectUnavailableSessionKeys(state.sessions.values, state.directory, sid, forkChildKeys)
+                            val forkChildKeys = currentForkChildKeys()
+                            val forkParents = currentForkParentMap()
+                            val unavailableKeys =
+                                collectUnavailableSessionKeys(
+                                    state.sessions.values,
+                                    state.directory,
+                                    sid,
+                                    forkChildKeys,
+                                    archivedEntries(),
+                                    forkParents,
+                                )
                             bumpUnavailableVersions(unavailableKeys)
                             transcripts.evictWhere(keepRequest = callerJob) { it in unavailableKeys }
+                            val combinedEntries = state.directory.sessions() + archivedEntries()
+                            val evictedSessions = mutableListOf<SessionState>()
+                            for (session in state.sessions.values) {
+                                if (unavailableKeys.any(session::matchesSessionKey)) {
+                                    if (session.crossesForkBoundary(forkChildKeys, combinedEntries, forkParents)) {
+                                        session.applyQuarantinedWritePolicy()
+                                    }
+                                    session.clearUnavailableHistory()
+                                    evictedSessions += session
+                                }
+                            }
                             for (key in unavailableKeys) {
                                 localSearch.forgetSession(state.appScope, key)
                                 onSessionUnavailable(key)
                             }
-                            for (session in state.sessions.values) {
-                                if (unavailableKeys.any(session::matchesSessionKey)) {
-                                    session.clearUnavailableHistory()
-                                }
-                            }
+                            evictedSessions.forEach { lastUnavailableEvictionEpoch[it.key] = it.historyEpoch }
                             true
                         }
                     if (!current) return changedTranscript()
@@ -528,15 +634,15 @@ internal class SessionHistoryLoader(
             is SessionMessagesOutcome.Success -> {
                 if (state.logged && gen == state.authGeneration) {
                     if (unavailableVersion(sid) != startUnavailable) {
-                        return SessionMessagesOutcome.Failure("此会话已不可访问", false, 404)
+                        return unavailableRace()
                     }
                     val activeSearch = localSearch
                     val wire = out.messages.honorHiddenRows().verifiedTranscript(capturedOwner, resolved)
                     val rows = activeSearch.restoreKnownNotices(resolved, wire)
-                    if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure("此 Bot 已不可访问", false, 403)
+                    if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure("此 Bot 已不可访问", false)
                     if (!sameTranscript()) return changedTranscript()
                     if (unavailableVersion(sid) != startUnavailable) {
-                        return SessionMessagesOutcome.Failure("此会话已不可访问", false, 404)
+                        return unavailableRace()
                     }
                     if (state.logged && gen == state.authGeneration) {
                         val stillAvailable =
@@ -555,8 +661,8 @@ internal class SessionHistoryLoader(
                                 }
                             }
                         if (!stillAvailable) {
-                            if (!sameTranscript()) return changedTranscript()
-                            return SessionMessagesOutcome.Failure("此会话已不可访问", false, 404)
+                            if (!canDisplayProfile(profile)) return SessionMessagesOutcome.Failure("此 Bot 已不可访问", false)
+                            return changedTranscript()
                         }
                         if (!currentRead()) return changedTranscript()
                         activeSearch.recordHistory(resolved, rows, latestPageHasMore = out.hasMore, read = read)
@@ -582,18 +688,20 @@ internal class SessionHistoryLoader(
         val token = pagination?.loadMoreToken
         val epoch = pagination?.historyEpoch
 
-        fun current() =
-            stillCurrent() &&
-                (
-                    pagination == null ||
-                        pagination.loadMoreToken == token &&
-                        pagination.historyEpoch == epoch &&
-                        pagination.historySessionId == sid.rawSessionId() &&
-                        pagination.botProfile == sid.sessionProfile()
-                )
+        fun current(): Boolean {
+            if (!stillCurrent()) return false
+            if (pagination == null) return true
+            return withReadSnapshot {
+                !crossesForkBoundary(pagination) &&
+                    pagination.loadMoreToken == token &&
+                    pagination.historyEpoch == epoch &&
+                    pagination.historySessionId == sid.rawSessionId() &&
+                    pagination.botProfile == sid.sessionProfile()
+            }
+        }
         if (!current()) return null
         return when (val out = fetchHistory(sid, offset, stillCurrent = ::current)) {
-            is SessionMessagesOutcome.Success -> HistoryPage(out.messages, out.hasMore)
+            is SessionMessagesOutcome.Success -> if (current()) HistoryPage(out.messages, out.hasMore) else null
             else -> null
         }
     }
@@ -612,6 +720,11 @@ internal class SessionHistoryLoader(
         if (s.botProfile == null || s.placeholderSid) return
         if (!canDisplayProfile(s.botProfile)) {
             clearRevokedProfileHistory(listOf(s), canDisplayProfile)
+            return
+        }
+        if (crossesForkBoundary(s)) {
+            s.historyRequest = null
+            s.historyRetrying = false
             return
         }
         val sid = s.historySessionId?.takeIf(String::isNotBlank) ?: return
@@ -653,6 +766,7 @@ internal class SessionHistoryLoader(
         val startGrant = readGrant(profile)
         val auth = state.authGeneration
         val epoch = s.historyEpoch
+        val startEvictedEpoch = lastUnavailableEvictionEpoch[s.key]
         val token = ++s.historyRequestToken
         s.historyRequest = version
         s.historyRetrying = s.messages.isEmpty() || (effectiveForce && !confirming)
@@ -660,7 +774,11 @@ internal class SessionHistoryLoader(
             try {
                 val outcome = transcripts.load(version, effectiveForce, manual)
                 val selfClearedUnavailable =
-                    outcome is SessionMessagesOutcome.Failure && outcome.httpCode in setOf(403, 404)
+                    outcome is SessionMessagesOutcome.Failure &&
+                        outcome.httpCode in setOf(403, 404) &&
+                        s.previewUnavailable &&
+                        lastUnavailableEvictionEpoch[s.key] == s.historyEpoch &&
+                        s.historyEpoch != startEvictedEpoch
                 if (auth != state.authGeneration ||
                     state.sessions[s.key] !== s ||
                     s.historyRequestToken != token ||
@@ -693,7 +811,7 @@ internal class SessionHistoryLoader(
                         if (!canDisplayProfile(s.botProfile)) {
                             clearRevokedProfileHistory(listOf(s), canDisplayProfile)
                         } else if (outcome.httpCode in setOf(403, 404)) {
-                            s.clearUnavailableHistory()
+                            if (!s.previewUnavailable) s.clearUnavailableHistory()
                             s.historyError = historyErrorMessage(outcome.httpCode, outcome.message)
                         } else if (s.messages.isEmpty() || force) {
                             s.historyError = historyErrorMessage(outcome.httpCode, outcome.message)

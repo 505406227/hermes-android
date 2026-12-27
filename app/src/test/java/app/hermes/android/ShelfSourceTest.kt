@@ -140,7 +140,7 @@ class ShelfSourceTest {
         }
         assertFalse(resolveSidebarRowActionPolicy(missing, true, SidebarMutationCallbacks(), null).canOrganize)
         assertNull(ArchiveTarget.from(missing))
-        assertTrue(saved.missingRows(listOf(direct), { true }, {}).isEmpty())
+        assertTrue(saved.missingRows(listOf(direct), { true }) {}.isEmpty())
         assertEquals("writer" to "tip", resolveSidebarPhysicalSessionId(direct))
     }
 
@@ -153,21 +153,21 @@ class ShelfSourceTest {
         assertEquals(root, restored.entry?.lineageRootId)
         assertEquals(tip, restored.entry?.storedSessionId)
         assertEquals("gateway", restored.entry?.source)
-        val row = listOf(restored).missingRows(emptyList(), { true }, {}).single()
+        val row = listOf(restored).missingRows(emptyList(), { true }) {}.single()
         assertEquals(ArchiveTarget("writer", "tip", false), ArchiveTarget.from(row))
         val group = "group:6:writer:room"
         val record = ShelvedSession(group, "工作组", SessionShelf.Archived, null)
         assertEquals(record, ShelvedSession.decode(group, record.encode()))
         val channel = restored.copy(entry = entry.copy(source = "telegram"))
         val external = requireNotNull(ShelvedSession.decode(key, channel.encode()))
-        val externalRow = listOf(external).missingRows(emptyList(), { true }, {}).single()
+        val externalRow = listOf(external).missingRows(emptyList(), { true }) {}.single()
         assertTrue(externalRow.isExternalChannelItem())
         assertNull(resolveSidebarPhysicalSessionId(externalRow))
     }
 
     @Test
     fun searchDoesNotUpgradeLegacyRecordsOrMoveAnActionBetweenTips() {
-        val old = listOf(legacy()).missingRows(emptyList(), { true }, {}).single()
+        val old = listOf(legacy()).missingRows(emptyList(), { true }) {}.single()
         val current = direct.copy(directoryEntry = entry, localHistoryKey = null)
         val ambiguous = direct.copy(localHistoryKey = null)
         val previous = entry.copy(storedSessionId = root)
@@ -195,5 +195,276 @@ class ShelfSourceTest {
             assertNull(resolveSidebarPhysicalSessionId(search(current, previous, cloud)))
             assertEquals("writer" to "tip", resolveSidebarPhysicalSessionId(search(current, entry, cloud)))
         }
+    }
+
+    @Test
+    fun parentArchiveAndPinnedForkSurviveIndependentChangesAndReopen() {
+        for (serverBranch in listOf(false, true)) {
+            val parentEntry = entry.copy(storedSessionId = root)
+            val parent = direct.copy(directoryEntry = parentEntry, localHistoryKey = root)
+            val child =
+                direct.copy(
+                    key = "session:$tip",
+                    directoryEntry = entry.copy(sessionId = tip, branchedFrom = "root".takeIf { serverBranch }),
+                    sessionIds = setOf(tip),
+                    isFork = !serverBranch,
+                )
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val shelf = SessionOrganization(prefs)
+            assertTrue(shelf.change(parent, SessionShelf.Archived))
+            assertFalse(shelf.entries.single().matches(child))
+            // A server-side pin clears only the matching local state.
+            assertTrue(shelf.change(child, null))
+            assertEquals(SessionShelf.Archived, SessionOrganization(prefs).entries.single().shelf)
+            assertTrue(shelf.change(child, SessionShelf.Pinned))
+            val reopened = SessionOrganization(prefs)
+            assertEquals(SessionShelf.Pinned, reopened.entries.single { it.matches(child) }.shelf)
+            assertEquals(SessionShelf.Archived, reopened.entries.single { it.matches(parent) }.shelf)
+            val missingChild = reopened.entries.missingRows(listOf(parent), { true }) {}.single()
+            assertTrue(missingChild.isFork)
+            assertEquals("writer" to "tip", resolveSidebarPhysicalSessionId(missingChild))
+            assertTrue(reopened.change(missingChild, null))
+            assertEquals(SessionShelf.Archived, SessionOrganization(prefs).entries.single().shelf)
+        }
+    }
+
+    @Test
+    fun localForkWithoutDirectoryUsesOnlyItsOwnHistoryKeyWhileCompressionKeepsAliases() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val shelf = SessionOrganization(prefs)
+        val child = direct.copy(isFork = true)
+        val parent = direct.copy(localHistoryKey = root)
+        val other = profileSessionKey("reader", "tip")
+        val foreign = child.copy(profileName = "reader", localHistoryKey = other, sessionIds = setOf(other))
+        assertTrue(shelf.change(child, SessionShelf.Pinned))
+        val restored = SessionOrganization(prefs).entries.single()
+        assertEquals("session:$tip", restored.id)
+        assertEquals(setOf(tip), restored.entry?.allKnownKeys())
+        assertTrue(restored.matches(child))
+        assertFalse(restored.matches(parent))
+        assertFalse(restored.matches(foreign))
+        assertFalse(restored.matches(child.copy(localHistoryKey = null)))
+        assertTrue(shelf.change(child, null))
+        assertTrue(shelf.change(direct, SessionShelf.Pinned))
+        val compressed = SessionOrganization(prefs).entries.single()
+        assertEquals(key, compressed.id)
+        assertTrue(compressed.matches(parent))
+        assertTrue(compressed.matches(direct))
+    }
+
+    @Test
+    fun forgetIsolatesParentAndForkShelvesAndCommitsSynchronously() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val staleParent =
+            ShelvedSession(
+                id = "session:$root",
+                title = "父会话",
+                shelf = SessionShelf.Pinned,
+                entry = DirectorySession(root, setOf(root, tip), "父会话", 10L, false, storedSessionId = root, source = "gateway"),
+                isFork = false,
+            )
+        val staleFork =
+            ShelvedSession(
+                id = "session:$tip",
+                title = "分支会话",
+                shelf = SessionShelf.Archived,
+                entry = DirectorySession(root, setOf(root, tip), "分支会话", 12L, false, storedSessionId = tip, source = "gateway"),
+                isFork = true,
+            )
+        prefs
+            .edit()
+            .putString(staleParent.id, staleParent.encode())
+            .putString(staleFork.id, staleFork.encode())
+            .commit()
+        val shelf = SessionOrganization(prefs)
+        shelf.forget(tip, setOf(tip))
+        assertEquals(listOf(staleParent.id), shelf.entries.map { it.id })
+        assertEquals(listOf(staleParent.id), SessionOrganization(prefs).entries.map { it.id })
+
+        prefs
+            .edit()
+            .putString(staleFork.id, staleFork.encode())
+            .commit()
+        val shelfAgain = SessionOrganization(prefs)
+        shelfAgain.forget(root, setOf(tip))
+        assertEquals(listOf(staleFork.id), shelfAgain.entries.map { it.id })
+        assertEquals(listOf(staleFork.id), SessionOrganization(prefs).entries.map { it.id })
+    }
+
+    @Test
+    fun quarantinedLocalRowNeverMatchesOrClobbersParentShelfAndForgetUsesSavedForks() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val staleParent =
+            ShelvedSession(
+                id = "session:$root",
+                title = "父会话",
+                shelf = SessionShelf.Pinned,
+                entry = DirectorySession(root, setOf(root, tip), "父会话", 10L, false, storedSessionId = root, source = "gateway"),
+                isFork = false,
+            )
+        val staleFork =
+            ShelvedSession(
+                id = "session:$tip",
+                title = "分支会话",
+                shelf = SessionShelf.Archived,
+                entry = DirectorySession(root, setOf(root, tip), "分支会话", 12L, false, storedSessionId = tip, source = "gateway"),
+                isFork = true,
+            )
+        prefs
+            .edit()
+            .putString(staleParent.id, staleParent.encode())
+            .putString(staleFork.id, staleFork.encode())
+            .commit()
+        val shelf = SessionOrganization(prefs)
+        val quarantinedRow =
+            SessionSidebarItem(
+                key = "local:s1",
+                title = "混合本地草稿",
+                status = null,
+                selected = false,
+                lastActiveAt = 15L,
+                onSelect = {},
+                sessionIds = setOf(root),
+                isQuarantined = true,
+            )
+        assertFalse(staleParent.matches(quarantinedRow))
+        assertEquals(listOf(staleParent.id), listOf(staleParent).missingRows(listOf(quarantinedRow), { true }) {}.map { it.key })
+        assertFalse(shelf.change(quarantinedRow, SessionShelf.Archived))
+        assertEquals(SessionShelf.Pinned, shelf.entries.single { it.id == staleParent.id }.shelf)
+
+        shelf.forget(tip, emptySet())
+        assertEquals(listOf(staleParent.id), shelf.entries.map { it.id })
+        assertEquals(listOf(staleParent.id), SessionOrganization(prefs).entries.map { it.id })
+
+        val unflaggedChildRow =
+            SessionSidebarItem(
+                key = "session:$tip",
+                title = "未标记分支",
+                status = null,
+                selected = false,
+                lastActiveAt = 16L,
+                onSelect = {},
+                sessionIds = setOf(tip),
+                isFork = false,
+            )
+        assertFalse(staleParent.matches(unflaggedChildRow, setOf(tip)))
+    }
+
+    @Test
+    fun changePreservesForkMetadataAndParentShelfForUnflaggedForkRow() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val tip2 = profileSessionKey("writer", "tip-2")
+        val parentEntry = DirectorySession(root, setOf(root, tip), "父会话", 10L, false, storedSessionId = root, source = "gateway")
+        val forkEntry =
+            DirectorySession(tip, setOf(tip), "分支会话", 12L, false, storedSessionId = tip, lineageRootId = tip, source = "gateway")
+        val parentShelf = ShelvedSession("session:$root", "父会话", SessionShelf.Pinned, parentEntry, isFork = false)
+        val forkShelf = ShelvedSession("session:$tip", "分支会话", SessionShelf.Archived, forkEntry, isFork = true)
+        prefs
+            .edit()
+            .putString(parentShelf.id, parentShelf.encode())
+            .putString(forkShelf.id, forkShelf.encode())
+            .commit()
+        val shelf = SessionOrganization(prefs)
+        val unflaggedForkEntry =
+            DirectorySession(root, setOf(root, tip), "分支会话", 15L, false, storedSessionId = tip, lineageRootId = root, source = "gateway")
+        val unflaggedForkRow =
+            SessionSidebarItem(
+                key = "session:$tip",
+                title = "分支会话",
+                status = null,
+                selected = false,
+                lastActiveAt = 15L,
+                onSelect = {},
+                directoryEntry = unflaggedForkEntry,
+                sessionIds = setOf(root, tip),
+                profileName = "writer",
+                sourceChannel = "gateway",
+                isFork = false,
+            )
+        assertTrue(shelf.change(unflaggedForkRow, SessionShelf.Archived))
+        val savedParent = shelf.entries.single { it.id == "session:$root" }
+        val savedFork = shelf.entries.single { it.id == "session:$tip" }
+        assertEquals(SessionShelf.Pinned, savedParent.shelf)
+        assertFalse(savedParent.isFork)
+        assertEquals(SessionShelf.Archived, savedFork.shelf)
+        assertTrue(savedFork.isFork)
+        assertEquals(tip, savedFork.entry?.lineageRootId)
+        assertEquals(setOf(tip), savedFork.entry?.aliases)
+
+        val secondEntry =
+            DirectorySession(
+                root,
+                setOf(root, tip2),
+                "第二分支",
+                16L,
+                false,
+                storedSessionId = tip2,
+                lineageRootId = root,
+                source = "gateway",
+            )
+        val secondRow =
+            SessionSidebarItem(
+                key = "session:$tip2",
+                title = "第二分支",
+                status = null,
+                selected = false,
+                lastActiveAt = 16L,
+                onSelect = {},
+                directoryEntry = secondEntry,
+                sessionIds = setOf(root, tip2),
+                profileName = "writer",
+                sourceChannel = "gateway",
+                isFork = false,
+            )
+        assertTrue(shelf.change(secondRow, SessionShelf.Pinned, forkChildKeys = setOf(tip2)))
+        assertEquals(SessionShelf.Pinned, shelf.entries.single { it.id == "session:$root" }.shelf)
+        assertTrue(shelf.entries.single { it.id == "session:$tip2" }.isFork)
+
+        val archivedParentShelf = parentShelf.copy(shelf = SessionShelf.Archived)
+        val active =
+            filterSidebarItems(
+                listOf(unflaggedForkRow),
+                selectedBotProfile = null,
+                includeExternalChannels = true,
+                archivedView = false,
+                localShelves = listOf(archivedParentShelf),
+                forkChildKeys = setOf(tip),
+            )
+        assertEquals(listOf(unflaggedForkRow.key), active.map { it.key })
+
+        val legacyForkEntry =
+            DirectorySession(root, setOf(root, tip), "分支会话", 12L, false, storedSessionId = tip, lineageRootId = root, source = "gateway")
+        val legacyForkShelf = ShelvedSession("session:$tip", "分支会话", SessionShelf.Archived, legacyForkEntry, isFork = true)
+        val missingFork = listOf(legacyForkShelf).missingRows(emptyList(), { true }) {}.single()
+        assertEquals(tip, missingFork.directoryEntry?.sessionId)
+        assertEquals(setOf(tip), missingFork.sessionIds)
+        assertTrue(missingFork.isFork)
+        assertFalse(missingFork.matchesPendingApproval(setOf(root)))
+
+        val bulkKeys = selectAllBulkDeleteKeys(listOf(unflaggedForkRow), listOf(parentShelf), forkChildKeys = setOf(tip))
+        assertTrue(unflaggedForkRow.key in bulkKeys)
+
+        val unflaggedNoDirForkRow =
+            SessionSidebarItem(
+                key = "session:$tip2",
+                title = "无目录分支",
+                status = null,
+                selected = false,
+                lastActiveAt = 17L,
+                onSelect = {},
+                directoryEntry = null,
+                localHistoryKey = null,
+                sessionIds = setOf(tip2),
+                profileName = "writer",
+                sourceChannel = "gateway",
+                isFork = false,
+            )
+        assertTrue(shelf.change(unflaggedNoDirForkRow, SessionShelf.Pinned, forkChildKeys = setOf(tip2)))
+        assertTrue(shelf.entries.single { it.id == "session:$tip2" }.isFork)
+
+        val quarantinedRow = unflaggedNoDirForkRow.copy(key = "local:q", isQuarantined = true)
+        val quarantinedGroupRow = unflaggedNoDirForkRow.copy(key = "group:q", isQuarantined = true)
+        assertFalse(shelf.change(quarantinedRow, null))
+        assertFalse(shelf.change(quarantinedGroupRow, SessionShelf.Archived))
     }
 }

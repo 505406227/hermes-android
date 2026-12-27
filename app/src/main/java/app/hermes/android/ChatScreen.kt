@@ -104,6 +104,8 @@ internal fun ChatScreen(
     session: SessionState,
     hint: String?,
     allowHistory: Boolean = true,
+    historyBlockedMessage: String? = null,
+    allowDraft: Boolean = allowHistory,
     allowChat: Boolean = true,
     sidePanel: ChatPanelMotion? = null,
     allowAttachments: Boolean = true,
@@ -364,7 +366,7 @@ internal fun ChatScreen(
     val folds = rememberProcessFolds(displayChoice, timeline, live, projection)
     val historyError =
         if (!allowHistory) {
-            REVOKED_BOT_HISTORY_ERROR
+            historyBlockedMessage ?: REVOKED_BOT_HISTORY_ERROR
         } else {
             session.historyError
         }
@@ -1180,7 +1182,7 @@ internal fun ChatScreen(
                 verticalArrangement = if (openingHistory) Arrangement.Top else Arrangement.Center,
             ) {
                 when {
-                    !allowHistory -> Text(REVOKED_BOT_HISTORY_ERROR, color = scheme.onSurfaceVariant)
+                    !allowHistory -> Text(historyBlockedMessage ?: REVOKED_BOT_HISTORY_ERROR, color = scheme.onSurfaceVariant)
                     openingHistory ->
                         HermesShimmerChatBubbles(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -2024,8 +2026,9 @@ internal fun ChatScreen(
                     photoDrag = photoDrag,
                     locationSharingRoom = locationSharingRoom,
                     externalChannelLabel = externalChannelLabel,
+                    draftOnlyNotice = historyBlockedMessage,
                     allowSend = allowChat && allowHistory && (allowAttachments || session.draftAttachments.isEmpty()),
-                    allowDraft = allowHistory,
+                    allowDraft = allowDraft,
                     editorFocus = editorFocus,
                     slashCapabilities = if (minimal) null else slashCapabilities,
                     onSlashCommand = if (minimal) null else handleSlashSelect,

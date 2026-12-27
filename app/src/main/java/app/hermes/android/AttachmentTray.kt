@@ -24,10 +24,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,19 +51,28 @@ internal fun AttachmentTray(
     p: Palette,
     session: SessionState,
     intake: AttachmentIntake,
+    allowRemove: Boolean = true,
+    keyboardOwnerCurrent: () -> Boolean = { true },
     onPreview: (List<RecentComposerPhoto>, Int) -> Unit,
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val itemShape = RoundedCornerShape(12.dp)
-    var preview by remember(session, session.composerSlot, session.accessRevision) {
+    var preview by remember(session, session.composerSlot, session.accessRevision, allowRemove) {
         mutableStateOf<ComposerAttachment?>(null)
     }
     val files = session.draftAttachments
-    preview?.takeIf { it in session.draftAttachments && intake.dropOwner(session) != null }?.let { file ->
-        DraftDocumentPreview(session, intake, file) { preview = null }
-    }
+    val allowRemoveNow by rememberUpdatedState(allowRemove)
+    preview
+        ?.takeIf {
+            it in session.draftAttachments &&
+                if (allowRemove) intake.dropOwner(session) != null else intake.canPreview(session)
+        }?.let { file ->
+            DraftDocumentPreview(session, intake, file, allowExpand = allowRemove, keyboardOwnerCurrent = keyboardOwnerCurrent) {
+                preview = null
+            }
+        }
     val copies = session.draftAttachments.any { it.processedCopy && it.isImage }
     if (session.hostedRoomKey != null) {
         Text(
@@ -95,12 +106,37 @@ internal fun AttachmentTray(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val uri = if (item.isImage) intake.store.previewUri(item) else null
+                val previewValid =
+                    remember(session, session.accessRevision, session.composerSlot, item.id) { booleanArrayOf(true) }
+                val previewReadOwner =
+                    remember(
+                        session,
+                        session.accessRevision,
+                        session.composerSlot,
+                        item.id,
+                        session.hostedRoomKey,
+                        session.previewUnavailable,
+                        session.writePolicy,
+                        session.forkQuarantined,
+                    ) { intake.readOwner(session) }
+                DisposableEffect(session, session.accessRevision, session.composerSlot, item.id) {
+                    onDispose { previewValid[0] = false }
+                }
                 Row(
                     Modifier
                         .heightIn(min = 48.dp)
                         .widthIn(min = 48.dp, max = 168.dp)
                         .clickable(role = Role.Button, onClickLabel = "预览$label") {
-                            if (intake.dropOwner(session) != null && item in session.draftAttachments) {
+                            if (previewValid[0] &&
+                                keyboardOwnerCurrent() &&
+                                item in session.draftAttachments &&
+                                previewReadOwner != null &&
+                                intake.canRead(previewReadOwner) &&
+                                (
+                                    !allowRemoveNow ||
+                                        (intake.dropOwner(session) != null && !session.forkQuarantined && session.writePolicy.canWrite)
+                                )
+                            ) {
                                 if (item.isImage) {
                                     val photos = session.draftAttachments.filter { it.isImage }
                                     val start = photos.indexOfFirst { it.id == item.id }
@@ -153,18 +189,42 @@ internal fun AttachmentTray(
                         }
                     }
                 }
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "移除$label") {
-                            if (intake.dropOwner(session) != null && item in session.draftAttachments) {
-                                session.removeDraftAttachment(item.id)
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AppIcon(name = AppIconName.Close, contentDescription = "移除$label", size = 16.dp, tint = scheme.onSurfaceVariant)
+                if (allowRemove) {
+                    val removeValid = remember(session, session.accessRevision, session.composerSlot, item.id) { booleanArrayOf(true) }
+                    val removeOwner =
+                        remember(
+                            session,
+                            session.accessRevision,
+                            session.composerSlot,
+                            item.id,
+                            session.previewUnavailable,
+                            session.writePolicy,
+                            session.forkQuarantined,
+                        ) { intake.dropOwner(session) }
+                    DisposableEffect(session, session.accessRevision, session.composerSlot, item.id) {
+                        onDispose { removeValid[0] = false }
+                    }
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "移除$label") {
+                                if (removeValid[0] &&
+                                    allowRemoveNow &&
+                                    keyboardOwnerCurrent() &&
+                                    !session.forkQuarantined &&
+                                    session.writePolicy.canWrite &&
+                                    removeOwner != null &&
+                                    intake.owns(removeOwner) &&
+                                    item in session.draftAttachments
+                                ) {
+                                    session.removeDraftAttachment(item.id)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AppIcon(name = AppIconName.Close, contentDescription = "移除$label", size = 16.dp, tint = scheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -200,9 +260,12 @@ private fun DraftDocumentPreview(
     session: SessionState,
     intake: AttachmentIntake,
     file: ComposerAttachment,
+    allowExpand: Boolean = true,
+    keyboardOwnerCurrent: () -> Boolean = { true },
     dismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val allowExpandNow by rememberUpdatedState(allowExpand)
     val target = remember(session, file) { PasteTarget(session) }
     var issue by remember(file) { mutableStateOf<String?>(null) }
     var expanded by remember(file) { mutableStateOf(false) }
@@ -272,7 +335,7 @@ private fun DraftDocumentPreview(
                             }
                         }
                     }
-                } else {
+                } else if (allowExpand && intake.dropOwner(session) != null) {
                     item { Text("所选应用可以读取这份文件。", color = scheme.onSurfaceVariant) }
                 }
                 issue?.let { message -> item { SettingsNoticeCard(text = message, tone = HermesBadgeTone.Danger) } }
@@ -286,40 +349,65 @@ private fun DraftDocumentPreview(
                     onClick = dismiss,
                     modifier = Modifier.weight(1f),
                 )
-                HermesButton(
-                    text = if (file.isClipboardText) "展开为正文" else "用其他应用打开",
-                    style = HermesButtonStyle.Primary,
-                    enabled = if (file.isClipboardText) preview != null else file.size > 0L,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        when {
-                            !valid() -> issue = "草稿已变化。请重新打开文件。"
-                            preview != null -> {
-                                if (target.expand(file, preview.body)) {
-                                    dismiss()
-                                } else {
-                                    issue = "转换失败。请检查草稿和本机存储。"
+                if (allowExpand && intake.dropOwner(session) != null) {
+                    val actionValid =
+                        remember(session, session.accessRevision, session.composerSlot, file.id) { booleanArrayOf(true) }
+                    val actionOwner =
+                        remember(
+                            session,
+                            session.accessRevision,
+                            session.composerSlot,
+                            file.id,
+                            allowExpand,
+                            session.previewUnavailable,
+                            session.writePolicy,
+                            session.forkQuarantined,
+                        ) { intake.dropOwner(session) }
+                    DisposableEffect(session, session.accessRevision, session.composerSlot, file.id) {
+                        onDispose { actionValid[0] = false }
+                    }
+                    HermesButton(
+                        text = if (file.isClipboardText) "展开为正文" else "用其他应用打开",
+                        style = HermesButtonStyle.Primary,
+                        enabled = if (file.isClipboardText) preview != null else file.size > 0L,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            when {
+                                !actionValid[0] ||
+                                    !allowExpandNow ||
+                                    !keyboardOwnerCurrent() ||
+                                    session.forkQuarantined ||
+                                    !session.writePolicy.canWrite ||
+                                    actionOwner == null ||
+                                    !intake.owns(actionOwner) ||
+                                    !valid() -> issue = "草稿已变化。请重新打开文件。"
+                                preview != null -> {
+                                    if (target.expand(file, preview.body)) {
+                                        dismiss()
+                                    } else {
+                                        issue = "转换失败。请检查草稿和本机存储。"
+                                    }
+                                }
+                                !file.isClipboardText -> {
+                                    try {
+                                        val view =
+                                            Intent(Intent.ACTION_VIEW)
+                                                .setDataAndType(intake.store.previewUri(file), file.mime)
+                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        context.startActivity(Intent.createChooser(view, "选择查看应用"))
+                                        dismiss()
+                                    } catch (_: IllegalArgumentException) {
+                                        issue = "文件不可用。请重新选择。"
+                                    } catch (_: ActivityNotFoundException) {
+                                        issue = "没有可打开此文件的应用。"
+                                    } catch (_: SecurityException) {
+                                        issue = "无法授权查看。请重新选择文件。"
+                                    }
                                 }
                             }
-                            !file.isClipboardText -> {
-                                try {
-                                    val view =
-                                        Intent(Intent.ACTION_VIEW)
-                                            .setDataAndType(intake.store.previewUri(file), file.mime)
-                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    context.startActivity(Intent.createChooser(view, "选择查看应用"))
-                                    dismiss()
-                                } catch (_: IllegalArgumentException) {
-                                    issue = "文件不可用。请重新选择。"
-                                } catch (_: ActivityNotFoundException) {
-                                    issue = "没有可打开此文件的应用。"
-                                } catch (_: SecurityException) {
-                                    issue = "无法授权查看。请重新选择文件。"
-                                }
-                            }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             }
         },
     )

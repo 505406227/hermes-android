@@ -16,6 +16,246 @@ internal fun localSessionSlot(
 internal val SavedSession.localSlot: String
     get() = unmovedDraftSlot?.takeIf(String::isNotBlank) ?: localSessionSlot(botProfile, sid, localArchive)
 
+/** A source slot is not proof of identity. Reserve physical slots as well, to catch chains of stale moves. */
+internal fun conflictingDraftSlots(
+    disk: List<SavedSession>,
+    memory: List<SavedSession> = emptyList(),
+): Set<String> {
+    val rows = disk.asSequence() + memory.asSequence()
+    val aliases = rows.mapNotNull { it.unmovedDraftSlot?.takeIf(String::isNotBlank) }.toSet()
+    if (aliases.isEmpty()) return emptySet()
+    val conflicts = mutableSetOf<String>()
+    val ids = mutableMapOf<String, String>()
+    val bots = mutableMapOf<String, String>()
+
+    fun claim(
+        slot: String,
+        item: SavedSession,
+    ) {
+        if (slot !in aliases) return
+        if (ids.getOrPut(slot) { item.sid } != item.sid) conflicts.add(slot)
+        val bot = item.botProfile?.takeIf(String::isNotBlank) ?: return
+        if (bots.getOrPut(slot) { bot } != bot) conflicts.add(slot)
+    }
+    for (item in rows) {
+        claim(item.localSlot, item)
+        if (!item.unmovedDraftSlot.isNullOrBlank()) claim(localSessionSlot(item.botProfile, item.sid, item.localArchive), item)
+    }
+    return conflicts
+}
+
+private fun SavedSession.separateDraft(conflicts: Set<String>): SavedSession =
+    if (unmovedDraftSlot != null && unmovedDraftSlot in conflicts) {
+        // Leave the ambiguous draft itself untouched. Each receipt can still reopen on its own physical slot.
+        copy(unmovedDraftSlot = null, unmovedDraftSource = null)
+    } else {
+        this
+    }
+
+private fun applyRestrictiveMetadata(
+    target: SavedSession,
+    rows: List<SavedSession>,
+): SavedSession {
+    val missingBot =
+        rows.any { it.botProfile.isNullOrBlank() } && rows.any { it.sid.isNotBlank() }
+    val legacyUnattachable = rows.any { it.legacyUnattachable }
+    val forkQuarantined = rows.any { it.forkQuarantined }
+    val archived = rows.any { it.archived }
+    val desktopUnconfirmed = rows.any { it.desktopUnconfirmed }
+    val directoryLegacy = rows.any { it.directoryLegacy }
+    val external =
+        rows.fold<SavedSession, String?>(null) { acc, row ->
+            pickDeterministicExternalSource(acc, row.sourceChannel)
+        }
+    val unknownOrUnverified =
+        rows.any { row ->
+            row.localArchive ||
+                row.sourceUnverified ||
+                (!isVerifiedDirectSource(row.sourceChannel) && !isExternalChannelSource(row.sourceChannel))
+        }
+    val sourceUnverified = !isExternalChannelSource(external) && unknownOrUnverified
+    val sourceChannel = external ?: if (unknownOrUnverified) null else target.sourceChannel
+    return target.copy(
+        localArchive = false,
+        botProfile = if (missingBot) null else target.botProfile,
+        legacyUnattachable = legacyUnattachable,
+        forkQuarantined = forkQuarantined,
+        archived = archived,
+        desktopUnconfirmed = desktopUnconfirmed,
+        directoryLegacy = directoryLegacy,
+        sourceChannel = sourceChannel,
+        sourceUnverified = sourceUnverified,
+    )
+}
+
+internal data class LiveReceiptIdentity(
+    val nativeAdmission: String?,
+    val observedAdmission: String?,
+    val submissionKey: String?,
+    val hasLocalSubmission: Boolean,
+    val hasObserved: Boolean,
+    val fallback: List<Any?>,
+) {
+    val admissions: Set<String>
+        get() =
+            buildSet {
+                nativeAdmission?.let(::add)
+                observedAdmission?.let(::add)
+            }
+
+    fun sameReceiptAs(other: LiveReceiptIdentity): Boolean {
+        val leftAdms = admissions
+        val rightAdms = other.admissions
+        return when {
+            leftAdms.isNotEmpty() && rightAdms.isNotEmpty() -> leftAdms == rightAdms
+            leftAdms.isEmpty() && rightAdms.isEmpty() ->
+                hasLocalSubmission == other.hasLocalSubmission &&
+                    hasObserved == other.hasObserved &&
+                    if (submissionKey != null || other.submissionKey != null) {
+                        submissionKey == other.submissionKey
+                    } else {
+                        fallback == other.fallback
+                    }
+            else -> {
+                val admitted = if (leftAdms.isNotEmpty()) this else other
+                val pending = if (leftAdms.isNotEmpty()) other else this
+                pending.hasLocalSubmission &&
+                    !pending.hasObserved &&
+                    admitted.nativeAdmission != null &&
+                    pending.submissionKey != null &&
+                    pending.submissionKey == admitted.submissionKey
+            }
+        }
+    }
+}
+
+internal fun SavedSession.liveReceiptIdentity(): LiveReceiptIdentity =
+    LiveReceiptIdentity(
+        nativeAdmission = nativePending?.admissionId?.trim()?.takeIf(String::isNotBlank),
+        observedAdmission = observedNative?.admissionId?.trim()?.takeIf(String::isNotBlank),
+        submissionKey =
+            createKey?.trim()?.takeIf(String::isNotBlank)
+                ?: firstPhoneInput?.attempt?.trim()?.takeIf(String::isNotBlank),
+        hasLocalSubmission = nativePending != null || firstPhoneInput != null,
+        hasObserved = observedNative != null,
+        fallback = listOf(nativePending, observedNative, firstPhoneInput, pendingText.orEmpty()),
+    )
+
+internal fun SavedSession.hasNonBlankAdmission(): Boolean =
+    !nativePending?.admissionId.isNullOrBlank() || !observedNative?.admissionId.isNullOrBlank()
+
+private val liveReceiptOrder =
+    compareByDescending<SavedSession> { it.updatedAt }
+        .thenBy { it.createKey.orEmpty() }
+        .thenBy { it.nativePending?.admissionId.orEmpty() }
+        .thenBy { it.observedNative?.admissionId.orEmpty() }
+        .thenBy { it.firstPhoneInput?.attempt.orEmpty() }
+
+internal fun mergeSlotLiveReceipts(
+    diskRows: List<SavedSession>,
+    memRows: List<SavedSession>,
+): List<SavedSession> {
+    val allRows = diskRows + memRows
+    val tagged = diskRows.map { it to false } + memRows.map { it to true }
+    val withCheckpoint = tagged.filter { it.first.hasLiveCheckpoint() }
+    if (withCheckpoint.isEmpty()) return emptyList()
+    val admittedBuckets = LinkedHashMap<Set<String>, MutableList<Pair<SavedSession, Boolean>>>()
+    val pending = ArrayList<Pair<SavedSession, Boolean>>()
+    for (entry in withCheckpoint) {
+        val adms = entry.first.liveReceiptIdentity().admissions
+        if (adms.isNotEmpty()) {
+            admittedBuckets.getOrPut(adms) { mutableListOf() }.add(entry)
+        } else {
+            pending.add(entry)
+        }
+    }
+    val admittedBySubmissionKey = LinkedHashMap<String, MutableSet<Set<String>>>()
+    for ((adms, bucket) in admittedBuckets) {
+        for ((row, _) in bucket) {
+            val id = row.liveReceiptIdentity()
+            if (id.nativeAdmission != null && id.submissionKey != null) {
+                admittedBySubmissionKey.getOrPut(id.submissionKey) { linkedSetOf() }.add(adms)
+            }
+        }
+    }
+    val pendingBuckets = LinkedHashMap<Any, MutableList<Pair<SavedSession, Boolean>>>()
+    for (entry in pending) {
+        val id = entry.first.liveReceiptIdentity()
+        val matchedAdmitted =
+            if (id.hasLocalSubmission && !id.hasObserved && id.submissionKey != null) {
+                admittedBySubmissionKey[id.submissionKey]?.singleOrNull()
+            } else {
+                null
+            }
+        if (matchedAdmitted != null) {
+            admittedBuckets.getValue(matchedAdmitted).add(entry)
+        } else {
+            val key: Any =
+                if (id.submissionKey != null) {
+                    Triple(id.hasLocalSubmission, id.hasObserved, id.submissionKey)
+                } else {
+                    Triple(id.hasLocalSubmission, id.hasObserved, id.fallback)
+                }
+            pendingBuckets.getOrPut(key) { mutableListOf() }.add(entry)
+        }
+    }
+    val buckets = ArrayList<List<Pair<SavedSession, Boolean>>>(admittedBuckets.size + pendingBuckets.size)
+    buckets.addAll(admittedBuckets.values)
+    buckets.addAll(pendingBuckets.values)
+    val merged = ArrayList<SavedSession>(buckets.size)
+    for (bucket in buckets) {
+        val diskSide = ArrayList<SavedSession>()
+        val memSide = ArrayList<SavedSession>()
+        for ((row, fromMem) in bucket) {
+            if (fromMem) memSide.add(row) else diskSide.add(row)
+        }
+        val diskMerged =
+            if (diskSide.isEmpty()) {
+                null
+            } else {
+                diskSide.reduce { prev, item -> mergeColdStartupSavedSession(prev, item, sameSide = true) }
+            }
+        val memMerged =
+            if (memSide.isEmpty()) {
+                null
+            } else {
+                memSide.reduce { prev, item -> mergeColdStartupSavedSession(prev, item, sameSide = true) }
+            }
+        val combined =
+            when {
+                diskMerged != null && memMerged != null ->
+                    mergeColdStartupSavedSession(diskMerged, memMerged, sameSide = false)
+                memMerged != null -> memMerged
+                else -> requireNotNull(diskMerged)
+            }
+        merged.add(applyRestrictiveMetadata(combined, allRows))
+    }
+    return merged.sortedWith(liveReceiptOrder)
+}
+
+internal fun List<SavedSession>.byDraftSlot(conflicts: Set<String>): Map<String, List<SavedSession>> {
+    val grouped = LinkedHashMap<String, MutableList<SavedSession>>(size)
+    for (row in this) {
+        val item = row.separateDraft(conflicts)
+        grouped.getOrPut(item.localSlot) { mutableListOf() }.add(item)
+    }
+    val result = LinkedHashMap<String, List<SavedSession>>(grouped.size)
+    for ((slot, group) in grouped) {
+        if (group.size == 1) {
+            result[slot] = listOf(group.single())
+            continue
+        }
+        val (withCheckpoint, _) = group.partition { it.hasLiveCheckpoint() }
+        if (withCheckpoint.size <= 1) {
+            result[slot] =
+                listOf(group.reduce { prev, item -> mergeColdStartupSavedSession(prev, item, sameSide = true) })
+            continue
+        }
+        result[slot] = mergeSlotLiveReceipts(group, emptyList())
+    }
+    return result
+}
+
 internal enum class SavedSessionSource {
     NONE,
     V2,
@@ -47,24 +287,25 @@ internal fun readSavedSessionIndex(
     if (!raw.isNullOrBlank()) {
         val arr = runCatching { JSONArray(raw) }.getOrNull()
         if (arr != null) {
-            val out = ArrayList<SavedSession>(arr.length())
-            val seen = mutableSetOf<String>()
-            val archiveDrafts = mutableMapOf<String, String>()
+            val decoded = ArrayList<SavedSession>(arr.length())
+            val archiveDrafts = mutableMapOf<String, SavedSession>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val item = decodeSavedSession(obj) ?: continue
                 if (LegacySessionData.usesUnsplitDraftSlot(obj)) {
-                    archiveDrafts[localSessionSlot(item.botProfile, item.sid, false)] = item.localSlot
+                    archiveDrafts[localSessionSlot(item.botProfile, item.sid, false)] = item
                 }
-                if (seen.add(item.localSlot)) out.add(item)
+                decoded.add(item)
             }
+            val conflicts = conflictingDraftSlots(decoded)
+            val out = decoded.byDraftSlot(conflicts)
             if (arr.length() == 0 || out.isNotEmpty()) {
                 return SavedSessionIndexSnapshot(
-                    entries = out,
+                    entries = out.values.flatten(),
                     source = SavedSessionSource.V2,
                     hasRawV2Key = true,
                     hasLegacyKeys = hasLegacyKeys,
-                    legacyArchiveDraftSlots = archiveDrafts,
+                    legacyArchiveDraftSlots = archiveDrafts.mapValues { it.value.separateDraft(conflicts).localSlot },
                 )
             }
         }

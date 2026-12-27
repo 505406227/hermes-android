@@ -101,6 +101,7 @@ internal class PhoneComputerView(
     val token: String = UUID.randomUUID().toString(),
     val pixels: PhonePixels? = null,
     val count: Int = frame.elements.size,
+    val mode: String = if (pixels == null) "ax" else "som",
 ) {
     val window get() = frame.window.toLong() + 1L
 
@@ -146,7 +147,7 @@ internal class PhoneComputerView(
                             .put("w", box.width)
                             .put("h", box.height)
                     item.put("frame", rectObj)
-                    if (pixels != null) item.put("screenshot_frame", JSONObject(rectObj.toString()))
+                    if (pixels != null && png != null) item.put("screenshot_frame", JSONObject(rectObj.toString()))
                 }
                 elements.put(item)
             }
@@ -168,9 +169,13 @@ internal class PhoneComputerView(
                             .put("h", area.height),
                     )
                 }
-            }.also {
-                if (frame.truncated) it.put("truncated", true)
-                if (png != null && mode != "ax") it.put("screenshot_png_b64", png)
+            }.also { out ->
+                // Non-ax modes keep screenshot dimensions for coordinate grounding even when png is omitted.
+                if (pixels != null && png == null && mode != "ax") {
+                    out.put("screenshot_width", pixels.width).put("screenshot_height", pixels.height)
+                }
+                if (frame.truncated) out.put("truncated", true)
+                if (png != null && mode != "ax") out.put("screenshot_png_b64", png)
             }
     }
 }
@@ -223,6 +228,7 @@ internal suspend fun Bitmap.encodePhoneView(
     count: Int,
     mark: Boolean,
     hasVisibleEditable: Boolean = frame.hasVisibleEditable,
+    encodePng: Boolean = true,
 ): Pair<PhonePixels, String>? {
     val fingerprint = visualFingerprint() ?: return null
     // Always run local OCR safety checks so hybrid AX + Canvas/WebView views never skip scanning.
@@ -230,6 +236,20 @@ internal suspend fun Bitmap.encodePhoneView(
     if (unsafeVisualText(lines.map { it.label }, hasVisibleEditable)) return null
     return withContext(Dispatchers.Default) {
         var scale = min(1f, 1456f / maxOf(width, height))
+        if (!encodePng) {
+            val w = (width * scale).roundToInt().coerceAtLeast(1)
+            val h = (height * scale).roundToInt().coerceAtLeast(1)
+            return@withContext PhonePixels(
+                area,
+                w,
+                h,
+                fingerprint.digest,
+                lines,
+                fingerprint.tileDigests,
+                fingerprint.cols,
+                fingerprint.rows,
+            ) to ""
+        }
         repeat(5) {
             currentCoroutineContext().ensureActive()
             val w = (width * scale).roundToInt().coerceAtLeast(1)

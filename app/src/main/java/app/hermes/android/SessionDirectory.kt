@@ -2,6 +2,7 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
+import java.util.Locale
 
 internal const val DIRECTORY_LIMIT = 40
 
@@ -39,7 +40,7 @@ internal data class DirectorySession(
     val deletionLineage: Set<String> = emptySet(),
 ) {
     val isExternalChannel: Boolean
-        get() = source.isNotBlank() && source.trim().lowercase() !in directDirectorySources
+        get() = source.isNotBlank() && source.trim().lowercase(Locale.ROOT) !in directDirectorySources
 
     val isUnknownSource: Boolean
         get() = source.isBlank()
@@ -198,11 +199,30 @@ internal fun SessionState.resumeSessionId(contract: NativeChatContract): String?
     if (contract == NativeChatContract.PlainDesktop) storedSessionId ?: sessionId else sessionId
 
 internal fun SessionState.useDirectoryAttachment(attached: NativeAttachment) {
+    val permanent = permanentReadOnlyPolicy()
+    if (permanent != null) {
+        writePolicy = permanent
+        if (permanent == SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)) {
+            attachmentState = AttachmentState.Unattachable
+        }
+        return
+    }
+    if (forkQuarantined) {
+        writePolicy = SessionWritePolicy.PendingSourceVerification
+        return
+    }
     useNativeAttachmentIdentity(attached)
     attachmentState = AttachmentState.Attached
     val knownDirect = !sourceChannel.isNullOrBlank() && !isExternalChannelSource(sourceChannel)
-    if ((knownDirect || routineContinuationUnlocked) && writePolicy != SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)) {
-        writePolicy = SessionWritePolicy.Writable
+    val routineWritable = canUnlockRoutineContinuation(sourceChannel, routineContinuationUnlocked)
+    when {
+        archivedKnown || writePolicy == SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) ->
+            writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        routineWritable -> writePolicy = SessionWritePolicy.Writable
+        isExternalChannelSource(sourceChannel) ->
+            writePolicy =
+                SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel, externalChannelDisplayLabel(sourceChannel))
+        knownDirect -> writePolicy = SessionWritePolicy.Writable
     }
     placeholderSid = false
     stale = false
@@ -297,11 +317,33 @@ internal suspend fun loadRecentDirectory(
         DirectoryResponse(Result.failure(failure))
     }
 
-internal fun DirectorySession.normalizedForForks(forkChildKeys: Set<String>): DirectorySession =
+internal fun DirectorySession.normalizedForForks(
+    forkChildKeys: Set<String>,
+    forkParentsByChild: Map<String, Set<String>> = emptyMap(),
+): DirectorySession =
     if (isRealFork(forkChildKeys)) {
+        val declaredParents = declaredForkParents(forkParentsByChild)
+        val isUnprovenRowIdSession =
+            branchedFrom.isNullOrBlank() &&
+                forkAfterRowId != null &&
+                sessionId.isNotBlank() &&
+                sessionId != storedSessionId &&
+                sessionId !in forkChildKeys
+        val cleanSessionId =
+            if (sessionId.isNotBlank() &&
+                sessionId != storedSessionId &&
+                (sessionId in declaredParents || isUnprovenRowIdSession)
+            ) {
+                storedSessionId
+            } else {
+                sessionId
+            }
+        val extraLineage = if (cleanSessionId != sessionId) setOf(sessionId) else emptySet()
         copy(
-            aliases = setOf(sessionId, storedSessionId).filterTo(linkedSetOf()) { it.isNotBlank() },
+            sessionId = cleanSessionId,
+            aliases = setOf(cleanSessionId, storedSessionId).filterTo(linkedSetOf()) { it.isNotBlank() },
             lineageRootId = storedSessionId,
+            deletionLineage = deletionLineage + extraLineage,
         )
     } else if (forkChildKeys.isNotEmpty() && aliases.any { it in forkChildKeys }) {
         copy(aliases = aliases.filterNotTo(linkedSetOf()) { it in forkChildKeys })
@@ -334,20 +376,49 @@ private fun DirectorySession.mergeDuplicate(
             mostRecentDirectorySession.compare(this, other) <= 0 -> this
             else -> other
         }
+    val secondary = if (newest === this) other else this
+    val isFork = newest.isRealFork(forkChildKeys) || secondary.isRealFork(forkChildKeys)
+    val mergedArchived = archived || other.archived
+    val mergedSource =
+        pickDeterministicExternalSource(newest.source, secondary.source)
+            ?: if (newest.isUnknownSource || secondary.isUnknownSource) {
+                ""
+            } else {
+                newest.source.ifBlank { secondary.source }
+            }
     val mergedAliases =
-        if (newest.isRealFork(forkChildKeys)) {
-            setOf(newest.sessionId, newest.storedSessionId)
+        if (isFork) {
+            setOf(newest.sessionId, newest.storedSessionId).filterTo(linkedSetOf()) { it.isNotBlank() }
         } else {
-            aliases +
-                other.aliases +
-                setOf(sessionId, storedSessionId, lineageRootId, other.sessionId, other.storedSessionId, other.lineageRootId)
+            (
+                aliases +
+                    other.aliases +
+                    setOf(sessionId, storedSessionId, lineageRootId, other.sessionId, other.storedSessionId, other.lineageRootId)
+            ).filterTo(linkedSetOf()) { it.isNotBlank() && it !in forkChildKeys }
         }
-    return newest.copy(
-        aliases = mergedAliases,
-        deletionLineage = deletionLineage + other.deletionLineage,
-        lastActiveAt = maxOf(lastActiveAt, other.lastActiveAt),
-        pinned = pinned || other.pinned,
-    )
+    val extraLineage =
+        if (isFork) {
+            emptySet()
+        } else {
+            setOf(storedSessionId, other.storedSessionId).filterTo(linkedSetOf()) { it.isNotBlank() }
+        }
+    val merged =
+        newest.copy(
+            aliases = mergedAliases,
+            title = newest.title.ifBlank { secondary.title },
+            running = if (mergedArchived) false else (running || other.running),
+            archived = mergedArchived,
+            lineageRootId = if (isFork) newest.storedSessionId else newest.lineageRootId,
+            source = mergedSource,
+            branchedFrom = newest.branchedFrom ?: secondary.branchedFrom,
+            forkAfterRowId = newest.forkAfterRowId ?: secondary.forkAfterRowId,
+            resetFrom = newest.resetFrom ?: secondary.resetFrom,
+            firstBranchMessage = newest.firstBranchMessage ?: secondary.firstBranchMessage,
+            deletionLineage = deletionLineage + other.deletionLineage + extraLineage,
+            lastActiveAt = maxOf(lastActiveAt, other.lastActiveAt),
+            pinned = pinned || other.pinned,
+        )
+    return if (isFork) merged.normalizedForForks(forkChildKeys) else merged
 }
 
 /** Return null when one physical row cannot account for a projected directory entry. */
@@ -380,7 +451,8 @@ internal fun JSONObject.directorySession(
     val source = nativeText("source")
     val isArchived = directoryFlag("archived")
     val isPinned = directoryFlag("pinned")
-    val sourceAllowed = if (includeExternalSources) source.isNotBlank() else source.trim().lowercase() in directDirectorySources
+    val sourceAllowed =
+        if (includeExternalSources) source.isNotBlank() else source.trim().lowercase(Locale.ROOT) in directDirectorySources
     val archivedAllowed =
         when (archivedMode) {
             DirectoryArchivedMode.EXCLUDE -> !isArchived

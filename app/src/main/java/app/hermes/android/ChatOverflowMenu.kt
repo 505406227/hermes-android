@@ -150,29 +150,10 @@ internal fun SessionState.matchesChatMenu(
     revision: Long,
 ): Boolean = this === current && accessRevision == revision && !directoryViewOnly && !directoryLegacy && hostedRoomKey == null
 
-/** A preview can move a row into the archive before the directory refresh marks it read-only. */
-internal fun SessionSidebarItem.withCurrentChatStatus(
-    sessions: Collection<SessionState>,
-    archives: Map<String, List<DirectorySession>>,
-): SessionSidebarItem? {
-    val profile = resolvedProfileName() ?: return null
+/** Use the same target and deletion review as the list, even before the archive refresh has reached the chat. */
+internal fun SessionSidebarItem.withCurrentChatStatus(rows: SessionEditRows): SessionSidebarItem? {
     if (!selected || cloudArchived || directoryEntry?.archived == true) return null
-    val keys = deletionReviewKeys()
-    if (archives[profile].orEmpty().any { it.allKnownKeys().any(keys::contains) }) return null
-    var pending = hasPendingApproval
-    var running = false
-    for (session in sessions) {
-        if (session.botProfile != profile) continue
-        val approval = session.live?.hasOpenApproval == true
-        val active = session.runJob?.isActive == true || session.live?.finished == false
-        if ((!approval && !active) || session.knownSessionKeys().none(keys::contains)) continue
-        pending = pending || approval
-        running = running || active
-    }
-    return copy(
-        hasPendingApproval = pending,
-        deletionBlockedReason = if (running) "请先停止回复" else deletionBlockedReason,
-    )
+    return rows.current(this)
 }
 
 /** One opening of the chat menu. A stable sidebar key can outlive its physical session. */
@@ -235,6 +216,7 @@ internal fun ChatOverflowMenu(
     bubbleOpen: Boolean = false,
     splitOpen: Boolean = false,
     onToggleSplit: (() -> Unit)? = null,
+    forkChildKeys: Set<String> = LocalShelfForkKeys.current,
     tools: @Composable (List<ConversationAction>, () -> Unit) -> Unit,
 ) {
     var opening by remember { mutableStateOf<ChatMenuTarget?>(null) }
@@ -248,8 +230,13 @@ internal fun ChatOverflowMenu(
     var edit by remember { mutableStateOf<Pair<ChatMenuTarget, ChatEdit>?>(null) }
     var shelfChanged by remember { mutableStateOf(false) }
 
-    fun currentShelf(row: SessionSidebarItem?): SessionShelf? =
-        row?.let { current -> organization.entries.firstOrNull { it.matches(current) }?.shelf }
+    val shelfForkKeys = forkChildKeys
+
+    fun currentShelf(row: SessionSidebarItem?): SessionShelf? {
+        val current = row ?: return null
+        val knownForks = effectiveSidebarForkKeys(shelfForkKeys, organization.entries, listOf(current))
+        return organization.entries.firstOrNull { it.matches(current, knownForks) }?.shelf
+    }
 
     // Resolve against the same permission-filtered row as the list only while the menu is in use.
     val item = (shown ?: edit?.first)?.let { owner -> target()?.takeIf(owner::accepts) }

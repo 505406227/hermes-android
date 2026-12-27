@@ -106,6 +106,205 @@ class SessionRoutingContinuityTest {
     }
 
     @Test
+    fun unavailableNestedForkCannotInvalidateItsParent() {
+        val router = routerWithStaleForkAlias()
+        val parent = DirectorySession(root, setOf(root), "Parent", 8L, false, branchedFrom = "grandparent")
+        state.directory = state.directory.copy(stored = listOf(parent, state.directory.sessions().single()))
+        val index = router.identityIndex()
+        assertTrue(index.isFork(parent))
+        assertTrue(index.forkChildKeys.containsAll(listOf(root, tip)))
+        val keys = collectUnavailableSessionKeys(state.sessions.values, state.directory, tip, index.forkChildKeys)
+        assertEquals(setOf(tip), keys)
+        assertSeparate()
+    }
+
+    @Test
+    fun aNestedForkDoesNotAdvertiseItsLiveStreamToItsParent() {
+        val router = routerWithStaleForkAlias()
+        val parent = DirectorySession(root, setOf(root), "Parent", 8L, false, branchedFrom = "grandparent")
+        state.directory = state.directory.copy(stored = listOf(parent, state.directory.sessions().single()))
+        assertEquals(SessionOpenAction.ReadOnlyHistoryOnly, router.planLocalOpen(old, false))
+        assertSeparate()
+    }
+
+    @Test
+    fun aChildMustNotAttachToItsParentsLiveReplyThroughTheOldStoredId() {
+        val router = routerWithStaleForkAlias()
+        old.storedSessionId = null
+        current.storedSessionId = "root"
+        current.sourceChannel = "desktop"
+        state.directory = state.directory.copy(activities = mapOf(root to NativeSessionActivity.Waiting))
+        assertEquals(SessionOpenAction.ReadOnlyHistoryOnly, router.planLocalOpen(current, false))
+        assertSeparate()
+    }
+
+    @Test
+    fun openingAChildInAWorkspaceDoesNotInheritItsParentsWaitingState() {
+        val router = routerWithStaleForkAlias()
+        old.storedSessionId = null
+        current.storedSessionId = "root"
+        current.sourceChannel = "desktop"
+        state.directory = state.directory.copy(activities = mapOf(root to NativeSessionActivity.Waiting))
+        val open = router.planWorkspaceOpen("tip", "alpha")
+        assertFalse(open?.action == SessionOpenAction.AttachLiveStream)
+        assertSeparate()
+    }
+
+    @Test
+    fun forkEvidencePresentOnlyInArchivesMustSurviveAllocatingANewEditor() {
+        val child = entry.copy(branchedFrom = "root", archived = true)
+        old.storedSessionId = "tip"
+        state.sessions.remove(current.key)
+        state.order.remove(current.key)
+        state.directory = SessionDirectory()
+        val router =
+            DirectorySessionRouter(
+                state,
+                archivedEntries = { listOf(child) },
+                forkLinks = { emptyList() },
+                routinesSnapshots = { emptyMap() },
+                isProfileActive = { true },
+                canListSessions = { true },
+                isSessionDenied = { false },
+                isPhysicalDenied = { _, _ -> false },
+            )
+        val target = router.resolveOrTrack(child)
+        assertFalse(target === old)
+        assertEquals("tip", target.sessionId)
+        assertEquals("earlier", old.input)
+        assertEquals(held, old.queue)
+        assertEquals("latest", drafts.read(current.composerSlot))
+    }
+
+    @Test
+    fun aParentsActivityCannotOpenTheForkOnAPlainDesktopConnection() {
+        val router = routerWithStaleForkAlias()
+        state.directory = state.directory.copy(activities = mapOf(root to NativeSessionActivity.Waiting))
+        val plan = requireNotNull(router.planWorkspaceOpen("root", "alpha"))
+        val other = plan.session.resumeSessionId(NativeChatContract.PlainDesktop) == "tip"
+        assertFalse(other && plan.action == SessionOpenAction.AttachLiveStream)
+        assertFalse(other && plan.policy.canWrite)
+        assertSeparate()
+    }
+
+    @Test
+    fun aMixedEditorCannotAttachThroughItsOwnActivityUntilItsTranscriptIsDisambiguated() {
+        val router = routerWithStaleForkAlias()
+        state.directory = state.directory.copy(activities = mapOf(root to NativeSessionActivity.Working))
+        assertEquals(SessionOpenAction.ReadOnlyHistoryOnly, router.planLocalOpen(old, false))
+        old.useDirectoryTranscript("root")
+        val parent = DirectorySession(root, setOf(root), "Parent", 7L, false, source = "desktop")
+        state.directory = state.directory.copy(stored = state.directory.sessions() + parent)
+        router.syncDirectoryWritePolicies(state.directory.sessions())
+        assertEquals("root", old.resumeSessionId(NativeChatContract.PlainDesktop))
+        assertTrue(old.writePolicy.canWrite)
+        assertEquals(SessionOpenAction.AttachLiveStream, router.planLocalOpen(old, false))
+        assertSeparate()
+    }
+
+    @Test
+    fun discoveringAForkSuspendsOnlyTheMixedEditorWithoutConsumingDraftsOrQueue() {
+        val router = routerWithStaleForkAlias()
+        router.syncDirectoryWritePolicies(state.directory.sessions())
+        assertFalse(old.writePolicy.canWrite)
+        assertFalse(router.resolveWritePolicy(old).canWrite)
+        assertTrue(current.writePolicy.canWrite)
+        assertSeparate()
+    }
+
+    @Test
+    fun anExplicitPairOnOnePhysicalForkIsNotAMixedEditor() {
+        val router = routerWithStaleForkAlias()
+        val paired = entry.copy(sessionId = root, storedSessionId = tip, branchedFrom = "original")
+        state.directory = SessionDirectory(stored = listOf(paired))
+        assertFalse(router.identityIndex().crossesForkBoundary(old))
+        assertTrue(router.resolveWritePolicy(old).canWrite)
+        assertSeparate()
+    }
+
+    private fun routerWithStaleForkAlias(): DirectorySessionRouter {
+        val child = entry.copy(branchedFrom = "root")
+        state.directory =
+            SessionDirectory(stored = listOf(child), activities = mapOf(tip to NativeSessionActivity.Waiting))
+        old.storedSessionId = "tip"
+        old.sourceChannel = "desktop"
+        return DirectorySessionRouter(
+            state,
+            archivedEntries = { emptyList() },
+            forkLinks = { emptyList() },
+            routinesSnapshots = { emptyMap() },
+            isProfileActive = { true },
+            canListSessions = { true },
+            isSessionDenied = { false },
+            isPhysicalDenied = { _, _ -> false },
+        )
+    }
+
+    @Test
+    fun aLocalParentMustNotAttachToItsForksLiveReply() {
+        val router = routerWithStaleForkAlias()
+        assertEquals(SessionOpenAction.ReadOnlyHistoryOnly, router.planLocalOpen(old, false))
+        assertSeparate()
+    }
+
+    @Test
+    fun aMixedEditorIsAffectedByBothDenialsButCannotPropagateEitherAcrossAFork() {
+        val children = routerWithStaleForkAlias().identityIndex().forkChildKeys
+        for (id in listOf(root, tip)) {
+            assertTrue(old.matchesSessionKey(id))
+            assertEquals(setOf(id), collectUnavailableSessionKeys(state.sessions.values, state.directory, id, children))
+        }
+        assertSeparate()
+    }
+
+    @Test
+    fun aForkOpensItsOwnDraftEvenWhenTheParentStillListsTheChildAsItsStoredId() {
+        val router = routerWithStaleForkAlias()
+        val child = state.directory.sessions().single()
+        assertSame(current, router.resolveOrTrack(child))
+        assertSeparate()
+    }
+
+    @Test
+    fun aWorkspaceForkWithoutAnExactEditorNeverBorrowsItsParentsDraft() {
+        val router = routerWithStaleForkAlias()
+        state.sessions.remove(current.key)
+        state.order.remove(current.key)
+        val plan = router.planWorkspaceOpen("tip", "alpha")
+        assertFalse(plan?.session === old)
+        assertEquals("earlier", old.input)
+        assertEquals(held, old.queue)
+        assertEquals("latest", drafts.read(current.composerSlot))
+    }
+
+    @Test
+    fun aSavedForkRowStillTargetsTheChildWhenDirectoryAndLinksAreOffline() {
+        state.directory = SessionDirectory()
+        val shown =
+            SessionSidebarItem(
+                key = "session:$tip",
+                title = "Child",
+                status = null,
+                selected = false,
+                lastActiveAt = 20L,
+                onSelect = {},
+                directoryEntry = entry,
+                sessionIds = setOf(tip),
+                isFork = true,
+                profileName = "alpha",
+                sourceChannel = "desktop",
+                localHistoryKey = tip,
+            )
+        val edit = SessionEditRows(state, emptyMap(), emptyList()) { true }
+        val checked = requireNotNull(edit.current(shown))
+        assertEquals(setOf(tip), checked.sessionIds)
+        assertEquals("alpha" to "tip", resolveSidebarPhysicalSessionId(checked))
+        assertTrue(root in checked.deletionReviewKeys())
+        assertFalse(assessSessionDelete(checked, null).canDelete)
+        assertSeparate()
+    }
+
+    @Test
     fun askingWhetherARoutineCanContinueDoesNotConsumeItsUnlockOrChangeItsDraft() {
         state.directory = SessionDirectory()
         current.sourceChannel = "cron"

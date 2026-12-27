@@ -123,8 +123,11 @@ class HistoryResyncInterleavingTest {
         log.checkWindow(session, 5L)
     }
 
-    private fun response(log: Transcript): MockResponse {
-        val page = log.page(0)
+    private fun response(
+        log: Transcript,
+        offset: Int = 0,
+    ): MockResponse {
+        val page = log.page(offset)
         val rows =
             page.messages.joinToString(",") { row ->
                 val role = if (row.role == "hidden") "system" else row.role
@@ -135,7 +138,7 @@ class HistoryResyncInterleavingTest {
             .setBody(
                 """
                 {"profile":"alpha","session_id":"chat","messages":[$rows],
-                 "pagination":{"order":"latest","limit":$PAGE_SIZE,"offset":0,"has_more":${page.hasMore}}}
+                 "pagination":{"order":"latest","limit":$PAGE_SIZE,"offset":$offset,"has_more":${page.hasMore}}}
                 """.trimIndent(),
             )
     }
@@ -434,5 +437,521 @@ class HistoryResyncInterleavingTest {
                     }
                 }
             }
+        }
+
+    @Test fun serverReportedFork404NeverEvictsParentOrRedirectsArchivedForkHistory() =
+        runBlocking {
+            val parentKey = profileSessionKey("alpha", "parent")
+            val childKey = profileSessionKey("alpha", "child")
+            val archivedChildKey = profileSessionKey("alpha", "arch-child")
+            val parentEntry =
+                DirectorySession(
+                    parentKey,
+                    setOf(parentKey, childKey, archivedChildKey),
+                    "Parent",
+                    10L,
+                    false,
+                    source = "gateway",
+                )
+            val childEntry =
+                DirectorySession(
+                    childKey,
+                    setOf(childKey),
+                    "Child",
+                    12L,
+                    false,
+                    branchedFrom = "parent",
+                    source = "gateway",
+                )
+            val archivedChild =
+                DirectorySession(
+                    archivedChildKey,
+                    setOf(archivedChildKey),
+                    "ArchivedChild",
+                    11L,
+                    false,
+                    archived = true,
+                    branchedFrom = "parent",
+                    source = "gateway",
+                )
+            state.knownForkLinks = emptyList()
+            state.directory = SessionDirectory(stored = listOf(parentEntry, childEntry))
+            val parentSession =
+                state.trackSession("parent", "alpha", exactSlotOnly = true).apply {
+                    applyLatestPage(Transcript().page(0), replaceExisting = true)
+                }
+            val unavailable = mutableListOf<String>()
+            val forgotten = mutableListOf<String>()
+            val recordingSearch =
+                object : SessionHistorySearch {
+                    override fun beginHistoryRead(
+                        storedId: String,
+                        offset: Int,
+                    ) = search.beginHistoryRead(storedId, offset)
+
+                    override fun forgetSession(
+                        scope: CoroutineScope,
+                        storedId: String,
+                    ) {
+                        forgotten += storedId
+                    }
+
+                    override suspend fun restoreKnownNotices(
+                        storedId: String,
+                        messages: List<SessionMessage>,
+                    ) = search.restoreKnownNotices(storedId, messages)
+
+                    override suspend fun recordHistory(
+                        storedId: String,
+                        messages: List<SessionMessage>,
+                        latestPageHasMore: Boolean,
+                        read: TranscriptPreviewRead,
+                    ) = search.recordHistory(storedId, messages, latestPageHasMore, read)
+                }
+            withDashboardTestApi { server, api ->
+                withTimeout(15_000L) {
+                    coroutineScope {
+                        val loader =
+                            SessionHistoryLoader(
+                                api,
+                                state,
+                                this,
+                                state.authGeneration,
+                                recordingSearch,
+                                { allowed },
+                                { error("unexpected authentication change") },
+                                onSessionUnavailable = { unavailable += it },
+                                readGrant = { grant },
+                                archivedEntries = { listOf(archivedChild) },
+                            )
+                        // L7: archived server-reported fork must not redirect to parent.
+                        assertEquals(archivedChildKey, loader.fingerprint(archivedChildKey).transcriptId)
+
+                        server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))
+                        val out = loader.fetchHistory(childKey, 0)
+                        assertTrue(out is SessionMessagesOutcome.Failure)
+                        assertEquals(listOf(childKey), unavailable)
+                        assertEquals(listOf(childKey), forgotten)
+                        assertFalse(parentSession.previewUnavailable)
+                        assertEquals(listOf(13L, 14L, 15L, 16L), parentSession.messages.map { it.serverId })
+                    }
+                }
+            }
+        }
+
+    @Test fun serverReportedFork404QuarantinesMixedSessionBeforeOnSessionUnavailablePersists() =
+        runBlocking {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val parentKey = profileSessionKey("alpha", "parent")
+            val childKey = profileSessionKey("alpha", "child")
+            val parentEntry =
+                DirectorySession(parentKey, setOf(parentKey), "Parent", 10L, false, source = "gateway")
+            val childEntry =
+                DirectorySession(childKey, setOf(childKey), "Child", 12L, false, branchedFrom = "parent", source = "gateway")
+            state.knownForkLinks = emptyList()
+            state.directory = SessionDirectory(stored = listOf(parentEntry, childEntry))
+            val mixed =
+                state.trackSession("parent", "alpha", exactSlotOnly = true).apply {
+                    storedSessionId = "child"
+                    sourceChannel = "gateway"
+                    input = "keep-mixed"
+                }
+            val unavailable = mutableListOf<String>()
+            val forgotten = mutableListOf<String>()
+            val recordingSearch =
+                object : SessionHistorySearch {
+                    override fun beginHistoryRead(
+                        storedId: String,
+                        offset: Int,
+                    ) = search.beginHistoryRead(storedId, offset)
+
+                    override fun forgetSession(
+                        scope: CoroutineScope,
+                        storedId: String,
+                    ) {
+                        forgotten += storedId
+                    }
+
+                    override suspend fun restoreKnownNotices(
+                        storedId: String,
+                        messages: List<SessionMessage>,
+                    ) = search.restoreKnownNotices(storedId, messages)
+
+                    override suspend fun recordHistory(
+                        storedId: String,
+                        messages: List<SessionMessage>,
+                        latestPageHasMore: Boolean,
+                        read: TranscriptPreviewRead,
+                    ) = search.recordHistory(storedId, messages, latestPageHasMore, read)
+                }
+            var persistedRow: SavedSession? = null
+            withDashboardTestApi { server, api ->
+                withTimeout(15_000L) {
+                    coroutineScope {
+                        val loader =
+                            SessionHistoryLoader(
+                                api,
+                                state,
+                                this,
+                                state.authGeneration,
+                                recordingSearch,
+                                { allowed },
+                                { error("unexpected authentication change") },
+                                onSessionUnavailable = { key ->
+                                    unavailable += key
+                                    val editor = prefs.edit()
+                                    writeSavedSessionIndex(
+                                        editor,
+                                        sessionRowsForPersist(state.order, state.sessions),
+                                        readSavedSessionIndex(prefs),
+                                    )
+                                    assertTrue(editor.commit())
+                                    persistedRow = readSavedSessionIndex(prefs).entries.singleOrNull { it.sid == "parent" }
+                                },
+                                readGrant = { grant },
+                                archivedEntries = { emptyList() },
+                            )
+                        server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))
+                        val out = loader.fetchHistory(childKey, 0)
+                        assertTrue(out is SessionMessagesOutcome.Failure)
+                        assertEquals(listOf(childKey), unavailable)
+                        assertEquals(listOf(childKey), forgotten)
+                        assertTrue(mixed.forkQuarantined)
+                        assertEquals(SessionWritePolicy.PendingSourceVerification, mixed.writePolicy)
+                        val saved = requireNotNull(persistedRow)
+                        assertTrue(saved.forkQuarantined)
+                        assertTrue(saved.sourceUnverified)
+                        assertEquals("keep-mixed", mixed.input)
+                    }
+                }
+            }
+        }
+
+    private fun bindOldAlias(): SessionState {
+        val child = session
+        session = state.trackSession("parent", "alpha", exactSlotOnly = true)
+        state.currentKey = session.key
+        assertTrue(session.saveComposer(paused, "draft"))
+        session.storedSessionId = "chat"
+        state.directory = SessionDirectory(stored = listOf(DirectorySession(key, setOf(key), "Child", 7L, false)))
+        return child
+    }
+
+    private fun confirmFork() {
+        val row = state.directory.sessions().single()
+        state.directory = SessionDirectory(stored = listOf(row.copy(branchedFrom = "parent")))
+    }
+
+    @Test fun inFlightChildHistoryDoesNotEnterItsParentWhenForkEvidenceArrives() =
+        runBlocking {
+            val child = bindOldAlias()
+            readOnce(Transcript(), ::confirmFork)
+            assertTrue(session.messages.isEmpty())
+            assertTrue(verified.isEmpty())
+            assertNull(session.historyRequest)
+            assertNull(session.appliedHistory)
+            assertEquals("draft", child.input)
+            assertEquals(paused, child.queue)
+        }
+
+    @Test fun aWarmChildPageCannotPopulateTheParentsMixedEditor() =
+        runBlocking {
+            val child = bindOldAlias()
+            confirmFork()
+            withDashboardTestApi { server, api ->
+                withTimeout(15_000L) {
+                    coroutineScope {
+                        val loader =
+                            SessionHistoryLoader(
+                                api,
+                                state,
+                                this,
+                                state.authGeneration,
+                                search,
+                                { allowed },
+                                { error("unexpected authentication change") },
+                                readGrant = { grant },
+                            )
+                        server.enqueue(response(Transcript()))
+                        val version = loader.fingerprint(key)
+                        assertTrue(loader.transcripts.load(version) is SessionMessagesOutcome.Success)
+                        assertEquals(1, server.requestCount)
+                        loader.requestSessionHistory(session)
+                        assertTrue(session.messages.isEmpty())
+                        assertTrue(session.cachedPreview.isEmpty())
+                        assertNull(session.appliedHistory)
+                        assertEquals("draft", session.input)
+                        assertEquals(paused, session.queue)
+                        loader.requestSessionHistory(child)
+                        assertEquals(version, child.appliedHistory)
+                        assertEquals(listOf(13L, 14L, 15L, 16L), child.messages.map { it.serverId })
+                        assertEquals(1, server.requestCount)
+                    }
+                }
+            }
+        }
+
+    @Test fun aLinearCompressionStillDeliversTheNewerPhysicalPageToItsEditor() =
+        runBlocking {
+            bindOldAlias()
+            readOnce(Transcript())
+            assertEquals(1, verified.size)
+            assertEquals(listOf(13L, 14L, 15L, 16L), session.messages.map { it.serverId })
+        }
+
+    private suspend fun olderPageWithFork(
+        knownBeforeRequest: Boolean,
+        learnedDuringRequest: Boolean,
+    ) {
+        val child = bindOldAlias()
+        session.applyLatestPage(Transcript().page(0))
+        if (knownBeforeRequest) confirmFork()
+        withDashboardTestApi { server, api ->
+            withTimeout(15_000L) {
+                coroutineScope {
+                    val loader =
+                        SessionHistoryLoader(
+                            api,
+                            state,
+                            this,
+                            state.authGeneration,
+                            search,
+                            { allowed },
+                            { error("unexpected authentication change") },
+                            readGrant = { grant },
+                        )
+                    val older = response(Transcript(), offset = 4)
+                    if (!learnedDuringRequest) server.enqueue(older)
+                    val read =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            loadEarlierMessages(session) { sid, offset ->
+                                loader.loadHistoryPage(profileSessionKey("alpha", sid), offset, pagination = session)
+                            }
+                        }
+                    if (learnedDuringRequest) {
+                        try {
+                            val request = withContext(Dispatchers.IO) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
+                            assertEquals("GET", request.method)
+                            assertEquals("4", request.requestUrl?.queryParameter("offset"))
+                            confirmFork()
+                        } finally {
+                            server.enqueue(older)
+                        }
+                    }
+                    val accepted = read.await()
+                    assertEquals(if (knownBeforeRequest) 0 else 1, server.requestCount)
+                    if (learnedDuringRequest || knownBeforeRequest) {
+                        assertFalse(accepted)
+                        assertTrue(session.messages.none { (it.serverId ?: Long.MAX_VALUE) <= 12L })
+                    } else {
+                        assertTrue(accepted)
+                        assertEquals((9L..16L).toList(), session.messages.map { it.serverId })
+                    }
+                }
+            }
+        }
+        assertFalse(session.loadingMore)
+        for (editor in listOf(session, child)) {
+            assertEquals(paused, editor.queue)
+            assertEquals("draft", editor.input)
+            assertNull(editor.live)
+        }
+    }
+
+    @Test fun noPaginationRequestIsSentForAnAlreadyMixedFork() =
+        runBlocking { olderPageWithFork(knownBeforeRequest = true, learnedDuringRequest = false) }
+
+    @Test fun latePhysicalPageIsNotPrependedAfterTheForkBecomesKnown() =
+        runBlocking { olderPageWithFork(knownBeforeRequest = false, learnedDuringRequest = true) }
+
+    @Test fun anOrdinaryCompressedEditorCanStillScrollThroughItsOlderPages() =
+        runBlocking { olderPageWithFork(knownBeforeRequest = false, learnedDuringRequest = false) }
+
+    @Test fun localRaceOn200NeverReturnsSynthetic404OrClearsHistory() =
+        runBlocking {
+            val log = Transcript()
+            session.applyLatestPage(log.page(0), replaceExisting = true)
+            val keptIds = session.messages.map { it.serverId }
+            withDashboardTestApi { server, api ->
+                withTimeout(15_000L) {
+                    coroutineScope {
+                        val loader =
+                            SessionHistoryLoader(
+                                api,
+                                state,
+                                this,
+                                state.authGeneration,
+                                search,
+                                { allowed },
+                                { error("unexpected authentication change") },
+                                readGrant = { grant },
+                            )
+                        val read = async(Dispatchers.IO) { loader.fetchHistory(key, 0) }
+                        try {
+                            val request = withContext(Dispatchers.IO) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
+                            assertEquals("GET", request.method)
+                            loader.invalidateSessionReads(session.knownSessionKeys())
+                        } finally {
+                            server.enqueue(response(log))
+                        }
+                        val out = read.await() as SessionMessagesOutcome.Failure
+                        assertEquals(0, out.httpCode)
+                        assertTrue(out.retryable)
+                        assertFalse(session.previewUnavailable)
+                        assertEquals(keptIds, session.messages.map { it.serverId })
+                    }
+                }
+            }
+        }
+
+    @Test fun archiveOnlyLinearTipFingerprintDoesNotRedirectToActiveRoot() =
+        runBlocking {
+            val rootKey = profileSessionKey("alpha", "root")
+            val tipKey = profileSessionKey("alpha", "tip")
+            val activeRoot =
+                DirectorySession(
+                    sessionId = rootKey,
+                    aliases = setOf(rootKey, tipKey),
+                    title = "Root",
+                    startedAt = 20L,
+                    running = false,
+                    storedSessionId = rootKey,
+                    source = "gateway",
+                )
+            val archivedTip =
+                DirectorySession(
+                    sessionId = tipKey,
+                    aliases = setOf(tipKey),
+                    title = "Tip",
+                    startedAt = 10L,
+                    running = false,
+                    storedSessionId = tipKey,
+                    archived = true,
+                    source = "gateway",
+                )
+            state.directory = SessionDirectory(stored = listOf(activeRoot))
+            withDashboardTestApi { _, api ->
+                val loader =
+                    SessionHistoryLoader(
+                        api,
+                        state,
+                        this,
+                        state.authGeneration,
+                        search,
+                        { allowed },
+                        { error("unexpected authentication change") },
+                        readGrant = { grant },
+                        archivedEntries = { listOf(archivedTip) },
+                    )
+                assertEquals(tipKey, loader.fingerprint(tipKey).transcriptId)
+            }
+        }
+
+    @Test fun aNewForkLinkInvalidatesAnInFlightReadThroughAnOldLineageRoot() =
+        runBlocking {
+            val child = profileSessionKey("alpha", "child")
+            val parent = profileSessionKey("alpha", "parent")
+            val linear =
+                DirectorySession(
+                    sessionId = key,
+                    aliases = setOf(key, child),
+                    title = "Chat",
+                    startedAt = 10L,
+                    running = false,
+                    lineageRootId = child,
+                    source = "gateway",
+                )
+            state.directory = SessionDirectory(stored = listOf(linear))
+            withDashboardTestApi { server, api ->
+                withTimeout(15_000L) {
+                    coroutineScope {
+                        val loader =
+                            SessionHistoryLoader(
+                                api,
+                                state,
+                                this,
+                                state.authGeneration,
+                                search,
+                                { allowed },
+                                { error("unexpected authentication change") },
+                                readGrant = { grant },
+                            )
+                        assertEquals(key, loader.fingerprint(child).transcriptId)
+                        val read = async(Dispatchers.IO) { loader.fetchHistory(child, 0) }
+                        try {
+                            val request = withContext(Dispatchers.IO) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
+                            assertEquals("GET", request.method)
+                            assertEquals("/api/sessions/chat/messages", request.requestUrl?.encodedPath)
+                            state.knownForkLinks = listOf(SessionForkLink(parent, child, "Parent", "Child"))
+                        } finally {
+                            server.enqueue(response(Transcript()))
+                        }
+                        val late = read.await()
+                        assertTrue(late is SessionMessagesOutcome.Failure && late.retryable && late.httpCode == 0)
+                        assertEquals(child, loader.fingerprint(child).transcriptId)
+                        assertEquals(key, loader.fingerprint(key).transcriptId)
+                        assertTrue(search.recorded.isEmpty())
+                        assertEquals(1, server.requestCount)
+                        assertEquals("draft", session.input)
+                        assertEquals(paused, session.queue)
+                    }
+                }
+            }
+        }
+
+    @Test fun activeAndArchivedCopiesCannotRedirectAParentReadIntoItsChild() =
+        runBlocking {
+            val child = profileSessionKey("alpha", "child")
+            val alias = profileSessionKey("alpha", "branch")
+            val stale = DirectorySession(key, setOf(key, child), "Parent", 20L, false, storedSessionId = child, source = "gateway")
+            val branch =
+                DirectorySession(
+                    alias,
+                    setOf(alias, child),
+                    "Branch",
+                    10L,
+                    false,
+                    storedSessionId = child,
+                    branchedFrom = "chat",
+                    source = "gateway",
+                )
+            withDashboardTestApi { server, api ->
+                withTimeout(15_000L) {
+                    for ((active, archived) in listOf(stale to branch, branch to stale)) {
+                        state.directory = SessionDirectory(stored = listOf(active))
+                        val archive = listOf(archived.copy(archived = true))
+                        val index = SessionIdentityIndex.from(state.directory, archive)
+                        assertNull(index.findDirectoryEntry("alpha", "chat"))
+                        assertEquals(child, index.findDirectoryEntry("alpha", "branch")?.storedSessionId)
+                        val loader =
+                            SessionHistoryLoader(
+                                api,
+                                state,
+                                this,
+                                state.authGeneration,
+                                search,
+                                { allowed },
+                                { error("unexpected authentication change") },
+                                readGrant = { grant },
+                                archivedEntries = { archive },
+                            )
+                        server.enqueue(response(Transcript()))
+                        val result = loader.fetchHistory(key, 0)
+                        val request = withContext(Dispatchers.IO) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
+                        assertEquals("GET", request.method)
+                        assertEquals("/api/sessions/chat/messages", request.requestUrl?.encodedPath)
+                        assertEquals("alpha", request.requestUrl?.queryParameter("profile"))
+                        assertTrue(result is SessionMessagesOutcome.Success)
+                        assertEquals(key, loader.fingerprint(key).transcriptId)
+                        assertEquals(child, loader.fingerprint(alias).transcriptId)
+                        assertEquals(child, loader.fingerprint(child).transcriptId)
+                    }
+                }
+                assertEquals(2, server.requestCount)
+            }
+            assertEquals(listOf(key, key), search.recorded)
+            assertEquals("draft", session.input)
+            assertEquals(paused, session.queue)
+            assertNull(session.live)
         }
 }

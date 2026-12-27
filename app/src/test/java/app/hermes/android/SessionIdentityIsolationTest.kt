@@ -192,4 +192,44 @@ class SessionIdentityIsolationTest {
         assertNull(current.findLocalSession(refreshed, listOf(old)))
         assertNotEquals(current.canonicalKey(refreshed), current.canonicalKey("alpha", "old"))
     }
+
+    @Test
+    fun anArchivedCopyPreservesForkEvidenceFromTheActiveList() {
+        val parent = entry("parent", aliases = setOf("child")).copy(lastActiveAt = 20L)
+        val archived = entry("child", "parent").copy(archived = true)
+        val childLocal = local("child").apply { sourceChannel = "desktop" }
+        val parentLocal = local("parent").apply { sourceChannel = "desktop" }
+        val readOnly = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        val active = archived.copy(archived = false)
+        for (branch in listOf(active.copy(branchedFrom = "parent"), active.copy(forkAfterRowId = 8L))) {
+            for ((first, second) in listOf(branch to archived, archived to branch)) {
+                val identity = SessionIdentityIndex.from(SessionDirectory(stored = listOf(parent, first)), listOf(second))
+                assertEquals(readOnly, resolveSessionWritePolicy(childLocal, identity, emptyMap()))
+                assertNotEquals(identity.canonicalKey(branch), identity.canonicalKey(parent))
+                assertEquals(key("child"), identity.findDirectoryEntry(childLocal)?.storedSessionId)
+                assertEquals(true, identity.findDirectoryEntry(childLocal)?.archived)
+                assertNull(identity.findLocalSession(parent, listOf(childLocal)))
+                assertEquals(parent, identity.findDirectoryEntry(parentLocal))
+                assertEquals(SessionWritePolicy.Writable, resolveSessionWritePolicy(parentLocal, identity, emptyMap()))
+            }
+        }
+    }
+
+    @Test
+    fun aNewerLinearRowMustNotMakeAnArchivedPhysicalHistoryWritable() {
+        val root = entry("root", aliases = setOf("tip")).copy(lastActiveAt = 95L)
+        val tip = entry("tip", "root").copy(lastActiveAt = 2L)
+        val archived = tip.copy(archived = true)
+        val readOnly = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        for (active in listOf(listOf(root), listOf(root, tip), listOf(tip, root))) {
+            val identity = SessionIdentityIndex.from(SessionDirectory(stored = active), listOf(archived))
+            assertEquals(identity.canonicalKey(root), identity.canonicalKey(tip))
+            for (editor in listOf(local("tip"), local("root").apply { storedSessionId = "tip" })) {
+                editor.sourceChannel = "desktop"
+                assertEquals(readOnly, resolveSessionWritePolicy(editor, identity, emptyMap()))
+            }
+            val otherBot = local("tip", "beta").apply { sourceChannel = "desktop" }
+            assertEquals(SessionWritePolicy.Writable, resolveSessionWritePolicy(otherBot, identity, emptyMap()))
+        }
+    }
 }

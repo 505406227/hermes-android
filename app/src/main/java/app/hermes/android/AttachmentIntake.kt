@@ -30,7 +30,7 @@ internal data class AttachmentOwner(
     private val history: String? = session.historySessionId,
     private val slot: String = session.composerSlot,
 ) {
-    fun valid(state: ChatState): Boolean =
+    fun validForRead(state: ChatState): Boolean =
         state.appScope.isActive &&
             state.logged &&
             state.authGeneration == auth &&
@@ -40,9 +40,15 @@ internal data class AttachmentOwner(
             grant?.current != false &&
             session.botProfile == profile &&
             session.hostedRoomKey == room &&
+            (room == null || scope == null || scope.roomKey == room) &&
+            (state.composer === session || state.sessions[session.key] === session)
+
+    fun valid(state: ChatState): Boolean =
+        validForRead(state) &&
             !session.previewUnavailable &&
             !session.directoryViewOnly &&
-            (state.composer === session || state.sessions[session.key] === session)
+            !session.forkQuarantined &&
+            session.writePolicy.canWrite
 }
 
 private data class AttachmentSourceKey(
@@ -108,6 +114,12 @@ internal class AttachmentIntake(
     fun owns(owner: AttachmentOwner) = owner.valid(state) && canEdit(owner.session) && owner == ownerFor(owner.session)
 
     fun dropOwner(session: SessionState) = ownerFor(session).takeIf(::owns)
+
+    fun canRead(owner: AttachmentOwner): Boolean = owner.validForRead(state) && owner == ownerFor(owner.session)
+
+    fun readOwner(session: SessionState): AttachmentOwner? = ownerFor(session).takeIf(::canRead)
+
+    fun canPreview(session: SessionState): Boolean = readOwner(session) != null
 
     suspend fun markPhoto(
         session: SessionState,

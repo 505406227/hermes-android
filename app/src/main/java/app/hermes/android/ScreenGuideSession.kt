@@ -16,10 +16,97 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 
 /** One explicit grant. A tool call borrows the foreground window; idle time never reads the screen. */
+internal sealed interface NextScrollDecision {
+    data class Continue(
+        val target: PhoneElement,
+    ) : NextScrollDecision
+
+    data object ReachedEdge : NextScrollDecision
+
+    data object Stale : NextScrollDecision
+
+    data object Restricted : NextScrollDecision
+}
+
+internal fun decideNextScrollStep(
+    initialFrame: PhoneFrame,
+    initialTarget: PhoneElement,
+    step: PhoneStep,
+    refreshedFrame: PhoneFrame?,
+    live: Boolean,
+    permitted: Boolean,
+): NextScrollDecision {
+    if (!live || !permitted) return NextScrollDecision.Restricted
+    if (refreshedFrame == null || !refreshedFrame.sameWindow(initialFrame)) return NextScrollDecision.Stale
+    val idx = locateTargetElementIndex(initialTarget, refreshedFrame.elements) ?: return NextScrollDecision.Stale
+    val matched = refreshedFrame.elements[idx]
+    if (matched.role != initialTarget.role) return NextScrollDecision.Stale
+    val initialBox = initialTarget.box()
+    val matchedBox = matched.box()
+    if (initialBox == null || matchedBox == null || guideBoxIoU(initialBox, matchedBox) < MIN_ELEMENT_IOU) {
+        return NextScrollDecision.Stale
+    }
+    if (step !in matched.steps) {
+        val opposite =
+            when (step) {
+                PhoneStep.Forward -> PhoneStep.Backward
+                PhoneStep.Backward -> PhoneStep.Forward
+                PhoneStep.ScrollLeft -> PhoneStep.ScrollRight
+                PhoneStep.ScrollRight -> PhoneStep.ScrollLeft
+                else -> null
+            }
+        return if (opposite != null && opposite in matched.steps) {
+            NextScrollDecision.ReachedEdge
+        } else {
+            NextScrollDecision.Stale
+        }
+    }
+    return NextScrollDecision.Continue(matched)
+}
+
+internal fun didAxScrollProgress(
+    before: PhoneFrame,
+    after: PhoneFrame,
+    beforeBox: GuideVisualBox? = null,
+    afterBox: GuideVisualBox? = beforeBox,
+): Boolean {
+    val beforeElements =
+        if (beforeBox != null) {
+            before.elements.filter { it.box()?.intersects(beforeBox) == true }
+        } else {
+            before.elements
+        }
+    val afterElements =
+        if (afterBox != null) {
+            after.elements.filter { it.box()?.intersects(afterBox) == true }
+        } else {
+            after.elements
+        }
+    if (beforeElements.size != afterElements.size) return true
+    return beforeElements.indices.any { idx ->
+        val a = beforeElements[idx]
+        val b = afterElements[idx]
+        a.role != b.role || a.label != b.label || a.box() != b.box()
+    }
+}
+
+internal fun resolvePreReadMode(callMode: String): String = callMode
+
+internal fun shouldCaptureVisualSafetyPixels(
+    mode: String,
+    canCapture: Boolean,
+): Boolean = canCapture && mode != "ax"
+
+internal fun shouldIncludeWireScreenshot(
+    mode: String,
+    includeScreenshotArg: Any?,
+): Boolean = mode == "vision" || (mode != "ax" && includeScreenshotArg != false)
+
 private fun PhoneComputerCall.isViewlessBatchFollowUp(): Boolean =
     batchStep &&
         name in setOf("type_text", "set_value", "press_key", "scroll") &&
@@ -172,7 +259,7 @@ internal class ScreenGuideSession(
                 call.mode != "ax" &&
                 (
                     call.name.startsWith("get_") ||
-                        ((call.name == "click" || call.name == "right_click" || call.name == "double_click") && params.has("x")) ||
+                        ((call.name == "click" || call.name == "double_click") && params.has("x")) ||
                         (call.name == "drag" && params.has("from_x"))
                 )
             notice.update(paused = false, watching = true, active = acting)
@@ -182,6 +269,9 @@ internal class ScreenGuideSession(
                 return JSONObject().put("apps", list)
             }
             if (call.name == "bring_to_front") return launchApp(call)
+            if (call.name == "get_window_state" || call.name == "get_desktop_state") {
+                views.keys.removeAll { it.session == owner.session }
+            }
             if (call.after) delay(270)
             val page = foreground(wait = call.after || call.name == "list_windows")
             if (call.name == "list_windows") return windows(page, call)
@@ -191,7 +281,9 @@ internal class ScreenGuideSession(
             if (!live() || frame.packageName != page.pkg || frame.window != page.id) return stale()
             if (call.name == "get_window_state" || call.name == "get_desktop_state") {
                 if (call.name == "get_window_state" && !call.after && !matches(params, frame)) return stale()
-                return capture(owner, call, frame)
+                val effectiveMode = resolvePreReadMode(call.mode)
+                imaging = effectiveMode != "ax"
+                return capture(owner, call, frame, effectiveMode)
             }
             val seen =
                 if (call.isViewlessBatchFollowUp()) {
@@ -297,10 +389,11 @@ internal class ScreenGuideSession(
         owner: PhoneCallScope,
         call: PhoneComputerCall,
         frame: PhoneFrame,
+        mode: String = call.mode,
     ): JSONObject {
         views.remove(owner)
         val count =
-            if (call.mode == "vision") {
+            if (mode == "vision") {
                 0
             } else {
                 minOf(
@@ -308,16 +401,36 @@ internal class ScreenGuideSession(
                     (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 250).toInt(),
                 )
             }
-        val wantShot = call.mode == "vision" || call.args.opt("include_screenshot") != false
-        val image = if (canCapture && wantShot) picture(frame, count, call.mode == "som", allowSamePackageTooltip = true) else null
+        val includeWireScreenshot = shouldIncludeWireScreenshot(mode, call.args.opt("include_screenshot"))
+        val needSafetyPixels = shouldCaptureVisualSafetyPixels(mode, canCapture)
+        val captureResult =
+            if (needSafetyPixels) {
+                capturePixels(
+                    frame,
+                    if (includeWireScreenshot) count else 0,
+                    mark = includeWireScreenshot && mode == "som",
+                    allowSamePackageTooltip = true,
+                    encodePng = includeWireScreenshot,
+                )
+            } else {
+                null
+            }
+        if (needSafetyPixels) {
+            when (captureResult) {
+                is PixelCapture.Captured -> Unit
+                PixelCapture.Stale -> return stale()
+                PixelCapture.Restricted, null -> return restricted()
+            }
+        }
+        val captured = captureResult as? PixelCapture.Captured
         val latest = reader.read()
         if (!live() || latest == null || !latest.sameWindow(frame)) return stale()
-        if (image == null && count == 0) return restricted()
-        val view = PhoneComputerView(frame, pid(frame.packageName), pixels = image?.first, count = count)
+        if (captured == null && count == 0) return restricted()
+        val view = PhoneComputerView(frame, pid(frame.packageName), pixels = captured?.pixels, count = count, mode = mode)
         views.keys.removeAll { it.session == owner.session }
         if (views.size >= 8) views.remove(views.keys.first())
         views[owner] = view
-        return view.encode(title(frame.packageName), image?.second, call.mode)
+        return view.encode(title(frame.packageName), if (includeWireScreenshot) captured?.png else null, mode)
     }
 
     private suspend fun picture(
@@ -325,9 +438,9 @@ internal class ScreenGuideSession(
         count: Int,
         mark: Boolean,
         allowSamePackageTooltip: Boolean = false,
-    ): Pair<PhonePixels, String>? =
-        when (val result = capturePixels(frame, count, mark, allowSamePackageTooltip)) {
-            is PixelCapture.Captured -> result.pixels to result.png
+    ): PhonePixels? =
+        when (val result = capturePixels(frame, count, mark, allowSamePackageTooltip, encodePng = false)) {
+            is PixelCapture.Captured -> result.pixels
             PixelCapture.Stale, PixelCapture.Restricted -> null
         }
 
@@ -347,6 +460,7 @@ internal class ScreenGuideSession(
         count: Int,
         mark: Boolean,
         allowSamePackageTooltip: Boolean = false,
+        encodePng: Boolean = true,
     ): PixelCapture {
         val wait = nextCapture - SystemClock.uptimeMillis()
         if (wait > 0L) delay(wait)
@@ -365,7 +479,9 @@ internal class ScreenGuideSession(
         val image = service.selectedImage(proof, area) ?: return PixelCapture.Restricted
         return try {
             val hasVisibleEditable = before.hasVisibleEditable || proof.hasVisibleEditable || frame.hasVisibleEditable
-            val encoded = image.encodePhoneView(frame, area, count, mark, hasVisibleEditable) ?: return PixelCapture.Restricted
+            val encoded =
+                image.encodePhoneView(frame, area, count, mark, hasVisibleEditable, encodePng = encodePng)
+                    ?: return PixelCapture.Restricted
             val after =
                 service.visualEvidence(
                     this,
@@ -429,11 +545,10 @@ internal class ScreenGuideSession(
                     }
                 }
             }
-            "right_click" -> return longClick(seen ?: return stale(), item, args, liveFrame)
             "double_click" -> return doubleClick(seen ?: return stale(), item, args, liveFrame)
             "scroll" -> return scroll(liveFrame, item, args)
             "press_key" -> {
-                val key = args.optString("key").lowercase()
+                val key = args.optString("key").lowercase(Locale.ROOT)
                 if (!service.permitsControl(this, PhoneStep.Open, liveFrame.packageName, liveFrame.window) || !live()) {
                     return restricted()
                 }
@@ -454,7 +569,16 @@ internal class ScreenGuideSession(
                                 val prevImaging = imaging
                                 imaging = true
                                 try {
-                                    when (val cap = capturePixels(liveFrame, 0, false, allowSamePackageTooltip = false)) {
+                                    when (
+                                        val cap =
+                                            capturePixels(
+                                                liveFrame,
+                                                0,
+                                                false,
+                                                allowSamePackageTooltip = false,
+                                                encodePng = false,
+                                            )
+                                    ) {
                                         is PixelCapture.Captured -> {
                                             val latest = reader.read() ?: return restricted()
                                             if (!latest.sameWindow(liveFrame)) return stale()
@@ -495,7 +619,7 @@ internal class ScreenGuideSession(
         item: PhoneElement?,
         args: JSONObject,
     ): JSONObject {
-        val direction = args.optString("direction", "down").lowercase()
+        val direction = args.optString("direction", "down").lowercase(Locale.ROOT)
         val amount = (args.nativeInteger("amount") ?: 1L).coerceIn(1L, 10L).toInt()
         val step =
             when (direction) {
@@ -505,15 +629,64 @@ internal class ScreenGuideSession(
                 "right" -> PhoneStep.ScrollRight
                 else -> return restricted()
             }
-        val axTarget = item?.takeIf { step in it.steps } ?: frame.elements.firstOrNull { step in it.steps }
+        val axTarget =
+            if (item != null) {
+                val liveIdx = locateTargetElementIndex(item, frame.elements) ?: return stale()
+                val matched = frame.elements[liveIdx]
+                if (matched.role != item.role) return stale()
+                val initialBox = item.box()
+                val matchedBox = matched.box()
+                if (initialBox == null || matchedBox == null || guideBoxIoU(initialBox, matchedBox) < MIN_ELEMENT_IOU) {
+                    return stale()
+                }
+                if (step !in matched.steps) {
+                    return if (step in item.steps) stale() else restricted()
+                }
+                matched
+            } else {
+                frame.elements.firstOrNull { step in it.steps }
+            }
         if (axTarget != null) {
             var executed = 0
+            var prevFrame = frame
+            var prevBox = axTarget.box()
+
+            fun failAx(res: JSONObject): JSONObject = if (executed > 0) res.put("steps_executed", executed) else res
+
             repeat(amount) { i ->
-                if (i > 0) delay(160L)
-                val res = submit(frame, axTarget, step, null)
-                if (res.optBoolean("isError", false)) {
-                    return if (executed > 0) res.put("steps_executed", executed) else res
+                val stepFrame: PhoneFrame
+                val stepTarget: PhoneElement
+                if (i == 0) {
+                    if (!live() || !service.permitsControl(this, step, frame.packageName, frame.window)) {
+                        return failAx(restricted())
+                    }
+                    stepFrame = frame
+                    stepTarget = axTarget
+                } else {
+                    delay(160L)
+                    val refreshed = reader.read()
+                    val permitted = service.permitsControl(this, step, frame.packageName, frame.window)
+                    when (val next = decideNextScrollStep(frame, axTarget, step, refreshed, live(), permitted)) {
+                        is NextScrollDecision.Continue -> {
+                            val currentFrame = requireNotNull(refreshed)
+                            val nextBox = next.target.box() ?: prevBox
+                            if (!didAxScrollProgress(prevFrame, currentFrame, prevBox, nextBox)) {
+                                return accepted().put("steps_executed", executed).put("no_progress_observed", true)
+                            }
+                            prevFrame = currentFrame
+                            prevBox = nextBox
+                            stepFrame = currentFrame
+                            stepTarget = next.target
+                        }
+                        NextScrollDecision.ReachedEdge -> {
+                            return accepted().put("steps_executed", executed).put("reached_edge", true)
+                        }
+                        NextScrollDecision.Stale -> return failAx(stale())
+                        NextScrollDecision.Restricted -> return failAx(restricted())
+                    }
                 }
+                val res = submit(stepFrame, stepTarget, step, null)
+                if (res.optBoolean("isError", false)) return failAx(res)
                 executed++
             }
             return accepted().put("steps_executed", executed)
@@ -671,7 +844,7 @@ internal class ScreenGuideSession(
         val prevImaging = imaging
         imaging = true
         return try {
-            val fresh = picture(frame, 0, false)?.first ?: return false
+            val fresh = picture(frame, 0, false) ?: return false
             val latest = reader.read() ?: return false
             latest.sameWindow(frame) && !isDestructiveScreen(latest, fresh)
         } finally {
@@ -743,7 +916,7 @@ internal class ScreenGuideSession(
         imaging = true
         return try {
             val fresh =
-                when (val captured = capturePixels(frame, 0, false)) {
+                when (val captured = capturePixels(frame, 0, false, encodePng = false)) {
                     is PixelCapture.Captured -> captured.pixels
                     PixelCapture.Stale -> return PixelCheck.Stale
                     PixelCapture.Restricted -> return PixelCheck.Restricted
@@ -897,12 +1070,6 @@ internal class ScreenGuideSession(
         return ResolvedPoint(hitScreenBox, hit.label, checkable = true)
     }
 
-    private fun isPointAllowedInView(
-        view: PhoneComputerView,
-        px: Int,
-        py: Int,
-    ): GuideVisualBox? = resolvePointInView(view, px, py)?.box
-
     private class ResolvedGesture(
         val point: Pair<Int, Int>,
         val area: GuideVisualBox,
@@ -980,7 +1147,7 @@ internal class ScreenGuideSession(
             val pixels = view.pixels ?: return stale()
             if (!canCapture) return restricted()
             val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
-            val fresh = picture(liveFrame, 0, false)?.first ?: return stale()
+            val fresh = picture(liveFrame, 0, false) ?: return stale()
             if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
             val latest = reader.read() ?: return stale()
             if (!latest.sameWindow(liveFrame) ||
@@ -1033,7 +1200,7 @@ internal class ScreenGuideSession(
             val pixels = view.pixels ?: return stale()
             if (!canCapture) return restricted()
             val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
-            val fresh = picture(liveFrame, 0, false)?.first ?: return stale()
+            val fresh = picture(liveFrame, 0, false) ?: return stale()
             if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
             val latest = reader.read() ?: return stale()
             if (!latest.sameWindow(liveFrame) ||
@@ -1125,7 +1292,7 @@ internal class ScreenGuideSession(
             val toLocal =
                 visibleLocalTargetBox(pixels.area, resolvedTo.box, toPoint.first, toPoint.second)
                     ?: return stale()
-            val fresh = picture(frame, 0, false)?.first ?: return stale()
+            val fresh = picture(frame, 0, false) ?: return stale()
             if (fresh.area != pixels.area ||
                 !pixels.regionMatches(fresh, fromLocal) ||
                 !pixels.regionMatches(fresh, toLocal)
@@ -1277,7 +1444,7 @@ internal class ScreenGuideSession(
             return restricted()
         }
         if (covered(area)) return restricted()
-        val fresh = picture(frame, 0, false)?.first ?: return stale()
+        val fresh = picture(frame, 0, false) ?: return stale()
         val latest = reader.read() ?: return stale()
         if (!latest.sameWindow(frame) ||
             fresh.area != pixels.area ||

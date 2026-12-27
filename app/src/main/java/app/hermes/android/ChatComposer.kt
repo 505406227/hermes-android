@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +42,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +98,7 @@ import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesMotionTokens
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
+import java.util.Locale
 
 private const val PREVENT_SECOND_SEND_MS = 500L
 
@@ -115,11 +120,11 @@ internal fun parseSupportedSafeWorkflowCommand(
 ): Pair<String, String>? {
     if (capabilities == null || !capabilities.sessionAuthority) return null
     if (!trimmedInput.startsWith("/")) return null
-    val cmdToken = trimmedInput.substring(1).takeWhile { !it.isWhitespace() }.lowercase()
+    val cmdToken = trimmedInput.substring(1).takeWhile { !it.isWhitespace() }.lowercase(Locale.ROOT)
     if (!isSafeWorkflowDispatchName(cmdToken) || cmdToken == "moa" && !capabilities.canMoa) return null
     val supportedNormalized =
         capabilities.supportedWorkflowCommands
-            .map { it.trim().removePrefix("/").lowercase() }
+            .map { it.trim().removePrefix("/").lowercase(Locale.ROOT) }
             .toSet()
     if (cmdToken !in supportedNormalized) return null
     val arg = trimmedInput.substring(1 + cmdToken.length).trim()
@@ -176,6 +181,7 @@ internal fun ChatComposer(
     mentionCandidates: List<BotMentionCandidate> = emptyList(),
     onConfirmWorkflowTurn: (suspend (WorkflowReview) -> Boolean)? = null,
     externalChannelLabel: String? = null,
+    draftOnlyNotice: String? = null,
     keyboardOwnerCurrent: () -> Boolean = { true },
     keyboardSubmissionAllowed: () -> Boolean = { false },
     layoutVariant: ComposerLayoutVariant = ComposerLayoutVariant.UnifiedTwoRow,
@@ -193,6 +199,7 @@ internal fun ChatComposer(
     onDismissGoal: (() -> Unit)? = null,
     promptMorph: ComposerPromptMorph? = null,
 ) {
+    if (!allowDraft) return
     val edit = session.composerEditor.text
     val input = edit.toString()
     var editorFocused by remember(session) { mutableStateOf(false) }
@@ -202,7 +209,14 @@ internal fun ChatComposer(
     val pendingApproval = live?.hasOpenApproval == true
     val pendingClarify = live?.hasOpenClarification == true
     val needsAnswer = pendingApproval || pendingClarify
-    val writable = allowSend && !session.directoryViewOnly && (!needsAnswer || native != null)
+    val canMutateComposer =
+        allowDraft &&
+            !session.previewUnavailable &&
+            !session.forkQuarantined &&
+            !session.directoryViewOnly &&
+            session.writePolicy.canWrite &&
+            draftOnlyNotice.isNullOrBlank()
+    val writable = canMutateComposer && allowSend && !session.directoryViewOnly && (!needsAnswer || native != null)
     val haptic = LocalHapticFeedback.current
     val messageScale = LocalHermesAppearance.current.readingSize.factor
     val bodyStyle = MaterialTheme.typography.bodyMedium
@@ -232,21 +246,55 @@ internal fun ChatComposer(
     val canStop = allowDraft && live != null && session.canRequestStop(live)
     val hasText = input.isNotBlank()
     val hasAttachments = session.draftAttachments.isNotEmpty()
-    val attachmentEnabled = allowSend && attachmentIntake != null && session.canOpenAttachmentPanel()
+    val attachmentEnabled = canMutateComposer && allowSend && attachmentIntake != null && session.canOpenAttachmentPanel()
     val importing = attachmentIntake?.isImporting(session) == true
     val dock = attachmentDock ?: rememberAttachmentDock(session.key, attachmentEnabled)
-    var pages by remember(session) { mutableStateOf<ComposerPhotoPages?>(null) }
+    var previewPages by remember(session, session.accessRevision, session.composerSlot, allowDraft) {
+        mutableStateOf<ComposerPhotoPages?>(null)
+    }
+    var pickerPages by remember(session, session.accessRevision, session.composerSlot, canMutateComposer) {
+        mutableStateOf<ComposerPhotoPages?>(null)
+    }
+    val canMutateNow by rememberUpdatedState(canMutateComposer)
+    val composerAccess = session.accessRevision
+    val composerSlot = session.composerSlot
+
+    fun allowLiveComposerMutation(
+        valid: BooleanArray? = null,
+        access: Long = composerAccess,
+        slot: String = composerSlot,
+    ): Boolean =
+        (valid == null || valid[0]) &&
+            canMutateNow &&
+            !session.previewUnavailable &&
+            !session.forkQuarantined &&
+            session.writePolicy.canWrite &&
+            !session.directoryViewOnly &&
+            keyboardOwnerCurrent() &&
+            session.accessRevision == access &&
+            session.composerSlot == slot
     var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
-    var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
-    var discard by remember(session) { mutableStateOf<ComposerCommandDraft?>(null) }
+    var clearQueue by remember(session, session.accessRevision, session.composerSlot, canMutateComposer) {
+        mutableStateOf<ComposerQueue?>(null)
+    }
+    var discard by remember(session, session.accessRevision, session.composerSlot, canMutateComposer) {
+        mutableStateOf<ComposerCommandDraft?>(null)
+    }
     var delivery by remember(session, live, runningInput, hasText) { mutableStateOf(runningInput) }
-    var reviewImages by remember(session, nativeActions) { mutableStateOf<ImageSteerRequest?>(null) }
-    var reviewCommand by remember(session, nativeActions) { mutableStateOf<WorkflowReview?>(null) }
-    var sideDraft by remember(session, nativeActions) { mutableStateOf<SideAttachmentDraft?>(null) }
+    var reviewImages by remember(session, session.accessRevision, session.composerSlot, nativeActions, canMutateComposer) {
+        mutableStateOf<ImageSteerRequest?>(null)
+    }
+    var reviewCommand by remember(session, session.accessRevision, session.composerSlot, nativeActions, canMutateComposer) {
+        mutableStateOf<WorkflowReview?>(null)
+    }
+    var sideDraft by remember(session, session.accessRevision, session.composerSlot, nativeActions, canMutateComposer) {
+        mutableStateOf<SideAttachmentDraft?>(null)
+    }
     // The prefix stays in the original persisted draft. Only this editor observes every keystroke.
     val sideInput = if (locationSharingRoom == null && (hasText || hasAttachments)) SideDestination.parse(input) else null
     val btwModeActive =
-        nativeActions != null &&
+        canMutateComposer &&
+            nativeActions != null &&
             sideInput == SideDestination.Question &&
             input.trimStart().length > SideDestination.Question.prefix.length
     val sideCommand = sideInput?.takeIf { hasAttachments }
@@ -451,9 +499,16 @@ internal fun ChatComposer(
     var minimalSheetOpen by remember(session, layoutVariant) { mutableStateOf(false) }
     var returnedRewindKey by remember(session) { mutableStateOf<String?>(null) }
     var rewindDraftReturned by remember(session, pendingRewindRecovery) { mutableStateOf(false) }
-    LaunchedEffect(session, pendingRewindRecovery, allowDraft) {
+    LaunchedEffect(session, pendingRewindRecovery, canMutateComposer) {
         val recovery = pendingRewindRecovery ?: return@LaunchedEffect
-        if (!allowDraft || recovery.canCheckProgressOnly || recovery.draftText.isBlank()) return@LaunchedEffect
+        if (!canMutateComposer ||
+            session.forkQuarantined ||
+            session.directoryViewOnly ||
+            recovery.canCheckProgressOnly ||
+            recovery.draftText.isBlank()
+        ) {
+            return@LaunchedEffect
+        }
         if (!recovery.rewoundConfirmed || recovery.attachmentIds.isNotEmpty() || recovery.reply != null) {
             rewindDraftReturned = false
             return@LaunchedEffect
@@ -481,7 +536,7 @@ internal fun ChatComposer(
                 ComposerAction.Interject -> canSteer && !importing
                 ComposerAction.Queue -> writable && !importing
                 ComposerAction.ImageChoice, ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
-                ComposerAction.Mic -> true
+                ComposerAction.Mic -> canMutateComposer
                 ComposerAction.Send ->
                     if (typedCommand != null) {
                         writable && !importing && !session.preparingPhonePrompt
@@ -551,6 +606,7 @@ internal fun ChatComposer(
         spec: SlashCommandSpec,
         selected: Boolean,
     ) {
+        if (!allowLiveComposerMutation()) return
         if (holdUnsettledInput()) return
         if (commandDraft == null || slashCapabilities == null || onSlashCommand == null) {
             blockedNotice = "请在标准模式下使用指令。原稿已保留。"
@@ -666,19 +722,44 @@ internal fun ChatComposer(
             }
             status()
             if (allowDraft && writable && !isGroupChat && !running && !needsAnswer && session.sessionId == null) {
-                LegacyDraftRecovery(session)
+                key(session, composerAccess, composerSlot, canMutateComposer) {
+                    LegacyDraftRecovery(session)
+                }
             }
             if (nativeActions != null && allowDraft && writable) {
-                ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
-                WorkflowReviewPanel(nativeActions, reviewCommand, { reviewCommand = null }, onConfirmWorkflowTurn)
+                val panelValid = remember(session, composerAccess, composerSlot) { booleanArrayOf(true) }
+                DisposableEffect(session, composerAccess, composerSlot) {
+                    onDispose { panelValid[0] = false }
+                }
+                key(session, composerAccess, composerSlot, canMutateComposer) {
+                    ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
+                }
+                WorkflowReviewPanel(
+                    nativeActions,
+                    reviewCommand,
+                    { reviewCommand = null },
+                    onConfirmWorkflowTurn?.let { cb ->
+                        { cmd ->
+                            allowLiveComposerMutation(panelValid) && cb(cmd)
+                        }
+                    },
+                )
                 SideAttachmentPanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
-                    sideDraft = SideAttachmentDraft.capture(session, sideCommand)
+                    if (allowLiveComposerMutation(panelValid)) {
+                        sideDraft = SideAttachmentDraft.capture(session, sideCommand)
+                    }
                 }
                 sideDraft?.let { draft ->
-                    SideAttachmentDialog(nativeActions, draft, { sideDraft = null })
+                    key(session, composerAccess, composerSlot, canMutateComposer) {
+                        SideAttachmentDialog(nativeActions, draft, { sideDraft = null })
+                    }
                 }
             }
             reviewImages?.takeIf { allowDraft && writable }?.let { request ->
+                val imgValid = remember(request, composerAccess, composerSlot) { booleanArrayOf(true) }
+                DisposableEffect(request, composerAccess, composerSlot) {
+                    onDispose { imgValid[0] = false }
+                }
                 ImageSteerDialog(
                     session,
                     request,
@@ -686,6 +767,7 @@ internal fun ChatComposer(
                     runningInput,
                     nativeActions,
                     onQueue = {
+                        if (!allowLiveComposerMutation(imgValid)) return@ImageSteerDialog
                         if (request.caption == request.input) {
                             actions.enqueue(request.input)
                             dock.close()
@@ -720,33 +802,101 @@ internal fun ChatComposer(
                     )
                 }
             }
-            if (pendingRewindRecovery != null && onRestorePendingRewind != null && onDismissPendingRewind != null) {
+            if (canMutateComposer &&
+                pendingRewindRecovery != null &&
+                onRestorePendingRewind != null &&
+                onDismissPendingRewind != null
+            ) {
+                val rewindAccess = session.accessRevision
+                val rewindSlot = session.composerSlot
+                val rewindValid =
+                    remember(pendingRewindRecovery, rewindAccess, rewindSlot) { booleanArrayOf(true) }
+                DisposableEffect(pendingRewindRecovery, rewindAccess, rewindSlot) {
+                    onDispose { rewindValid[0] = false }
+                }
                 PendingRewindRecoveryBanner(
                     recovery = pendingRewindRecovery,
-                    onRestoreDraft = onRestorePendingRewind,
-                    onBringBackDraftOnly = onBringBackPendingRewindDraft,
-                    onCheckProgress = onCheckPendingRewindProgress,
-                    onDismiss = onDismissPendingRewind,
+                    onRestoreDraft = {
+                        if (allowLiveComposerMutation(rewindValid, rewindAccess, rewindSlot)) {
+                            onRestorePendingRewind()
+                        }
+                    },
+                    onBringBackDraftOnly =
+                        onBringBackPendingRewindDraft?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(rewindValid, rewindAccess, rewindSlot)) cb()
+                            }
+                        },
+                    onCheckProgress =
+                        onCheckPendingRewindProgress?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(rewindValid, rewindAccess, rewindSlot)) cb()
+                            }
+                        },
+                    onDismiss = {
+                        if (allowLiveComposerMutation(rewindValid, rewindAccess, rewindSlot)) {
+                            onDismissPendingRewind()
+                        }
+                    },
                     draftReturnedToComposer = rewindDraftReturned,
                 )
             }
 
-            if (voiceState is VoiceDictationState.Failed) {
+            if (canMutateComposer && voiceState is VoiceDictationState.Failed) {
+                val voiceAccess = session.accessRevision
+                val voiceSlot = session.composerSlot
+                val voiceValid =
+                    remember(voiceState, voiceAccess, voiceSlot) { booleanArrayOf(true) }
+                DisposableEffect(voiceState, voiceAccess, voiceSlot) {
+                    onDispose { voiceValid[0] = false }
+                }
                 VoiceFailedBanner(
                     reason = voiceState.shortReason,
                     canRetry = voiceState.canRetry && onRetryVoiceTranscribe != null,
-                    onRetry = { onRetryVoiceTranscribe?.invoke() },
-                    onDiscard = { onDiscardVoiceFailed?.invoke() },
+                    onRetry = {
+                        if (allowLiveComposerMutation(voiceValid, voiceAccess, voiceSlot)) {
+                            onRetryVoiceTranscribe?.invoke()
+                        }
+                    },
+                    onDiscard = {
+                        if (allowLiveComposerMutation(voiceValid, voiceAccess, voiceSlot)) {
+                            onDiscardVoiceFailed?.invoke()
+                        }
+                    },
                 )
             }
 
-            ComposerGoalStrip(
-                snapshot = goalSnapshot,
-                onPause = onPauseGoal,
-                onResume = onResumeGoal,
-                onDismiss = onDismissGoal,
-                busy = goalBusy,
-            )
+            if (canMutateComposer) {
+                val goalAccess = session.accessRevision
+                val goalSlot = session.composerSlot
+                val goalValid =
+                    remember(goalSnapshot?.epoch, goalAccess, goalSlot) { booleanArrayOf(true) }
+                DisposableEffect(goalSnapshot?.epoch, goalAccess, goalSlot) {
+                    onDispose { goalValid[0] = false }
+                }
+                ComposerGoalStrip(
+                    snapshot = goalSnapshot,
+                    onPause =
+                        onPauseGoal?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(goalValid, goalAccess, goalSlot)) cb()
+                            }
+                        },
+                    onResume =
+                        onResumeGoal?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(goalValid, goalAccess, goalSlot)) cb()
+                            }
+                        },
+                    onDismiss =
+                        onDismissGoal?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(goalValid, goalAccess, goalSlot)) cb()
+                            }
+                        },
+                    busy = goalBusy,
+                )
+            }
 
             if (promptMorph != null && activePromptPart != null && promptMinimized) {
                 ComposerPromptMinimizedBar(
@@ -785,17 +935,29 @@ internal fun ChatComposer(
                 }
             }
             if (btwModeActive) {
+                val btwAccess = session.accessRevision
+                val btwSlot = session.composerSlot
+                val btwValid = remember(session, btwAccess, btwSlot, btwModeActive) { booleanArrayOf(true) }
+                DisposableEffect(session, btwAccess, btwSlot, btwModeActive) {
+                    onDispose { btwValid[0] = false }
+                }
                 BtwModeComposerBanner(
                     onCancel = {
-                        val draft = session.input.trimStart()
-                        if (SideDestination.parse(draft) == SideDestination.Question) {
-                            session.input = draft.drop(SideDestination.Question.prefix.length).trimStart()
+                        if (allowLiveComposerMutation(btwValid, btwAccess, btwSlot)) {
+                            val draft = session.input.trimStart()
+                            if (SideDestination.parse(draft) == SideDestination.Question) {
+                                session.input = draft.drop(SideDestination.Question.prefix.length).trimStart()
+                            }
                         }
                     },
                 )
             }
 
             clearQueue?.let { captured ->
+                val reviewedAccess = session.accessRevision
+                val reviewedSlot = session.composerSlot
+                val dialogValid = remember(captured) { booleanArrayOf(true) }
+                DisposableEffect(captured) { onDispose { dialogValid[0] = false } }
                 val retained = if (captured.awaitingReview) "草稿和未确认消息" else "输入框中的草稿"
                 HermesConfirmDialog(
                     title = "清空本机待发消息？",
@@ -804,7 +966,19 @@ internal fun ChatComposer(
                     cancelLabel = "取消",
                     destructive = true,
                     onConfirm = {
-                        if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新检查"
+                        if (dialogValid[0] &&
+                            canMutateNow &&
+                            keyboardOwnerCurrent() &&
+                            !session.previewUnavailable &&
+                            !session.directoryViewOnly &&
+                            !session.forkQuarantined &&
+                            session.writePolicy.canWrite &&
+                            session.accessRevision == reviewedAccess &&
+                            session.composerSlot == reviewedSlot &&
+                            session.queue == captured
+                        ) {
+                            if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新检查"
+                        }
                         clearQueue = null
                     },
                     onDismiss = { clearQueue = null },
@@ -812,6 +986,11 @@ internal fun ChatComposer(
             }
 
             discard?.let { reviewed ->
+                val reviewedAccess = session.accessRevision
+                val reviewedSlot = session.composerSlot
+                val reviewedQueue = reviewed.queue
+                val dialogValid = remember(reviewed) { booleanArrayOf(true) }
+                DisposableEffect(reviewed) { onDispose { dialogValid[0] = false } }
                 HermesConfirmDialog(
                     title = "清空手机待发消息？",
                     impact =
@@ -821,35 +1000,78 @@ internal fun ChatComposer(
                     cancelLabel = "取消",
                     destructive = true,
                     onConfirm = {
-                        if (!reviewed.discardWaiting()) session.queueNotice = "未清空。请检查队列和手机存储。"
+                        if (dialogValid[0] &&
+                            canMutateNow &&
+                            keyboardOwnerCurrent() &&
+                            !session.previewUnavailable &&
+                            !session.directoryViewOnly &&
+                            !session.forkQuarantined &&
+                            session.writePolicy.canWrite &&
+                            session.accessRevision == reviewedAccess &&
+                            session.composerSlot == reviewedSlot &&
+                            session.queue === reviewedQueue
+                        ) {
+                            if (!reviewed.discardWaiting()) session.queueNotice = "未清空。请检查队列和手机存储。"
+                        }
                         discard = null
                     },
                     onDismiss = { discard = null },
                 )
             }
             if (slashOverlayVisible && slashCapabilities != null) {
+                val slashValid = remember(session, composerAccess, composerSlot) { booleanArrayOf(true) }
+                DisposableEffect(session, composerAccess, composerSlot) {
+                    onDispose { slashValid[0] = false }
+                }
                 SlashCommandOverlay(
                     input = input,
                     capabilities = slashCapabilities,
-                    onSelect = { spec -> command(spec, selected = true) },
+                    onSelect = { spec ->
+                        if (allowLiveComposerMutation(slashValid)) command(spec, selected = true)
+                    },
                     modifier = Modifier.heightIn(max = detailLimit).zIndex(2f),
                 )
             } else if (mentionOverlayVisible) {
+                val mentionValid = remember(session, composerAccess, composerSlot, edit) { booleanArrayOf(true) }
+                DisposableEffect(session, composerAccess, composerSlot, edit) {
+                    onDispose { mentionValid[0] = false }
+                }
                 BotMentionOverlay(
                     input = input,
                     candidates = mentionCandidates,
                     onSelect = { match, candidate ->
-                        session.input = applyBotMentionSelection(input, match, candidate)
+                        if (allowLiveComposerMutation(mentionValid) && session.composerEditor.text === edit) {
+                            session.input = applyBotMentionSelection(input, match, candidate)
+                        }
                     },
                     cursorIndex = mentionCursorIndex,
                     modifier = Modifier.zIndex(2f),
                 )
-            } else if (!foldQueue) {
+            } else if (!foldQueue && canMutateComposer) {
+                val queueValid = remember(session, composerAccess, composerSlot) { booleanArrayOf(true) }
+                DisposableEffect(session, composerAccess, composerSlot) {
+                    onDispose { queueValid[0] = false }
+                }
+                val guardedActions =
+                    remember(actions, session, composerAccess, composerSlot, canMutateComposer) {
+                        ComposerQueueActions(
+                            enqueue = { text -> if (allowLiveComposerMutation(queueValid)) actions.enqueue(text) },
+                            steerInput = { text, turn -> if (allowLiveComposerMutation(queueValid)) actions.steerInput(text, turn) },
+                            resume = { id -> if (allowLiveComposerMutation(queueValid)) actions.resume(id) },
+                            move = { a, b -> if (allowLiveComposerMutation(queueValid)) actions.move(a, b) },
+                            edit = { id, text -> if (allowLiveComposerMutation(queueValid)) actions.edit(id, text) },
+                            remove = { id -> if (allowLiveComposerMutation(queueValid)) actions.remove(id) },
+                            toComposer = { id -> if (allowLiveComposerMutation(queueValid)) actions.toComposer(id) },
+                            steerCard = { id, turn -> if (allowLiveComposerMutation(queueValid)) actions.steerCard(id, turn) },
+                            dragging = actions.dragging,
+                            reviewed = { id -> if (allowLiveComposerMutation(queueValid)) actions.reviewed(id) },
+                        )
+                    }
                 QueueCards(
                     p = p,
                     queue = queue,
                     resumeId = if (writable) session.resumableQueueHead()?.id else null,
-                    actions = actions,
+                    actions = guardedActions,
                     live = live,
                     composerBounds = frame,
                     drag = dragging,
@@ -860,20 +1082,50 @@ internal fun ChatComposer(
                     serverQueueUnconfirmed = serverQueueUnconfirmed,
                     serverQueueResuming = serverQueueResuming,
                     serverQueueError = serverQueueError,
-                    onResumeServerQueue = onResumeServerQueue,
+                    onResumeServerQueue =
+                        onResumeServerQueue?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(queueValid)) cb()
+                            }
+                        },
                     serverQueueRows = serverQueueRows,
-                    onDiscardLost = onDiscardLost,
-                    onCancelServerRow = onCancelServerRow,
+                    onDiscardLost =
+                        onDiscardLost?.let { cb ->
+                            { id ->
+                                if (allowLiveComposerMutation(queueValid)) cb(id)
+                            }
+                        },
+                    onCancelServerRow =
+                        onCancelServerRow?.let { cb ->
+                            { id ->
+                                if (allowLiveComposerMutation(queueValid)) cb(id)
+                            }
+                        },
                     detachedHold = detachedHold,
-                    onRecheckDetachedHold = onRecheckDetachedHold,
-                    onInspectDetachedProgress = onInspectDetachedProgress,
-                    onKeepDetachedPaused = onKeepDetachedPaused,
+                    onRecheckDetachedHold =
+                        onRecheckDetachedHold?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(queueValid)) cb()
+                            }
+                        },
+                    onInspectDetachedProgress =
+                        onInspectDetachedProgress?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(queueValid)) cb()
+                            }
+                        },
+                    onKeepDetachedPaused =
+                        onKeepDetachedPaused?.let { cb ->
+                            {
+                                if (allowLiveComposerMutation(queueValid)) cb()
+                            }
+                        },
                     modifier = Modifier.heightIn(max = detailLimit),
                 )
             }
 
             session.pendingInquiry?.let { request ->
-                if (onInsertInquiry != null && request.profile == session.botProfile) {
+                if (canMutateComposer && onInsertInquiry != null && request.profile == session.botProfile) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -884,75 +1136,219 @@ internal fun ChatComposer(
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                         )
-                        TextButton(onClick = { onInsertInquiry(request) }, enabled = allowDraft && !running) { Text("插入问询") }
-                        TextButton(onClick = { if (session.pendingInquiry == request) session.pendingInquiry = null }) { Text("取消") }
+                        if (canMutateComposer) {
+                            val inquiryAccess = session.accessRevision
+                            val inquirySlot = session.composerSlot
+                            val inquiryValid = remember(request, inquiryAccess, inquirySlot) { booleanArrayOf(true) }
+                            DisposableEffect(request, inquiryAccess, inquirySlot) {
+                                onDispose { inquiryValid[0] = false }
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (inquiryValid[0] &&
+                                        canMutateNow &&
+                                        keyboardOwnerCurrent() &&
+                                        !session.previewUnavailable &&
+                                        !session.directoryViewOnly &&
+                                        !session.forkQuarantined &&
+                                        session.writePolicy.canWrite &&
+                                        session.accessRevision == inquiryAccess &&
+                                        session.composerSlot == inquirySlot &&
+                                        session.pendingInquiry == request
+                                    ) {
+                                        onInsertInquiry(request)
+                                    }
+                                },
+                                enabled = canMutateComposer && allowSend && !running,
+                            ) {
+                                Text("插入问询")
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (inquiryValid[0] &&
+                                        canMutateNow &&
+                                        keyboardOwnerCurrent() &&
+                                        !session.previewUnavailable &&
+                                        !session.directoryViewOnly &&
+                                        !session.forkQuarantined &&
+                                        session.writePolicy.canWrite &&
+                                        session.accessRevision == inquiryAccess &&
+                                        session.composerSlot == inquirySlot &&
+                                        session.pendingInquiry == request
+                                    ) {
+                                        session.pendingInquiry = null
+                                    }
+                                },
+                                enabled = canMutateComposer,
+                            ) {
+                                Text("取消")
+                            }
+                        }
                     }
                 }
             }
-            if (references != null && queue.draftReferences != null) ReferenceDraftBar(references)
-            if (draftReply != null && allowDraft && !isGroupChat) {
-                ReplyHeader(draftReply.message, session, onReplyJump, draftReply, features)
+            if (canMutateComposer && references != null && queue.draftReferences != null) {
+                val refValid = remember(session, composerAccess, composerSlot) { booleanArrayOf(true) }
+                DisposableEffect(session, composerAccess, composerSlot) {
+                    onDispose { refValid[0] = false }
+                }
+                key(session, composerAccess, composerSlot, canMutateComposer) {
+                    ReferenceDraftBar(references, canMutate = { allowLiveComposerMutation(refValid) })
+                }
             }
-            if (hasAttachments &&
+            if (draftReply != null && canMutateComposer && !isGroupChat) {
+                val replyValid = remember(session, composerAccess, composerSlot, draftReply) { booleanArrayOf(true) }
+                DisposableEffect(session, composerAccess, composerSlot, draftReply) {
+                    onDispose { replyValid[0] = false }
+                }
+                key(session, composerAccess, composerSlot, canMutateComposer) {
+                    ReplyHeader(
+                        draftReply.message,
+                        session,
+                        { msg ->
+                            if (replyValid[0] &&
+                                !session.forkQuarantined &&
+                                keyboardOwnerCurrent() &&
+                                session.accessRevision == composerAccess &&
+                                session.composerSlot == composerSlot
+                            ) {
+                                onReplyJump(msg)
+                            }
+                        },
+                        draftReply,
+                        features,
+                        canMutate = { allowLiveComposerMutation(replyValid) },
+                    )
+                }
+            }
+            if (allowDraft &&
+                hasAttachments &&
                 attachmentIntake != null &&
                 voiceState !is VoiceDictationState.Recording &&
                 voiceState !is VoiceDictationState.Transcribing
             ) {
-                AttachmentTray(p, session, attachmentIntake) { photos, initial ->
-                    pages = ComposerPhotoPages(photos, initial, false)
+                AttachmentTray(
+                    p,
+                    session,
+                    attachmentIntake,
+                    allowRemove = canMutateComposer,
+                    keyboardOwnerCurrent = keyboardOwnerCurrent,
+                ) { photos, initial ->
+                    previewPages = ComposerPhotoPages(photos, initial, false)
                 }
             }
         },
     ) {
         Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 4.dp else 8.dp)) {
+            val showReadOnlyDraftCard =
+                allowDraft && (!draftOnlyNotice.isNullOrBlank() || session.forkQuarantined || session.previewUnavailable)
             when {
-                !session.writePolicy.canWrite -> {
-                    val policy = session.writePolicy
+                showReadOnlyDraftCard || !session.writePolicy.canWrite -> {
                     val stripShape = RoundedCornerShape(16.dp)
+                    val showText = allowDraft && input.isNotBlank()
+                    // Keep recovery actions reachable and the draft selectable through the final line.
+                    val scroll = remember(session, session.accessRevision, session.historySessionId, input) { ScrollState(0) }
+                    val cardHeight = maxOf(HandTarget, viewport.height - HandTarget)
                     val (icon, label) =
-                        when (policy) {
-                            is SessionWritePolicy.ReadOnly ->
-                                when (policy.reason) {
-                                    ReadOnlyReason.ExternalChannel ->
-                                        HermesIcon.Lock to
-                                            "${policy.channelLabel ?: externalChannelLabel?.takeIf { it.isNotBlank() } ?: "外部频道"} · 只读会话"
-                                    ReadOnlyReason.Archived -> HermesIcon.Lock to "已归档会话 · 只读"
-                                    ReadOnlyReason.LegacyUnattachable -> HermesIcon.Info to "历史会话不支持续写 · 只读"
-                                    ReadOnlyReason.LocalArchiveOnly -> HermesIcon.Info to "本机归档记录 · 仅查看"
-                                    ReadOnlyReason.ProfileMissing -> HermesIcon.Info to "缺少 Bot 身份 · 仅查看"
-                                }
-                            SessionWritePolicy.PendingSourceVerification -> HermesIcon.Info to "正在确认会话权限…"
-                            SessionWritePolicy.Writable -> HermesIcon.Lock to ""
+                        if (showReadOnlyDraftCard) {
+                            HermesIcon.Info to if (showText) "本地草稿 · 仅查看复制" else "已暂停发送 · 请从列表重新选择会话"
+                        } else {
+                            when (val policy = session.writePolicy) {
+                                is SessionWritePolicy.ReadOnly ->
+                                    when (policy.reason) {
+                                        ReadOnlyReason.ExternalChannel -> {
+                                            val channel = policy.channelLabel ?: externalChannelLabel?.takeIf(String::isNotBlank)
+                                            HermesIcon.Lock to "${channel ?: "外部频道"} · 只读会话"
+                                        }
+                                        ReadOnlyReason.Archived -> HermesIcon.Lock to "已归档会话 · 只读"
+                                        ReadOnlyReason.LegacyUnattachable -> HermesIcon.Info to "历史会话不支持续写 · 只读"
+                                        ReadOnlyReason.LocalArchiveOnly -> HermesIcon.Info to "本机归档记录 · 仅查看"
+                                        ReadOnlyReason.ProfileMissing -> HermesIcon.Info to "缺少 Bot 身份 · 仅查看"
+                                    }
+                                SessionWritePolicy.PendingSourceVerification -> HermesIcon.Info to "正在确认会话权限…"
+                                SessionWritePolicy.Writable -> HermesIcon.Lock to ""
+                            }
                         }
-                    Row(
+                    Column(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = HandTarget)
+                                .heightIn(min = HandTarget, max = cardHeight)
                                 .onGloballyPositioned {
                                     frame = it.boundsInRoot()
                                     photoDrag?.composerBounds = frame
                                 }.clip(stripShape)
                                 .background(scheme.surfaceContainerLow, stripShape)
                                 .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.55f), stripShape)
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                .testTag("composer-surface"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .testTag("composer-surface")
+                                .verticalScroll(scroll)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        HermesIconGlyph(
-                            icon,
-                            contentDescription = null,
-                            size = 16.dp,
-                            tint = scheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HermesIconGlyph(
+                                icon,
+                                contentDescription = null,
+                                size = 16.dp,
+                                tint = scheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = if (showReadOnlyDraftCard) Int.MAX_VALUE else 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (showText) {
+                            SelectionContainer {
+                                Text(
+                                    text = input,
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(scheme.surface)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag("composer-readonly-draft"),
+                                    style = inputStyle,
+                                    color = scheme.onSurface,
+                                )
+                            }
+                        }
+                        val queuedTexts = queue.entries.mapNotNull { it.text.takeIf(String::isNotBlank) }
+                        if (allowDraft && queuedTexts.isNotEmpty()) {
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(scheme.surface)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        .testTag("composer-readonly-queue"),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "排队内容 · 仅查看复制",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                                SelectionContainer {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        queuedTexts.forEach { queuedText ->
+                                            Text(
+                                                text = queuedText,
+                                                style = inputStyle,
+                                                color = scheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 voiceState is VoiceDictationState.Recording -> {
@@ -973,10 +1369,24 @@ internal fun ChatComposer(
                                 color = scheme.onSurfaceVariant,
                             )
                         }
+                        val voiceRecValid = remember(session, composerAccess, composerSlot, voiceState) { booleanArrayOf(true) }
+                        DisposableEffect(session, composerAccess, composerSlot, voiceState) {
+                            onDispose { voiceRecValid[0] = false }
+                        }
                         VoiceRecordingCapsule(
                             state = voiceState,
-                            onCancel = { onCancelVoiceRecording?.invoke() },
-                            onFinish = { onFinishVoiceRecording?.invoke() },
+                            onCancel = {
+                                if (voiceRecValid[0] &&
+                                    keyboardOwnerCurrent() &&
+                                    session.accessRevision == composerAccess &&
+                                    session.composerSlot == composerSlot
+                                ) {
+                                    onCancelVoiceRecording?.invoke()
+                                }
+                            },
+                            onFinish = {
+                                if (allowLiveComposerMutation(voiceRecValid)) onFinishVoiceRecording?.invoke()
+                            },
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
@@ -1008,10 +1418,22 @@ internal fun ChatComposer(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         if (voiceState.tempFilePath == null && onCancelVoiceRecording != null) {
+                            val transcribingValid = remember(session, composerAccess, composerSlot, voiceState) { booleanArrayOf(true) }
+                            DisposableEffect(session, composerAccess, composerSlot, voiceState) {
+                                onDispose { transcribingValid[0] = false }
+                            }
                             HermesButton(
                                 text = "取消",
                                 style = HermesButtonStyle.Text,
-                                onClick = onCancelVoiceRecording,
+                                onClick = {
+                                    if (transcribingValid[0] &&
+                                        keyboardOwnerCurrent() &&
+                                        session.accessRevision == composerAccess &&
+                                        session.composerSlot == composerSlot
+                                    ) {
+                                        onCancelVoiceRecording()
+                                    }
+                                },
                             )
                         }
                     }
@@ -1044,7 +1466,10 @@ internal fun ChatComposer(
                     val capturedAccess = session.accessRevision
                     val capturedSlot = session.composerSlot
                     val ownsEditor = {
-                        session.accessRevision == capturedAccess &&
+                        canMutateNow &&
+                            !session.forkQuarantined &&
+                            session.writePolicy.canWrite &&
+                            session.accessRevision == capturedAccess &&
                             session.composerSlot == capturedSlot &&
                             !session.stale &&
                             !session.directoryViewOnly &&
@@ -1120,6 +1545,19 @@ internal fun ChatComposer(
                                         val performComposerAction: () -> Unit = dispatch@{
                                             val now = SystemClock.uptimeMillis()
                                             val sendsInput = action.isDraftSubmission
+                                            val mutatesComposer = action != ComposerAction.Stop
+                                            if (mutatesComposer &&
+                                                (
+                                                    !canMutateNow ||
+                                                        session.forkQuarantined ||
+                                                        session.previewUnavailable ||
+                                                        !session.writePolicy.canWrite ||
+                                                        session.directoryViewOnly ||
+                                                        !keyboardOwnerCurrent()
+                                                )
+                                            ) {
+                                                return@dispatch
+                                            }
                                             if (sendsInput && holdUnsettledInput()) return@dispatch
                                             if (!enabled ||
                                                 now - lastSend < PREVENT_SECOND_SEND_MS ||
@@ -1189,7 +1627,10 @@ internal fun ChatComposer(
                                                 BasicTextField(
                                                     state = session.composerEditor,
                                                     inputTransformation = session.keyboardEdits,
-                                                    enabled = allowDraft && !session.directoryViewOnly && (!needsAnswer || native != null),
+                                                    enabled =
+                                                        canMutateComposer &&
+                                                            !session.directoryViewOnly &&
+                                                            (!needsAnswer || native != null),
                                                     lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxEditorLines),
                                                     modifier =
                                                         Modifier
@@ -1215,6 +1656,10 @@ internal fun ChatComposer(
                                                                 }
                                                                 if (enabled &&
                                                                     action.isDraftSubmission &&
+                                                                    canMutateNow &&
+                                                                    !session.forkQuarantined &&
+                                                                    session.writePolicy.canWrite &&
+                                                                    keyboardOwnerCurrent() &&
                                                                     keyboardSubmissionAllowed() &&
                                                                     !session.stale &&
                                                                     !session.directoryViewOnly &&
@@ -1455,7 +1900,7 @@ internal fun ChatComposer(
             }
         }
 
-        if (attachmentIntake != null && dock.visible) {
+        if (attachmentEnabled && dock.visible) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -1471,14 +1916,23 @@ internal fun ChatComposer(
                     gesturesEnabled = dock.open,
                     photoDrag = photoDrag,
                 ) { photos, initial ->
-                    pages = ComposerPhotoPages(photos, initial, true)
+                    pickerPages = ComposerPhotoPages(photos, initial, true)
                 }
             }
         }
     }
-    val viewer = pages
+    val viewer = pickerPages?.takeIf { canMutateComposer } ?: previewPages
     if (viewer != null && attachmentIntake != null) {
-        ComposerPhotoViewer(p, viewer, session, attachmentIntake) { pages = null }
+        ComposerPhotoViewer(
+            p,
+            viewer,
+            session,
+            attachmentIntake,
+            allowEdit = canMutateComposer,
+            keyboardOwnerCurrent = keyboardOwnerCurrent,
+        ) {
+            if (viewer.canSelect) pickerPages = null else previewPages = null
+        }
     }
 }
 
