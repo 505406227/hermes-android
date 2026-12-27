@@ -407,7 +407,7 @@ internal class ScreenGuideSession(
             if (needSafetyPixels) {
                 capturePixels(
                     frame,
-                    if (includeWireScreenshot) count else 0,
+                    if (includeWireScreenshot || mode == "som") count else 0,
                     mark = includeWireScreenshot && mode == "som",
                     allowSamePackageTooltip = true,
                     encodePng = includeWireScreenshot,
@@ -461,6 +461,7 @@ internal class ScreenGuideSession(
         mark: Boolean,
         allowSamePackageTooltip: Boolean = false,
         encodePng: Boolean = true,
+        verifyBoxes: Collection<GuideVisualBox> = emptyList(),
     ): PixelCapture {
         val wait = nextCapture - SystemClock.uptimeMillis()
         if (wait > 0L) delay(wait)
@@ -480,7 +481,15 @@ internal class ScreenGuideSession(
         return try {
             val hasVisibleEditable = before.hasVisibleEditable || proof.hasVisibleEditable || frame.hasVisibleEditable
             val encoded =
-                image.encodePhoneView(frame, area, count, mark, hasVisibleEditable, encodePng = encodePng)
+                image.encodePhoneView(
+                    frame,
+                    area,
+                    count,
+                    mark,
+                    hasVisibleEditable,
+                    encodePng = encodePng,
+                    verifyBoxes = verifyBoxes,
+                )
                     ?: return PixelCapture.Restricted
             val after =
                 service.visualEvidence(
@@ -524,7 +533,9 @@ internal class ScreenGuideSession(
                 val liveIdx = locateTargetElementIndex(item, liveFrame.elements) ?: return stale()
                 target = liveFrame.elements[liveIdx]
                 step = if (target.role == PhoneRole.Editor) PhoneStep.Focus else PhoneStep.Open
-                if (target.role != item.role || step !in target.steps) return stale()
+                if (target.role != item.role) return stale()
+                if (step !in item.steps) return restricted()
+                if (step !in target.steps) return stale()
                 if (step == PhoneStep.Open) {
                     val box = target.box() ?: return stale()
                     val px = box.left + box.width / 2
@@ -594,7 +605,7 @@ internal class ScreenGuideSession(
                         if (!safe) return restricted()
                         when (reader.imeEnter(liveFrame)) {
                             PhoneSubmission.Accepted -> accepted()
-                            PhoneSubmission.Stale -> stale()
+                            PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> stale()
                             PhoneSubmission.Unconfirmed -> unknown()
                         }
                     }
@@ -611,7 +622,28 @@ internal class ScreenGuideSession(
             }
             else -> return restricted()
         }
-        return submit(liveFrame, target, step, text)
+        val plainIndexedButton =
+            call.name == "click" &&
+                step == PhoneStep.Open &&
+                item != null &&
+                !item.checkable &&
+                !item.checked &&
+                item.editor == null &&
+                target.role == PhoneRole.Button &&
+                target.label == item.label &&
+                target.bounds == item.bounds &&
+                target.steps == item.steps &&
+                target.fullLabelDigest == item.fullLabelDigest
+        val axButtonRetry = plainIndexedButton && call.mode == "ax" && seen?.mode == "ax" && seen.pixels == null
+        val somSeenPixels = if (plainIndexedButton && call.mode == "som" && seen?.mode == "som") seen.pixels else null
+        return submit(
+            liveFrame,
+            target,
+            step,
+            text,
+            allowSameButtonRetry = axButtonRetry,
+            somSeenPixels = somSeenPixels,
+        )
     }
 
     private suspend fun scroll(
@@ -915,8 +947,12 @@ internal class ScreenGuideSession(
         val prevImaging = imaging
         imaging = true
         return try {
+            val verifyBoxes =
+                targets.mapNotNull { target ->
+                    visibleLocalTargetBox(seenPixels.area, target.area, target.px, target.py)
+                }
             val fresh =
-                when (val captured = capturePixels(frame, 0, false, encodePng = false)) {
+                when (val captured = capturePixels(frame, 0, false, encodePng = false, verifyBoxes = verifyBoxes)) {
                     is PixelCapture.Captured -> captured.pixels
                     PixelCapture.Stale -> return PixelCheck.Stale
                     PixelCapture.Restricted -> return PixelCheck.Restricted
@@ -1240,17 +1276,14 @@ internal class ScreenGuideSession(
         liveFrame: PhoneFrame,
     ): JSONObject {
         val frame = liveFrame
-        val fromIdx = args.nativeInteger("from_element")
-        val toIdx = args.nativeInteger("to_element")
         val fromPoint: Pair<Int, Int>
         val toPoint: Pair<Int, Int>
         val fromArea: GuideVisualBox
         val toArea: GuideVisualBox
         val latestRedacted: List<GuideVisualBox>
         val usedCoords: Boolean
-        if (fromIdx != null && toIdx != null) {
-            val fromItem = view.locate(fromIdx, args.opt("from_token") as? String) ?: return stale()
-            val toItem = view.locate(toIdx, args.opt("to_token") as? String) ?: return stale()
+        if (args.hasDragElements()) {
+            val (fromItem, toItem) = view.locateDrag(args) ?: return stale()
             if (!isSafeGestureElement(fromItem) || !isSafeGestureElement(toItem)) return restricted()
             val latest = reader.read() ?: return stale()
             if (!latest.sameWindow(frame)) return stale()
@@ -1355,17 +1388,73 @@ internal class ScreenGuideSession(
         return if (dispatchAndAwait(guideDragGesture(fx, fy, tx, ty), timeoutMs = 2000L)) accepted() else unknown()
     }
 
-    private fun submit(
+    private suspend fun submit(
         frame: PhoneFrame,
         target: PhoneElement,
         step: PhoneStep,
         text: String?,
+        allowSameButtonRetry: Boolean = false,
+        somSeenPixels: PhonePixels? = null,
     ): JSONObject {
         if (!live() || step !in target.steps) return restricted()
-        return when (reader.apply(frame, target, step, text)) {
+        return when (
+            reader.apply(
+                frame,
+                target,
+                step,
+                text,
+                allowSameFrameRetry = false,
+                allowSameButtonRetry = allowSameButtonRetry,
+                allowSomReverify = somSeenPixels != null,
+            )
+        ) {
             PhoneSubmission.Stale -> stale()
             PhoneSubmission.Unconfirmed -> unknown()
             PhoneSubmission.Accepted -> accepted()
+            PhoneSubmission.NeedsReverify -> {
+                val pixels = somSeenPixels ?: return stale()
+                val freshFrame = reader.read() ?: return stale()
+                if (!freshFrame.sameWindow(frame)) return stale()
+                val freshIdx = locateTargetElementIndex(target, freshFrame.elements) ?: return stale()
+                val freshTarget = freshFrame.elements[freshIdx]
+                val somGuard = GuideTargetRead(frame, target, step, false, allowSameButtonRetry = true)
+                if (!somGuard.canReacquireForSom(freshFrame) || step !in freshTarget.steps) {
+                    return stale()
+                }
+                val box = freshTarget.box() ?: return stale()
+                val px = box.left + box.width / 2
+                val py = box.top + box.height / 2
+                if (hasForbiddenVisualOverlap(freshFrame, pixels, px, py, box, checkable = false)) {
+                    return restricted()
+                }
+                when (
+                    verifyElementGesturePixels(
+                        freshFrame,
+                        pixels,
+                        listOf(GestureTarget(px, py, box, freshTarget.label, checkable = false)),
+                    )
+                ) {
+                    PixelCheck.Verified -> Unit
+                    PixelCheck.Stale -> return stale()
+                    PixelCheck.Restricted -> return restricted()
+                }
+                if (!live() || step !in freshTarget.steps) return restricted()
+                when (
+                    reader.apply(
+                        freshFrame,
+                        freshTarget,
+                        step,
+                        text,
+                        allowSameFrameRetry = false,
+                        allowSameButtonRetry = false,
+                        allowSomReverify = false,
+                    )
+                ) {
+                    PhoneSubmission.Accepted -> accepted()
+                    PhoneSubmission.Unconfirmed -> unknown()
+                    PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> stale()
+                }
+            }
         }
     }
 

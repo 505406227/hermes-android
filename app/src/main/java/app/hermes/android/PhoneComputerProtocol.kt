@@ -93,6 +93,14 @@ private fun isValidWaitSeconds(
     }
 }
 
+internal fun JSONObject.hasDragElements(): Boolean = has("from_element") || has("to_element") || has("from_token") || has("to_token")
+
+internal fun JSONObject.hasDragCoordinates(): Boolean =
+    has("from_x") || has("from_y") || has("to_x") || has("to_y") || has("from_coordinate") || has("to_coordinate")
+
+private fun JSONObject.hasBothDragReferences(): Boolean =
+    !(opt("from_token") as? String).isNullOrBlank() && !(opt("to_token") as? String).isNullOrBlank()
+
 private fun JSONObject.strictOptionalString(
     key: String,
     default: String,
@@ -377,6 +385,13 @@ private class PhoneComputerProtocol(
                     }
                 }
             }
+            // A pair of indices alone cannot identify two elements in the current view.
+            // Consume the matched step, but do not read the screen, perform a gesture or continue the batch.
+            if (name == "drag" && params.hasDragElements() && !params.hasBothDragReferences()) {
+                batchStopped = true
+                val failure = computerFailure("stale_element", "The driver did not supply both drag references.")
+                return@withLock ok(failure.toString())
+            }
             val mutating = name !in setOf("list_apps", "list_windows", "get_window_state", "get_desktop_state")
             val sealsSubsequentWrites = isPreReadCall || (action == "run_steps" && mutating)
             val isFollowUp = action == "run_steps" && mutating && stepCursor > 1
@@ -513,17 +528,15 @@ private class PhoneComputerProtocol(
     ): Boolean {
         val fromEl = params.nativeInteger("from_element")
         val toEl = params.nativeInteger("to_element")
-        val hasElements = params.has("from_element") || params.has("to_element")
-        val hasReqElements = targetReq.has("from_element") || targetReq.has("to_element")
-        if (hasReqElements && !hasElements) return false
+        val hasElements = params.hasDragElements()
+        if (targetReq.hasDragElements() != hasElements) return false
         val fromX = params.nativeInteger("from_x")
         val fromY = params.nativeInteger("from_y")
         val toX = params.nativeInteger("to_x")
         val toY = params.nativeInteger("to_y")
-        val hasAnyCoordKey =
-            params.has("from_x") || params.has("from_y") || params.has("to_x") || params.has("to_y")
+        val hasAnyCoordKey = params.hasDragCoordinates()
         // Reject mixed element + coordinate drag payloads so validated and executed targets cannot diverge.
-        if (hasElements && hasAnyCoordKey) return false
+        if (hasElements && (hasAnyCoordKey || targetReq.hasDragCoordinates())) return false
         if (hasElements) {
             if (fromEl == null || toEl == null) return false
             if (fromEl != targetReq.nativeInteger("from_element") || toEl != targetReq.nativeInteger("to_element")) return false

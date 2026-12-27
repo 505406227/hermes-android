@@ -19,7 +19,7 @@ import java.security.MessageDigest
 import kotlin.coroutines.resume
 
 internal const val VISUAL_TILE_COLS = 8
-internal const val VISUAL_TILE_ROWS = 12
+internal const val VISUAL_TILE_ROWS = 24
 
 internal data class VisualFingerprint(
     val digest: String,
@@ -138,7 +138,7 @@ internal suspend fun PhoneAssistService.selectedImage(
 }
 
 /**
- * Single row-by-row pass computing both the full-image SHA-256 digest and an 8x12 tile grid of
+ * Single row-by-row pass computing both the full-image SHA-256 digest and an 8x24 tile grid of
  * SHA-256 digests so streaming updates elsewhere on screen do not invalidate an unchanged tap zone.
  * A fully masked or transparent crop is unusable.
  */
@@ -188,3 +188,43 @@ internal suspend fun Bitmap.visualFingerprint(
 
 /** Compare every selected pixel, with one row of scratch memory. A masked or transparent crop is unusable. */
 internal suspend fun Bitmap.visualDigest(): String? = visualFingerprint()?.digest
+
+private const val MAX_BOX_DIGEST_TOTAL_PIXELS = 4_000_000L
+
+/**
+ * Computes exact SHA-256 pixel digests for each requested [area]-relative [GuideVisualBox],
+ * strictly clipped to bitmap bounds so neighboring streaming text or timers never bleed in.
+ * Enforces a total pixel budget and keys only unclipped exact boxes (oversized/clipped boxes
+ * safely fall back to tile digests).
+ */
+internal suspend fun Bitmap.boxDigests(boxes: Collection<GuideVisualBox>): Map<GuideVisualBox, String> {
+    if (boxes.isEmpty()) return emptyMap()
+    val bounds = GuideVisualBox(0, 0, width, height)
+    val targets = boxes.distinct().take(250)
+    return withContext(Dispatchers.Default) {
+        val result = LinkedHashMap<GuideVisualBox, String>(targets.size)
+        val scratchPixels = IntArray(width)
+        val scratchBytes = ByteBuffer.allocate(width * 4)
+        val scratchInts = scratchBytes.asIntBuffer()
+        var pixelsUsed = 0L
+        for (box in targets) {
+            currentCoroutineContext().ensureActive()
+            val clipped = box.intersection(bounds)
+            if (!clipped.valid || clipped != box) continue
+            val areaPx = clipped.width.toLong() * clipped.height.toLong()
+            if (areaPx <= 0L || pixelsUsed + areaPx > MAX_BOX_DIGEST_TOTAL_PIXELS) continue
+            val w = clipped.width
+            val hash = MessageDigest.getInstance("SHA-256")
+            for (y in clipped.top until clipped.bottom) {
+                if ((y - clipped.top) and 31 == 0) currentCoroutineContext().ensureActive()
+                getPixels(scratchPixels, 0, w, clipped.left, y, w, 1)
+                scratchInts.clear()
+                scratchInts.put(scratchPixels, 0, w)
+                hash.update(scratchBytes.array(), 0, w * 4)
+            }
+            pixelsUsed += areaPx
+            result[clipped] = hash.digest().toByteString().hex()
+        }
+        result
+    }
+}

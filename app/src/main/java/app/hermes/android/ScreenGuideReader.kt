@@ -27,7 +27,16 @@ internal fun GuideGrant.allowsStep(
             -> true
         }
 
-internal enum class PhoneSubmission { Accepted, Stale, Unconfirmed }
+internal enum class PhoneSubmission { Accepted, Stale, Unconfirmed, NeedsReverify }
+
+private val whitespaceRunRegex = Regex("""\s+""")
+
+private fun normalizeGuideNodeLabel(raw: CharSequence?): String =
+    raw
+        ?.toString()
+        ?.trim()
+        ?.replace(whitespaceRunRegex, " ")
+        .orEmpty()
 
 internal sealed interface ReadAttemptResult<out T> {
     data class Done<T>(
@@ -110,6 +119,122 @@ internal fun locateTargetElementIndex(
     return null
 }
 
+/** One action attempt. A failed validation or a submitted action always ends the read loop. */
+internal class GuideTargetRead(
+    private val expected: PhoneFrame,
+    private val element: PhoneElement,
+    private val step: PhoneStep,
+    private val allowSameFrameRetry: Boolean,
+    private val allowSameButtonRetry: Boolean = false,
+) {
+    private var reacquiring = false
+
+    private fun isSafePlainButtonTarget(): Boolean =
+        step == PhoneStep.Open &&
+            element.role == PhoneRole.Button &&
+            !element.checkable &&
+            !element.checked &&
+            element.editor == null &&
+            element.box()?.valid == true &&
+            mayClickGuideLabel(element.label) &&
+            !isGenericAffirmativeButton(element.label)
+
+    private fun sameSafePlainButton(frame: PhoneFrame): Boolean {
+        if (!frame.sameWindow(expected) ||
+            frame.truncated ||
+            frame.hasVisibleEditable ||
+            frame.destructiveDialog ||
+            frame.redactedBoxes.isNotEmpty()
+        ) {
+            return false
+        }
+        val matched =
+            frame.elements.singleOrNull { it.role == element.role && it.label == element.label } ?: return false
+        if (matched.role != element.role ||
+            matched.label != element.label ||
+            matched.bounds != element.bounds ||
+            matched.steps != element.steps ||
+            matched.fullLabelDigest != element.fullLabelDigest ||
+            matched.checkable ||
+            matched.checked ||
+            matched.editor != null
+        ) {
+            return false
+        }
+        val targetBox = matched.box() ?: return false
+        val cx = targetBox.left + targetBox.width / 2
+        val cy = targetBox.top + targetBox.height / 2
+
+        fun overlaps(
+            source: PhoneFrame,
+            self: PhoneElement,
+        ): Set<String> {
+            val out = LinkedHashSet<String>()
+            for (other in source.elements) {
+                if (other === self) continue
+                val ob = other.box() ?: continue
+                if (ob.intersects(targetBox) || ob.contains(cx, cy)) {
+                    if (containsForbiddenGuideAction(other.label)) return setOf("\u0000FORBIDDEN")
+                    out.add("${other.role}\u0000${other.label}\u0000${other.bounds}\u0000${other.fullLabelDigest.orEmpty()}")
+                }
+            }
+            return out
+        }
+        val currentOverlaps = overlaps(frame, matched)
+        if ("\u0000FORBIDDEN" in currentOverlaps) return false
+        if (frame === expected) return true
+        val expectedMatched =
+            expected.elements.singleOrNull { it.role == element.role && it.label == element.label } ?: return false
+        val expectedOverlaps = overlaps(expected, expectedMatched)
+        if ("\u0000FORBIDDEN" in expectedOverlaps) return false
+        return currentOverlaps == expectedOverlaps
+    }
+
+    private fun canReacquire(current: PhoneFrame): Boolean {
+        if (!isSafePlainButtonTarget()) return false
+        if (allowSameButtonRetry) {
+            return sameSafePlainButton(expected) && sameSafePlainButton(current)
+        }
+        return allowSameFrameRetry &&
+            !expected.truncated &&
+            !expected.hasVisibleEditable &&
+            !expected.destructiveDialog &&
+            expected.redactedBoxes.isEmpty() &&
+            expected.elements.singleOrNull { it.role == element.role && it.label == element.label } == element &&
+            current == expected
+    }
+
+    fun canReacquireForSom(current: PhoneFrame): Boolean = canReacquire(current)
+
+    fun <T : Any> attempt(
+        current: PhoneFrame,
+        refresh: (Int) -> Boolean,
+        submit: (Int) -> T,
+    ): ReadAttemptResult<T> {
+        fun stale() = ReadAttemptResult.Done<T>(null)
+        if (reacquiring) {
+            val stillValid = if (allowSameButtonRetry) sameSafePlainButton(current) else current == expected
+            if (!stillValid) return stale()
+        }
+        if (!current.sameWindow(expected) || step !in element.steps) return stale()
+        val idx = locateTargetElementIndex(element, current.elements) ?: return stale()
+        val matched = current.elements[idx]
+        if (matched.role != element.role || step !in matched.steps) return stale()
+        if (matched.role == PhoneRole.Scroll) {
+            val expectedBox = element.box()
+            val matchedBox = matched.box()
+            if (expectedBox == null || matchedBox == null || guideBoxIoU(expectedBox, matchedBox) < MIN_ELEMENT_IOU) {
+                return stale()
+            }
+        }
+        // Retry the detached node read only. Even an unconfirmed submission is terminal.
+        if (refresh(idx)) return ReadAttemptResult.Done(submit(idx))
+        if (reacquiring || !canReacquire(current)) return stale()
+        reacquiring = true
+        return ReadAttemptResult.Retry
+    }
+}
+
 private class CollectedSubtree(
     val displayLabel: String?,
     val hasCheckable: Boolean,
@@ -183,133 +308,171 @@ internal class ScreenGuideReader(
         element: PhoneElement,
         step: PhoneStep,
         text: String?,
+        allowSameFrameRetry: Boolean = false,
+        allowSameButtonRetry: Boolean = false,
+        allowSomReverify: Boolean = false,
     ): PhoneSubmission =
-        visit { root, current, nodes ->
-            if (!current.sameWindow(expected) || step !in element.steps) return@visit PhoneSubmission.Stale
-            val idx = locateTargetElementIndex(element, current.elements) ?: return@visit PhoneSubmission.Stale
-            val matched = current.elements[idx]
-            if (matched.role != element.role || step !in matched.steps) return@visit PhoneSubmission.Stale
-            if (matched.role == PhoneRole.Scroll) {
-                val expectedBox = element.box()
-                val matchedBox = matched.box()
-                if (expectedBox == null || matchedBox == null || guideBoxIoU(expectedBox, matchedBox) < MIN_ELEMENT_IOU) {
-                    return@visit PhoneSubmission.Stale
+        visitAttempt { root, current, nodes ->
+            if (allowSomReverify) {
+                if (!current.sameWindow(expected) || step !in element.steps) {
+                    return@visitAttempt ReadAttemptResult.Done(PhoneSubmission.Stale)
                 }
-            }
-            val pkg = current.packageName
-            val node = nodes.getOrNull(idx) ?: return@visit PhoneSubmission.Stale
-            if (!node.refresh() ||
-                !node.belongs(root.windowId, pkg) ||
-                !node.isVisibleToUser ||
-                !node.isEnabled ||
-                !client.followsWindows ||
-                privateGuideLabel(node.hintText?.toString().orEmpty()) ||
-                privateGuideLabel(node.contentDescription?.toString().orEmpty()) ||
-                privateGuideLabel(node.stateDescription?.toString().orEmpty())
-            ) {
-                return@visit PhoneSubmission.Stale
-            }
-            val bounds = Rect().also(node::getBoundsInScreen)
-            val visualBounds = bounds.visualBox()
-            if (bounds.flattenToString() != matched.bounds ||
-                (matched.role != PhoneRole.Scroll && covered(bounds)) ||
-                current.redactedBoxes.any { it.intersects(visualBounds) }
-            ) {
-                return@visit PhoneSubmission.Stale
-            }
-
-            fun allowed() = service.permitsControl(client, step, pkg, current.window)
-
-            fun submit(action: Int): PhoneSubmission {
-                if (node.actionList.none { it.id == action } || !allowed()) return PhoneSubmission.Stale
-                return if (node.performAction(action)) PhoneSubmission.Accepted else PhoneSubmission.Unconfirmed
-            }
-
-            fun submitFirst(vararg actions: Int): PhoneSubmission {
-                val chosen = actions.firstOrNull { id -> node.actionList.any { it.id == id } } ?: return PhoneSubmission.Stale
-                if (!allowed()) return PhoneSubmission.Stale
-                return if (node.performAction(chosen)) PhoneSubmission.Accepted else PhoneSubmission.Unconfirmed
-            }
-
-            fun normalize(raw: CharSequence?): String =
-                raw
-                    ?.toString()
-                    ?.trim()
-                    ?.replace(Regex("\\s+"), " ")
-                    .orEmpty()
-
-            fun currentLabel(): String = normalize(node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription)
-
-            fun safeClickMeta(): Boolean {
-                val liveLabel = currentLabel()
-                val desc = normalize(node.contentDescription)
-                val state = normalize(node.stateDescription)
-                if (liveLabel.isNotBlank() && (liveLabel != matched.label || !mayClickGuideLabel(liveLabel))) return false
-                if (desc.isNotBlank() && !mayClickGuideLabel(desc)) return false
-                if (state.isNotBlank() && !mayClickGuideLabel(state)) return false
-                if (current.destructiveDialog &&
-                    (
-                        isGenericAffirmativeButton(matched.label) ||
-                            isGenericAffirmativeButton(liveLabel) ||
-                            isGenericAffirmativeButton(desc) ||
-                            isGenericAffirmativeButton(state)
+                val idx =
+                    locateTargetElementIndex(element, current.elements)
+                        ?: return@visitAttempt ReadAttemptResult.Done(PhoneSubmission.Stale)
+                val matched = current.elements[idx]
+                if (matched.role != element.role || step !in matched.steps) {
+                    return@visitAttempt ReadAttemptResult.Done(PhoneSubmission.Stale)
+                }
+                val node = nodes.getOrNull(idx) ?: return@visitAttempt ReadAttemptResult.Done(PhoneSubmission.Stale)
+                if (!node.refresh()) {
+                    val checker = GuideTargetRead(expected, element, step, false, allowSameButtonRetry = true)
+                    return@visitAttempt ReadAttemptResult.Done(
+                        if (checker.canReacquireForSom(current)) PhoneSubmission.NeedsReverify else PhoneSubmission.Stale,
                     )
-                ) {
-                    return false
                 }
-                if ((node.isCheckable || matched.checkable) &&
-                    (
-                        isSensitiveToggleLabel(matched.label) ||
-                            isSensitiveToggleLabel(liveLabel) ||
-                            isSensitiveToggleLabel(desc) ||
-                            isSensitiveToggleLabel(state)
-                    )
-                ) {
-                    return false
-                }
-                return mayClickGuideLabel(matched.label)
-            }
-            when (step) {
-                PhoneStep.Forward -> submitFirst(AccessibilityAction.ACTION_SCROLL_DOWN.id, Node.ACTION_SCROLL_FORWARD)
-                PhoneStep.Backward -> submitFirst(AccessibilityAction.ACTION_SCROLL_UP.id, Node.ACTION_SCROLL_BACKWARD)
-                PhoneStep.ScrollLeft -> submitFirst(AccessibilityAction.ACTION_SCROLL_LEFT.id)
-                PhoneStep.ScrollRight -> submitFirst(AccessibilityAction.ACTION_SCROLL_RIGHT.id)
-                PhoneStep.Open -> {
-                    if ((!node.isClickable && !node.isCheckable) || node.isEditableField() || !safeClickMeta()) {
-                        return@visit PhoneSubmission.Stale
-                    }
-                    submit(Node.ACTION_CLICK)
-                }
-                PhoneStep.LongClick -> {
-                    if (node.isEditableField() || !safeClickMeta()) {
-                        return@visit PhoneSubmission.Stale
-                    }
-                    submit(Node.ACTION_LONG_CLICK)
-                }
-                PhoneStep.Focus -> {
-                    if (node.isEditableField() && node.hasSensitiveEditableLabel()) return@visit PhoneSubmission.Stale
-                    submit(Node.ACTION_FOCUS)
-                }
-                PhoneStep.Insert -> {
-                    val proof = element.editor ?: return@visit PhoneSubmission.Stale
-                    if (node.hasSensitiveEditableLabel()) return@visit PhoneSubmission.Stale
-                    if (text.isNullOrBlank() || privateGuideLabel(text) || !allowed()) return@visit PhoneSubmission.Stale
-                    val result = fillPhoneAssistField(root, pkg, text, node, proof)
-                    when {
-                        result.accepted -> PhoneSubmission.Accepted
-                        result == PhoneAssistFillResult.Rejected -> PhoneSubmission.Unconfirmed
-                        else -> PhoneSubmission.Stale
-                    }
+                ReadAttemptResult.Done(performOnValidatedNode(root, current, element, matched, node, step, text))
+            } else {
+                val target = GuideTargetRead(expected, element, step, allowSameFrameRetry, allowSameButtonRetry)
+                target.attempt(current, { index -> nodes.getOrNull(index)?.refresh() == true }) { index ->
+                    performOnValidatedNode(root, current, element, current.elements[index], nodes[index], step, text)
                 }
             }
         } ?: PhoneSubmission.Stale
+
+    private fun performOnValidatedNode(
+        root: Node,
+        current: PhoneFrame,
+        element: PhoneElement,
+        matched: PhoneElement,
+        node: Node,
+        step: PhoneStep,
+        text: String?,
+    ): PhoneSubmission {
+        val pkg = current.packageName
+        if (!node.belongs(root.windowId, pkg) ||
+            !node.isVisibleToUser ||
+            !node.isEnabled ||
+            !client.followsWindows ||
+            privateGuideLabel(node.hintText?.toString().orEmpty()) ||
+            privateGuideLabel(node.contentDescription?.toString().orEmpty()) ||
+            privateGuideLabel(node.stateDescription?.toString().orEmpty())
+        ) {
+            return PhoneSubmission.Stale
+        }
+        val bounds = Rect().also(node::getBoundsInScreen)
+        val visualBounds = bounds.visualBox()
+        if (bounds.flattenToString() != matched.bounds ||
+            (matched.role != PhoneRole.Scroll && covered(bounds)) ||
+            current.redactedBoxes.any { it.intersects(visualBounds) }
+        ) {
+            return PhoneSubmission.Stale
+        }
+
+        fun allowed() = service.permitsControl(client, step, pkg, current.window)
+
+        fun submit(action: Int): PhoneSubmission {
+            if (node.actionList.none { it.id == action } || !allowed()) return PhoneSubmission.Stale
+            return if (node.performAction(action)) PhoneSubmission.Accepted else PhoneSubmission.Unconfirmed
+        }
+
+        fun submitFirst(vararg actions: Int): PhoneSubmission {
+            val chosen = actions.firstOrNull { id -> node.actionList.any { it.id == id } } ?: return PhoneSubmission.Stale
+            if (!allowed()) return PhoneSubmission.Stale
+            return if (node.performAction(chosen)) PhoneSubmission.Accepted else PhoneSubmission.Unconfirmed
+        }
+
+        fun normalize(raw: CharSequence?): String = normalizeGuideNodeLabel(raw)
+
+        fun currentLabel(): String = normalize(node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription)
+
+        fun safeClickMeta(): Boolean {
+            val liveLabel = currentLabel()
+            val desc = normalize(node.contentDescription)
+            val state = normalize(node.stateDescription)
+            if (liveLabel.isNotBlank()) {
+                if (liveLabel.take(180) != matched.label || !mayClickGuideLabel(liveLabel)) return false
+                if (matched.fullLabelDigest != null && phoneTextDigest(liveLabel) != matched.fullLabelDigest) return false
+                if (liveLabel.length > 180 && matched.fullLabelDigest == null) return false
+            }
+            if (desc.isNotBlank() && !mayClickGuideLabel(desc)) return false
+            if (state.isNotBlank() && !mayClickGuideLabel(state)) return false
+            if (current.destructiveDialog &&
+                (
+                    isGenericAffirmativeButton(matched.label) ||
+                        isGenericAffirmativeButton(liveLabel) ||
+                        isGenericAffirmativeButton(desc) ||
+                        isGenericAffirmativeButton(state)
+                )
+            ) {
+                return false
+            }
+            if ((node.isCheckable || matched.checkable) &&
+                (
+                    isSensitiveToggleLabel(matched.label) ||
+                        isSensitiveToggleLabel(liveLabel) ||
+                        isSensitiveToggleLabel(desc) ||
+                        isSensitiveToggleLabel(state)
+                )
+            ) {
+                return false
+            }
+            return mayClickGuideLabel(matched.label)
+        }
+        return when (step) {
+            PhoneStep.Forward -> submitFirst(AccessibilityAction.ACTION_SCROLL_DOWN.id, Node.ACTION_SCROLL_FORWARD)
+            PhoneStep.Backward -> submitFirst(AccessibilityAction.ACTION_SCROLL_UP.id, Node.ACTION_SCROLL_BACKWARD)
+            PhoneStep.ScrollLeft -> submitFirst(AccessibilityAction.ACTION_SCROLL_LEFT.id)
+            PhoneStep.ScrollRight -> submitFirst(AccessibilityAction.ACTION_SCROLL_RIGHT.id)
+            PhoneStep.Open -> {
+                if ((!node.isClickable && !node.isCheckable) || node.isEditableField() || !safeClickMeta()) {
+                    return PhoneSubmission.Stale
+                }
+                submit(Node.ACTION_CLICK)
+            }
+            PhoneStep.LongClick -> {
+                if (node.isEditableField() || !safeClickMeta()) {
+                    return PhoneSubmission.Stale
+                }
+                submit(Node.ACTION_LONG_CLICK)
+            }
+            PhoneStep.Focus -> {
+                if (node.isEditableField() && node.hasSensitiveEditableLabel()) return PhoneSubmission.Stale
+                submit(Node.ACTION_FOCUS)
+            }
+            PhoneStep.Insert -> {
+                val proof = element.editor ?: return PhoneSubmission.Stale
+                if (node.hasSensitiveEditableLabel()) return PhoneSubmission.Stale
+                if (text.isNullOrBlank() || privateGuideLabel(text) || !allowed()) return PhoneSubmission.Stale
+                val result = fillPhoneAssistField(root, pkg, text, node, proof)
+                when {
+                    result.accepted -> PhoneSubmission.Accepted
+                    result == PhoneAssistFillResult.Rejected -> PhoneSubmission.Unconfirmed
+                    else -> PhoneSubmission.Stale
+                }
+            }
+        }
+    }
 
     private fun Node.belongs(
         window: Int,
         pkg: String,
     ) = windowId == window && packageName?.toString() == pkg && !sensitive()
 
+    private fun <T : Any> visit(
+        target: GuideTargetRead,
+        block: (Node, PhoneFrame, PhoneElement, Node) -> T,
+    ): T? =
+        visitAttempt { root, frame, nodes ->
+            target.attempt(frame, { index -> nodes.getOrNull(index)?.refresh() == true }) { index ->
+                block(root, frame, frame.elements[index], nodes[index])
+            }
+        }
+
     private fun <T : Any> visit(block: (Node, PhoneFrame, List<Node>) -> T): T? =
+        visitAttempt { root, frame, nodes -> ReadAttemptResult.Done(block(root, frame, nodes)) }
+
+    private fun <T : Any> visitAttempt(block: (Node, PhoneFrame, List<Node>) -> ReadAttemptResult<T>): T? =
         runBoundedReadAttempts<T> { _ ->
             if (!client.followsWindows) return@runBoundedReadAttempts ReadAttemptResult.Done(null)
             service.clearCache()
@@ -424,12 +587,14 @@ internal class ScreenGuideReader(
                         pageLabels.add(stateDesc)
                         ownVisibleLabels.add(stateDesc)
                     }
-                    val own =
+                    val ownFull =
                         when {
                             !visible -> ""
-                            editor -> hint.take(80).ifBlank { "输入框" }
-                            else -> text.ifBlank { description }
-                        }.trim().take(180)
+                            editor -> normalizeGuideNodeLabel(hint).take(80).ifBlank { "输入框" }
+                            else -> normalizeGuideNodeLabel(text.ifBlank { description })
+                        }
+                    val own = ownFull.take(180)
+                    val fullLabelDigest = if (!editor && ownFull.length > 180) phoneTextDigest(ownFull) else null
                     val children = mutableListOf<String>()
                     var hasCheckableDescendant = false
                     var hasCheckedDescendant = false
@@ -515,6 +680,7 @@ internal class ScreenGuideReader(
                                 PhoneRole.Button -> {
                                     val allowedClick =
                                         !sensitiveToggle &&
+                                            (ownFull.isBlank() || mayClickGuideLabel(ownFull)) &&
                                             mayClickGuideLabel(label) &&
                                             (description.isBlank() || mayClickGuideLabel(description)) &&
                                             (stateDesc.isBlank() || mayClickGuideLabel(stateDesc)) &&
@@ -550,6 +716,7 @@ internal class ScreenGuideReader(
                             focused = node.isFocused,
                             checkable = isCheckable,
                             checked = isChecked,
+                            fullLabelDigest = fullLabelDigest,
                         ),
                     )
                     selected.add(node)
@@ -650,7 +817,7 @@ internal class ScreenGuideReader(
                             hasVisibleEditable = hasVisibleEditable,
                             destructiveDialog = destructiveDialog,
                         )
-                    ReadAttemptResult.Done(block(root, frame, finalNodes))
+                    block(root, frame, finalNodes)
                 } finally {
                     borrowed.forEach { it.recycle() }
                 }
