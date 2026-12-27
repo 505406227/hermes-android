@@ -1,40 +1,26 @@
 package app.hermes.android
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.hermes.android.gateway.AccountProvider
 import app.hermes.android.gateway.CatalogFailure
 import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.gateway.Provider
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
-import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 
 internal data class PhoneSetupForm(
@@ -384,65 +370,21 @@ internal fun phoneModelPickerHint(
     model: String,
     result: String?,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String? =
-    when {
-        loading ->
-            when (locale) {
-                HermesLocale.EN -> "Loading model list"
-                HermesLocale.AR -> "جارٍ تحميل قائمة النماذج"
-                else -> "正在读取模型列表"
-            }
-        issue == ServiceIssue.OFFLINE ->
-            offlinePickerHint(
-                when (locale) {
-                    HermesLocale.EN -> "Offline"
-                    HermesLocale.AR -> "غير متصل"
-                    else -> "当前离线"
-                },
-                usable,
-                model,
-                locale,
-            )
-        issue == ServiceIssue.APP_RESTRICTED ->
-            offlinePickerHint(
-                when (locale) {
-                    HermesLocale.EN -> "Network access restricted for this app"
-                    HermesLocale.AR -> "اتصال هذا التطبيق بالشبكة مقيّد"
-                    else -> "此应用联网受限"
-                },
-                usable,
-                model,
-                locale,
-            )
-        else -> result
+): String? {
+    if (loading) return AppStrings.resolve(locale, AppStringKey.PHONE_LOADING)
+    val reason =
+        when (issue) {
+            ServiceIssue.OFFLINE -> AppStringKey.PHONE_OFFLINE
+            ServiceIssue.APP_RESTRICTED -> AppStringKey.PHONE_BLOCKED
+            else -> return result
+        }
+    val offline = AppStrings.resolve(locale, reason)
+    return if (usable && model.isNotBlank() && PhoneProtocol.modelId.matches(model.trim())) {
+        AppStrings.resolve(locale, AppStringKey.PHONE_CAN_PREPARE, offline)
+    } else {
+        offline
     }
-
-private fun offlinePickerHint(
-    prefix: String,
-    usable: Boolean,
-    model: String,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String =
-    when (locale) {
-        HermesLocale.EN ->
-            if (usable && model.isNotBlank() && PhoneProtocol.modelId.matches(model.trim())) {
-                "$prefix, unable to load model list. You can prepare local setup; chat still requires internet."
-            } else {
-                "$prefix, unable to load model list."
-            }
-        HermesLocale.AR ->
-            if (usable && model.isNotBlank() && PhoneProtocol.modelId.matches(model.trim())) {
-                "$prefix، تعذّر تحميل قائمة النماذج. يمكنك تجهيز الإعداد المحلي؛ المحادثة ما زالت تحتاج إلى الإنترنت."
-            } else {
-                "$prefix، تعذّر تحميل قائمة النماذج."
-            }
-        else ->
-            when {
-                !usable -> "$prefix，无法读取列表。"
-                model.isBlank() || !PhoneProtocol.modelId.matches(model.trim()) -> "$prefix，无法读取列表。"
-                else -> "$prefix，无法读取列表。可先启动本机，对话仍需联网。"
-            }
-    }
+}
 
 private val protocolNames =
     mapOf(
@@ -515,187 +457,94 @@ internal fun catalogTarget(
 internal fun catalogProblem(
     issue: ServiceIssue?,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String =
-    when (locale) {
-        HermesLocale.EN ->
-            when (issue) {
-                ServiceIssue.AUTHENTICATION -> "Credentials were rejected. Check your API key or sign in again."
-                ServiceIssue.PERMISSION -> "This account cannot read the model list. Check permissions."
-                ServiceIssue.UNSUPPORTED, ServiceIssue.INVALID_RESPONSE ->
-                    "Unable to load the model list. Check the protocol or enter a model name."
-                ServiceIssue.OFFLINE -> "Your phone is offline. Reconnect and try again."
-                ServiceIssue.APP_RESTRICTED -> "Network access is restricted for this app."
-                ServiceIssue.CAPTIVE_PORTAL -> "Sign in to the network before trying again."
-                ServiceIssue.DNS -> "Could not resolve the server address."
-                ServiceIssue.CONNECTION -> "Could not connect to the server."
-                ServiceIssue.TLS -> "Secure connection failed. Check the certificate or address."
-                ServiceIssue.TIMEOUT -> "The request timed out. Try again."
-                ServiceIssue.INTERRUPTED -> "The connection was interrupted. Try again."
-                ServiceIssue.RATE_LIMITED -> "Too many requests. Wait and try again."
-                ServiceIssue.SERVER -> "The server encountered an error. Try again later."
-                ServiceIssue.REJECTED -> "The request was rejected. Check the address."
-                ServiceIssue.GATEWAY_STOPPED -> "The gateway is not running."
-                null -> "Temporarily unable to connect. Try again."
-            }
-        HermesLocale.AR ->
-            when (issue) {
-                ServiceIssue.AUTHENTICATION -> "تم رفض بيانات الاعتماد. تحقّق من مفتاح API أو أعد تسجيل الدخول."
-                ServiceIssue.PERMISSION -> "لا يملك هذا الحساب صلاحية قراءة قائمة النماذج. تحقّق من الصلاحيات."
-                ServiceIssue.UNSUPPORTED, ServiceIssue.INVALID_RESPONSE ->
-                    "تعذّر تحميل قائمة النماذج. تحقّق من البروتوكول أو أدخل اسم نموذج."
-                ServiceIssue.OFFLINE -> "الهاتف غير متصل بالإنترنت. أعد الاتصال ثم أعد المحاولة."
-                ServiceIssue.APP_RESTRICTED -> "اتصال هذا التطبيق بالشبكة مقيّد."
-                ServiceIssue.CAPTIVE_PORTAL -> "سجّل الدخول إلى الشبكة قبل إعادة المحاولة."
-                ServiceIssue.DNS -> "تعذّر العثور على عنوان الخادم."
-                ServiceIssue.CONNECTION -> "تعذّر الاتصال بالخادم."
-                ServiceIssue.TLS -> "فشل الاتصال الآمن. تحقّق من الشهادة أو العنوان."
-                ServiceIssue.TIMEOUT -> "انتهت مهلة الطلب. أعد المحاولة."
-                ServiceIssue.INTERRUPTED -> "انقطع الاتصال. أعد المحاولة."
-                ServiceIssue.RATE_LIMITED -> "طلبات كثيرة جدًا. انتظر ثم أعد المحاولة."
-                ServiceIssue.SERVER -> "واجه الخادم خطأً. أعد المحاولة لاحقًا."
-                ServiceIssue.REJECTED -> "تم رفض الطلب. تحقّق من العنوان."
-                ServiceIssue.GATEWAY_STOPPED -> "البوابة لا تعمل حاليًا."
-                null -> "تعذّر الاتصال مؤقتًا. أعد المحاولة."
-            }
-        else ->
-            when (issue) {
-                ServiceIssue.AUTHENTICATION -> "模型服务未接受凭据。检查密钥或重新登录。"
-                ServiceIssue.PERMISSION -> "账号无权读取列表。请检查模型权限。"
-                ServiceIssue.UNSUPPORTED, ServiceIssue.INVALID_RESPONSE -> "读不到模型列表。检查接口，或输入模型名。"
-                else -> connectionProblem(issue)
-            }
-    }
+): String {
+    val key =
+        when (issue) {
+            ServiceIssue.AUTHENTICATION -> AppStringKey.PHONE_AUTH
+            ServiceIssue.PERMISSION -> AppStringKey.PHONE_ACCESS
+            ServiceIssue.UNSUPPORTED, ServiceIssue.INVALID_RESPONSE -> AppStringKey.PHONE_LIST_UNSUPPORTED
+            ServiceIssue.REJECTED -> AppStringKey.PHONE_LIST_REJECTED
+            else -> guidanceReadKey(issue) ?: AppStringKey.PHONE_FAILED
+        }
+    return AppStrings.resolve(locale, key)
+}
 
-/** Explicit read only. Typing, changing a credential, resuming or reconnecting must never send it. */
-@Composable
-internal fun PhoneModelPicker(
+internal sealed interface PhoneCatalogResult {
+    data class Loaded(
+        val names: List<String>,
+    ) : PhoneCatalogResult
+
+    data object RouteChanged : PhoneCatalogResult
+
+    data class Failed(
+        val issue: ServiceIssue?,
+    ) : PhoneCatalogResult
+
+    fun message(locale: HermesLocale): String =
+        when (this) {
+            is Loaded ->
+                if (names.isEmpty()) {
+                    AppStrings.resolve(locale, AppStringKey.PHONE_EMPTY)
+                } else {
+                    AppStrings.resolve(locale, AppStringKey.PHONE_LOADED, names.size)
+                }
+            RouteChanged -> AppStrings.resolve(locale, AppStringKey.PHONE_ROUTE_CHANGED)
+            is Failed -> catalogProblem(issue, locale)
+        }
+
+    fun choicesAfter(previous: List<String>): List<String> =
+        when {
+            this is Loaded -> names
+            this is Failed && (issue == ServiceIssue.PERMISSION || issue == ServiceIssue.AUTHENTICATION) -> emptyList()
+            else -> previous
+        }
+}
+
+// Model text, labels and the expanded editor do not change the destination of a catalog read.
+internal fun PhoneSetupForm.matchesCatalog(
+    displayed: PhoneSetupForm,
+    selected: SavedService?,
+    settings: ProviderSummary?,
+): Boolean =
+    settings != null &&
+        active == displayed.active &&
+        base == displayed.base &&
+        mode == displayed.mode &&
+        settings.profiles.firstOrNull { it.id == active } === selected
+
+/** One explicit read. Never retry on a route change, cancellation, credential edit or locale change. */
+internal suspend fun readPhoneCatalog(
     services: ServiceAvailability,
     target: ServiceTarget,
-    model: String,
-    usable: Boolean,
-    onChange: (String) -> Unit,
+    route: Long,
+    isCurrent: () -> Boolean = { true },
     discover: suspend () -> List<String>,
-) {
-    val focus = LocalFocusManager.current
-    val locale = LocalHermesLocale.current
-    val scope = rememberCoroutineScope()
-    val state = rememberServiceState(services, target)
-    val retry = rememberServerRetryHint(state.retryAtMs)
-    val admitted = services.shouldCheck(target, manual = true)
-    var request by remember { mutableStateOf<Job?>(null) }
-    var models by remember { mutableStateOf(emptyList<String>()) }
-    var result by remember { mutableStateOf<String?>(null) }
-
-    fun cancel() {
-        request?.cancel()
-        request = null
-        result = null
-    }
-
-    DisposableEffect(Unit) { onDispose { request?.cancel() } }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        LocalModelChoice(model, models, request != null, onChange)
-        TextButton(
-            onClick = {
-                focus.clearFocus()
-                if (request != null) {
-                    cancel()
-                } else if (usable && services.shouldCheck(target, manual = true)) {
-                    result = null
-                    request =
-                        scope.launch(start = CoroutineStart.LAZY) {
-                            val route = services.routeEpoch
-                            val attempt = services.begin(target)
-                            try {
-                                val received = discover().distinct()
-                                ensureActive()
-                                if (request !== coroutineContext.job) return@launch
-                                if (route != services.routeEpoch) {
-                                    result =
-                                        when (locale) {
-                                            HermesLocale.EN -> "Network changed. Load the list again."
-                                            HermesLocale.AR -> "تغيّرت الشبكة. أعد تحميل القائمة."
-                                            else -> "网络已变化。请重新读取列表。"
-                                        }
-                                    return@launch
-                                }
-                                models = received
-                                if (received.isEmpty()) {
-                                    attempt.partial(ServiceIssue.INVALID_RESPONSE)
-                                    result =
-                                        when (locale) {
-                                            HermesLocale.EN -> "The list is empty. Enter a model name."
-                                            HermesLocale.AR -> "القائمة فارغة. أدخل اسم نموذج."
-                                            else -> "列表为空。请输入模型名。"
-                                        }
-                                } else {
-                                    attempt.success()
-                                    result =
-                                        when (locale) {
-                                            HermesLocale.EN -> "${received.size} models listed (access verified on send)"
-                                            HermesLocale.AR -> "عدد النماذج المتاحة: ${received.size} (يُتحقق عند الإرسال)"
-                                            else -> "可选 ${received.size} 个模型（发送时验证权限）"
-                                        }
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: CatalogFailure) {
-                                ensureActive()
-                                attempt.failure(failure.issue, failure.retryAfterMs)
-                                result =
-                                    if (route == services.routeEpoch) {
-                                        catalogProblem(failure.issue, locale)
-                                    } else {
-                                        when (locale) {
-                                            HermesLocale.EN -> "Network changed. Load the list again."
-                                            HermesLocale.AR -> "تغيّرت الشبكة. أعد تحميل القائمة."
-                                            else -> "网络已变化。请重新读取列表。"
-                                        }
-                                    }
-                            } catch (_: Exception) {
-                                ensureActive()
-                                attempt.unknown()
-                                result =
-                                    when (locale) {
-                                        HermesLocale.EN -> "Could not load the list on this phone. Retry or enter a model name."
-                                        HermesLocale.AR -> "تعذّر تحميل القائمة على هذا الهاتف. أعد المحاولة أو أدخل اسم نموذج."
-                                        else -> "本机未能读取列表。重试或输入模型名。"
-                                    }
-                            } finally {
-                                if (request === coroutineContext.job) request = null
-                            }
-                        }
-                    request?.start()
-                }
-            },
-            enabled = request != null || usable && admitted,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("local-discover"),
-        ) {
-            Text(
-                when {
-                    request != null -> hermesString(AppStringKey.START_CANCEL_LIST)
-                    !admitted && retry != null -> retry
-                    models.isNotEmpty() -> hermesString(AppStringKey.START_REFRESH_LIST)
-                    else -> hermesString(AppStringKey.START_FETCH_LIST)
-                },
-            )
+): PhoneCatalogResult? {
+    currentCoroutineContext().ensureActive()
+    if (!isCurrent() || !services.isCurrent(target)) return null
+    if (route != services.routeEpoch) return PhoneCatalogResult.RouteChanged
+    if (!services.shouldCheck(target, manual = true)) return null
+    val attempt = services.begin(target)
+    try {
+        val names = discover().distinct()
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent() || !services.isCurrent(target) || attempt.wasReplaced()) return null
+        if (route != services.routeEpoch) return PhoneCatalogResult.RouteChanged
+        if (names.isEmpty()) attempt.partial(ServiceIssue.INVALID_RESPONSE) else attempt.success()
+        return PhoneCatalogResult.Loaded(names)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent() || !services.isCurrent(target) || attempt.wasReplaced()) return null
+        if (route != services.routeEpoch) return PhoneCatalogResult.RouteChanged
+        if (failure is CatalogFailure) {
+            attempt.failure(failure.issue, failure.retryAfterMs)
+            return PhoneCatalogResult.Failed(failure.issue)
         }
-        val description =
-            phoneModelPickerHint(
-                loading = request != null,
-                issue = state.issue,
-                usable = usable,
-                model = model,
-                result = result,
-                locale = locale,
-            )
-        if (description != null) {
-            Text(
-                description,
-                Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        attempt.unknown()
+        return PhoneCatalogResult.Failed(null)
+    } finally {
+        attempt.abandon()
     }
 }

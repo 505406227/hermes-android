@@ -1,19 +1,24 @@
 package app.hermes.android
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,15 +33,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.gateway.PhoneProtocol
@@ -264,9 +276,10 @@ internal fun LocalModelChoice(
 ) {
     val focus = LocalFocusManager.current
     val scheme = MaterialTheme.colorScheme
-    var sheetOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    val matching = remember(query, models) { models.filter { it.contains(query.trim(), ignoreCase = true) } }
+    var sheetOpen by remember(models, loading) { mutableStateOf(false) }
+    DisposableEffect(models, loading) { onDispose { sheetOpen = false } }
+    val currentLoading by rememberUpdatedState(loading)
+    val availableModels by rememberUpdatedState(models)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         OutlinedTextField(
             value = model,
@@ -286,7 +299,6 @@ internal fun LocalModelChoice(
                         hermesString(AppStringKey.START_CHOOSE_MODEL),
                         {
                             focus.clearFocus()
-                            query = ""
                             sheetOpen = true
                         },
                         modifier = Modifier.testTag("local-choices"),
@@ -305,74 +317,117 @@ internal fun LocalModelChoice(
             contentColor = scheme.onSurface,
             dragHandle = { HermesBottomSheetHandle() },
         ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            LocalModelOptions(model, models) { name ->
+                if (sheetOpen && !currentLoading && name in availableModels) {
+                    sheetOpen = false
+                    onChange(name)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LocalModelOptions(
+    model: String,
+    models: List<String>,
+    choose: (String) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    val scheme = MaterialTheme.colorScheme
+    val position = rememberLazyListState()
+    val currentModels by rememberUpdatedState(models)
+    val latestChoice by rememberUpdatedState(choose)
+    var query by remember(models) { mutableStateOf("") }
+    val matching =
+        remember(query, models) {
+            val needle = query.trim()
+            if (needle.isEmpty()) models else models.filter { it.contains(needle, ignoreCase = true) }
+        }
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(max = 456.dp),
+    ) {
+        val density = LocalDensity.current
+        val imeVisible = WindowInsets.ime.getBottom(density) > 0
+        val preImeHeight = remember { mutableStateOf(maxHeight) }
+        if (!imeVisible) preImeHeight.value = maxHeight
+        val pinSearch = preImeHeight.value >= HandTarget * 3 * density.fontScale.coerceAtLeast(1f)
+        val search: @Composable () -> Unit = {
+            CatalogSearchBar(
+                query = query,
+                onQueryChange = {
+                    query = it
+                    position.requestScrollToItem(0)
+                },
+                placeholder = hermesString(AppStringKey.START_FIND_MODEL),
+                modifier = Modifier.background(scheme.surfaceContainer).padding(vertical = 6.dp),
+                inputModifier = Modifier.testTag("local-model-query"),
+                onSearch = { focus.clearFocus() },
+            )
+        }
+        LazyColumn(
+            state = position,
+            modifier = Modifier.fillMaxWidth().testTag("local-model-list"),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            item {
                 Text(
                     text = hermesString(AppStringKey.START_CHOOSE_MODEL),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    modifier = Modifier.padding(4.dp).semantics { heading() },
                 )
-                if (models.size > 6) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text(hermesString(AppStringKey.START_FIND_MODEL)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            }
+            if (models.size > 6) {
+                if (pinSearch) {
+                    stickyHeader(key = "local-model-search") { search() }
+                } else {
+                    item(key = "local-model-search") { search() }
                 }
-                if (matching.isEmpty()) {
+            }
+            if (matching.isEmpty()) {
+                item {
                     Text(
                         text = hermesString(AppStringKey.START_NO_MODEL),
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
                     )
-                } else {
-                    LazyColumn(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 360.dp)
-                                .testTag("local-model-list"),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        items(matching, key = { it }) { name ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = HandTarget)
-                                    .clickable {
-                                        focus.clearFocus()
-                                        onChange(name)
-                                        sheetOpen = false
-                                        query = ""
-                                    }.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    name,
-                                    Modifier.weight(1f),
-                                    color = if (model == name) scheme.primary else scheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (model == name) AppIcon(AppIconName.Check, tint = scheme.primary)
-                            }
-                        }
-                    }
                 }
-                Spacer(Modifier.height(4.dp))
+            }
+            items(matching, key = { it }) { name ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = HandTarget)
+                        .testTag("local-model-option")
+                        .selectable(
+                            selected = model == name,
+                            role = Role.RadioButton,
+                            onClick = {
+                                if (name in currentModels && name.contains(query.trim(), ignoreCase = true)) {
+                                    focus.clearFocus()
+                                    latestChoice(name)
+                                }
+                            },
+                        ).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        name,
+                        Modifier.weight(1f),
+                        color = if (model == name) scheme.primary else scheme.onSurface,
+                        style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr),
+                    )
+                    if (model == name) AppIcon(AppIconName.Check, tint = scheme.primary)
+                }
             }
         }
     }

@@ -73,6 +73,7 @@ internal class ServiceObservation(
     private val publish: (ServiceStatus, ServiceIssue?, Long?) -> Unit,
     private val clearTransient: () -> Unit = {},
     private val detachIfEmpty: () -> Unit = {},
+    internal val wasReplaced: () -> Boolean = { false },
 ) {
     fun success() = publish(ServiceStatus.AVAILABLE, null, null)
 
@@ -269,6 +270,8 @@ internal class ServiceAvailability(
                     }
                 }
             },
+            // A caller may also own local UI data. A detached observation cannot publish it.
+            wasReplaced = { synchronized(lock) { entries[target] !== slot } },
         )
     }
 
