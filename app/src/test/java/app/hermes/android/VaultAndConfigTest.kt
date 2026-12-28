@@ -723,4 +723,35 @@ class VaultAndConfigTest {
                 assertTrue(singleFileOutcome.summary.contains("会话未改动"))
             }
         }
+
+    @Test
+    fun webhookRuntimeLabelOmitsUnprovableDisabledStateAndKeepsConfirmedStates() {
+        val base =
+            WebhookPlatformRuntime(
+                enabled = false,
+                configured = true,
+                gatewayRunning = true,
+                state = "disabled",
+            )
+        assertNull(webhookRuntimeLabel(base, runtimeError = null))
+        assertNull(webhookRuntimeLabel(base.copy(enabled = true, state = "disabled"), runtimeError = null))
+        assertNull(webhookRuntimeLabel(base.copy(enabled = false, state = "connected"), runtimeError = null))
+        assertNull(webhookRuntimeLabel(runtime = null, runtimeError = null))
+        assertEquals(
+            "由团队网关托管",
+            webhookRuntimeLabel(base.copy(disabledByRelay = true), runtimeError = null)?.first,
+        )
+        assertEquals(
+            "运行中",
+            webhookRuntimeLabel(base.copy(enabled = true, state = "connected"), runtimeError = null)?.first,
+        )
+        assertEquals(
+            "待重启生效",
+            webhookRuntimeLabel(base.copy(enabled = true, state = "pending_restart"), runtimeError = null)?.first,
+        )
+        assertEquals(
+            "运行状态读取失败",
+            webhookRuntimeLabel(base, runtimeError = "timeout")?.first,
+        )
+    }
 }

@@ -1007,14 +1007,15 @@ private fun CheckpointsTabContent(
     }
 }
 
-private fun webhookRuntimeLabel(
+internal fun webhookRuntimeLabel(
     runtime: WebhookPlatformRuntime?,
     runtimeError: String?,
-): Pair<String, HermesBadgeTone> {
+): Pair<String, HermesBadgeTone>? {
     if (!runtimeError.isNullOrBlank()) return "运行状态读取失败" to HermesBadgeTone.Danger
-    if (runtime == null) return "运行状态未返回" to HermesBadgeTone.Neutral
+    if (runtime == null) return null
+    if (runtime.disabledByRelay) return "由团队网关托管" to HermesBadgeTone.Secondary
+    if (runtime.state == "disabled" || !runtime.enabled) return null
     return when {
-        runtime.disabledByRelay -> "由团队网关托管" to HermesBadgeTone.Secondary
         runtime.state == "connected" -> "运行中" to HermesBadgeTone.Success
         runtime.state == "connecting" -> "连接中" to HermesBadgeTone.Waiting
         runtime.state == "retrying" -> "重试中" to HermesBadgeTone.Waiting
@@ -1024,8 +1025,8 @@ private fun webhookRuntimeLabel(
         runtime.state == "shared" -> "共享监听" to HermesBadgeTone.Secondary
         runtime.state == "unavailable" -> "暂不可用" to HermesBadgeTone.Warning
         runtime.state == "not_configured" -> "待配置" to HermesBadgeTone.Warning
-        runtime.state == "disabled" || !runtime.enabled -> "已停用" to HermesBadgeTone.Neutral
-        else -> runtime.state.ifBlank { "未知" } to HermesBadgeTone.Neutral
+        runtime.state.isNotBlank() -> runtime.state to HermesBadgeTone.Neutral
+        else -> null
     }
 }
 
@@ -1055,7 +1056,7 @@ private fun WebhooksTabContent(
             }
         }
         item(key = "wh_global") {
-            val (rtLabel, rtTone) = webhookRuntimeLabel(runtime, runtimeError)
+            val runtimeBadge = webhookRuntimeLabel(runtime, runtimeError)
             Column(
                 modifier =
                     Modifier
@@ -1096,20 +1097,24 @@ private fun WebhooksTabContent(
                         onClick = onAdd,
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesTonalBadge(text = rtLabel, tone = rtTone, tabular = false)
-                    runtime?.ingressUrl?.let { url ->
-                        Text(
-                            text = url,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                if (runtimeBadge != null || runtime?.ingressUrl != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        runtimeBadge?.let { (rtLabel, rtTone) ->
+                            HermesTonalBadge(text = rtLabel, tone = rtTone, tabular = false)
+                        }
+                        runtime?.ingressUrl?.let { url ->
+                            Text(
+                                text = url,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 runtime?.errorMessage?.let { err ->

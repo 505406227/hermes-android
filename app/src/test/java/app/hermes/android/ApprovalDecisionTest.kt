@@ -361,4 +361,51 @@ class ApprovalDecisionTest {
                 connection.close()
             }
         }
+
+    @Test fun scheduleOutcomeOnlyIngestsAttributedStatusUpdateAndNeverGenericEventsOrAgentPrint() {
+        val stream = NativeTurnStream(NativeCheckpoint("ep-1", 0L, "adm-1", maybeAccepted = true))
+        stream.bind("adm-1", 4L)
+        val turn = LiveTurn()
+
+        fun ev(
+            seq: Long,
+            type: String,
+            sessionId: String = "s-1",
+            admissionId: String = "adm-1",
+            generation: Long? = 4L,
+            payload: JSONObject = JSONObject(),
+        ) = NativeEvent(
+            type = type,
+            sessionId = sessionId,
+            seq = seq,
+            epoch = "ep-1",
+            admissionId = admissionId,
+            generation = generation,
+            payload = payload,
+        )
+
+        // Generic status updates and agent.print must add zero notes.
+        stream.apply(turn, "s-1", ev(1L, "status.update", payload = JSONObject().put("kind", "compacting").put("text", "压缩中")))
+        stream.apply(turn, "s-1", ev(2L, "status.update", payload = JSONObject().put("kind", "warning").put("text", "警告")))
+        stream.apply(turn, "s-1", ev(3L, "status.update", payload = JSONObject().put("text", "无类型")))
+        stream.apply(turn, "s-1", ev(4L, "agent.print", payload = JSONObject().put("text", "Saved: 早报")))
+        assertTrue(turn.parts.isEmpty())
+
+        // Wrong session, admission, or generation must be ignored.
+        val savedPayload = JSONObject().put("kind", "schedule_outcome").put("text", "Saved: 早报 · Not saved: 晚报")
+        stream.apply(turn, "s-1", ev(5L, "status.update", sessionId = "other", payload = savedPayload))
+        stream.apply(turn, "s-1", ev(6L, "status.update", admissionId = "other-adm", payload = savedPayload))
+        stream.apply(turn, "s-1", ev(7L, "status.update", generation = 99L, payload = savedPayload))
+        assertTrue(turn.parts.isEmpty())
+
+        // Attributed schedule_outcome adds exactly one note and dedupes duplicates.
+        stream.apply(turn, "s-1", ev(8L, "status.update", payload = savedPayload))
+        stream.apply(turn, "s-1", ev(9L, "status.update", payload = savedPayload))
+        val notes = turn.parts.filterIsInstance<Part.Note>()
+        assertEquals(1, notes.size)
+        assertEquals("Saved: 早报 · Not saved: 晚报", notes.single().text)
+
+        // Approval divider must not claim schedule jobs are already created.
+        assertEquals("已允许一次", formatResolvedApprovalDividerText("once"))
+    }
 }

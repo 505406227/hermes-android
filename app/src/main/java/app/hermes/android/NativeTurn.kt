@@ -925,7 +925,9 @@ internal class NativeTurnStream(
             when (event.type) {
                 "approval.request" -> desktopApproval(event.payload)?.let(turn::addApproval)
                 "error" -> throw DesktopDeliveryUnknown()
-                "message.delta", "message.interim", "reasoning.delta", "tool.start", "tool.complete", "tool.progress", "message.complete" ->
+                "message.delta", "message.interim", "reasoning.delta", "tool.start", "tool.complete", "tool.progress", "status.update",
+                "message.complete",
+                ->
                     renderEvent(turn, event) {}?.let { return it }
             }
         }
@@ -1117,6 +1119,14 @@ internal class NativeTurnStream(
                 val percent = payload.optInt("percent", -1).takeIf { it in 0..100 }?.let { "$it%" }
                 val message = payload.nativeText("message").takeIf { it.isNotBlank() }
                 turn.updateNativeToolProgress(payload.clean("tool_id"), listOfNotNull(percent, message).joinToString(" · "))
+            }
+            "status.update" -> {
+                if (payload.clean("kind") == "schedule_outcome") {
+                    val outcome = sanitizeFreeTextHostPaths(payload.nativeText("text")).trim()
+                    if (outcome.isNotEmpty() && turn.parts.none { it is Part.Note && it.text == outcome }) {
+                        turn.addNote(outcome)
+                    }
+                }
             }
             "subagent.spawn_requested", "subagent.start", "subagent.progress", "subagent.tool",
             "subagent.thinking", "subagent.complete",
