@@ -13,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -83,11 +84,71 @@ internal data class MemoryStatusSnapshot(
     val providers: List<MemoryProviderOption> = emptyList(),
     val memoryBytes: Long = 0L,
     val userBytes: Long = 0L,
+    val pendingCount: Int = 0,
     val config: MemoryBuiltinConfig = MemoryBuiltinConfig(),
 ) {
     val memoryLimit: Int get() = config.memoryCharLimit.coerceAtLeast(1)
     val userLimit: Int get() = config.userCharLimit.coerceAtLeast(1)
 }
+
+@Immutable
+internal data class PendingMemoryOperation(
+    val action: String,
+    val target: String,
+    val before: String?,
+    val after: String?,
+    val oldText: String?,
+    val newText: String?,
+    val pinned: Boolean,
+    val stale: Boolean,
+)
+
+@Immutable
+internal data class PendingMemoryItem(
+    val id: String,
+    val origin: String,
+    val target: String,
+    val action: String,
+    val createdAtSeconds: Double?,
+    val summary: String,
+    val stale: Boolean,
+    val unpinned: Boolean,
+    val operations: List<PendingMemoryOperation>,
+) {
+    val canApprove: Boolean get() = !stale && !unpinned && operations.isNotEmpty() && operations.none { it.stale }
+    val isMixedBatch: Boolean get() = operations.size > 1
+}
+
+@Immutable
+internal data class PendingMemoryQueue(
+    val writeApproval: Boolean,
+    val items: List<PendingMemoryItem>,
+)
+
+@Immutable
+internal data class PendingMemoryFailure(
+    val id: String,
+    val error: String,
+)
+
+@Immutable
+internal data class PendingMemoryApproveOutcome(
+    val ok: Boolean,
+    val applied: Int,
+    val failed: List<PendingMemoryFailure>,
+    val warnings: List<String>,
+    val remaining: Int,
+)
+
+@Immutable
+internal data class PendingMemoryDiscardOutcome(
+    val ok: Boolean,
+    val discarded: Int,
+    val failed: List<PendingMemoryFailure>,
+    val remaining: Int,
+)
+
+private val pendingMemoryIdRegex = Regex("^[0-9a-f]{8}$")
 
 @Immutable
 internal data class MemoryChunkEntry(
@@ -217,6 +278,7 @@ internal class MemoryEditorClient(
         val builtin = memJson.optJSONObject("builtin_files") ?: memJson.optJSONObject("builtin_sizes")
         val memoryBytes = readNonNegBytes(builtin, "memory", "MEMORY.md")
         val userBytes = readNonNegBytes(builtin, "user", "USER.md")
+        val pendingCount = memJson.optNonNegInt("pending_count")
 
         val config =
             if (includeConfig) {
@@ -238,9 +300,135 @@ internal class MemoryEditorClient(
             providers = providers,
             memoryBytes = memoryBytes,
             userBytes = userBytes,
+            pendingCount = pendingCount,
             config = config.copy(activeProvider = active),
         )
     }
+
+    // ── Pending Memory Write Approval (`/api/memory/pending*`, v1.1.2+) ───────
+
+    suspend fun getPendingMemoryWrites(profile: String): PendingMemoryQueue {
+        validateCapabilityProfile(profile)
+        val root = executeJson("GET", "/api/memory/pending", profile = profile) as? JSONObject ?: throw invalidCapabilityPayload()
+        val arr = root.optJSONArray("items") ?: throw invalidCapabilityPayload()
+        val items =
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val id = row.optStringTrim("id")
+                    if (!pendingMemoryIdRegex.matches(id)) continue
+                    val ops =
+                        row.optJSONArray("operations").mapObjects { op ->
+                            PendingMemoryOperation(
+                                action = op.optStringTrim("action"),
+                                target = op.optStringTrim("target"),
+                                before = op.optRawNullableString("before"),
+                                after = op.optRawNullableString("after"),
+                                oldText = op.optRawNullableString("old_text"),
+                                newText = op.optRawNullableString("new_text"),
+                                pinned = op.opt("pinned") == true,
+                                stale = op.opt("stale") == true,
+                            )
+                        }
+                    add(
+                        PendingMemoryItem(
+                            id = id,
+                            origin = row.optStringTrim("origin"),
+                            target = row.optStringTrim("target"),
+                            action = row.optStringTrim("action"),
+                            createdAtSeconds = row.optNullableDouble("created_at"),
+                            summary = row.optStringTrim("summary"),
+                            stale = row.opt("stale") == true,
+                            unpinned = row.opt("unpinned") == true,
+                            operations = ops,
+                        ),
+                    )
+                }
+            }
+        return PendingMemoryQueue(
+            writeApproval = root.opt("write_approval") == true,
+            items = items,
+        )
+    }
+
+    suspend fun approvePendingMemory(
+        profile: String,
+        pendingId: String,
+        ids: List<String>? = null,
+    ): PendingMemoryApproveOutcome {
+        val (target, body) = buildPendingMemoryActionRequest(profile, pendingId, ids)
+        val root =
+            executeJson(
+                method = "POST",
+                path = "/api/memory/pending/$target/approve",
+                profile = profile,
+                body = body,
+            ) as? JSONObject ?: throw invalidCapabilityPayload()
+        val failed = parsePendingMemoryFailures(root.optJSONArray("failed"))
+        val warnings =
+            root
+                .optJSONArray("warnings")
+                ?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            (arr.opt(i) as? String)?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+                        }
+                    }
+                }.orEmpty()
+        return PendingMemoryApproveOutcome(
+            ok = root.opt("ok") == true,
+            applied = root.optNonNegInt("applied"),
+            failed = failed,
+            warnings = warnings,
+            remaining = root.optNonNegInt("remaining"),
+        )
+    }
+
+    suspend fun discardPendingMemory(
+        profile: String,
+        pendingId: String,
+        ids: List<String>? = null,
+    ): PendingMemoryDiscardOutcome {
+        val (target, body) = buildPendingMemoryActionRequest(profile, pendingId, ids)
+        val root =
+            executeJson(
+                method = "POST",
+                path = "/api/memory/pending/$target/discard",
+                profile = profile,
+                body = body,
+            ) as? JSONObject ?: throw invalidCapabilityPayload()
+        return PendingMemoryDiscardOutcome(
+            ok = root.opt("ok") == true,
+            discarded = root.optNonNegInt("discarded"),
+            failed = parsePendingMemoryFailures(root.optJSONArray("failed")),
+            remaining = root.optNonNegInt("remaining"),
+        )
+    }
+
+    private fun buildPendingMemoryActionRequest(
+        profile: String,
+        pendingId: String,
+        ids: List<String>?,
+    ): Pair<String, JSONObject?> {
+        validateCapabilityProfile(profile)
+        if (ids != null) {
+            require(pendingId == "all") { "批量待审记忆操作必须使用目标 all" }
+            val deduped = ids.distinct()
+            require(deduped.isNotEmpty()) { "请至少选择一条待审记忆记录" }
+            require(deduped.all { pendingMemoryIdRegex.matches(it) }) { "待审记忆 ID 格式无效" }
+            return "all" to JSONObject().put("ids", JSONArray(deduped))
+        }
+        require(pendingMemoryIdRegex.matches(pendingId)) { "待审记忆 ID 格式无效（禁止无范围全量批准）" }
+        return pendingId to null
+    }
+
+    private fun parsePendingMemoryFailures(arr: JSONArray?): List<PendingMemoryFailure> =
+        arr.mapObjects { row ->
+            PendingMemoryFailure(
+                id = row.optStringTrim("id"),
+                error = row.optStringTrim("error").ifBlank { "处理失败" },
+            )
+        }
 
     suspend fun getMemoryConfig(profile: String): MemoryBuiltinConfig {
         validateCapabilityProfile(profile)
@@ -784,6 +972,8 @@ internal fun isMemoryFieldVisible(
         currentValues[key]?.equals(expected, ignoreCase = true) == true
     }
 }
+
+private fun JSONObject.optRawNullableString(key: String): String? = if (!has(key) || isNull(key)) null else opt(key) as? String
 
 private fun readNonNegBytes(
     obj: JSONObject?,

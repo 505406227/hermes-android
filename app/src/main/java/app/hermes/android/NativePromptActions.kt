@@ -16,6 +16,9 @@ internal fun Part.pendingQuestionOrApproval(): Boolean =
 internal val LocalNativeApprovalWithReason =
     compositionLocalOf<((LiveTurn, Part.Approval, String, String?) -> Unit)?> { null }
 
+internal val LocalNativeApprovalWithInclude =
+    compositionLocalOf<((LiveTurn, Part.Approval, String, String?, List<Int>?) -> Unit)?> { null }
+
 internal val LocalPromptGuard = compositionLocalOf<() -> Boolean> { { false } }
 
 /** Start the Desktop timeout only after the actual card is visible in a focused window. */

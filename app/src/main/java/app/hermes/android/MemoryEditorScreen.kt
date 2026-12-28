@@ -75,7 +75,7 @@ internal fun MemoryEditorScreen(
     }
 }
 
-private fun Exception.isMemoryAccessDenied() = this is ApiException && (httpCode == 401 || httpCode == 403)
+internal fun Exception.isMemoryAccessDenied() = this is ApiException && (httpCode == 401 || httpCode == 403)
 
 @Composable
 private fun MemoryEditorContent(
@@ -101,12 +101,14 @@ private fun MemoryEditorContent(
     var editingEntry by remember(profile) { mutableStateOf<MemoryChunkEntry?>(null) }
     var resetConfirmTarget by remember(profile) { mutableStateOf<MemoryResetTarget?>(null) }
     var configProvider by remember(profile) { mutableStateOf<MemoryProviderOption?>(null) }
+    var showPendingSheet by remember(profile) { mutableStateOf(false) }
 
     fun accessDenied() {
         reload?.cancel()
         editingEntry = null
         configProvider = null
         resetConfirmTarget = null
+        showPendingSheet = false
         status = null
         memoryEntries = emptyList()
         userEntries = emptyList()
@@ -311,28 +313,15 @@ private fun MemoryEditorContent(
                     }
                 }
 
-                if (snap.config.writeApproval) {
+                if (snap.config.writeApproval || snap.pendingCount > 0) {
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            HermesButton(
-                                text = "查看待审写入",
-                                style = HermesButtonStyle.Tonal,
-                                onClick = { triggerCommand(client.memoryPendingCommand()) },
-                            )
-                            HermesButton(
-                                text = "批准",
-                                style = HermesButtonStyle.Primary,
-                                onClick = { triggerCommand(client.memoryApproveCommand()) },
-                            )
-                            HermesButton(
-                                text = "拒绝",
-                                style = HermesButtonStyle.Danger,
-                                onClick = { triggerCommand(client.memoryRejectCommand()) },
-                            )
-                        }
+                        val buttonText = if (snap.pendingCount > 0) "待审写入 (${snap.pendingCount})" else "查看待审写入"
+                        HermesButton(
+                            text = buttonText,
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.fillMaxWidth().testTag("memory-open-pending"),
+                            onClick = { showPendingSheet = true },
+                        )
                     }
                 }
 
@@ -625,6 +614,42 @@ private fun MemoryEditorContent(
             onAccessDenied = ::accessDenied,
             onUpdated = ::loadAll,
             onDismiss = { configProvider = null },
+        )
+    }
+
+    if (showPendingSheet) {
+        PendingMemoryReviewSheet(
+            profile = profile,
+            client = client,
+            onApplied = {
+                scope.launch {
+                    try {
+                        val refreshed = client.getMemoryStatus(profile, includeConfig = true)
+                        status = refreshed
+                        val (memList, usrList) = client.loadMemoryEntries(profile)
+                        memoryEntries = memList
+                        userEntries = usrList
+                        entriesUnavailable = false
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        if (err.isMemoryAccessDenied()) {
+                            accessDenied()
+                        } else {
+                            entriesUnavailable = true
+                        }
+                    }
+                }
+            },
+            onRemainingChanged = { remaining ->
+                status = status?.copy(pendingCount = remaining)
+            },
+            onLegacyPendingCommand = {
+                showPendingSheet = false
+                triggerCommand(client.memoryPendingCommand())
+            },
+            onAccessDenied = ::accessDenied,
+            onDismiss = { showPendingSheet = false },
         )
     }
 }

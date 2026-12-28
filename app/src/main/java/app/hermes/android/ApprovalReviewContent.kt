@@ -14,19 +14,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,9 +43,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -633,6 +641,8 @@ internal fun ApprovalDecisionButtons(
     hasAlways: Boolean,
     enabled: Boolean,
     denyEnabled: Boolean,
+    onceLabel: String = "允许一次",
+    onceEnabled: Boolean = true,
     onDeny: () -> Unit,
     onOnce: () -> Unit,
     onExpand: (ApprovalExpansionScope) -> Unit,
@@ -664,9 +674,9 @@ internal fun ApprovalDecisionButtons(
                     }
                     if (hasOnce) {
                         HermesButton(
-                            text = "允许一次",
+                            text = onceLabel,
                             style = HermesButtonStyle.Primary,
-                            enabled = enabled,
+                            enabled = enabled && onceEnabled,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onOnce()
@@ -697,9 +707,9 @@ internal fun ApprovalDecisionButtons(
                     }
                     if (hasOnce) {
                         HermesButton(
-                            text = "允许一次",
+                            text = onceLabel,
                             style = HermesButtonStyle.Primary,
-                            enabled = enabled,
+                            enabled = enabled && onceEnabled,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onOnce()
@@ -903,6 +913,135 @@ internal fun ApprovalExpansionConfirmPanel(
     }
 }
 
+internal fun ApprovalJobInfo.hasVisibleTarget(): Boolean {
+    val cleanName = sanitizeApprovalFreeText(name).trimApprovalSpaces()
+    val cleanSummary = sanitizeApprovalFreeText(summary).trimApprovalSpaces()
+    return !cleanName.isApprovalVisuallyBlank() || !cleanSummary.isApprovalVisuallyBlank()
+}
+
+@Composable
+internal fun rememberSelectedApprovalJobIndices(part: Part.Approval): MutableState<Set<Int>> {
+    val jobsKey = remember(part.jobs) { part.jobs.map { "${it.index}\u0000${it.name}\u0000${it.summary}" } }
+    val saver =
+        listSaver<Set<Int>, Int>(
+            save = { it.sorted() },
+            restore = { it.toCollection(LinkedHashSet()) },
+        )
+    return rememberSaveable(part.requestId, jobsKey, stateSaver = saver) {
+        mutableStateOf(part.jobs.mapTo(LinkedHashSet()) { it.index })
+    }
+}
+
+@Composable
+internal fun ApprovalJobsChecklist(
+    jobs: List<ApprovalJobInfo>,
+    selectedIndices: Set<Int>,
+    enabled: Boolean,
+    onToggle: (Int) -> Unit,
+    onSelectAll: () -> Unit,
+    onClearAll: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val selectedCount = jobs.count { it.index in selectedIndices }
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.surfaceContainer, shape)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("approval-jobs-checklist"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "定时任务（已选 $selectedCount / ${jobs.size}）",
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                enabled = enabled && selectedCount < jobs.size,
+                onClick = onSelectAll,
+                modifier = Modifier.testTag("approval-jobs-select-all"),
+            ) {
+                Text("全选")
+            }
+            TextButton(
+                enabled = enabled && selectedCount > 0,
+                onClick = onClearAll,
+                modifier = Modifier.testTag("approval-jobs-clear-all"),
+            ) {
+                Text("全不选")
+            }
+        }
+        jobs.forEach { job ->
+            val checked = job.index in selectedIndices
+            val cleanName =
+                sanitizeApprovalFreeText(job.name)
+                    .trimApprovalSpaces()
+                    .ifBlank { "未命名任务" }
+            val cleanSummary =
+                sanitizeApprovalFreeText(job.summary)
+                    .trimApprovalSpaces()
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = HandTarget)
+                        .clip(RoundedCornerShape(8.dp))
+                        .toggleable(
+                            value = checked,
+                            enabled = enabled,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggle(job.index) },
+                        ).padding(horizontal = 4.dp, vertical = 4.dp)
+                        .testTag("approval-job-${job.index}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = null,
+                    enabled = enabled,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "#${job.index}",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            fontFamily = FontFamily.Monospace,
+                            color = scheme.primary,
+                        )
+                        Text(
+                            text = cleanName,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurface,
+                        )
+                    }
+                    if (cleanSummary.isNotEmpty()) {
+                        Text(
+                            text = cleanSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ApprovalStatusText(
     text: String,
@@ -935,6 +1074,7 @@ internal fun ApprovalMorphContent(
     allowSession: Boolean = false,
     allowPermanent: Boolean = part.allowPermanent,
     onSubmitWithReason: ((choice: String, reason: String?) -> Unit)? = null,
+    onSubmitWithInclude: ((choice: String, reason: String?, include: List<Int>?) -> Unit)? = null,
     showSessionContext: Boolean = false,
     headerTrailing: (@Composable () -> Unit)? = null,
     onSubmit: (choice: String) -> Unit,
@@ -996,8 +1136,26 @@ internal fun ApprovalMorphContent(
         part.edit != null &&
             (editPreviewState !is EditDiffPreviewState.Ready || !editPreviewState.preview.safeToApprove)
     val editBlocked = part.editUnavailable || editDiffUnsafe
-    val jobsSelectionPending = part.jobs.isNotEmpty() || part.jobsUnavailable
-    val hasOnce = !editBlocked && !jobsSelectionPending && !reviewModel.missingAction && "once" in part.choices
+    val hasJobs = part.jobs.isNotEmpty()
+    val hasBlankTargetJob = part.jobs.any { !it.hasVisibleTarget() }
+    val showJobsChecklist = hasJobs && !part.jobsUnavailable && !hasBlankTargetJob && onSubmitWithInclude != null
+    var selectedJobIndices by rememberSelectedApprovalJobIndices(part)
+    val validInclude =
+        remember(part.jobs, selectedJobIndices) {
+            part.jobs
+                .map { it.index }
+                .filter { it in selectedJobIndices }
+                .sorted()
+        }
+    val hasOnce =
+        !editBlocked &&
+            !part.jobsUnavailable &&
+            !hasBlankTargetJob &&
+            (!hasJobs || onSubmitWithInclude != null) &&
+            !reviewModel.missingAction &&
+            "once" in part.choices
+    val onceEnabled = !hasJobs || validInclude.isNotEmpty()
+    val onceLabel = if (showJobsChecklist) "允许所选 (${validInclude.size})" else "允许一次"
     val hasDeny = "deny" in part.choices
     val canExpand = part.canExpandScope() && !editBlocked && part.edit == null
     val hasSession = allowSession && canExpand && "session" in part.choices
@@ -1016,8 +1174,16 @@ internal fun ApprovalMorphContent(
         if (!enabled || expired) return
         keyboard?.hide()
         val cleanReason = if (choice == "deny") reason.checkedDenialReason() else null
+        if (hasJobs && choice != "deny") {
+            if (onSubmitWithInclude != null && !hasBlankTargetJob && validInclude.isNotEmpty()) {
+                onSubmitWithInclude(choice, null, validInclude)
+            }
+            return
+        }
         if (onSubmitWithReason != null) {
             onSubmitWithReason(choice, cleanReason)
+        } else if (onSubmitWithInclude != null) {
+            onSubmitWithInclude(choice, cleanReason, null)
         } else {
             onSubmit(choice)
         }
@@ -1085,13 +1251,32 @@ internal fun ApprovalMorphContent(
             }
         }
 
-        val factsToDisplay =
+        val rawFacts =
             if (showSessionContext) {
                 reviewModel.contextFacts + reviewModel.scopeFacts
             } else {
                 reviewModel.scopeFacts
             }
+        val factsToDisplay = if (showJobsChecklist) rawFacts.filterNot { it.label == "关联任务" } else rawFacts
         ApprovalFactList(facts = factsToDisplay, compact = compact)
+
+        if (showJobsChecklist) {
+            ApprovalJobsChecklist(
+                jobs = part.jobs,
+                selectedIndices = selectedJobIndices,
+                enabled = enabled,
+                onToggle = { index ->
+                    selectedJobIndices =
+                        if (index in selectedJobIndices) {
+                            selectedJobIndices - index
+                        } else {
+                            selectedJobIndices + index
+                        }
+                },
+                onSelectAll = { selectedJobIndices = part.jobs.mapTo(LinkedHashSet()) { it.index } },
+                onClearAll = { selectedJobIndices = emptySet() },
+            )
+        }
 
         if (reviewModel.summaryText.isNotBlank()) {
             Text(
@@ -1106,8 +1291,10 @@ internal fun ApprovalMorphContent(
             when {
                 busy -> "提交中…"
                 expired -> "审批已超时，无法再提交。"
-                part.jobsUnavailable -> "任务清单不完整（仅允许拒绝），请在桌面端核对。"
-                jobsSelectionPending -> "此批量任务审批暂不支持逐项勾选，为防误放行未展示任务，请拒绝或在桌面端逐项确认。"
+                part.jobsUnavailable -> "任务清单数据不完整或校验失败，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
+                hasBlankTargetJob -> "任务清单中存在缺少名称或说明的记录，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
+                hasJobs && onSubmitWithInclude == null -> "当前入口暂不支持逐项勾选，请打开原会话处理或点击「拒绝」。"
+                showJobsChecklist && validInclude.isEmpty() -> "未勾选任何任务。请至少勾选一项，或点击「拒绝」全部放弃。"
                 !feedback.isNullOrBlank() -> feedback
                 !available -> "暂时无法提交。请核对原会话和连接。"
                 blocked -> "请先核对上一项操作。"
@@ -1135,6 +1322,8 @@ internal fun ApprovalMorphContent(
             hasAlways = false,
             enabled = enabled,
             denyEnabled = denialIssue == null,
+            onceLabel = onceLabel,
+            onceEnabled = onceEnabled,
             onDeny = { submitDecision("deny", denialReason) },
             onOnce = { submitDecision("once") },
             onExpand = { scope ->

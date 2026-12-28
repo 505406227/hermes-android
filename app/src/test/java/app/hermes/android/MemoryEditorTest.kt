@@ -502,6 +502,159 @@ class MemoryEditorTest {
             }
         }
 
+    @Test
+    fun pendingMemoryListApproveDiscardAndGuardContractsMatchV112() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+
+                // pending_count parsed from GET /api/memory (defaults to 0 when omitted).
+                server.enqueue(jsonResponse("""{"active":"","providers":[],"builtin_files":{"memory":10,"user":5},"pending_count":3}"""))
+                assertEquals(3, client.getMemoryStatus("alpha", includeConfig = false).pendingCount)
+                server.takeRequest()
+
+                server.enqueue(jsonResponse("""{"active":"","providers":[],"builtin_files":{"memory":10,"user":5}}"""))
+                assertEquals(0, client.getMemoryStatus("alpha", includeConfig = false).pendingCount)
+                server.takeRequest()
+
+                // GET /api/memory/pending parses stale, unpinned, unreadable, mixed-batch & preserves newlines.
+                val pendingPayload =
+                    JSONObject()
+                        .put("write_approval", true)
+                        .put(
+                            "items",
+                            JSONArray()
+                                .put(
+                                    JSONObject()
+                                        .put("id", "a1b2c3d4")
+                                        .put("origin", "background_review")
+                                        .put("target", "memory")
+                                        .put("action", "patch")
+                                        .put("created_at", 1735000000.0)
+                                        .put("summary", "更新偏好")
+                                        .put("stale", false)
+                                        .put("unpinned", false)
+                                        .put(
+                                            "operations",
+                                            JSONArray().put(
+                                                JSONObject()
+                                                    .put("action", "patch")
+                                                    .put("target", "memory")
+                                                    .put("before", "line1\nold\nline3")
+                                                    .put("after", "line1\nnew\nline3")
+                                                    .put("old_text", "old")
+                                                    .put("new_text", "new")
+                                                    .put("pinned", true)
+                                                    .put("stale", false),
+                                            ),
+                                        ),
+                                ).put(
+                                    JSONObject()
+                                        .put("id", "deadbeef")
+                                        .put("origin", "foreground")
+                                        .put("target", "user")
+                                        .put("action", "batch")
+                                        .put("stale", false)
+                                        .put("unpinned", false)
+                                        .put(
+                                            "operations",
+                                            JSONArray()
+                                                .put(JSONObject().put("action", "add").put("target", "user").put("new_text", "称呼：小陈"))
+                                                .put(JSONObject().put("action", "add").put("target", "memory").put("new_text", "额外改动")),
+                                        ),
+                                ).put(
+                                    JSONObject()
+                                        .put("id", "00112233")
+                                        .put("stale", true)
+                                        .put("unpinned", false)
+                                        .put("operations", JSONArray().put(JSONObject().put("action", "add").put("target", "memory"))),
+                                ).put(
+                                    JSONObject()
+                                        .put("id", "44556677")
+                                        .put("stale", false)
+                                        .put("unpinned", true)
+                                        .put("operations", JSONArray()),
+                                ),
+                        )
+                server.enqueue(jsonResponse(pendingPayload.toString()))
+                val queue = client.getPendingMemoryWrites("alpha")
+                assertTrue(queue.writeApproval)
+                assertEquals(4, queue.items.size)
+                assertEquals(
+                    "line1\nold\nline3",
+                    queue.items[0]
+                        .operations
+                        .single()
+                        .before,
+                )
+                assertTrue(queue.items[0].canApprove)
+                assertFalse(queue.items[0].isMixedBatch)
+                assertTrue(queue.items[1].isMixedBatch)
+                assertFalse(queue.items[2].canApprove)
+                assertFalse(queue.items[3].canApprove)
+                assertEquals("/api/memory/pending?profile=alpha", server.takeRequest().path)
+
+                // Invalid IDs, bare "all", empty ids, and "current" profile send 0 outbound requests.
+                val beforeGuards = server.requestCount
+                for (badId in listOf("../x", "ABCDEF12", "1234567", "012345678", "all")) {
+                    assertTrue(runCatching { client.approvePendingMemory("alpha", badId) }.isFailure)
+                    assertTrue(runCatching { client.discardPendingMemory("alpha", badId) }.isFailure)
+                }
+                assertTrue(runCatching { client.approvePendingMemory("alpha", "all", ids = emptyList()) }.isFailure)
+                assertTrue(runCatching { client.discardPendingMemory("alpha", "a1b2c3d4", ids = listOf("a1b2c3d4")) }.isFailure)
+                assertTrue(runCatching { client.approvePendingMemory("current", "a1b2c3d4") }.isFailure)
+                assertEquals(beforeGuards, server.requestCount)
+
+                // Single-ID approve surfaces warnings even when ok=true.
+                server.enqueue(
+                    jsonResponse(
+                        """{"ok":true,"applied":1,"failed":[],"warnings":["a1b2c3d4: cleanup skipped"],"remaining":3}""",
+                    ),
+                )
+                val singleApprove = client.approvePendingMemory("alpha", "a1b2c3d4")
+                assertTrue(singleApprove.ok)
+                assertEquals(1, singleApprove.applied)
+                assertEquals(listOf("a1b2c3d4: cleanup skipped"), singleApprove.warnings)
+                assertEquals(3, singleApprove.remaining)
+                val singleReq = server.takeRequest()
+                assertEquals("POST", singleReq.method)
+                assertEquals("/api/memory/pending/a1b2c3d4/approve?profile=alpha", singleReq.path)
+
+                // Batch approve sends deduped explicit ids and keeps partial failures.
+                server.enqueue(
+                    jsonResponse(
+                        """{"ok":false,"applied":1,"failed":[{"id":"deadbeef","error":"entry changed"}],"warnings":[],"remaining":2}""",
+                    ),
+                )
+                val batchApprove = client.approvePendingMemory("alpha", "all", ids = listOf("a1b2c3d4", "deadbeef", "a1b2c3d4"))
+                assertFalse(batchApprove.ok)
+                assertEquals(1, batchApprove.applied)
+                assertEquals("deadbeef", batchApprove.failed.single().id)
+                val batchReq = server.takeRequest()
+                assertEquals("/api/memory/pending/all/approve?profile=alpha", batchReq.path)
+                val idsJson = JSONObject(batchReq.body.readUtf8()).getJSONArray("ids")
+                assertEquals(listOf("a1b2c3d4", "deadbeef"), List(idsJson.length()) { idsJson.getString(it) })
+
+                // Batch discard sends explicit ids.
+                server.enqueue(jsonResponse("""{"ok":true,"discarded":1,"failed":[],"remaining":1}"""))
+                val discard = client.discardPendingMemory("alpha", "all", ids = listOf("deadbeef"))
+                assertTrue(discard.ok)
+                assertEquals(1, discard.discarded)
+                assertEquals(1, discard.remaining)
+                val discReq = server.takeRequest()
+                assertEquals("/api/memory/pending/all/discard?profile=alpha", discReq.path)
+                assertEquals("deadbeef", JSONObject(discReq.body.readUtf8()).getJSONArray("ids").getString(0))
+
+                // 404/405 preserve exact httpCode for legacy runtime fallback.
+                for (code in listOf(404, 405)) {
+                    server.enqueue(MockResponse().setResponseCode(code).setBody("""{"detail":"not found"}"""))
+                    val err = runCatching { client.getPendingMemoryWrites("alpha") }.exceptionOrNull() as ApiException
+                    assertEquals(code, err.httpCode)
+                    server.takeRequest()
+                }
+            }
+        }
+
     private fun jsonResponse(body: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

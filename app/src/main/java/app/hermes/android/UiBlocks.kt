@@ -579,6 +579,7 @@ fun ApprovalCard(
     allowSession: Boolean = false,
     allowPermanent: Boolean = part.allowPermanent,
     onSubmitWithReason: ((choice: String, reason: String?) -> Unit)? = null,
+    onSubmitWithInclude: ((choice: String, reason: String?, include: List<Int>?) -> Unit)? = null,
     showSessionContext: Boolean = false,
     onSubmit: (choice: String) -> Unit,
 ) {
@@ -645,8 +646,26 @@ fun ApprovalCard(
         part.edit != null &&
             (editPreviewState !is EditDiffPreviewState.Ready || !editPreviewState.preview.safeToApprove)
     val editBlocked = part.editUnavailable || editDiffUnsafe
-    val jobsSelectionPending = part.jobs.isNotEmpty() || part.jobsUnavailable
-    val hasOnce = !editBlocked && !jobsSelectionPending && !reviewModel.missingAction && "once" in part.choices
+    val hasJobs = part.jobs.isNotEmpty()
+    val hasBlankTargetJob = part.jobs.any { !it.hasVisibleTarget() }
+    val showJobsChecklist = hasJobs && !part.jobsUnavailable && !hasBlankTargetJob && onSubmitWithInclude != null
+    var selectedJobIndices by rememberSelectedApprovalJobIndices(part)
+    val validInclude =
+        remember(part.jobs, selectedJobIndices) {
+            part.jobs
+                .map { it.index }
+                .filter { it in selectedJobIndices }
+                .sorted()
+        }
+    val hasOnce =
+        !editBlocked &&
+            !part.jobsUnavailable &&
+            !hasBlankTargetJob &&
+            (!hasJobs || onSubmitWithInclude != null) &&
+            !reviewModel.missingAction &&
+            "once" in part.choices
+    val onceEnabled = !hasJobs || validInclude.isNotEmpty()
+    val onceLabel = if (showJobsChecklist) "允许所选 (${validInclude.size})" else "允许一次"
     val hasDeny = "deny" in part.choices
     val canExpand = part.canExpandScope() && !editBlocked && part.edit == null
     val hasSession = allowSession && canExpand && "session" in part.choices
@@ -667,8 +686,16 @@ fun ApprovalCard(
         if (!enabled || expired) return
         keyboard?.hide()
         val cleanReason = if (choice == "deny") reason.checkedDenialReason() else null
+        if (hasJobs && choice != "deny") {
+            if (onSubmitWithInclude != null && !hasBlankTargetJob && validInclude.isNotEmpty()) {
+                onSubmitWithInclude(choice, null, validInclude)
+            }
+            return
+        }
         if (onSubmitWithReason != null) {
             onSubmitWithReason(choice, cleanReason)
+        } else if (onSubmitWithInclude != null) {
+            onSubmitWithInclude(choice, cleanReason, null)
         } else {
             onSubmit(choice)
         }
@@ -739,16 +766,35 @@ fun ApprovalCard(
             }
         }
 
-        val factsToDisplay =
+        val rawFacts =
             if (showSessionContext) {
                 reviewModel.contextFacts + reviewModel.scopeFacts
             } else {
                 reviewModel.scopeFacts
             }
+        val factsToDisplay = if (showJobsChecklist) rawFacts.filterNot { it.label == "关联任务" } else rawFacts
         ApprovalFactList(
             facts = factsToDisplay,
             compact = compact,
         )
+
+        if (showJobsChecklist) {
+            ApprovalJobsChecklist(
+                jobs = part.jobs,
+                selectedIndices = selectedJobIndices,
+                enabled = enabled,
+                onToggle = { index ->
+                    selectedJobIndices =
+                        if (index in selectedJobIndices) {
+                            selectedJobIndices - index
+                        } else {
+                            selectedJobIndices + index
+                        }
+                },
+                onSelectAll = { selectedJobIndices = part.jobs.mapTo(LinkedHashSet()) { it.index } },
+                onClearAll = { selectedJobIndices = emptySet() },
+            )
+        }
 
         if (reviewModel.summaryText.isNotBlank()) {
             Text(
@@ -763,8 +809,10 @@ fun ApprovalCard(
             when {
                 busy -> "提交中…"
                 expired -> "审批已超时，无法再提交。"
-                part.jobsUnavailable -> "任务清单不完整（仅允许拒绝），请在桌面端核对。"
-                jobsSelectionPending -> "此批量任务审批暂不支持逐项勾选，为防误放行未展示任务，请拒绝或在桌面端逐项确认。"
+                part.jobsUnavailable -> "任务清单数据不完整或校验失败，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
+                hasBlankTargetJob -> "任务清单中存在缺少名称或说明的记录，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
+                hasJobs && onSubmitWithInclude == null -> "当前入口暂不支持逐项勾选，请打开原会话处理或点击「拒绝」。"
+                showJobsChecklist && validInclude.isEmpty() -> "未勾选任何任务。请至少勾选一项，或点击「拒绝」全部放弃。"
                 !feedback.isNullOrBlank() -> feedback
                 !available -> "暂时无法提交。请核对原会话和连接。"
                 blocked -> "请先核对上一项操作。"
@@ -792,6 +840,8 @@ fun ApprovalCard(
             hasAlways = false,
             enabled = enabled,
             denyEnabled = denialIssue == null,
+            onceLabel = onceLabel,
+            onceEnabled = onceEnabled,
             onDeny = { submitDecision("deny", denialReason) },
             onOnce = { submitDecision("once") },
             onExpand = { scope ->

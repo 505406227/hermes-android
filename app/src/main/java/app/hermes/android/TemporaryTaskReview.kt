@@ -191,6 +191,9 @@ internal fun TemporaryTaskSheet(
                     LocalNativeApprovalWithReason provides { turn, card, choice, reason ->
                         answerNativeApproval(scope, session, turn, card, choice, reason, allowed = guard)
                     },
+                    LocalNativeApprovalWithInclude provides { turn, card, choice, reason, include ->
+                        answerNativeApproval(scope, session, turn, card, choice, reason, include, allowed = guard)
+                    },
                 ) {
                     key(live, prompt.promptSection()) {
                         val receipts = markers.takeUnless { selection.fromActivity }

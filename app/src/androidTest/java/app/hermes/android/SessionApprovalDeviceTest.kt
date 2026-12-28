@@ -302,4 +302,134 @@ class SessionApprovalDeviceTest {
             ui.mainClock.autoAdvance = true
         }
     }
+
+    @Test fun batchedCronJobsChecklistRendersAllJobsAndUsesRawIndicesWithoutDesktopPunt() {
+        val submitted = mutableListOf<Triple<String, String?, List<Int>?>>()
+        val prompt =
+            Part.Approval(
+                requestId = "cron-batch-1",
+                command = "cronjob_manage",
+                description = "确认拟新增的定时任务",
+                choices = listOf("deny", "once"),
+                jobs =
+                    listOf(
+                        ApprovalJobInfo(index = 2, name = "任务A", summary = "摘要A"),
+                        ApprovalJobInfo(index = 4, name = "任务B", summary = "摘要B"),
+                        ApprovalJobInfo(index = 6, name = "任务C", summary = "摘要C"),
+                        ApprovalJobInfo(index = 8, name = "任务D", summary = "摘要D"),
+                    ),
+            )
+        ui.setContent {
+            HermesTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ApprovalCard(
+                        p = LocalPalette.current,
+                        part = prompt,
+                        busy = false,
+                        available = true,
+                        onSubmitWithInclude = { choice, reason, include -> submitted.add(Triple(choice, reason, include)) },
+                        onSubmit = { submitted.add(Triple(it, null, null)) },
+                    )
+                }
+            }
+        }
+        ui.onNodeWithTag("approval-jobs-checklist").assertExists()
+        ui.onNodeWithText("任务D").assertExists()
+        ui.onNodeWithTag("approval-job-4").performScrollTo().performClick()
+        ui.onNodeWithText("允许所选 (3)").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(Triple("once", null, listOf(2, 6, 8))), submitted)
+        }
+        ui.onNodeWithTag("approval-jobs-clear-all").performScrollTo().performClick()
+        ui.onNodeWithText("允许所选 (0)").assertIsNotEnabled()
+        ui.onNodeWithText("桌面端", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("拒绝").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(Triple("deny", null, null), submitted.last())
+        }
+    }
+
+    @Test fun batchedCronJobsWithoutIncludeHandlerOrUnavailableFailClosed() {
+        val choices = mutableListOf<String>()
+        val unavailable =
+            Part.Approval(
+                requestId = "cron-bad-1",
+                command = "cronjob_manage",
+                description = "批量任务",
+                choices = listOf("deny", "once"),
+                jobs = listOf(ApprovalJobInfo(index = 1, name = "任务1", summary = "摘要1")),
+            )
+        ui.setContent {
+            HermesTheme {
+                ApprovalMorphContent(
+                    p = LocalPalette.current,
+                    part = unavailable,
+                    busy = false,
+                    available = true,
+                    onSubmitWithInclude = null,
+                    onSubmit = { choices.add(it) },
+                )
+            }
+        }
+        ui.onNodeWithText("允许一次").assertDoesNotExist()
+        ui.onNodeWithText("桌面端", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("当前入口暂不支持逐项勾选", substring = true).assertExists()
+        ui.onNodeWithText("拒绝").performClick()
+        ui.runOnIdle { assertEquals(listOf("deny"), choices) }
+    }
+
+    @Test fun batchedCronJobWithBlankTargetBlocksAllowAndStillDeniesOnce() {
+        val submitted = mutableListOf<Triple<String, String?, List<Int>?>>()
+        val targetless =
+            Part.Approval(
+                requestId = "cron-blank-1",
+                command = "cronjob_manage",
+                description = "批量任务",
+                choices = listOf("deny", "once"),
+                jobs = listOf(ApprovalJobInfo(index = 1, name = "   ", summary = "\u200B")),
+            )
+        ui.setContent {
+            HermesTheme {
+                ApprovalCard(
+                    p = LocalPalette.current,
+                    part = targetless,
+                    busy = false,
+                    available = true,
+                    onSubmitWithInclude = { choice, reason, include -> submitted.add(Triple(choice, reason, include)) },
+                    onSubmit = { submitted.add(Triple(it, null, null)) },
+                )
+            }
+        }
+        ui.onNodeWithTag("approval-jobs-checklist").assertDoesNotExist()
+        ui.onNodeWithText("允许一次").assertDoesNotExist()
+        ui.onNodeWithText("缺少名称或说明", substring = true).assertExists()
+        ui.onNodeWithText("拒绝").performClick()
+        ui.runOnIdle { assertEquals(listOf(Triple("deny", null, null)), submitted) }
+    }
+
+    @Test fun batchedCronJobsUnavailableFailsClosedWithoutDesktopPunt() {
+        val unavailable =
+            Part.Approval(
+                requestId = "cron-unavail-1",
+                command = "cronjob_manage",
+                description = "批量任务",
+                choices = listOf("deny", "once"),
+                jobsUnavailable = true,
+            )
+        ui.setContent {
+            HermesTheme {
+                ApprovalCard(
+                    p = LocalPalette.current,
+                    part = unavailable,
+                    busy = false,
+                    available = true,
+                    onSubmitWithInclude = { _, _, _ -> },
+                    onSubmit = {},
+                )
+            }
+        }
+        ui.onNodeWithText("允许一次").assertDoesNotExist()
+        ui.onNodeWithText("桌面端", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("任务清单数据不完整", substring = true).assertExists()
+    }
 }

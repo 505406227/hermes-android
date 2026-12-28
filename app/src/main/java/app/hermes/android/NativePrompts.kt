@@ -2078,11 +2078,16 @@ internal fun Part.Approval.canRespond(
                     !jobsUnavailable &&
                     (
                         jobs.isEmpty() ||
-                            when (contract) {
-                                NativeChatContract.SessionAuthority -> !include.isNullOrEmpty()
-                                NativeChatContract.PlainDesktop -> include != null
-                                null -> false
-                            }
+                            (
+                                when (contract) {
+                                    NativeChatContract.SessionAuthority -> !include.isNullOrEmpty()
+                                    NativeChatContract.PlainDesktop -> include != null
+                                    null -> false
+                                } &&
+                                    include != null &&
+                                    include.size == include.toSet().size &&
+                                    include.all { idx -> jobs.any { it.index == idx } }
+                            )
                     )
             "session" -> contract == NativeChatContract.SessionAuthority && canExpandScope()
             "always" -> contract != null && allowPermanent && canExpandScope()

@@ -285,4 +285,80 @@ class ApprovalDecisionTest {
                 connection.close()
             }
         }
+
+    @Test fun batchedCronApprovalSendsRawIndicesAndRejectsEmptyOrDenyInclude() =
+        runTest {
+            val jobsCard =
+                Part.Approval(
+                    requestId = "jobs-1",
+                    command = "cronjob_manage",
+                    description = "批量定时任务",
+                    choices = listOf("once", "deny"),
+                    jobs =
+                        listOf(
+                            ApprovalJobInfo(index = 2, name = "早报", summary = "每天 08:00"),
+                            ApprovalJobInfo(index = 5, name = "周报", summary = "每周五 17:00"),
+                            ApprovalJobInfo(index = 7, name = "月报", summary = "每月 1 日"),
+                        ),
+                )
+            val sentBodies = mutableListOf<JSONObject>()
+            var receipt = canonical().put("prompt_id", "jobs-1")
+            val wire =
+                AuthoritySocketFixture { method, params ->
+                    if (method == "approval.respond") sentBodies.add(JSONObject(params.toString()))
+                    receipt
+                }
+            val connection = wire.attach(sessionAuthority = true)
+            try {
+                assertTrue(jobsCard.canRespond("once", NativeChatContract.SessionAuthority, include = listOf(2, 5)))
+                assertFalse(jobsCard.canRespond("once", NativeChatContract.SessionAuthority, include = emptyList()))
+                assertFalse(jobsCard.canRespond("once", NativeChatContract.SessionAuthority, include = null))
+                assertFalse(jobsCard.canRespond("once", NativeChatContract.SessionAuthority, include = listOf(0, 1)))
+                assertFalse(jobsCard.canRespond("deny", NativeChatContract.SessionAuthority, include = listOf(2)))
+
+                val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+                stream.bind("turn", 4L)
+                stream.connection = connection
+                val turn =
+                    LiveTurn().apply {
+                        native = stream
+                        parts = listOf(jobsCard)
+                        waitingApproval = true
+                    }
+                val chat =
+                    SessionState("jobs-session").apply {
+                        sessionId = "a"
+                        botProfile = "default"
+                        live = turn
+                    }
+
+                // Invalid selections must perform zero outbound RPC calls.
+                answerNativeApproval(this, chat, turn, jobsCard, "once", include = emptyList()) { true }
+                answerNativeApproval(this, chat, turn, jobsCard, "once", include = listOf(1)) { true }
+                answerNativeApproval(this, chat, turn, jobsCard, "deny", include = listOf(2)) { true }
+                testScheduler.runCurrent()
+                assertEquals(0, sentBodies.size)
+
+                // Ambiguous failure keeps card open without auto-retry.
+                receipt = canonical().put("prompt_id", "jobs-1").put("resolved", false)
+                answerNativeApproval(this, chat, turn, jobsCard, "once", include = listOf(5, 2)) { true }
+                testScheduler.runCurrent()
+                assertEquals(1, sentBodies.size)
+                val firstInclude = sentBodies.single().getJSONArray("include")
+                assertEquals(listOf(5, 2), List(firstInclude.length()) { firstInclude.getInt(it) })
+                assertNull((turn.parts.single() as Part.Approval).resolved)
+                assertEquals("决定未确认。请先核对原请求。", turn.promptFeedback["jobs-1"])
+
+                // Explicit retry with confirmed receipt resolves card using caller-preserved raw indices.
+                receipt = canonical().put("prompt_id", "jobs-1")
+                answerNativeApproval(this, chat, turn, jobsCard, "once", include = listOf(7, 2)) { true }
+                testScheduler.runCurrent()
+                assertEquals(2, sentBodies.size)
+                val secondInclude = sentBodies.last().getJSONArray("include")
+                assertEquals(listOf(7, 2), List(secondInclude.length()) { secondInclude.getInt(it) })
+                assertEquals("once", (turn.parts.single() as Part.Approval).resolved)
+            } finally {
+                connection.close()
+            }
+        }
 }

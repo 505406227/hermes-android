@@ -422,6 +422,7 @@ internal fun TargetPromptCard(
             is Part.Approval ->
                 key(connection, generation, admission, epoch, part) {
                     val approvalWithReason = LocalNativeApprovalWithReason.current
+                    val approvalWithInclude = LocalNativeApprovalWithInclude.current
                     val inherited = LocalApprovalReviewContext.current
                     val activeProfile = if (connected && authorized) connection?.profile?.takeIf(String::isNotBlank) else null
                     val activeSessionId =
@@ -454,6 +455,28 @@ internal fun TargetPromptCard(
                                 }
                             }
                         }
+                    val submitWithInclude: ((String, String?, List<Int>?) -> Unit)? =
+                        if (approvalWithInclude == null) {
+                            null
+                        } else {
+                            { choice, reason, include ->
+                                if (sameQuestion()) {
+                                    val cleanReason =
+                                        if (choice == "deny" && part.offersDenialReason(connection?.contract)) {
+                                            reason
+                                        } else {
+                                            null
+                                        }
+                                    val cleanInclude =
+                                        if (choice != "deny" && part.jobs.isNotEmpty()) {
+                                            include
+                                        } else {
+                                            null
+                                        }
+                                    approvalWithInclude(live, part, choice, cleanReason, cleanInclude)
+                                }
+                            }
+                        }
                     CompositionLocalProvider(LocalApprovalReviewContext provides reviewContext) {
                         if (embedded) {
                             ApprovalMorphContent(
@@ -468,6 +491,7 @@ internal fun TargetPromptCard(
                                 allowPermanent = part.canRespond("always", connection?.contract),
                                 showSessionContext = false,
                                 onSubmitWithReason = submitWithReason,
+                                onSubmitWithInclude = submitWithInclude,
                                 headerTrailing = headerTrailing,
                                 onSubmit = { choice ->
                                     if (sameQuestion()) {
@@ -488,6 +512,7 @@ internal fun TargetPromptCard(
                                 allowPermanent = part.canRespond("always", connection?.contract),
                                 showSessionContext = false,
                                 onSubmitWithReason = submitWithReason,
+                                onSubmitWithInclude = submitWithInclude,
                                 onSubmit = { choice ->
                                     if (sameQuestion()) {
                                         onApproval(live, part, choice)
