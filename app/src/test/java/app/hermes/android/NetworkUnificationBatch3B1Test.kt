@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.EventListener
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -22,6 +23,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import okio.ByteString
+import okio.buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +39,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.reflect.KClass
 
 class NetworkUnificationBatch3B1Test {
     @Test(timeout = 15_000L)
@@ -45,6 +48,10 @@ class NetworkUnificationBatch3B1Test {
             MockWebServer().use { server ->
                 val headerEntered = CountDownLatch(1)
                 val releaseHeader = CountDownLatch(1)
+                val bodyReadEntered = CountDownLatch(1)
+                val bodyClosed = AtomicBoolean(false)
+                val latePublished = AtomicBoolean(false)
+                val lateBodyClosed = AtomicBoolean(false)
                 server.dispatcher =
                     object : Dispatcher() {
                         override fun dispatch(request: RecordedRequest): MockResponse =
@@ -54,23 +61,168 @@ class NetworkUnificationBatch3B1Test {
                                     releaseHeader.await(10, TimeUnit.SECONDS)
                                     MockResponse().setBody("late-body")
                                 }
+                                "/slow-body" -> MockResponse().setBody("partial-body")
                                 else -> MockResponse().setBody("ok")
                             }
                     }
                 server.start()
                 val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
                 try {
+                    // 1. Cancel while waiting for headers: underlying Call becomes canceled.
+                    val headerCall = client.newCall(Request.Builder().url(server.url("/hang")).build())
                     val job =
                         launch(Dispatchers.IO) {
-                            val req = Request.Builder().url(server.url("/hang")).build()
-                            client.newCall(req).awaitResponse { resp -> resp.body.string() }
+                            headerCall.awaitResponse { resp ->
+                                latePublished.set(true)
+                                resp.body.string()
+                            }
                         }
                     assertTrue(headerEntered.await(5, TimeUnit.SECONDS))
                     job.cancel(CancellationException("leave page"))
                     job.join()
+                    assertTrue(headerCall.isCanceled())
+                    assertFalse(latePublished.get())
                     releaseHeader.countDown()
 
-                    // NativeWriteGuardAbortedException is unwrapped verbatim (never masked as IOException).
+                    // 2. Cancel while blocked reading body after 200 OK headers: Call canceled and ResponseBody closed.
+                    val releaseBodyRead = CountDownLatch(1)
+                    val slowBodyClient =
+                        client
+                            .newBuilder()
+                            .addNetworkInterceptor { chain ->
+                                val res = chain.proceed(chain.request())
+                                val delegate = res.body
+                                val blockingSource =
+                                    object : okio.ForwardingSource(delegate.source()) {
+                                        override fun read(
+                                            sink: okio.Buffer,
+                                            byteCount: Long,
+                                        ): Long {
+                                            bodyReadEntered.countDown()
+                                            releaseBodyRead.await(5, TimeUnit.SECONDS)
+                                            return -1L
+                                        }
+
+                                        override fun close() {
+                                            bodyClosed.set(true)
+                                            super.close()
+                                        }
+                                    }
+                                res
+                                    .newBuilder()
+                                    .body(
+                                        object : okhttp3.ResponseBody() {
+                                            override fun contentType() = delegate.contentType()
+
+                                            override fun contentLength() = delegate.contentLength()
+
+                                            override fun source() = blockingSource.buffer()
+
+                                            override fun close() {
+                                                bodyClosed.set(true)
+                                                delegate.close()
+                                            }
+                                        },
+                                    ).build()
+                            }.build()
+                    val bodyCall = slowBodyClient.newCall(Request.Builder().url(server.url("/slow-body")).build())
+                    val bodyJob =
+                        launch(Dispatchers.IO) {
+                            bodyCall.awaitResponse { resp -> resp.body.string() }
+                        }
+                    assertTrue(bodyReadEntered.await(5, TimeUnit.SECONDS))
+                    bodyJob.cancel(CancellationException("abort mid-body"))
+                    bodyJob.join()
+                    assertTrue(bodyCall.isCanceled())
+                    releaseBodyRead.countDown()
+                    val bodyCloseDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                    while (!bodyClosed.get() && System.nanoTime() < bodyCloseDeadline) Thread.sleep(10L)
+                    assertTrue(bodyClosed.get())
+
+                    // 3. Late response delivered after cancellation closes its ResponseBody without publishing.
+                    val enqueued = CountDownLatch(1)
+                    val releaseLate = CountDownLatch(1)
+                    val lateCall =
+                        object : okhttp3.Call {
+                            private val canceled = AtomicBoolean(false)
+
+                            override fun request(): Request = Request.Builder().url(server.url("/ok")).build()
+
+                            override fun execute(): Response = error("unused")
+
+                            override fun enqueue(responseCallback: okhttp3.Callback) {
+                                enqueued.countDown()
+                                val fakeRes =
+                                    Response
+                                        .Builder()
+                                        .request(request())
+                                        .protocol(Protocol.HTTP_1_1)
+                                        .code(200)
+                                        .message("OK")
+                                        .body(
+                                            object : okhttp3.ResponseBody() {
+                                                override fun contentType() = "text/plain".toMediaType()
+
+                                                override fun contentLength() = 2L
+
+                                                override fun source() = okio.Buffer().writeUtf8("ok")
+
+                                                override fun close() {
+                                                    lateBodyClosed.set(true)
+                                                }
+                                            },
+                                        ).build()
+                                Thread {
+                                    releaseLate.await(5, TimeUnit.SECONDS)
+                                    responseCallback.onResponse(this, fakeRes)
+                                }.start()
+                            }
+
+                            override fun cancel() {
+                                canceled.set(true)
+                            }
+
+                            override fun isExecuted(): Boolean = true
+
+                            override fun isCanceled(): Boolean = canceled.get()
+
+                            override fun timeout(): okio.Timeout = okio.Timeout.NONE
+
+                            override fun clone(): okhttp3.Call = this
+
+                            override fun addEventListener(eventListener: EventListener) = Unit
+
+                            override fun <T : Any> tag(type: KClass<T>): T? = null
+
+                            override fun <T> tag(type: Class<out T>): T? = null
+
+                            override fun <T : Any> tag(
+                                type: KClass<T>,
+                                computeIfAbsent: () -> T,
+                            ): T = computeIfAbsent()
+
+                            override fun <T : Any> tag(
+                                type: Class<T>,
+                                computeIfAbsent: () -> T,
+                            ): T = computeIfAbsent()
+                        }
+                    val lateJob =
+                        launch(Dispatchers.IO) {
+                            lateCall.awaitResponse { resp ->
+                                latePublished.set(true)
+                                resp.body.string()
+                            }
+                        }
+                    assertTrue(enqueued.await(5, TimeUnit.SECONDS))
+                    lateJob.cancel(CancellationException("cancel before late onResponse"))
+                    lateJob.join()
+                    releaseLate.countDown()
+                    val closeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                    while (!lateBodyClosed.get() && System.nanoTime() < closeDeadline) Thread.sleep(10L)
+                    assertTrue(lateBodyClosed.get())
+                    assertFalse(latePublished.get())
+
+                    // 4. NativeWriteGuardAbortedException is unwrapped verbatim (never masked as IOException).
                     val guardClient =
                         OkHttpClient
                             .Builder()
@@ -92,7 +244,7 @@ class NetworkUnificationBatch3B1Test {
                         caught = err
                     }
                     assertTrue(caught === sentinel)
-                    assertEquals(1, server.requestCount)
+                    assertEquals(2, server.requestCount)
                 } finally {
                     releaseHeader.countDown()
                     client.dispatcher.executorService.shutdown()

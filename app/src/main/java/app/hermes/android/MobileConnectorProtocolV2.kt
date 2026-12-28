@@ -2,10 +2,8 @@ package app.hermes.android
 
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -108,6 +106,7 @@ private val v2LoopbackHosts = setOf("localhost", "127.0.0.1", "::1")
 internal sealed class MobileConnectorProtocolException(
     val httpCode: Int,
     message: String,
+    val retryAfterMs: Long? = null,
     cause: Throwable? = null,
 ) : IOException(message, cause)
 
@@ -129,13 +128,15 @@ internal class MobileConnectorConflictException(
 /** HTTP 503: profile storage locked or temporarily unavailable (safe to retry). */
 internal class MobileConnectorBusyException(
     message: String = "连接器存储繁忙，请稍后重试",
-) : MobileConnectorProtocolException(503, message)
+    retryAfterMs: Long? = null,
+) : MobileConnectorProtocolException(503, message, retryAfterMs)
 
-/** HTTP 400 / 404 / 415 / 422 or other non-retryable protocol error. */
+/** HTTP 400 / 404 / 415 / 422 / 429 or other protocol error. */
 internal class MobileConnectorRequestException(
     httpCode: Int,
     message: String,
-) : MobileConnectorProtocolException(httpCode, message)
+    retryAfterMs: Long? = null,
+) : MobileConnectorProtocolException(httpCode, message, retryAfterMs)
 
 internal data class MobileSetupInfo(
     val protocolVersion: Int,
@@ -734,65 +735,50 @@ internal class MobileConnectorProtocolV2(
         deviceToken: String? = null,
         includeProfile: Boolean = true,
         beforeSend: () -> Unit = {},
-    ): JSONObject =
-        suspendCancellableCoroutine { continuation ->
-            val check =
-                NativeWriteGuard {
-                    continuation.context.ensureActive()
-                    check(api.identity == owner && generation == api.nativeGateway.authenticationGeneration)
-                    guard()
-                    beforeSend()
-                }
-            val url = base.newBuilder().addPathSegments(path)
-            if (includeProfile) url.addQueryParameter("profile", profile)
-            val requestBuilder = Request.Builder().url(url.build()).tag(NativeWriteGuard::class.java, check)
-            if (deviceToken != null) {
-                requestBuilder.header(DEVICE_HEADER, deviceToken)
+    ): JSONObject {
+        val callerContext = currentCoroutineContext()
+        val check =
+            NativeWriteGuard {
+                callerContext.ensureActive()
+                check(api.identity == owner && generation == api.nativeGateway.authenticationGeneration)
+                guard()
+                beforeSend()
             }
-            val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-            val payloadBytes = (body?.toString() ?: "{}").toByteArray(Charsets.UTF_8)
-            when (method) {
-                "GET" -> requestBuilder.get()
-                "DELETE" -> requestBuilder.delete()
-                "PUT" ->
-                    requestBuilder.put(
-                        OneShotRequestBody(
-                            requireNotNull(body).toString().toByteArray(Charsets.UTF_8),
-                            jsonMediaType,
-                        ),
-                    )
-                "POST" -> requestBuilder.post(OneShotRequestBody(payloadBytes, jsonMediaType))
-                else -> error("Unsupported HTTP method: $method")
-            }
-
-            val call = http.newCall(requestBuilder.build())
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(e))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        continuation.resumeWith(
-                            runCatching {
-                                response.use { res ->
-                                    if (res.code != 200) {
-                                        throw mapHttpError(res.code, deviceToken != null, readDetailSafe(res))
-                                    }
-                                    check.verify()
-                                    res.readCapabilityJson() as JSONObject
-                                }
-                            },
-                        )
-                    }
-                },
-            )
+        val url = base.newBuilder().addPathSegments(path)
+        if (includeProfile) url.addQueryParameter("profile", profile)
+        val requestBuilder = Request.Builder().url(url.build()).tag(NativeWriteGuard::class.java, check)
+        if (deviceToken != null) {
+            requestBuilder.header(DEVICE_HEADER, deviceToken)
         }
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val payloadBytes = (body?.toString() ?: "{}").toByteArray(Charsets.UTF_8)
+        when (method) {
+            "GET" -> requestBuilder.get()
+            "DELETE" -> requestBuilder.delete()
+            "PUT" ->
+                requestBuilder.put(
+                    OneShotRequestBody(
+                        requireNotNull(body).toString().toByteArray(Charsets.UTF_8),
+                        jsonMediaType,
+                    ),
+                )
+            "POST" -> requestBuilder.post(OneShotRequestBody(payloadBytes, jsonMediaType))
+            else -> error("Unsupported HTTP method: $method")
+        }
+        return http.newCall(requestBuilder.build()).awaitResponse { res ->
+            if (res.code != 200) {
+                val retryMs =
+                    if (res.code == 429 || res.code == 503) {
+                        retryAfterMillis(res.header("Retry-After"), res.header("Date"))
+                    } else {
+                        null
+                    }
+                throw mapHttpError(res.code, deviceToken != null, readDetailSafe(res), retryMs)
+            }
+            check.verify()
+            res.readCapabilityJson() as JSONObject
+        }
+    }
 
     private fun readDetailSafe(response: Response): String? =
         runCatching {
@@ -809,6 +795,7 @@ internal class MobileConnectorProtocolV2(
         code: Int,
         hasDeviceToken: Boolean,
         detail: String?,
+        retryAfterMs: Long? = null,
     ): MobileConnectorProtocolException =
         when (code) {
             401 -> MobileDeviceTokenRequiredException(detail ?: "设备配对令牌缺失或登录已失效")
@@ -819,8 +806,9 @@ internal class MobileConnectorProtocolV2(
                     MobileConnectorRequestException(403, detail ?: "当前账号无权访问此连接器接口")
                 }
             409 -> MobileConnectorConflictException(detail ?: "连接器拒绝了此次请求")
-            503 -> MobileConnectorBusyException(detail ?: "连接器存储繁忙，请稍后重试")
-            else -> MobileConnectorRequestException(code, detail ?: "连接器请求失败 (HTTP $code)")
+            429 -> MobileConnectorRequestException(429, detail ?: "请求过于频繁，请稍后重试", retryAfterMs)
+            503 -> MobileConnectorBusyException(detail ?: "连接器存储繁忙，请稍后重试", retryAfterMs)
+            else -> MobileConnectorRequestException(code, detail ?: "连接器请求失败 (HTTP $code)", retryAfterMs)
         }
 }
 

@@ -530,7 +530,15 @@ private fun RemoteMcpManagementSection(
             loading = true
             error = null
             try {
-                servers = client.listMcpServers(profile)
+                val refreshed = client.listMcpServers(profile)
+                servers = refreshed
+                selected?.let { current ->
+                    val matching = refreshed.firstOrNull { it.name == current.name }
+                    if (matching == null || mcpServerTargetFingerprint(matching) != mcpServerTargetFingerprint(current)) {
+                        selected = null
+                        error = "MCP 服务「${current.name}」已变更或移除，已关闭旧详情，请重新核对。"
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
@@ -818,6 +826,26 @@ private fun AddRemoteMcpDialog(
     )
 }
 
+internal fun mcpServerTargetFingerprint(server: McpServerEntry): String {
+    val rawUrl = server.url?.trim().orEmpty()
+    val redactedUrl = rawUrl.substringBefore('?').substringBefore('#')
+    val payload =
+        listOf(
+            server.name,
+            server.transport.name,
+            server.auth.name,
+            server.source,
+            server.plugin.orEmpty(),
+            redactedUrl,
+            server.command.orEmpty(),
+            server.args.joinToString("\u0000"),
+            server.redactedEnv.keys
+                .sorted()
+                .joinToString(","),
+        ).joinToString("\u0001")
+    return phoneTextDigest(payload)
+}
+
 internal fun applyMcpOAuthCancelResult(
     current: McpOAuthFlowState?,
     flowId: String,
@@ -942,7 +970,8 @@ private fun RemoteMcpDetailDialog(
                 throw cancelled
             } catch (err: Exception) {
                 if (oauthFlow?.flowId != activeFlowId || oauthOpSeq != gen) break
-                consecutivePollErrors++
+                val isLocalDefer = err is ServiceReadDeferred
+                if (!isLocalDefer) consecutivePollErrors++
                 val (nextState, shouldStop) = applyMcpOAuthPollError(oauthFlow, activeFlowId, err, consecutivePollErrors)
                 if (shouldStop) {
                     oauthFlow = nextState
@@ -1202,8 +1231,16 @@ private fun RemoteMcpDetailDialog(
                                 busy = true
                                 error = null
                                 try {
-                                    client.deleteMcpServer(profile, server.name)
-                                    onChanged("已删除 MCP 服务 ${server.name}")
+                                    // Upstream DELETE /api/mcp/servers/{name} has no atomic precondition; re-read before deleting.
+                                    val expectedFingerprint = mcpServerTargetFingerprint(server)
+                                    val live = client.listMcpServers(profile).firstOrNull { it.name == server.name }
+                                    if (live == null || mcpServerTargetFingerprint(live) != expectedFingerprint) {
+                                        confirmDelete = false
+                                        error = "目标 MCP 服务已变化或移除，已取消删除，请刷新核对。"
+                                    } else {
+                                        client.deleteMcpServer(profile, server.name)
+                                        onChanged("已删除 MCP 服务 ${server.name}")
+                                    }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (err: Exception) {

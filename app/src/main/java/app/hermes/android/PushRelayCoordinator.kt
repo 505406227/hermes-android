@@ -214,7 +214,7 @@ internal object PushRelayCoordinator {
                 }
                 val withdrawal = store.retire(pending.device)
                 if (withdrawal != null &&
-                    (!dispatched || failure is RelayProblem && failure.status in setOf(400, 401, 409))
+                    (!dispatched || (failure is RelayProblem && (!failure.dispatched || failure.status in setOf(400, 401, 409))))
                 ) {
                     store.forget(withdrawal)
                     runCatching { RelayKeys.forget(withdrawal) }
@@ -371,33 +371,46 @@ internal object PushRelayCoordinator {
         RelayJobs.request(context)
     }
 
+    private val sharedWithdrawServices = ServiceAvailability()
+
     private suspend fun withdraw(
         store: PushRelayStore,
         entry: RelayRegistration,
+        services: ServiceAvailability = sharedWithdrawServices,
     ) {
         val credential = withContext(Dispatchers.IO) { RelayKeys.token(entry) }
-        val relay = PushRelay(entry, credential, { check(store.current(entry)) })
+        val relay = PushRelay(entry, credential, { check(store.current(entry)) }, services = services)
         relay.retire()
         if (store.forget(entry)) {
             withContext(Dispatchers.IO) { runCatching { RelayKeys.forget(entry) } }
         }
     }
 
-    suspend fun sync(context: Context): Boolean =
+    internal data class SyncOutcome(
+        val complete: Boolean,
+        val retryAfterMs: Long? = null,
+    )
+
+    suspend fun sync(context: Context): Boolean = syncDetailed(context).complete
+
+    internal suspend fun syncDetailed(context: Context): SyncOutcome =
         syncLock.withLock {
             val app = context.applicationContext
             val store = PushRelayStore(app)
             val sessions = withContext(Dispatchers.Main.immediate) { DashboardSessions.get(app) }
             var complete = true
+            var maxRetryAfterMs: Long? = null
             for (device in store.all().map { it.device }) {
                 currentCoroutineContext().ensureActive()
                 // A flag change or token rotation while another Bot's HTTP
                 // call was suspended is a new grant, not a revocation.
                 val registration = store.latest(device) ?: continue
                 val active = sessions.account
+                val withdrawServices =
+                    if (active != null && registration.belongsTo(active)) active.api.services else sharedWithdrawServices
                 try {
                     if (registration.stage == RelayStage.Retiring) {
-                        withdraw(store, registration)
+                        withdraw(store, registration, withdrawServices)
                     } else if (registration.stage != RelayStage.Active ||
                         active == null ||
                         !registration.belongsTo(active) ||
@@ -406,7 +419,7 @@ internal object PushRelayCoordinator {
                         val closing = store.retire(registration)
                         if (closing != null) {
                             RelayFirebaseClient.releaseIfUnused(app, registration.firebase)
-                            withdraw(store, closing)
+                            withdraw(store, closing, withdrawServices)
                         } else {
                             complete = false
                         }
@@ -416,6 +429,9 @@ internal object PushRelayCoordinator {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: RelayProblem) {
+                    failure.retryAfterMs?.takeIf { it > 0L }?.let { wait ->
+                        maxRetryAfterMs = maxOf(maxRetryAfterMs ?: 0L, wait)
+                    }
                     if (failure.status == 403 && failure.reason == "revoked") {
                         val retired = store.retire(registration)
                         if (retired != null && store.forget(retired)) {
@@ -438,7 +454,7 @@ internal object PushRelayCoordinator {
                 }
             }
             RelayJobs.arm(app)
-            complete
+            SyncOutcome(complete = complete, retryAfterMs = maxRetryAfterMs)
         }
 
     private suspend fun syncDevice(

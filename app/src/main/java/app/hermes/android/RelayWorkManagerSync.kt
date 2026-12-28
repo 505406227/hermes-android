@@ -102,6 +102,8 @@ internal fun buildUpdateFetchWorkRequest(): OneTimeWorkRequest =
 internal fun buildConnectorWakeWorkRequest(
     deviceId: String,
     profile: String? = null,
+    initialDelayMs: Long = 0L,
+    retryAttempt: Int = 0,
 ): OneTimeWorkRequest {
     val validated = ConnectorWakePayload(deviceId = deviceId, profile = profile)
     return OneTimeWorkRequestBuilder<MobileConnectorWakeWorker>()
@@ -110,12 +112,18 @@ internal fun buildConnectorWakeWorkRequest(
                 .Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build(),
-        ).setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+        ).apply {
+            if (initialDelayMs > 0L) {
+                setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+            } else {
+                setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            }
+        }.setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
         .setInputData(
             workDataOf(
                 EXTRA_CONNECTOR_WAKE_DEVICE_ID to validated.deviceId,
                 EXTRA_CONNECTOR_WAKE_PROFILE to validated.profile.orEmpty(),
+                EXTRA_CONNECTOR_WAKE_RETRY_ATTEMPT to retryAttempt,
             ),
         ).addTag(connectorWakeWorkName(validated.deviceId))
         .build()
@@ -324,6 +332,8 @@ internal object RelayWorkManagerSync {
     }
 }
 
+private const val EXTRA_RELAY_SYNC_RETRY_ATTEMPT = "relay_sync_retry_attempt"
+
 internal fun relaySyncWorkerOutcome(
     done: Boolean,
     runAttemptCount: Int,
@@ -339,15 +349,45 @@ class RelaySyncWorker(
     workerParams: WorkerParameters,
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
-        val done =
+        val scheduledAttempt = inputData.getInt(EXTRA_RELAY_SYNC_RETRY_ATTEMPT, 0)
+        val effectiveAttempt = scheduledAttempt + runAttemptCount
+        val outcome =
             try {
-                withTimeoutOrNull(90_000L) { RelayJobs.drain(applicationContext) } == true
+                withTimeoutOrNull(90_000L) { RelayJobs.drainDetailed(applicationContext) }
+                    ?: PushRelayCoordinator.SyncOutcome(complete = false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                false
+                PushRelayCoordinator.SyncOutcome(complete = false)
             }
-        return relaySyncWorkerOutcome(done = done, runAttemptCount = runAttemptCount)
+        val delayMs = outcome.retryAfterMs?.takeIf { it > 0L }
+        if (!outcome.complete && delayMs != null && effectiveAttempt < MAX_RELAY_SYNC_RETRIES) {
+            val delayed =
+                OneTimeWorkRequestBuilder<RelaySyncWorker>()
+                    .setConstraints(
+                        Constraints
+                            .Builder()
+                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .build(),
+                    ).setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                    .setInputData(workDataOf(EXTRA_RELAY_SYNC_RETRY_ATTEMPT to (effectiveAttempt + 1)))
+                    .addTag(WORK_RELAY_IMMEDIATE)
+                    .build()
+            val scheduled =
+                runCatching {
+                    WorkManager
+                        .getInstance(applicationContext)
+                        .enqueueUniqueWork(
+                            WORK_RELAY_IMMEDIATE,
+                            ExistingWorkPolicy.APPEND_OR_REPLACE,
+                            delayed,
+                        ).result
+                        .get(5, TimeUnit.SECONDS)
+                    true
+                }.getOrDefault(false)
+            return if (scheduled) Result.success() else Result.retry()
+        }
+        return relaySyncWorkerOutcome(done = outcome.complete, runAttemptCount = effectiveAttempt)
     }
 }
 

@@ -1013,14 +1013,20 @@ internal class MobileSharingSession(
                     if (syncedWire != null &&
                         nextWire.planRemoteSync(syncedWire, hasInFlightRequests = false) == ConnectorWireSyncAction.SYNC_IMMEDIATELY
                     ) {
-                        runCatching {
+                        try {
                             client.register(binding, nextWire)
                             syncedWire = nextWire
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            policyDirty.set(true)
                         }
                     }
                 }
-                // Avoid concurrent duplicate POST /devices/{id}/pending polling when background service owns THIS subject.
-                if (MobileConnectorBackgroundRegistry.isServiceRuntimeActiveFor(subject)) {
+                // Avoid concurrent duplicate POST /devices/{id}/pending polling when background service or another caller owns THIS subject.
+                if (MobileConnectorBackgroundRegistry.isServiceRuntimeActiveFor(subject) ||
+                    !MobileConnectorBackgroundRegistry.tryBeginPendingClaim(subject)
+                ) {
                     delay(3000)
                     continue
                 }
@@ -1044,7 +1050,15 @@ internal class MobileSharingSession(
                             MobilePollFailureKind.AuthExpired ->
                                 throw MobileSetupProblem("登录已失效，请重新登录。本机授权配置已保留。", SharingAvailability.LoginRequired)
                             MobilePollFailureKind.TokenRejected -> {
-                                if (!tokenRetried && enrollment.registered && !enrollment.paused) {
+                                val stillActive =
+                                    !tokenRetried &&
+                                        enrollment.registered &&
+                                        !enrollment.paused &&
+                                        !enrollment.retired &&
+                                        !enrollment.withdrawn &&
+                                        !enrollment.withdrawalPending &&
+                                        liveStore?.isRetired(subject) != true
+                                if (stillActive) {
                                     tokenRetried = true
                                     client.clearSyncedFingerprint(binding.id)
                                     val refreshed = buildCurrentWire()
@@ -1061,18 +1075,26 @@ internal class MobileSharingSession(
                                 transientFailures = (transientFailures + 1).coerceAtMost(5)
                                 val msg = "服务器暂时繁忙，本机授权未变，正在自动重试（不会重发旧请求）。"
                                 if (actions != null) actionStatus(msg) else status(msg)
-                                delay(3000L * transientFailures.coerceAtMost(4))
+                                val retryMs =
+                                    (error as? MobileConnectorProtocolException)?.retryAfterMs
+                                        ?: (error as? ApiException)?.retryAfterHeader?.let { retryAfterMillis(it, null) }
+                                delay(maxOf(3000L * transientFailures.coerceAtMost(4), retryMs ?: 0L))
                                 continue
                             }
                             MobilePollFailureKind.RetryableNetwork -> {
                                 transientFailures = (transientFailures + 1).coerceAtMost(5)
                                 val msg = "网络暂时断开，本机授权已保留；恢复后继续等待新申请（不会重发旧请求）。"
                                 if (actions != null) actionStatus(msg) else status(msg)
-                                delay(3000L * transientFailures.coerceAtMost(4))
+                                val retryMs =
+                                    (error as? MobileConnectorProtocolException)?.retryAfterMs
+                                        ?: (error as? ApiException)?.retryAfterHeader?.let { retryAfterMillis(it, null) }
+                                delay(maxOf(3000L * transientFailures.coerceAtMost(4), retryMs ?: 0L))
                                 continue
                             }
                             MobilePollFailureKind.Terminal -> throw error
                         }
+                    } finally {
+                        MobileConnectorBackgroundRegistry.endPendingClaim(subject)
                     }
                 for (claimed in claimedRequests) {
                     currentCoroutineContext().ensureActive()

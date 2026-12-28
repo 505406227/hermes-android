@@ -269,8 +269,8 @@ internal fun PhoneMcpPage(
                     text = "添加",
                     enabled = writable && endpoint != null && nativeProfileName.matches(label) && entries.none { it.name == label },
                     onClick = {
-                        val host = endpoint?.host ?: return@HermesButton
-                        change({ list -> list + PhoneServer(label, host, true) }) {
+                        val target = endpoint ?: return@HermesButton
+                        change({ list -> list + PhoneServer(label, target.host, true, phoneServerEndpointFingerprint(target)) }) {
                             manager.add(label, url, secret.text.toString().trim())
                         }
                     },

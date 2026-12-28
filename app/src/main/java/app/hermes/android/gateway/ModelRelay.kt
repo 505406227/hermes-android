@@ -27,6 +27,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * One loopback endpoint per saved account. Hermes binds a session to this address and scoped grant.
@@ -150,12 +151,61 @@ internal class ModelRelay(
         if (feed) {
             val size = headers["content-length"]?.toLongOrNull() ?: return sink.reject(411)
             if (size !in 8..4096L) return sink.reject(413)
-            val reading = PublicLinks.read(source.readUtf8(size))
-            val status = if (reading.status == 200) "200 OK" else "${reading.status} Error"
-            sink.writeUtf8(
-                "HTTP/1.1 $status\r\nConnection: close\r\nContent-Type: ${reading.type}\r\nContent-Length: ${reading.bytes.size}\r\n\r\n",
-            )
-            sink.write(reading.bytes).flush()
+            val feedUrl = source.readUtf8(size)
+            val downstreamAborted = AtomicBoolean(false)
+            val done = AtomicBoolean(false)
+            val currentFeedCall = AtomicReference<Call?>(null)
+            peer.soTimeout = 0
+            val watcher =
+                runCatching {
+                    pool.submit {
+                        try {
+                            val input = peer.getInputStream()
+                            while (!done.get()) {
+                                if (input.read() == -1) {
+                                    if (!done.get()) {
+                                        downstreamAborted.set(true)
+                                        currentFeedCall.get()?.cancel()
+                                    }
+                                    break
+                                }
+                            }
+                        } catch (_: IOException) {
+                            if (!done.get()) {
+                                downstreamAborted.set(true)
+                                currentFeedCall.get()?.cancel()
+                            }
+                        }
+                    }
+                }.getOrNull()
+            try {
+                val reading =
+                    PublicLinks.read(
+                        raw = feedUrl,
+                        onCall = { call ->
+                            currentFeedCall.set(call)
+                            activeCalls.add(call)
+                            if (downstreamAborted.get()) call.cancel()
+                        },
+                        onCallDone = { call ->
+                            activeCalls.remove(call)
+                            currentFeedCall.compareAndSet(call, null)
+                        },
+                        isCancelled = downstreamAborted::get,
+                    )
+                if (downstreamAborted.get()) return
+                val status = if (reading.status == 200) "200 OK" else "${reading.status} Error"
+                sink.writeUtf8(
+                    "HTTP/1.1 $status\r\nConnection: close\r\nContent-Type: ${reading.type}\r\n" +
+                        "Content-Length: ${reading.bytes.size}\r\n\r\n",
+                )
+                sink.write(reading.bytes).flush()
+            } finally {
+                done.set(true)
+                currentFeedCall.getAndSet(null)?.let { activeCalls.remove(it) }
+                runCatching { peer.close() }
+                watcher?.cancel(false)
+            }
             return
         }
         var attempt: RelayEvidence.Attempt? = null
@@ -279,13 +329,16 @@ internal class ModelRelay(
                 } finally {
                     // Downstream cancellation and unsupported wire formats are inconclusive.
                     // A completed or failed attempt cannot be overwritten here.
-                    if (!downstreamAborted.get()) {
+                    if (downstreamAborted.get()) {
+                        attempt?.cancel()
+                    } else {
                         attempt?.failure(ServiceIssue.INVALID_RESPONSE)
                     }
                 }
             }
         } finally {
             done.set(true)
+            if (downstreamAborted.get()) attempt?.cancel()
             activeCalls.remove(upstreamCall)
             runCatching { peer.close() }
             watcher?.cancel(false)

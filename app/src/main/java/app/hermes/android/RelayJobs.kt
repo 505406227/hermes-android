@@ -73,16 +73,26 @@ internal object RelayJobs {
         )
     }
 
-    suspend fun drain(context: Context): Boolean = DeviceNetwork.duringWork(context) { drainPending(context) }
+    suspend fun drain(context: Context): Boolean = drainDetailed(context).complete
 
-    private suspend fun drainPending(context: Context): Boolean {
+    internal suspend fun drainDetailed(context: Context): PushRelayCoordinator.SyncOutcome =
+        DeviceNetwork.duringWork(context) { drainPending(context) }
+
+    private suspend fun drainPending(context: Context): PushRelayCoordinator.SyncOutcome {
+        var maxRetryMs: Long? = null
         repeat(3) {
             val before = revision.get()
-            val complete = PushRelayCoordinator.sync(context)
+            val outcome = PushRelayCoordinator.syncDetailed(context)
+            outcome.retryAfterMs?.takeIf { it > 0L }?.let { wait ->
+                maxRetryMs = maxOf(maxRetryMs ?: 0L, wait)
+            }
             RelayFirebaseClient.cleanup(context)
-            if (before == revision.get()) return complete
+            if (before == revision.get()) {
+                val effectiveRetry = if (outcome.complete) null else maxRetryMs
+                return PushRelayCoordinator.SyncOutcome(outcome.complete, effectiveRetry)
+            }
         }
-        return false
+        return PushRelayCoordinator.SyncOutcome(complete = false, retryAfterMs = maxRetryMs)
     }
 }
 

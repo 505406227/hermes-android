@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import okhttp3.Authenticator
@@ -409,35 +410,50 @@ internal suspend fun probeServerHealth(
             .get()
             .build()
     val startedNs = System.nanoTime()
+    val callerContext = currentCoroutineContext()
     val statusJson =
-        probeClient.newCall(request).awaitResponse(
-            onFailure = { e ->
-                observation?.failure(transportIssue(e) ?: ServiceIssue.CONNECTION)
-                e
-            },
-        ) { response ->
-            try {
-                if (response.code != 200) throw ApiException("暂时无法检查连接", response.code)
-                val source = response.body.source()
-                if (response.body.contentLength() > MAX_STATUS_HTTP_BYTES || source.request(MAX_STATUS_HTTP_BYTES + 1)) {
-                    throw ApiException("暂时无法检查连接", 502)
+        try {
+            probeClient.newCall(request).awaitResponse(
+                onFailure = { e ->
+                    if (!callerContext.isActive) {
+                        observation?.abandon()
+                    } else {
+                        observation?.failure(transportIssue(e) ?: ServiceIssue.CONNECTION)
+                    }
+                    e
+                },
+            ) { response ->
+                try {
+                    if (response.code != 200) throw ApiException("暂时无法检查连接", response.code)
+                    val source = response.body.source()
+                    if (response.body.contentLength() > MAX_STATUS_HTTP_BYTES || source.request(MAX_STATUS_HTTP_BYTES + 1)) {
+                        throw ApiException("暂时无法检查连接", 502)
+                    }
+                    val raw =
+                        Charsets.UTF_8
+                            .newDecoder()
+                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                            .toString()
+                    StrictJsonReader(raw, skipKeys = statusSkippedResponseKeys).read() as? JSONObject
+                        ?: throw ApiException("暂时无法检查连接", 502)
+                } catch (cancelled: CancellationException) {
+                    observation?.abandon()
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (!callerContext.isActive) {
+                        observation?.abandon()
+                    } else if (response.code != 200) {
+                        observation?.httpFailure(response)
+                    } else {
+                        val issue = if (error is IOException) transportIssue(error, opened = true) else null
+                        observation?.failure(issue ?: ServiceIssue.INVALID_RESPONSE)
+                    }
+                    throw error
                 }
-                val raw =
-                    Charsets.UTF_8
-                        .newDecoder()
-                        .decode(ByteBuffer.wrap(source.readByteArray()))
-                        .toString()
-                StrictJsonReader(raw, skipKeys = statusSkippedResponseKeys).read() as? JSONObject
-                    ?: throw ApiException("暂时无法检查连接", 502)
-            } catch (error: Exception) {
-                if (response.code != 200) {
-                    observation?.httpFailure(response)
-                } else {
-                    val issue = if (error is IOException) transportIssue(error, opened = true) else null
-                    observation?.failure(issue ?: ServiceIssue.INVALID_RESPONSE)
-                }
-                throw error
             }
+        } catch (cancelled: CancellationException) {
+            observation?.abandon()
+            throw cancelled
         }
     val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
     val sample = projectServerHealth(server.originKey, statusJson, latencyMs)

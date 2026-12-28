@@ -44,17 +44,20 @@ internal class RelayEvidence(
         var completeAt: Long? = null,
         var issue: ServiceIssue? = null,
         var retryMs: Long? = null,
+        var cancelled: Boolean = false,
     )
 
     internal class Attempt(
-        private val report: (ServiceIssue?, Long?) -> Unit,
+        private val report: (ServiceIssue?, Long?, Boolean) -> Unit,
     ) {
-        fun success() = report(null, null)
+        fun success() = report(null, null, false)
 
         fun failure(
             issue: ServiceIssue,
             waitMs: Long? = null,
-        ) = report(issue, waitMs)
+        ) = report(issue, waitMs, false)
+
+        fun cancel() = report(null, null, true)
     }
 
     // A request whose model cannot be identified may belong to any open
@@ -81,11 +84,12 @@ internal class RelayEvidence(
         val entry = Entry(++sequence, previous?.cursor ?: 0L)
         observations[subject] = entry
         if (alias != null) observations[alias] = entry
-        return Attempt { issue, wait ->
+        return Attempt { issue, wait, wasCancelled ->
             synchronized(this) {
                 if (!retired && observations[subject] === entry && entry.completeAt == null) {
                     entry.issue = issue
                     entry.retryMs = wait?.coerceIn(0L, 86_400_000L)
+                    entry.cancelled = wasCancelled
                     entry.completeAt = elapsed()
                 }
             }
@@ -109,6 +113,7 @@ internal class RelayEvidence(
         // provider retries) cannot be attributed to a single native submission.
         if (since < evictedThrough || entry.cursor <= since || entry.preceding > since) return response
         val completed = entry.completeAt ?: return response
+        if (entry.cancelled) return response
         val age = elapsed() - completed
         if (age !in 0L until 60_000L) return response
         response.put("outcome", entry.issue?.name ?: "success")

@@ -1470,10 +1470,8 @@ internal class NativeGateway private constructor(
     ) {
         var socket: WebSocket? = null
         try {
-            if (!isProbe) {
-                routeProfile?.let { bot ->
-                    family.services?.invoke()?.let { it.requireRead(it.socket(bot), manual = true) }
-                }
+            routeProfile?.let { bot ->
+                family.services?.invoke()?.let { it.requireRead(it.socket(bot, probe = isProbe), manual = true) }
             }
             val request = ticketedRequest(socketUrl)
             connection.connecting()

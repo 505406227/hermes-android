@@ -243,7 +243,10 @@ internal class ServiceAvailability(
                         }
                     val expires = now + maxOf(ttl, waitMs)
                     val state = ServiceState(status, issue, (now + waitMs).takeIf { waitMs > 0 })
-                    val serverDelay = issue == ServiceIssue.SERVER && retryAfterMs != null && retryAfterMs > 0L
+                    val serverDelay =
+                        (issue == ServiceIssue.SERVER || issue == ServiceIssue.RATE_LIMITED) &&
+                            retryAfterMs != null &&
+                            retryAfterMs > 0L
                     slot.latest = Sample(state, epoch, expires, failures, serverDelay)
                     revision.value++
                 }
@@ -325,6 +328,24 @@ internal class ServiceAvailability(
             if (state.issue == ServiceIssue.OFFLINE || state.issue == ServiceIssue.APP_RESTRICTED) return false
             if (state.issue == ServiceIssue.CAPTIVE_PORTAL && !manual) return false
             state.retryAtMs == null || (manual && state.issue !in routeIndependentIssues && sample(target, elapsed())?.serverDelay != true)
+        }
+
+    /** Remaining server/transport backoff wait in milliseconds, or null when not currently delayed. */
+    fun remainingRetryAfterMs(target: ServiceTarget): Long? =
+        synchronized(lock) {
+            if (!permitted(target)) return null
+            val now = elapsed()
+            val retryAt = state(target).retryAtMs ?: return null
+            (retryAt - now).takeIf { it > 0L }
+        }
+
+    /** True when the current backoff was explicitly requested by a server Retry-After / rate-limit header. */
+    fun isServerDelayed(target: ServiceTarget): Boolean =
+        synchronized(lock) {
+            if (!permitted(target)) return false
+            val now = elapsed()
+            val current = sample(target, now) ?: return false
+            current.serverDelay && (current.state.retryAtMs?.let { it > now } == true)
         }
 
     /** A manual action may bypass transient transport backoff, never a server-specified wait. */

@@ -1,0 +1,709 @@
+package app.hermes.android
+
+import app.hermes.android.gateway.PublicLinks
+import app.hermes.android.gateway.RelayEvidence
+import app.hermes.android.gateway.relaySubject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class NetworkBackoffBatch3B2aTest {
+    private val subject =
+        MobileGrantSubject(
+            serverOrigin = "https://hermes.example.com",
+            accountIdentity = "acct-1",
+            deviceId = "dev_phone_1",
+            botProfile = "default",
+        )
+
+    private class TestPhoneLock(
+        initialUnlocked: Boolean = true,
+    ) : PhoneLock {
+        @Volatile
+        var isUnlocked: Boolean = initialUnlocked
+        private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+        override fun unlocked(): Boolean = isUnlocked
+
+        override fun observe(onLock: () -> Unit): AutoCloseable {
+            listeners.add(onLock)
+            return AutoCloseable { listeners.remove(onLock) }
+        }
+    }
+
+    private fun bgGrant(
+        id: String,
+        capability: MobileCapability,
+    ): MobileCapabilityGrant =
+        MobileCapabilityGrant(
+            grantId = id,
+            subject = subject,
+            capability = capability,
+            allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+            dataScope =
+                MobileDataScope(
+                    calendarIds = setOf("cal-primary"),
+                    allReminders = true,
+                    allCalendars = false,
+                ),
+            confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+            duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+            allowBackground = true,
+            allowScreenLocked = false,
+            createdAtWallMs = 1_000L,
+        )
+
+    @Test
+    fun probeSocket429RetryAfterBlocksSubsequentProbeWithoutBlockingChat() {
+        var nowMs = 1_000L
+        val services = ServiceAvailability(local = false, elapsed = { nowMs })
+        val probeTarget = services.socket("dev", probe = true)
+        val chatTarget = services.socket("dev", probe = false)
+        assertNotEquals(probeTarget, chatTarget)
+        services.begin(chatTarget).success()
+
+        val obs = services.begin(probeTarget)
+        val fakeResp =
+            Response
+                .Builder()
+                .request(
+                    Request
+                        .Builder()
+                        .url("https://hermes.invalid/api/ws")
+                        .build(),
+                ).protocol(Protocol.HTTP_1_1)
+                .code(429)
+                .message("Too Many Requests")
+                .header("Retry-After", "120")
+                .build()
+        obs.httpFailure(fakeResp)
+
+        assertTrue(services.isServerDelayed(probeTarget))
+        assertEquals(120_000L, services.remainingRetryAfterMs(probeTarget))
+        assertTrue(runCatching { services.requireRead(probeTarget, manual = true) }.exceptionOrNull() is ServiceReadDeferred)
+        // Normal chat route remains completely available during probe backoff.
+        assertTrue(services.mayRead(chatTarget, manual = true))
+        assertEquals(ServiceStatus.AVAILABLE, services.state(chatTarget).status)
+
+        nowMs += 120_000L
+        assertFalse(services.isServerDelayed(probeTarget))
+        assertTrue(services.mayRead(probeTarget, manual = true))
+    }
+
+    @Test(timeout = 15_000L)
+    fun phoneMcpDeleteDetectsSameHostPathDriftAdd409IsNotSuccessAndToggleCancelRestoresHost() =
+        runBlocking {
+            MockWebServer().use { server ->
+                val activeUrl = AtomicReference("https://example.com/mcp-a")
+                val enabledFlag = AtomicBoolean(true)
+                val deleteCount = AtomicInteger(0)
+                val addStatus = AtomicInteger(200)
+                val putEntered = CountDownLatch(1)
+                val releasePut = CountDownLatch(1)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when {
+                                request.method == "GET" && request.path == "/api/mcp/servers" ->
+                                    MockResponse()
+                                        .addHeader("Content-Type", "application/json")
+                                        .setBody(
+                                            """{"servers":[{"name":"demo","source":"config",""" +
+                                                """"transport":"http","url":"${activeUrl.get()}","enabled":${enabledFlag.get()}}]}""",
+                                        )
+                                request.method == "DELETE" -> {
+                                    deleteCount.incrementAndGet()
+                                    MockResponse()
+                                        .addHeader("Content-Type", "application/json")
+                                        .setBody("""{"ok":true}""")
+                                }
+                                request.method == "POST" && request.path == "/api/mcp/servers" ->
+                                    MockResponse()
+                                        .setResponseCode(addStatus.get())
+                                        .addHeader("Content-Type", "application/json")
+                                        .setBody("""{"name":"demo"}""")
+                                request.method == "PUT" && request.path == "/api/mcp/servers/demo/enabled" -> {
+                                    putEntered.countDown()
+                                    releasePut.await(10, TimeUnit.SECONDS)
+                                    MockResponse()
+                                        .addHeader("Content-Type", "application/json")
+                                        .setBody("""{"ok":true}""")
+                                }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    }
+                server.start()
+                val client =
+                    OkHttpClient
+                        .Builder()
+                        .addInterceptor { chain ->
+                            val req = chain.request()
+                            val redirected =
+                                server
+                                    .url(req.url.encodedPath)
+                                    .newBuilder()
+                                    .query(req.url.encodedQuery)
+                                    .build()
+                            chain.proceed(req.newBuilder().url(redirected).build())
+                        }.build()
+
+                // 1. Same-host path change before DELETE -> 0 DELETE requests.
+                val hostUpdates = CopyOnWriteArrayList<Pair<String, String?>>()
+                val mcp =
+                    PhoneMcp(
+                        httpClient = client,
+                        activeIdentity = { NativeAccountIdentity("phone-1", "device") },
+                        updateHost = { name, host, beforeWrite ->
+                            beforeWrite()
+                            hostUpdates += name to host
+                        },
+                        refreshTools = {},
+                        permitted = { true },
+                    )
+                val staleServer = mcp.list().single()
+                activeUrl.set("https://example.com/mcp-b")
+                val removeErr = runCatching { mcp.remove(staleServer) }.exceptionOrNull() as? ApiException
+                assertNotNull(removeErr)
+                assertFalse(removeErr!!.maybeAccepted)
+                assertEquals(0, deleteCount.get())
+
+                // 2. ADD returning HTTP 409 must NOT be treated as success even if another entry shares name.
+                addStatus.set(409)
+                activeUrl.set("https://example.com/mcp-a")
+                val addErr = runCatching { mcp.add("other", "https://example.com/mcp-b", "") }.exceptionOrNull() as? ApiException
+                assertEquals(409, addErr?.httpCode)
+
+                // 3. Re-enabling a disabled server restores ToolHosts even when host matches, and cancel rolls back to null.
+                hostUpdates.clear()
+                enabledFlag.set(false)
+                val targetServer =
+                    PhoneServer(
+                        name = "demo",
+                        host = "example.com",
+                        enabled = false,
+                        endpointFingerprint = phoneServerEndpointFingerprint("https://example.com/mcp-a".toHttpUrl()),
+                    )
+                val toggleJob = launch(Dispatchers.IO) { mcp.toggle(targetServer, true) }
+                assertTrue(putEntered.await(5, TimeUnit.SECONDS))
+                toggleJob.cancel(CancellationException("user cancelled"))
+                toggleJob.join()
+                releasePut.countDown()
+                assertEquals("demo" to "example.com", hostUpdates.first())
+                assertEquals("demo" to null, hostUpdates.last())
+
+                // 3b. Blank endpointFingerprint fails closed for remove() and toggle() with zero writes.
+                val blankFp = PhoneServer(name = "demo", host = "example.com", enabled = false, endpointFingerprint = "")
+                assertNotNull(runCatching { mcp.remove(blankFp) }.exceptionOrNull() as? ApiException)
+                assertNotNull(runCatching { mcp.toggle(blankFp, true) }.exceptionOrNull() as? ApiException)
+                assertEquals(0, deleteCount.get())
+
+                // 3c. Transient pre-PUT GET 503 aborts toggle(enabled = true) with zero host edits and zero PUTs.
+                val failGetPutCount = AtomicInteger(0)
+                val failGetServer = MockWebServer()
+                try {
+                    failGetServer.dispatcher =
+                        object : Dispatcher() {
+                            override fun dispatch(request: RecordedRequest): MockResponse =
+                                if (request.method == "GET") {
+                                    MockResponse().setResponseCode(503)
+                                } else {
+                                    failGetPutCount.incrementAndGet()
+                                    MockResponse().setResponseCode(403)
+                                }
+                        }
+                    failGetServer.start()
+                    val failGetClient =
+                        OkHttpClient
+                            .Builder()
+                            .addInterceptor { chain ->
+                                val req = chain.request()
+                                val redirected =
+                                    failGetServer
+                                        .url(req.url.encodedPath)
+                                        .newBuilder()
+                                        .query(req.url.encodedQuery)
+                                        .build()
+                                chain.proceed(req.newBuilder().url(redirected).build())
+                            }.build()
+                    val failGetHosts = CopyOnWriteArrayList<Pair<String, String?>>()
+                    val failGetMcp =
+                        PhoneMcp(
+                            httpClient = failGetClient,
+                            activeIdentity = { NativeAccountIdentity("phone-1", "device") },
+                            updateHost = { name, host, beforeWrite ->
+                                beforeWrite()
+                                failGetHosts += name to host
+                            },
+                            refreshTools = {},
+                            permitted = { true },
+                        )
+                    val toggleFailErr = runCatching { failGetMcp.toggle(targetServer, true) }.exceptionOrNull()
+                    assertNotNull(toggleFailErr)
+                    assertEquals(0, failGetHosts.size)
+                    assertEquals(0, failGetPutCount.get())
+                    failGetClient.dispatcher.executorService.shutdown()
+                    failGetClient.connectionPool.evictAll()
+                } finally {
+                    failGetServer.shutdown()
+                }
+
+                // 4. Remote fingerprint strips query secrets and detects path/auth/env-key drift.
+                val baseEntry =
+                    McpServerEntry(
+                        name = "srv",
+                        transport = McpTransport.HTTP,
+                        url = "https://example.com/mcp?token=secret1",
+                        auth = McpAuthMode.NONE,
+                    )
+                val sameQueryChanged = baseEntry.copy(url = "https://example.com/mcp?token=secret2")
+                val pathChanged = baseEntry.copy(url = "https://example.com/mcp-v2?token=secret1")
+                assertEquals(mcpServerTargetFingerprint(baseEntry), mcpServerTargetFingerprint(sameQueryChanged))
+                assertNotEquals(mcpServerTargetFingerprint(baseEntry), mcpServerTargetFingerprint(pathChanged))
+
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
+            }
+        }
+
+    @Test(timeout = 15_000L)
+    fun publicLinksDisconnectMid302AndMidBodyStopsNextHopAndLeavesSiblingHealthy() =
+        runBlocking {
+            MockWebServer().use { server ->
+                val hop1Count = AtomicInteger(0)
+                val hop2Count = AtomicInteger(0)
+                val siblingCount = AtomicInteger(0)
+                val hop1Entered = CountDownLatch(1)
+                val releaseHop1 = CountDownLatch(1)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/hop1" -> {
+                                    hop1Count.incrementAndGet()
+                                    hop1Entered.countDown()
+                                    releaseHop1.await(10, TimeUnit.SECONDS)
+                                    MockResponse()
+                                        .setResponseCode(302)
+                                        .addHeader("Location", "https://feed.example.com/hop2")
+                                }
+                                "/hop2" -> {
+                                    hop2Count.incrementAndGet()
+                                    MockResponse().setBody("should-never-fetch")
+                                }
+                                "/sibling" -> {
+                                    siblingCount.incrementAndGet()
+                                    MockResponse().setBody("ok-sibling")
+                                }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    }
+                server.start()
+                val baseClient =
+                    OkHttpClient
+                        .Builder()
+                        .followRedirects(false)
+                        .followSslRedirects(false)
+                        .addInterceptor { chain ->
+                            val req = chain.request()
+                            val redirected =
+                                server
+                                    .url(req.url.encodedPath)
+                                    .newBuilder()
+                                    .query(req.url.encodedQuery)
+                                    .build()
+                            chain.proceed(req.newBuilder().url(redirected).build())
+                        }.build()
+                val cancelled = AtomicBoolean(false)
+                val activeCall = AtomicBoolean(false)
+                val recordedCall = AtomicReference<Call?>(null)
+                val job =
+                    launch(Dispatchers.IO) {
+                        val reading =
+                            PublicLinks.read(
+                                raw = "https://feed.example.com/hop1",
+                                client = baseClient,
+                                onCall = {
+                                    recordedCall.set(it)
+                                    activeCall.set(true)
+                                },
+                                onCallDone = { activeCall.set(false) },
+                                isCancelled = cancelled::get,
+                            )
+                        assertEquals(499, reading.status)
+                    }
+                assertTrue(hop1Entered.await(5, TimeUnit.SECONDS))
+                cancelled.set(true)
+                recordedCall.get()?.cancel()
+                releaseHop1.countDown()
+                job.join()
+                assertEquals(1, hop1Count.get())
+                assertEquals(0, hop2Count.get())
+                assertFalse(activeCall.get())
+
+                val sibling = PublicLinks.read(raw = "https://feed.example.com/sibling", client = baseClient)
+                assertEquals(200, sibling.status)
+                assertEquals("ok-sibling", sibling.bytes.decodeToString())
+                assertEquals(1, siblingCount.get())
+                baseClient.dispatcher.executorService.shutdown()
+                baseClient.connectionPool.evictAll()
+            }
+        }
+
+    @Test
+    fun relayEvidenceCancelSettlesEntryWithoutBusyOrOutcomeAndIsolatesSiblings() {
+        val nowMs = 1_000L
+        val providerId = "a".repeat(32)
+        val evidence = RelayEvidence(primary = providerId, elapsed = { nowMs })
+        val keyA = relaySubject(evidence.generation, "phone-$providerId", "m-a")!!
+        val keyB = relaySubject(evidence.generation, "phone-$providerId", "m-b")!!
+        val attemptA = evidence.begin(providerId, "m-a")!!
+        val attemptB = evidence.begin(providerId, "m-b")!!
+        attemptA.cancel()
+        attemptB.success()
+
+        val initialA = evidence.sample(keyA, null)
+        assertFalse(initialA.optBoolean("busy", false))
+        val afterA = evidence.sample(keyA, 0L)
+        assertFalse(afterA.has("outcome"))
+
+        val afterB = evidence.sample(keyB, 0L)
+        assertEquals("success", afterB.optString("outcome"))
+    }
+
+    @Test(timeout = 15_000L)
+    fun multiServerHealthCheckMidBodyCancelAbandonsInsteadOfRecordingFailure() =
+        runBlocking {
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val trust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val serverTls = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            MockWebServer().use { server ->
+                server.useHttps(serverTls.sslSocketFactory(), false)
+                val dispatched = CountDownLatch(1)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            dispatched.countDown()
+                            return MockResponse()
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"version":"1.1.2","ok":true,"padding":"${"x".repeat(64)}"}""")
+                                .throttleBody(2, 400, TimeUnit.MILLISECONDS)
+                        }
+                    }
+                server.start()
+                val services = ServiceAvailability(local = false)
+                val target = services.rest("/api/status")
+                val entry = DashboardServer(server.url("/"))
+                val client =
+                    OkHttpClient
+                        .Builder()
+                        .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                        .readTimeout(10, TimeUnit.SECONDS)
+                        .build()
+                val job =
+                    launch(Dispatchers.IO) {
+                        probeServerHealth(entry, client, services.begin(target))
+                    }
+                assertTrue(dispatched.await(5, TimeUnit.SECONDS))
+                Thread.sleep(150L)
+                job.cancel(CancellationException("cancel health check"))
+                job.join()
+                assertEquals(ServiceStatus.UNKNOWN, services.state(target).status)
+                assertNull(services.state(target).issue)
+                assertNull(services.remainingRetryAfterMs(target))
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
+            }
+        }
+
+    @Test
+    fun connectorBackgroundFixesStaleWireSerializesSyncHonorsRetryAfterAndHandlesHttpZero() =
+        runTest {
+            val nowMs = AtomicLong(10_000L)
+            val store = MobileGrantStore(InMemoryMobileGrantStorage(), nowMs::get)
+            val coordinator = MobileExecutionCoordinator(store, nowMs::get)
+            val lock = TestPhoneLock(initialUnlocked = true)
+            store.upsert(bgGrant("g-cal", MobileCapability.CALENDAR))
+            store.upsert(bgGrant("g-rem", MobileCapability.REMINDERS))
+
+            val syncedWires = CopyOnWriteArrayList<ConnectorWireRegistration>()
+            val claimCalls = AtomicInteger(0)
+            val failNextSync429 = AtomicBoolean(false)
+            val throwHttpZero = AtomicBoolean(false)
+            val stopped = AtomicBoolean(false)
+
+            val transport =
+                object : ConnectorBackgroundTransport {
+                    override suspend fun syncRegistration(registration: ConnectorWireRegistration) {
+                        syncedWires += registration
+                        if (failNextSync429.getAndSet(false)) {
+                            throw MobileConnectorRequestException(429, "rate_limited", retryAfterMs = 45_000L)
+                        }
+                    }
+
+                    override suspend fun claimPending(): List<MobileClaimedRequest> {
+                        val n = claimCalls.incrementAndGet()
+                        if (n == 1) {
+                            // Revoke CALENDAR while claimPending is in flight before 403!
+                            coordinator.revokeGrant(subject, "g-cal")
+                            throw MobileDeviceTokenRejectedException("token rotated")
+                        }
+                        if (throwHttpZero.getAndSet(false)) {
+                            throw ApiException("transient transport", httpCode = 0)
+                        }
+                        return emptyList()
+                    }
+
+                    override suspend fun executeAndSubmit(
+                        request: MobileClaimedRequest,
+                        screenUnlocked: Boolean,
+                    ): ConnectorBackgroundExecResult = ConnectorBackgroundExecResult.Completed
+                }
+
+            val binding =
+                ConnectorBackgroundBinding(
+                    subject = subject,
+                    deviceId = "dev_phone_1",
+                    store = store,
+                    coordinator = coordinator,
+                    transport = transport,
+                    phoneLock = lock,
+                )
+            val runtime =
+                ConnectorBackgroundRuntime(
+                    binding = binding,
+                    scope = backgroundScope,
+                    clockWallMs = nowMs::get,
+                    basePollIntervalMs = 2_000L,
+                    maxPollIntervalMs = 30_000L,
+                    onShouldStopSelf = { stopped.set(true) },
+                )
+
+            // 1. 403 during claimPending after CALENDAR revoked must re-register ONLY REMINDERS (never stale CALENDAR).
+            runtime.pollOnce()
+            assertEquals(2, syncedWires.size)
+            assertFalse("calendar.read" in syncedWires.last().grants)
+            assertTrue("reminders.read" in syncedWires.last().grants)
+
+            // 2. ApiException(httpCode = 0) must NOT stop the background runtime.
+            throwHttpZero.set(true)
+            runtime.pollOnce()
+            assertFalse(stopped.get())
+
+            // 3. 429 + Retry-After: 45s suppresses polling despite nudgePoll() until 45s passes.
+            val beforeClaims = claimCalls.get()
+            failNextSync429.set(true)
+            store.upsert(bgGrant("g-cal-2", MobileCapability.CALENDAR))
+            assertTrue(runtime.start())
+            runCurrent()
+            runtime.nudgePoll()
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(beforeClaims, claimCalls.get())
+            runtime.close()
+        }
+
+    @Test
+    fun wakeReceiverTreats429AndHttpZeroAsRetryableAndPushRelaySharesHostBackoffAcrossRevisions() =
+        runBlocking {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { 2_000L }
+            val coordinator = MobileExecutionCoordinator(store, { 2_000L })
+            store.upsert(bgGrant("g-rem", MobileCapability.REMINDERS))
+            var nextError: Exception = MobileConnectorRequestException(429, "slow down", retryAfterMs = 30_000L)
+            val transport =
+                object : ConnectorBackgroundTransport {
+                    override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
+
+                    override suspend fun claimPending(): List<MobileClaimedRequest> = throw nextError
+
+                    override suspend fun executeAndSubmit(
+                        request: MobileClaimedRequest,
+                        screenUnlocked: Boolean,
+                    ): ConnectorBackgroundExecResult = ConnectorBackgroundExecResult.Completed
+                }
+            val binding =
+                ConnectorBackgroundBinding(
+                    subject = subject,
+                    deviceId = "dev_phone_1",
+                    store = store,
+                    coordinator = coordinator,
+                    transport = transport,
+                    phoneLock = TestPhoneLock(true),
+                )
+            val r429 = MobileConnectorWakeHandler.executeWakePass(ConnectorWakePayload("dev_phone_1"), binding, { 2_000L })
+            assertTrue(r429 is ConnectorWakeRunResult.RetryableFailure)
+            assertEquals(30_000L, (r429 as ConnectorWakeRunResult.RetryableFailure).retryAfterMs)
+
+            nextError = ApiException("socket reset", httpCode = 0)
+            val rZero = MobileConnectorWakeHandler.executeWakePass(ConnectorWakePayload("dev_phone_1"), binding, { 2_000L })
+            assertTrue(rZero is ConnectorWakeRunResult.RetryableFailure)
+
+            // PushRelay shares host/profile Retry-After across revisions and sibling operations.
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val trust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val serverTls = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val httpsClient = OkHttpClient.Builder().sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
+            MockWebServer().use { server ->
+                server.useHttps(serverTls.sslSocketFactory(), false)
+                val nowMs = 1_000L
+                val services = ServiceAvailability(local = false, elapsed = { nowMs })
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            MockResponse()
+                                .setResponseCode(429)
+                                .addHeader("Retry-After", "90")
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"error":"rate_limited"}""")
+                    }
+                server.start()
+                val secret = "a".repeat(43)
+                val target = RelayTarget("1".repeat(64), server.url("/push"))
+                val regV1 =
+                    RelayRegistration(
+                        device = "d".repeat(32),
+                        profile = "dev",
+                        scope = "b".repeat(64),
+                        target = target,
+                        flags = RelayFlags(results = true, requests = true),
+                        stage = RelayStage.Active,
+                        revision = 1L,
+                    )
+                val relayV1 = PushRelay(regV1, secret, {}, httpsClient, services)
+                val err1 = runCatching { relayV1.sync() }.exceptionOrNull() as? RelayProblem
+                assertEquals(429, err1?.status)
+                assertEquals(90_000L, err1?.retryAfterMs)
+                assertEquals(1, server.requestCount)
+
+                // Revision bump + different op ("firebase") must stay gated locally with dispatched=false.
+                val relayV2 = PushRelay(regV1.copy(revision = 2L), secret, {}, httpsClient, services)
+                val err2 = runCatching { relayV2.firebase("app.hermes.android") }.exceptionOrNull() as? RelayProblem
+                assertEquals(429, err2?.status)
+                assertFalse(err2?.dispatched ?: true)
+                assertEquals(1, server.requestCount)
+            }
+
+            // #971: Expired enrollment code 401 and single-event 410 must NOT poison unrelated retries.
+            MockWebServer().use { server ->
+                server.useHttps(serverTls.sslSocketFactory(), false)
+                val services = ServiceAvailability(local = false)
+                val enrollHits = AtomicInteger(0)
+                val bindHits = AtomicInteger(0)
+                val secret = "a".repeat(43)
+                val target = RelayTarget("1".repeat(64), server.url("/push"))
+                val baseReg =
+                    RelayRegistration(
+                        device = "d".repeat(32),
+                        profile = "dev",
+                        scope = "b".repeat(64),
+                        target = target,
+                        flags = RelayFlags(results = true, requests = true),
+                        stage = RelayStage.Enrolling,
+                        revision = 1L,
+                    )
+                val ev1 = RelayEvent("e".repeat(64), "s1", "approval", 1L, 10L, 1_000L)
+                val ev2 = RelayEvent("f".repeat(64), "s1", "approval", 2L, 10L, 1_000L)
+                val stamp = "c".repeat(64)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/push/v1/enroll" -> {
+                                    val n = enrollHits.incrementAndGet()
+                                    if (n == 1) {
+                                        MockResponse()
+                                            .setResponseCode(401)
+                                            .addHeader("Content-Type", "application/json")
+                                            .setBody("""{"error":"expired_code"}""")
+                                    } else {
+                                        MockResponse()
+                                            .setResponseCode(200)
+                                            .addHeader("Content-Type", "application/json")
+                                            .setBody(
+                                                """{"v":1,"op":"enroll","install":"${"1".repeat(64)}","scope":"${"b".repeat(64)}",""" +
+                                                    """"device":"${"d".repeat(32)}","revision":1,"now":100,"status":"registered"}""",
+                                            )
+                                    }
+                                }
+                                "/push/v1/bind" -> {
+                                    val n = bindHits.incrementAndGet()
+                                    if (n == 1) {
+                                        MockResponse()
+                                            .setResponseCode(410)
+                                            .addHeader("Content-Type", "application/json")
+                                            .setBody("""{"error":"expired"}""")
+                                    } else {
+                                        MockResponse()
+                                            .setResponseCode(200)
+                                            .addHeader("Content-Type", "application/json")
+                                            .setBody(
+                                                """{"v":1,"op":"bind","install":"${"1".repeat(64)}","scope":"${"b".repeat(64)}",""" +
+                                                    """"device":"${"d".repeat(32)}","revision":1,"now":100,""" +
+                                                    """"event":"${ev2.id}","status":"bound","stamp":"$stamp"}""",
+                                            )
+                                    }
+                                }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    }
+                server.start()
+                val enrollRelay = PushRelay(baseReg, secret, {}, httpsClient, services)
+                val firstEnrollErr = runCatching { enrollRelay.enroll("x".repeat(43)) }.exceptionOrNull() as? RelayProblem
+                assertEquals(401, firstEnrollErr?.status)
+                assertTrue(firstEnrollErr?.dispatched == true)
+                enrollRelay.enroll("y".repeat(43))
+                assertEquals(2, enrollHits.get())
+
+                val activeRelay = PushRelay(baseReg.copy(stage = RelayStage.Active), secret, {}, httpsClient, services)
+                val ev1Err = runCatching { activeRelay.bind(ev1, listOf(stamp)) }.exceptionOrNull() as? RelayProblem
+                assertEquals(410, ev1Err?.status)
+                assertTrue(activeRelay.bind(ev2, listOf(stamp)) is RelayBinding.Bound)
+                assertEquals(2, bindHits.get())
+            }
+
+            // #970 ③: Per-subject single-flight /pending guard isolates subjects.
+            assertTrue(MobileConnectorBackgroundRegistry.tryBeginPendingClaim(subject))
+            try {
+                val blocked = MobileConnectorWakeHandler.executeWakePass(ConnectorWakePayload("dev_phone_1"), binding, { 2_000L })
+                assertEquals(ConnectorWakeRunResult.SkippedIneligible, blocked)
+                val otherSubject = subject.copy(botProfile = "other")
+                assertTrue(MobileConnectorBackgroundRegistry.tryBeginPendingClaim(otherSubject))
+                MobileConnectorBackgroundRegistry.endPendingClaim(otherSubject)
+            } finally {
+                MobileConnectorBackgroundRegistry.endPendingClaim(subject)
+            }
+            httpsClient.dispatcher.executorService.shutdown()
+            httpsClient.connectionPool.evictAll()
+        }
+}

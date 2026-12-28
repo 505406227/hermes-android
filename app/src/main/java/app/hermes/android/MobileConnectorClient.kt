@@ -1,13 +1,10 @@
 package app.hermes.android
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -179,6 +176,7 @@ internal class MobileConnectorClient(
         registration: ConnectorWireRegistration,
         deviceName: String = "Hermes Android",
     ): String {
+        checkRegisterAllowed(binding)
         val deviceRegistration = registration.toMobileDeviceRegistration(binding, deviceName)
         val previous = lastSyncedFingerprints[binding.id]
         val next = v2.registerDeviceIfChanged(deviceRegistration, previous)
@@ -193,6 +191,7 @@ internal class MobileConnectorClient(
         features: Set<String> = emptySet(),
         deviceName: String = "Hermes Android",
     ): String {
+        checkRegisterAllowed(binding)
         val deviceRegistration =
             MobileDeviceRegistration(
                 deviceId = binding.id,
@@ -206,6 +205,19 @@ internal class MobileConnectorClient(
         val next = v2.registerDeviceIfChanged(deviceRegistration, previous)
         lastSyncedFingerprints[binding.id] = next
         return next
+    }
+
+    private fun checkRegisterAllowed(binding: MobileBinding) {
+        val services = api.services
+        val target = services.rest(base.encodedPath + "devices/${binding.id}", "PUT", profile)
+        // Narrowing/revocation PUTs may bypass transient local errors, never explicit server Retry-After.
+        if (services.isServerDelayed(target)) {
+            val remaining = services.remainingRetryAfterMs(target)
+            throw MobileConnectorBusyException(
+                connectionProblem(services.state(target).issue),
+                retryAfterMs = remaining,
+            )
+        }
     }
 
     suspend fun unpairV2(
@@ -227,7 +239,10 @@ internal class MobileConnectorClient(
         ) {
             return
         }
-        if (!services.mayRead(target)) throw MobileConnectorBusyException(connectionProblem(state.issue))
+        if (!services.mayRead(target)) {
+            val remaining = services.remainingRetryAfterMs(target)
+            throw MobileConnectorBusyException(connectionProblem(state.issue), retryAfterMs = remaining)
+        }
     }
 
     suspend fun claimV2(binding: MobileBinding): List<MobileClaimedRequest> {
@@ -346,50 +361,33 @@ internal class MobileConnectorClient(
         path: String,
         body: JSONObject? = null,
         token: String? = null,
-    ): JSONObject =
-        suspendCancellableCoroutine { continuation ->
-            val check =
-                NativeWriteGuard {
-                    continuation.context.ensureActive()
-                    check(api.identity == owner && generation == api.nativeGateway.authenticationGeneration)
-                    guard()
-                }
-            val url = base.newBuilder().addPathSegments(path)
-            if (path != "setup") url.addQueryParameter("profile", profile)
-            val request = Request.Builder().url(url.build()).tag(NativeWriteGuard::class.java, check)
-            val payload = body?.let { OneShotRequestBody(it.toString().encodeToByteArray(), "application/json".toMediaType()) }
-            if (token != null) {
-                request.header(DEVICE_HEADER, token).post(payload ?: OneShotRequestBody())
-            } else if (payload != null) {
-                request.put(payload)
+    ): JSONObject {
+        val callerContext = currentCoroutineContext()
+        val check =
+            NativeWriteGuard {
+                callerContext.ensureActive()
+                check(api.identity == owner && generation == api.nativeGateway.authenticationGeneration)
+                guard()
             }
-
-            val call = http.newCall(request.build())
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(e))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        continuation.resumeWith(
-                            runCatching {
-                                response.use {
-                                    if (it.code != 200) throw ApiException("连接器请求失败", it.code)
-                                    check.verify()
-                                    it.readCapabilityJson() as JSONObject
-                                }
-                            },
-                        )
-                    }
-                },
-            )
+        val url = base.newBuilder().addPathSegments(path)
+        if (path != "setup") url.addQueryParameter("profile", profile)
+        val request = Request.Builder().url(url.build()).tag(NativeWriteGuard::class.java, check)
+        val payload = body?.let { OneShotRequestBody(it.toString().encodeToByteArray(), "application/json".toMediaType()) }
+        if (token != null) {
+            request.header(DEVICE_HEADER, token).post(payload ?: OneShotRequestBody())
+        } else if (payload != null) {
+            request.put(payload)
         }
+        return http.newCall(request.build()).awaitResponse { response ->
+            if (response.code != 200) {
+                val retryHeader =
+                    if (response.code == 429 || response.code == 503) response.header("Retry-After") else null
+                throw ApiException("连接器请求失败", response.code, retryAfterHeader = retryHeader)
+            }
+            check.verify()
+            response.readCapabilityJson() as JSONObject
+        }
+    }
 }
 
 private fun sameMobileJson(

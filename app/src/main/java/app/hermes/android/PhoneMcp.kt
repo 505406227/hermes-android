@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,7 +24,11 @@ internal data class PhoneServer(
     val name: String,
     val host: String,
     val enabled: Boolean,
+    val endpointFingerprint: String = "",
 )
+
+internal fun phoneServerEndpointFingerprint(address: HttpUrl): String =
+    phoneTextDigest("${address.scheme}://${address.host}:${address.port}${address.encodedPath}")
 
 internal fun parsePhoneServers(payload: JSONObject): List<PhoneServer> {
     val entries = payload.getJSONArray("servers")
@@ -34,7 +39,7 @@ internal fun parsePhoneServers(payload: JSONObject): List<PhoneServer> {
             val name = entry.optString("name")
             if (!nativeProfileName.matches(name)) continue
             val address = PublicLinks.url(entry.optString("url")) ?: continue
-            add(PhoneServer(name, address.host, entry.optBoolean("enabled", true)))
+            add(PhoneServer(name, address.host, entry.optBoolean("enabled", true), phoneServerEndpointFingerprint(address)))
         }
     }
 }
@@ -114,6 +119,7 @@ internal class PhoneMcp internal constructor(
         return try {
             call.awaitResponse { response ->
                 if (response.code == 401 || response.code == 403) throw ApiException("无权查看 MCP 服务", response.code)
+                if (response.code == 409) throw ApiException("MCP 服务名称或配置冲突", 409, maybeAccepted = false)
                 check(response.isSuccessful && !response.body.source().request(4_194_305))
                 JSONObject(response.body.string())
             }
@@ -171,6 +177,7 @@ internal class PhoneMcp internal constructor(
         val existing = parsePhoneServers(request("GET", ""))
         require(existing.none { it.name == name })
         ensureAllowed()
+        val targetFingerprint = phoneServerEndpointFingerprint(target)
         val beforeHostWrite = hostWriteGuard()
         updateHost(name, target.host, beforeHostWrite)
         val data = JSONObject().put("name", name).put("url", target.toString())
@@ -197,14 +204,19 @@ internal class PhoneMcp internal constructor(
             if (!postStarted ||
                 postWireAborted.get() ||
                 failure.isBotPermissionDenied() ||
-                (failure is ApiException && failure.httpCode in setOf(401, 403) && !failure.maybeAccepted)
+                (failure is ApiException && failure.httpCode in setOf(401, 403, 409) && !failure.maybeAccepted)
             ) {
                 runCatching { updateHost(name, null, {}) }
                 throw failure
             }
             if (activeIdentity() == null || !permitted()) throw failure
-            // A response can be lost after a successful save.
-            val saved = runCatching { parsePhoneServers(request("GET", "")).any { it.name == name && it.host == target.host } }
+            // A response can be lost after a successful save. Require exact endpoint fingerprint match.
+            val saved =
+                runCatching {
+                    parsePhoneServers(request("GET", "")).any {
+                        it.name == name && it.host == target.host && it.endpointFingerprint == targetFingerprint
+                    }
+                }
             if (saved.getOrNull() == false) runCatching { updateHost(name, null, {}) }
             if (saved.getOrNull() != true) throw failure
         }
@@ -215,14 +227,29 @@ internal class PhoneMcp internal constructor(
         enabled: Boolean,
     ) = applyChange {
         require(nativeProfileName.matches(server.name))
+        if (server.endpointFingerprint.isBlank()) {
+            throw ApiException("缺少目标 MCP 端点指纹，请刷新列表后再操作", retryable = false, maybeAccepted = false)
+        }
+        ensureAllowed()
+        val live = parsePhoneServers(request("GET", "")).firstOrNull { it.name == server.name }
+        if (live == null || live.host != server.host || live.endpointFingerprint != server.endpointFingerprint) {
+            throw ApiException("目标 MCP 服务已变化，已取消操作，请刷新核对", retryable = false, maybeAccepted = false)
+        }
         ensureAllowed()
         val beforeHostWrite = hostWriteGuard()
+        // Always restore ToolHosts mapping on enable (even when live.host == server.host after a prior disable).
         if (enabled) updateHost(server.name, server.host, beforeHostWrite)
         try {
             ensureAllowed()
             check(request("PUT", "/${server.name}/enabled", JSONObject().put("enabled", enabled)).optBoolean("ok"))
         } catch (cancelled: CancellationException) {
+            if (enabled && !live.enabled) runCatching { updateHost(server.name, null, {}) }
             throw cancelled
+        } catch (failure: Exception) {
+            if (enabled && !live.enabled && (failure.isBotPermissionDenied() || (failure is ApiException && !failure.maybeAccepted))) {
+                runCatching { updateHost(server.name, null, {}) }
+            }
+            throw failure
         }
         if (!enabled) {
             ensureAllowed()
@@ -233,6 +260,17 @@ internal class PhoneMcp internal constructor(
     suspend fun remove(server: PhoneServer) =
         applyChange {
             require(nativeProfileName.matches(server.name))
+            if (server.endpointFingerprint.isBlank()) {
+                throw ApiException("缺少目标 MCP 端点指纹，请刷新列表后再操作", retryable = false, maybeAccepted = false)
+            }
+            ensureAllowed()
+            val live = parsePhoneServers(request("GET", "")).firstOrNull { it.name == server.name }
+            if (live == null ||
+                live.host != server.host ||
+                live.endpointFingerprint != server.endpointFingerprint
+            ) {
+                throw ApiException("目标 MCP 服务已变化，已取消旧删除操作，请刷新核对", retryable = false, maybeAccepted = false)
+            }
             ensureAllowed()
             check(request("DELETE", "/${server.name}").optBoolean("ok"))
             ensureAllowed()

@@ -4,14 +4,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 internal const val ACTION_CONNECTOR_WAKE = "app.hermes.android.ACTION_CONNECTOR_WAKE"
 internal const val EXTRA_CONNECTOR_WAKE_FLAG = "hermes_wake"
 internal const val EXTRA_CONNECTOR_WAKE_DEVICE_ID = "device_id"
 internal const val EXTRA_CONNECTOR_WAKE_PROFILE = "profile"
+internal const val EXTRA_CONNECTOR_WAKE_RETRY_ATTEMPT = "retry_attempt"
 internal const val MAX_CONNECTOR_WAKE_RETRIES = 3
 
 private val connectorWakeDeviceIdRegex = Regex("[A-Za-z0-9_-]{1,128}")
@@ -86,6 +90,7 @@ internal sealed interface ConnectorWakeRunResult {
 
     data class RetryableFailure(
         val reason: String,
+        val retryAfterMs: Long? = null,
     ) : ConnectorWakeRunResult
 }
 
@@ -185,6 +190,13 @@ internal object MobileConnectorWakeHandler {
                 calendarAliasResolver = binding.calendarAliasResolver,
             )
         if (!eligibility.canRunNow) return ConnectorWakeRunResult.SkippedIneligible
+        if (MobileConnectorBackgroundRegistry.isServiceRuntimeActiveFor(binding.subject)) {
+            MobileConnectorBackgroundRegistry.nudgeRunningRuntimeFor(binding.subject)
+            return ConnectorWakeRunResult.SkippedIneligible
+        }
+        if (!MobileConnectorBackgroundRegistry.tryBeginPendingClaim(binding.subject)) {
+            return ConnectorWakeRunResult.SkippedIneligible
+        }
 
         val claimed =
             try {
@@ -197,9 +209,13 @@ internal object MobileConnectorWakeHandler {
             } catch (_: MobileDeviceTokenRejectedException) {
                 return ConnectorWakeRunResult.TerminalAuthFailure
             } catch (busy: MobileConnectorBusyException) {
-                return ConnectorWakeRunResult.RetryableFailure(busy.message.orEmpty())
+                return ConnectorWakeRunResult.RetryableFailure(busy.message.orEmpty(), busy.retryAfterMs)
             } catch (protocol: MobileConnectorProtocolException) {
-                return ConnectorWakeRunResult.TerminalProtocolFailure(protocol.httpCode, protocol.message.orEmpty())
+                return if (protocol.httpCode == 429 || protocol.httpCode in 500..599) {
+                    ConnectorWakeRunResult.RetryableFailure(protocol.message.orEmpty(), protocol.retryAfterMs)
+                } else {
+                    ConnectorWakeRunResult.TerminalProtocolFailure(protocol.httpCode, protocol.message.orEmpty())
+                }
             } catch (api: ApiException) {
                 val code = api.httpCode
                 return when {
@@ -208,11 +224,17 @@ internal object MobileConnectorWakeHandler {
                         ConnectorWakeRunResult.TerminalAuthFailure
                     }
                     code == 403 -> ConnectorWakeRunResult.TerminalAuthFailure
-                    code == null || code == 429 || code in 500..599 -> ConnectorWakeRunResult.RetryableFailure(api.message.orEmpty())
+                    code == 0 || code == 429 || code in 500..599 ->
+                        ConnectorWakeRunResult.RetryableFailure(
+                            api.message.orEmpty(),
+                            retryAfterMillis(api.retryAfterHeader, null),
+                        )
                     else -> ConnectorWakeRunResult.TerminalProtocolFailure(code, api.message.orEmpty())
                 }
             } catch (io: IOException) {
                 return ConnectorWakeRunResult.RetryableFailure(io.message.orEmpty())
+            } finally {
+                MobileConnectorBackgroundRegistry.endPendingClaim(binding.subject)
             }
 
         var handled = 0
@@ -246,9 +268,13 @@ internal object MobileConnectorWakeHandler {
             } catch (_: MobileDeviceTokenRejectedException) {
                 return ConnectorWakeRunResult.TerminalAuthFailure
             } catch (busy: MobileConnectorBusyException) {
-                return ConnectorWakeRunResult.RetryableFailure(busy.message.orEmpty())
+                return ConnectorWakeRunResult.RetryableFailure(busy.message.orEmpty(), busy.retryAfterMs)
             } catch (protocol: MobileConnectorProtocolException) {
-                return ConnectorWakeRunResult.TerminalProtocolFailure(protocol.httpCode, protocol.message.orEmpty())
+                return if (protocol.httpCode == 429 || protocol.httpCode in 500..599) {
+                    ConnectorWakeRunResult.RetryableFailure(protocol.message.orEmpty(), protocol.retryAfterMs)
+                } else {
+                    ConnectorWakeRunResult.TerminalProtocolFailure(protocol.httpCode, protocol.message.orEmpty())
+                }
             } catch (api: ApiException) {
                 val code = api.httpCode
                 return when {
@@ -257,7 +283,11 @@ internal object MobileConnectorWakeHandler {
                         ConnectorWakeRunResult.TerminalAuthFailure
                     }
                     code == 403 -> ConnectorWakeRunResult.TerminalAuthFailure
-                    code == null || code == 429 || code in 500..599 -> ConnectorWakeRunResult.RetryableFailure(api.message.orEmpty())
+                    code == 0 || code == 429 || code in 500..599 ->
+                        ConnectorWakeRunResult.RetryableFailure(
+                            api.message.orEmpty(),
+                            retryAfterMillis(api.retryAfterHeader, null),
+                        )
                     else -> ConnectorWakeRunResult.TerminalProtocolFailure(code, api.message.orEmpty())
                 }
             } catch (io: IOException) {
@@ -279,6 +309,8 @@ class MobileConnectorWakeWorker(
     override suspend fun doWork(): Result {
         val deviceId = inputData.getString(EXTRA_CONNECTOR_WAKE_DEVICE_ID)?.trim().orEmpty()
         val profile = inputData.getString(EXTRA_CONNECTOR_WAKE_PROFILE)?.trim()?.ifEmpty { null }
+        val scheduledAttempt = inputData.getInt(EXTRA_CONNECTOR_WAKE_RETRY_ATTEMPT, 0)
+        val effectiveAttempt = scheduledAttempt + runAttemptCount
         val payload =
             runCatching { ConnectorWakePayload(deviceId = deviceId, profile = profile) }.getOrNull()
                 ?: return Result.failure()
@@ -300,8 +332,34 @@ class MobileConnectorWakeWorker(
             ConnectorWakeRunResult.SkippedProfileMismatch -> Result.success()
             ConnectorWakeRunResult.TerminalAuthFailure -> Result.success()
             is ConnectorWakeRunResult.TerminalProtocolFailure -> Result.success()
-            is ConnectorWakeRunResult.RetryableFailure ->
-                if (runAttemptCount < MAX_CONNECTOR_WAKE_RETRIES) Result.retry() else Result.failure()
+            is ConnectorWakeRunResult.RetryableFailure -> {
+                if (effectiveAttempt >= MAX_CONNECTOR_WAKE_RETRIES) return Result.failure()
+                val delayMs = outcome.retryAfterMs?.takeIf { it > 0L }
+                if (delayMs != null) {
+                    val delayed =
+                        buildConnectorWakeWorkRequest(
+                            deviceId = payload.deviceId,
+                            profile = payload.profile,
+                            initialDelayMs = delayMs,
+                            retryAttempt = effectiveAttempt + 1,
+                        )
+                    val scheduled =
+                        runCatching {
+                            WorkManager
+                                .getInstance(applicationContext)
+                                .enqueueUniqueWork(
+                                    connectorWakeWorkName(payload.deviceId),
+                                    ExistingWorkPolicy.APPEND_OR_REPLACE,
+                                    delayed,
+                                ).result
+                                .get(5, TimeUnit.SECONDS)
+                            true
+                        }.getOrDefault(false)
+                    if (scheduled) Result.success() else Result.retry()
+                } else {
+                    Result.retry()
+                }
+            }
         }
     }
 }

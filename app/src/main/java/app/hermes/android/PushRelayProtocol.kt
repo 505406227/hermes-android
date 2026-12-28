@@ -1,17 +1,14 @@
 package app.hermes.android
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Authenticator
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -180,6 +177,8 @@ internal class RelayAssociation(
 internal class RelayProblem(
     val status: Int,
     val reason: String,
+    val retryAfterMs: Long? = null,
+    val dispatched: Boolean = true,
 ) : IOException("Notification relay refused a request")
 
 internal class PushRelay(
@@ -189,7 +188,18 @@ internal class PushRelay(
     private val http: OkHttpClient = isolatedHttp,
     private val services: ServiceAvailability = ServiceAvailability(),
 ) {
-    private fun target(
+    // Host/profile-level target strictly for explicit server 429/503 Retry-After (excludes revision & op).
+    private fun rateLimitTarget(): ServiceTarget =
+        ServiceTarget(
+            ServiceId.RELAY_CONTROL,
+            ServiceAction.POST,
+            ServicePath.PHONE,
+            ServiceScope.of(registration.target.url.host),
+            ServiceScope.of(registration.profile),
+        )
+
+    // Per-operation/event target isolates enrollment 401 and single-event 410 from sibling ops.
+    private fun opTarget(
         operation: String,
         event: String?,
     ): ServiceTarget =
@@ -223,14 +233,28 @@ internal class PushRelay(
         require(relayCode.matches(token))
         val request = identity().apply(fields)
         val action = if (operation == "result") "result." + request.nativeText("action") else operation
-        val target = target(action, request.opt("event") as? String)
-        // Sync also communicates the current flags. This only skips a pass that would violate
-        // server backoff, never schedules, joins, or automatically replays any relay operation.
+        val target = opTarget(action, request.opt("event") as? String)
+        val serverTarget = rateLimitTarget()
+        // Shared explicit server 429/503 Retry-After gate across all non-retire relay operations.
+        if (operation != "retire" && services.isServerDelayed(serverTarget)) {
+            val state = services.state(serverTarget)
+            throw RelayProblem(
+                status = if (state.issue == ServiceIssue.RATE_LIMITED) 429 else 503,
+                reason = if (state.issue == ServiceIssue.RATE_LIMITED) "rate_limited" else "deferred",
+                retryAfterMs = services.remainingRetryAfterMs(serverTarget),
+                dispatched = false,
+            )
+        }
+        // Per-operation gate applies to sync only (preserving omittingRejectedKey 400 retry).
         if (operation == "sync" && !services.mayRead(target)) {
-            // The first shape was explicitly rejected without effect. Only that 400 can be
-            // replaced by the documented field-free read. Never override a new access or rate limit.
-            if (!omittingRejectedKey || services.state(target).issue != ServiceIssue.REJECTED) {
-                throw IOException("通知同步暂不可用")
+            val state = services.state(target)
+            if (!omittingRejectedKey || state.issue != ServiceIssue.REJECTED) {
+                throw RelayProblem(
+                    status = if (state.issue == ServiceIssue.RATE_LIMITED) 429 else 503,
+                    reason = if (state.issue == ServiceIssue.RATE_LIMITED) "rate_limited" else "deferred",
+                    retryAfterMs = services.remainingRetryAfterMs(target),
+                    dispatched = false,
+                )
             }
         }
         val payload = request.toString().encodeToByteArray()
@@ -240,51 +264,37 @@ internal class PushRelay(
                 .addPathSegment("v1")
                 .addPathSegment(operation)
                 .build()
+        val callerContext = currentCoroutineContext()
+        val permission =
+            NativeWriteGuard {
+                callerContext.ensureActive()
+                guard()
+            }
+        val outbound =
+            Request
+                .Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .post(OneShotRequestBody(payload, "application/json".toMediaType()))
+                .tag(NativeWriteGuard::class.java, permission)
+                .build()
         val response =
-            suspendCancellableCoroutine<JSONObject> { continuation ->
-                val permission =
-                    NativeWriteGuard {
-                        continuation.context.ensureActive()
-                        guard()
-                    }
-                val outbound =
-                    Request
-                        .Builder()
-                        .url(url)
-                        .header("Authorization", "Bearer $token")
-                        .post(OneShotRequestBody(payload, "application/json".toMediaType()))
-                        .tag(NativeWriteGuard::class.java, permission)
-                        .build()
-                val task = http.observing(services, target).newCall(outbound)
-                continuation.invokeOnCancellation { task.cancel() }
-                task.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) = continuation.resumeWith(Result.failure(e))
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            continuation.resumeWith(
-                                runCatching {
-                                    response.use {
-                                        permission.verify()
-                                        require(it.request.url == url)
-                                        val result = it.readCapabilityJson() as JSONObject
-                                        if (it.code != 200) {
-                                            require(result.length() == 1)
-                                            throw RelayProblem(it.code, result.nativeText("error"))
-                                        }
-                                        result
-                                    }
-                                },
-                            )
+            http.observing(services, target).newCall(outbound).awaitResponse { res ->
+                permission.verify()
+                require(res.request.url == url)
+                val result = res.readCapabilityJson() as JSONObject
+                if (res.code != 200) {
+                    require(result.length() == 1)
+                    val retryMs =
+                        if (res.code == 429 || res.code == 503) {
+                            services.begin(serverTarget).httpFailure(res)
+                            retryAfterMillis(res.header("Retry-After"), res.header("Date"))
+                        } else {
+                            null
                         }
-                    },
-                )
+                    throw RelayProblem(res.code, result.nativeText("error"), retryMs)
+                }
+                result
             }
         guard()
         require(response.length() == 7 + expected && response.nativeText("op") == operation)

@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.Closeable
@@ -195,14 +197,17 @@ internal class ConnectorBackgroundRuntime(
     private val onShouldStopSelf: () -> Unit = {},
 ) : Closeable {
     private val stateLock = Any()
+    private val syncMutex = Mutex()
     private val started = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
     private val inFlightJobs = ConcurrentHashMap<String, Job>()
 
     private var lastSyncedWire: ConnectorWireRegistration? = null
+    private var everAttemptedSync: Boolean = false
     private var deferredWireSync: Boolean = false
     private var tokenRejectedOnce: Boolean = false
+    private var retryNotBeforeMs: Long = 0L
     private var pollLoopJob: Job? = null
     private var storeSubscription: AutoCloseable? = null
     private var lockSubscription: AutoCloseable? = null
@@ -260,11 +265,12 @@ internal class ConnectorBackgroundRuntime(
             return 0
         }
         onStatusChanged(eligibility)
-        if (!syncWireRegistrationIfNeeded(eligibility.wireRegistration)) {
+        if (!syncWireRegistrationIfNeeded()) {
             return 0
         }
 
         if (stopped.get() || !binding.current) return 0
+        if (!MobileConnectorBackgroundRegistry.tryBeginPendingClaim(binding.subject)) return 0
         val claimed =
             try {
                 binding.transport.claimPending()
@@ -275,10 +281,11 @@ internal class ConnectorBackgroundRuntime(
                 stopInternal()
                 return 0
             } catch (_: MobileDeviceTokenRejectedException) {
-                val shouldRetry = handleDeviceTokenRejected(eligibility.wireRegistration)
+                val shouldRetry = handleDeviceTokenRejected()
                 if (!shouldRetry) stopInternal()
                 return 0
-            } catch (_: MobileConnectorBusyException) {
+            } catch (busy: MobileConnectorBusyException) {
+                recordRetryAfter(busy.retryAfterMs)
                 return 0
             } catch (protocol: MobileConnectorProtocolException) {
                 val code = protocol.httpCode
@@ -288,10 +295,10 @@ internal class ConnectorBackgroundRuntime(
                         stopInternal()
                     }
                     code == 403 -> {
-                        val shouldRetry = handleDeviceTokenRejected(eligibility.wireRegistration)
+                        val shouldRetry = handleDeviceTokenRejected()
                         if (!shouldRetry) stopInternal()
                     }
-                    code == 429 || code in 500..599 -> Unit
+                    code == 429 || code in 500..599 -> recordRetryAfter(protocol.retryAfterMs)
                     else -> stopInternal()
                 }
                 return 0
@@ -303,17 +310,21 @@ internal class ConnectorBackgroundRuntime(
                         stopInternal()
                     }
                     code == 403 -> {
-                        val shouldRetry = handleDeviceTokenRejected(eligibility.wireRegistration)
+                        val shouldRetry = handleDeviceTokenRejected()
                         if (!shouldRetry) stopInternal()
                     }
-                    code == null || code == 429 || code in 500..599 -> Unit
+                    code == 0 || code == 429 || code in 500..599 ->
+                        recordRetryAfter(retryAfterMillis(api.retryAfterHeader, null))
                     else -> stopInternal()
                 }
                 return 0
             } catch (_: IOException) {
                 return 0
+            } finally {
+                MobileConnectorBackgroundRegistry.endPendingClaim(binding.subject)
             }
         tokenRejectedOnce = false
+        synchronized(stateLock) { retryNotBeforeMs = 0L }
 
         var processed = 0
         for (request in claimed) {
@@ -362,10 +373,22 @@ internal class ConnectorBackgroundRuntime(
         return processed
     }
 
+    private fun recordRetryAfter(waitMs: Long?) {
+        if (waitMs == null || waitMs <= 0L) return
+        val until = clockWallMs() + waitMs
+        synchronized(stateLock) { retryNotBeforeMs = maxOf(retryNotBeforeMs, until) }
+    }
+
     private suspend fun runPollLoop() {
         var backoffMs = basePollIntervalMs.coerceAtLeast(250L)
         try {
             while (scope.isActive && !stopped.get()) {
+                val waitForServer =
+                    synchronized(stateLock) { (retryNotBeforeMs - clockWallMs()).coerceAtLeast(0L) }
+                if (waitForServer > 0L) {
+                    withTimeoutOrNull(waitForServer) { wakeChannel.receive() }
+                    continue
+                }
                 val handled = pollOnce()
                 if (stopped.get()) break
                 backoffMs =
@@ -374,7 +397,10 @@ internal class ConnectorBackgroundRuntime(
                     } else {
                         (backoffMs * 2L).coerceAtMost(maxPollIntervalMs.coerceAtLeast(basePollIntervalMs))
                     }
-                withTimeoutOrNull(backoffMs) {
+                val serverWait =
+                    synchronized(stateLock) { (retryNotBeforeMs - clockWallMs()).coerceAtLeast(0L) }
+                val sleepMs = maxOf(backoffMs, serverWait)
+                withTimeoutOrNull(sleepMs) {
                     wakeChannel.receive()
                 }
             }
@@ -420,47 +446,82 @@ internal class ConnectorBackgroundRuntime(
                     cancelAllInFlight()
                 }
                 scope.launch {
-                    syncWireRegistrationIfNeeded(eligibility.wireRegistration)
+                    syncWireRegistrationIfNeeded()
                 }
             }
         }
     }
 
-    private suspend fun syncWireRegistrationIfNeeded(nextWire: ConnectorWireRegistration): Boolean {
-        if (stopped.get() || !binding.current) return false
-        val action =
-            synchronized(stateLock) {
-                nextWire.planRemoteSync(
-                    previous = lastSyncedWire,
-                    hasInFlightRequests = inFlightJobs.isNotEmpty(),
-                )
-            }
-        return when (action) {
-            ConnectorWireSyncAction.SKIP_UNCHANGED -> true
-            ConnectorWireSyncAction.DEFER_UNTIL_IDLE -> {
-                synchronized(stateLock) { deferredWireSync = true }
-                true
-            }
-            ConnectorWireSyncAction.SYNC_IMMEDIATELY -> {
-                try {
-                    binding.transport.syncRegistration(nextWire)
+    private suspend fun syncWireRegistrationIfNeeded(): Boolean =
+        syncMutex.withLock {
+            while (!stopped.get() && binding.current) {
+                val nextWire = currentEligibility(binding.phoneLock.unlocked()).wireRegistration
+                val action =
                     synchronized(stateLock) {
-                        lastSyncedWire = nextWire
-                        deferredWireSync = false
+                        nextWire.planRemoteSync(
+                            previous = lastSyncedWire,
+                            hasInFlightRequests = inFlightJobs.isNotEmpty(),
+                        )
                     }
-                    true
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: MobileDeviceTokenRequiredException) {
-                    binding.onAuthExpired()
-                    stopInternal()
-                    false
-                } catch (_: Exception) {
-                    false
+                when (action) {
+                    ConnectorWireSyncAction.SKIP_UNCHANGED -> return@withLock true
+                    ConnectorWireSyncAction.DEFER_UNTIL_IDLE -> {
+                        synchronized(stateLock) { deferredWireSync = true }
+                        return@withLock true
+                    }
+                    ConnectorWireSyncAction.SYNC_IMMEDIATELY -> {
+                        synchronized(stateLock) { everAttemptedSync = true }
+                        try {
+                            binding.transport.syncRegistration(nextWire)
+                            val liveAfter = currentEligibility(binding.phoneLock.unlocked()).wireRegistration
+                            synchronized(stateLock) {
+                                lastSyncedWire = nextWire
+                                deferredWireSync = false
+                            }
+                            if (liveAfter.isNarrowerThan(nextWire)) {
+                                continue
+                            }
+                            return@withLock true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: MobileDeviceTokenRequiredException) {
+                            binding.onAuthExpired()
+                            stopInternal()
+                            return@withLock false
+                        } catch (busy: MobileConnectorBusyException) {
+                            recordRetryAfter(busy.retryAfterMs)
+                            return@withLock false
+                        } catch (protocol: MobileConnectorProtocolException) {
+                            val code = protocol.httpCode
+                            when {
+                                code == 401 -> {
+                                    binding.onAuthExpired()
+                                    stopInternal()
+                                }
+                                code == 429 || code in 500..599 -> recordRetryAfter(protocol.retryAfterMs)
+                                else -> stopInternal()
+                            }
+                            return@withLock false
+                        } catch (api: ApiException) {
+                            val code = api.httpCode
+                            when {
+                                code == 401 -> {
+                                    binding.onAuthExpired()
+                                    stopInternal()
+                                }
+                                code == 0 || code == 429 || code in 500..599 ->
+                                    recordRetryAfter(retryAfterMillis(api.retryAfterHeader, null))
+                                else -> stopInternal()
+                            }
+                            return@withLock false
+                        } catch (_: Exception) {
+                            return@withLock false
+                        }
+                    }
                 }
             }
+            false
         }
-    }
 
     private suspend fun flushDeferredWireSyncIfIdle() {
         val shouldFlush =
@@ -470,11 +531,11 @@ internal class ConnectorBackgroundRuntime(
         if (!shouldFlush) return
         val eligibility = currentEligibility(binding.phoneLock.unlocked())
         if (eligibility.canRunNow) {
-            syncWireRegistrationIfNeeded(eligibility.wireRegistration)
+            syncWireRegistrationIfNeeded()
         }
     }
 
-    private suspend fun handleDeviceTokenRejected(wire: ConnectorWireRegistration): Boolean {
+    private suspend fun handleDeviceTokenRejected(): Boolean {
         val alreadyRetried =
             synchronized(stateLock) {
                 val prev = tokenRejectedOnce
@@ -486,24 +547,29 @@ internal class ConnectorBackgroundRuntime(
         val eligibility = currentEligibility(binding.phoneLock.unlocked())
         if (!eligibility.canRunNow) return false
         binding.transport.resetRegistrationCache()
-        return syncWireRegistrationIfNeeded(wire)
+        return syncWireRegistrationIfNeeded()
     }
 
     private suspend fun stopAndSyncIfNarrowed(eligibility: ConnectorBackgroundEligibility) {
         cancelAllInFlight()
-        val needsNarrowSync =
-            synchronized(stateLock) {
-                val prev = lastSyncedWire
-                prev != null && eligibility.wireRegistration.isNarrowerThan(prev)
-            }
-        if (needsNarrowSync && !stopped.get() && binding.current) {
-            try {
-                binding.transport.syncRegistration(eligibility.wireRegistration)
-                synchronized(stateLock) { lastSyncedWire = eligibility.wireRegistration }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Best-effort narrowing sync during shutdown.
+        syncMutex.withLock {
+            val liveEligibility = currentEligibility(binding.phoneLock.unlocked())
+            val needsNarrowSync =
+                synchronized(stateLock) {
+                    val prev = lastSyncedWire
+                    (prev != null && liveEligibility.wireRegistration.isNarrowerThan(prev)) ||
+                        (prev == null && everAttemptedSync)
+                }
+            if (needsNarrowSync && !stopped.get() && binding.current) {
+                val targetWire = if (!liveEligibility.canRunNow) eligibility.wireRegistration else liveEligibility.wireRegistration
+                try {
+                    binding.transport.syncRegistration(targetWire)
+                    synchronized(stateLock) { lastSyncedWire = targetWire }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best-effort narrowing sync during shutdown.
+                }
             }
         }
         stopInternal()
@@ -992,10 +1058,29 @@ internal object MobileConnectorBackgroundRegistry {
         publishRuntimeSubject()
     }
 
+    private val pendingClaims = ConcurrentHashMap.newKeySet<String>()
+
+    private fun pendingClaimKey(subject: MobileGrantSubject): String =
+        "${subject.normalizedOrigin}\u0000${subject.accountIdentity}\u0000${subject.deviceId}\u0000${subject.botProfile}"
+
+    fun tryBeginPendingClaim(subject: MobileGrantSubject): Boolean = pendingClaims.add(pendingClaimKey(subject))
+
+    fun endPendingClaim(subject: MobileGrantSubject) {
+        pendingClaims.remove(pendingClaimKey(subject))
+    }
+
     fun isServiceRuntimeActive(): Boolean = runtimeRef.get()?.isRunning == true
 
     fun isServiceRuntimeActiveFor(subject: MobileGrantSubject): Boolean =
         runtimeRef.get()?.isRunning == true && bindingRef.get()?.subject?.matches(subject) == true
+
+    fun nudgeRunningRuntimeFor(subject: MobileGrantSubject): Boolean {
+        val active = runtimeRef.get() ?: return false
+        val current = bindingRef.get() ?: return false
+        if (!active.isRunning || !active.isBoundTo(current) || !current.subject.matches(subject)) return false
+        active.nudgePoll()
+        return true
+    }
 
     fun nudgeRunning(): Boolean {
         val active = runtimeRef.get() ?: return false
