@@ -6,6 +6,7 @@ import app.hermes.android.gateway.ModelRelay
 import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.gateway.Provider
 import app.hermes.android.gateway.RuntimeWorker
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -15,6 +16,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -25,6 +27,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -477,6 +480,539 @@ class EmbeddedGatewayDeviceTest {
                 }
             } finally {
                 firstChunkDelivered.countDown()
+                worker.close()
+                transport.connectionPool.evictAll()
+                transport.dispatcher.executorService.shutdown()
+                withTimeout(60_000L) { while (!worker.idle()) delay(200) }
+                Files.walk(isolated.toPath()).use { files -> files.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+            }
+        }
+
+    @Test
+    fun packagedV112GatewayVerifiesWebhookToggleMemoryPendingAndCronBatchPersistence() =
+        runBlocking {
+            val target = InstrumentationRegistry.getInstrumentation().targetContext
+            val isolated = Files.createTempDirectory(target.cacheDir.toPath(), "gateway-persist-").toFile()
+            val context =
+                object : ContextWrapper(target) {
+                    override fun getFilesDir(): File = isolated
+
+                    override fun getNoBackupFilesDir(): File = isolated
+                }
+            val memoryPrompt = "memory-pending-check"
+            val cronPrompt = "今天讨论了晨报、午间和晚间三个话题"
+            val persistenceModel =
+                transport
+                    .newBuilder()
+                    .addInterceptor { chain ->
+                        val request = chain.request()
+                        check(request.url.host == "model.invalid")
+                        if (request.method == "GET") {
+                            val list = """{"object":"list","data":[{"id":"sample","object":"model"}]}"""
+                            return@addInterceptor Response
+                                .Builder()
+                                .request(request)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .header("Content-Type", "application/json")
+                                .body(list.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                        val rawBody = Buffer().also { request.body?.writeTo(it) }.readUtf8()
+                        val reqJson = JSONObject(rawBody)
+                        val stream = reqJson.optBoolean("stream")
+                        val hasTools = (reqJson.optJSONArray("tools")?.length() ?: 0) > 0
+                        val messages = reqJson.optJSONArray("messages") ?: JSONArray()
+                        val toolIds =
+                            (0 until messages.length())
+                                .mapNotNull { messages.optJSONObject(it) }
+                                .filter { it.optString("role") == "tool" }
+                                .map { it.optString("tool_call_id") }
+                        val latestUser =
+                            (0 until messages.length())
+                                .mapNotNull { messages.optJSONObject(it) }
+                                .lastOrNull { it.optString("role") == "user" }
+                                ?.opt("content")
+                                ?.toString()
+                                .orEmpty()
+
+                        fun toolCallObj(
+                            id: String,
+                            name: String,
+                            args: JSONObject,
+                        ): JSONObject =
+                            JSONObject()
+                                .put("id", id)
+                                .put("type", "function")
+                                .put(
+                                    "function",
+                                    JSONObject()
+                                        .put("name", name)
+                                        .put("arguments", args.toString()),
+                                )
+
+                        val calls: List<JSONObject> =
+                            when {
+                                !hasTools -> emptyList()
+                                latestUser.contains(memoryPrompt) && toolIds.none { it.startsWith("call_mem_") } ->
+                                    listOf(
+                                        toolCallObj(
+                                            "call_mem_user",
+                                            "memory",
+                                            JSONObject()
+                                                .put("target", "user")
+                                                .put(
+                                                    "operations",
+                                                    JSONArray().put(
+                                                        JSONObject()
+                                                            .put("action", "add")
+                                                            .put("content", "称呼：小陈"),
+                                                    ),
+                                                ),
+                                        ),
+                                        toolCallObj(
+                                            "call_mem_other",
+                                            "memory",
+                                            JSONObject()
+                                                .put("target", "memory")
+                                                .put(
+                                                    "operations",
+                                                    JSONArray().put(
+                                                        JSONObject()
+                                                            .put("action", "add")
+                                                            .put("content", "不该多记的内容"),
+                                                    ),
+                                                ),
+                                        ),
+                                    )
+                                latestUser.contains(cronPrompt) && toolIds.none { it.startsWith("call_cron_") } ->
+                                    listOf(
+                                        toolCallObj(
+                                            "call_cron_1",
+                                            "cronjob_manage",
+                                            JSONObject()
+                                                .put("action", "create")
+                                                .put("name", "每日晨报")
+                                                .put("schedule", "0 8 * * *")
+                                                .put("prompt", "整理晨报摘要")
+                                                .put("deliver", "local"),
+                                        ),
+                                        toolCallObj(
+                                            "call_cron_2",
+                                            "cronjob_manage",
+                                            JSONObject()
+                                                .put("action", "create")
+                                                .put("name", "中午提醒")
+                                                .put("schedule", "0 12 * * *")
+                                                .put("prompt", "提醒午间休息")
+                                                .put("deliver", "local"),
+                                        ),
+                                        toolCallObj(
+                                            "call_cron_3",
+                                            "cronjob_manage",
+                                            JSONObject()
+                                                .put("action", "create")
+                                                .put("name", "晚间复盘")
+                                                .put("schedule", "0 21 * * *")
+                                                .put("prompt", "整理晚间复盘")
+                                                .put("deliver", "local"),
+                                        ),
+                                    )
+                                else -> emptyList()
+                            }
+                        val replyText =
+                            when {
+                                !hasTools -> "PROPOSE"
+                                latestUser.contains(memoryPrompt) -> "staged-ok"
+                                latestUser.contains(cronPrompt) -> "cron-proposed-ok"
+                                else -> "PROPOSE"
+                            }
+                        val contentType = if (stream) "text/event-stream" else "application/json"
+                        val payload =
+                            if (stream) {
+                                if (calls.isNotEmpty()) {
+                                    val deltaCalls =
+                                        JSONArray().apply {
+                                            calls.forEachIndexed { idx, call ->
+                                                put(JSONObject(call.toString()).put("index", idx))
+                                            }
+                                        }
+                                    val chunk1 =
+                                        JSONObject()
+                                            .put("id", "chatcmpl-tools")
+                                            .put("object", "chat.completion.chunk")
+                                            .put("created", 1)
+                                            .put("model", "sample")
+                                            .put(
+                                                "choices",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("index", 0)
+                                                        .put(
+                                                            "delta",
+                                                            JSONObject()
+                                                                .put("role", "assistant")
+                                                                .put("tool_calls", deltaCalls),
+                                                        ).put("finish_reason", JSONObject.NULL),
+                                                ),
+                                            )
+                                    val chunk2 =
+                                        JSONObject()
+                                            .put("id", "chatcmpl-tools")
+                                            .put("object", "chat.completion.chunk")
+                                            .put("created", 1)
+                                            .put("model", "sample")
+                                            .put(
+                                                "choices",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("index", 0)
+                                                        .put("delta", JSONObject())
+                                                        .put("finish_reason", "tool_calls"),
+                                                ),
+                                            )
+                                    listOf(chunk1.toString(), chunk2.toString(), "[DONE]").joinToString("") { "data: $it\n\n" }
+                                } else {
+                                    val chunk1 =
+                                        JSONObject()
+                                            .put("id", "chatcmpl-txt")
+                                            .put("object", "chat.completion.chunk")
+                                            .put("created", 1)
+                                            .put("model", "sample")
+                                            .put(
+                                                "choices",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("index", 0)
+                                                        .put(
+                                                            "delta",
+                                                            JSONObject()
+                                                                .put("role", "assistant")
+                                                                .put("content", replyText),
+                                                        ).put("finish_reason", JSONObject.NULL),
+                                                ),
+                                            )
+                                    val chunk2 =
+                                        JSONObject()
+                                            .put("id", "chatcmpl-txt")
+                                            .put("object", "chat.completion.chunk")
+                                            .put("created", 1)
+                                            .put("model", "sample")
+                                            .put(
+                                                "choices",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("index", 0)
+                                                        .put("delta", JSONObject())
+                                                        .put("finish_reason", "stop"),
+                                                ),
+                                            )
+                                    listOf(chunk1.toString(), chunk2.toString(), "[DONE]").joinToString("") { "data: $it\n\n" }
+                                }
+                            } else {
+                                val msg =
+                                    JSONObject().put("role", "assistant").apply {
+                                        if (calls.isNotEmpty()) {
+                                            put("tool_calls", JSONArray(calls))
+                                        } else {
+                                            put("content", replyText)
+                                        }
+                                    }
+                                JSONObject()
+                                    .put("id", "chatcmpl-sync")
+                                    .put("object", "chat.completion")
+                                    .put("created", 1)
+                                    .put("model", "sample")
+                                    .put(
+                                        "choices",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("index", 0)
+                                                .put("message", msg)
+                                                .put("finish_reason", if (calls.isNotEmpty()) "tool_calls" else "stop"),
+                                        ),
+                                    ).toString()
+                            }
+                        Response
+                            .Builder()
+                            .request(request)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Type", contentType)
+                            .body(payload.toResponseBody(contentType.toMediaType()))
+                            .build()
+                    }.build()
+            val worker = RuntimeWorker(context) { ModelRelay(it, persistenceModel) }
+            try {
+                worker.start(
+                    listOf(Provider("https://model.invalid/v1".toHttpUrl(), "sample", "", label = "Sample")),
+                    phoneTextDigest("isolated-persist"),
+                ) {}
+                withTimeout(300_000L) {
+                    while (true) {
+                        when (val state = JSONObject(worker.status()).getString("state")) {
+                            PhoneProtocol.RUNNING -> break
+                            PhoneProtocol.UNPACKING, PhoneProtocol.STARTING -> delay(500)
+                            else -> error("Gateway failed at $state")
+                        }
+                    }
+                }
+                val startStatus = JSONObject(worker.status())
+                val portBefore = startStatus.getInt("port")
+                val base = "http://127.0.0.1:$portBefore"
+                val ticketHttp =
+                    transport
+                        .newBuilder()
+                        .addInterceptor { chain ->
+                            chain.proceed(
+                                chain
+                                    .request()
+                                    .newBuilder()
+                                    .header("X-Hermes-Gateway-Ticket", worker.grant(false))
+                                    .build(),
+                            )
+                        }.build()
+
+                fun readOtherEnabledPlatforms(): Set<String> {
+                    val req =
+                        Request
+                            .Builder()
+                            .url("$base/api/messaging/platforms")
+                            .header("X-Hermes-Gateway-Ticket", worker.grant(false))
+                            .build()
+                    return transport.newCall(req).execute().use { resp ->
+                        assertEquals(200, resp.code)
+                        val arr = JSONObject(resp.body.string()).optJSONArray("platforms") ?: JSONArray()
+                        (0 until arr.length())
+                            .mapNotNull { arr.optJSONObject(it) }
+                            .filter { it.optString("id") != "webhook" && it.optBoolean("enabled") }
+                            .map { it.optString("id") }
+                            .toSet()
+                    }
+                }
+
+                // (a) Webhook toggle & duplicate-route 409 guard without restarting gateway.
+                val othersBefore = readOtherEnabledPlatforms()
+                val webhooks =
+                    VaultAndConfigClient(
+                        origin = base.toHttpUrl(),
+                        authenticatedClient = ticketHttp,
+                        rpc = GatewayRpcCaller { _, _, _ -> error("unexpected rpc in webhook check") },
+                        profile = "default",
+                    )
+                val onToggle = webhooks.setWebhooksEnabled(true)
+                assertTrue(onToggle.ok)
+                val midStatus = JSONObject(worker.status())
+                assertEquals(PhoneProtocol.RUNNING, midStatus.getString("state"))
+                assertEquals(portBefore, midStatus.getInt("port"))
+
+                val route = WebhookRouteConfig(name = "lab-hook", promptTemplate = "ping", deliver = "log")
+                webhooks.createWebhookRoute(route)
+                val createdRoutes = webhooks.listWebhooks().routes
+                assertEquals(1, createdRoutes.count { it.name == "lab-hook" })
+                val dupError =
+                    runCatching { webhooks.createWebhookRoute(route.copy(promptTemplate = "overwrite")) }.exceptionOrNull()
+                assertTrue("Expected ApiException(409) on duplicate webhook create, got $dupError", dupError is ApiException)
+                assertEquals(409, (dupError as ApiException).httpCode)
+                assertEquals(
+                    "ping",
+                    webhooks
+                        .listWebhooks()
+                        .routes
+                        .single { it.name == "lab-hook" }
+                        .promptTemplate,
+                )
+
+                val offToggle = webhooks.setWebhooksEnabled(false)
+                assertTrue(offToggle.ok)
+                val afterStatus = JSONObject(worker.status())
+                assertEquals(PhoneProtocol.RUNNING, afterStatus.getString("state"))
+                assertEquals(portBefore, afterStatus.getInt("port"))
+                assertEquals(othersBefore, readOtherEnabledPlatforms())
+                val runtime = webhooks.getWebhookPlatformStatus()
+                assertNull(webhookRuntimeLabel(runtime, null))
+
+                // (b) Memory write_approval per-ID review & real USER.md / MEMORY.md persistence.
+                val memClient =
+                    MemoryEditorClient(
+                        origin = base.toHttpUrl(),
+                        client = ticketHttp,
+                        identity = { NativeAccountIdentity("synth-local", "embedded") },
+                    )
+                memClient.updateMemoryConfig("default", writeApproval = true)
+                val memSocket = NativeGatewaySocket(60_000L, onUnused = NativeGatewaySocket::close, profile = "default", onDevice = true)
+                val memReq =
+                    Request
+                        .Builder()
+                        .url("$base/api/ws")
+                        .header(WS_PROTOCOL_HEADER, "$GATEWAY_PROTOCOL, hermes-gateway-ticket.${worker.grant(true)}")
+                        .build()
+                val memChannel = transport.newWebSocket(memReq, memSocket)
+                try {
+                    withTimeout(60_000L) { memSocket.awaitReady() }
+                    val memConn = memSocket.acquire(receivePrompts = true)
+                    try {
+                        val memKey = Api.newIdempotencyKey()
+                        val memAttached = attachNative(memConn, null, memKey)
+                        val memCheckpoint =
+                            NativeCheckpoint(
+                                memAttached.snapshot.getString("replay_epoch"),
+                                memAttached.snapshot.getLong("last_sequence"),
+                            )
+                        val memStream = NativeTurnStream(memCheckpoint)
+                        val memTurn = LiveTurn().apply { native = memStream }
+                        val memCompletion =
+                            withTimeout(150_000L) {
+                                memStream.read(memConn, memAttached, memTurn, memoryPrompt, memKey, false, memCheckpoint, save = { true })
+                            }
+                        assertEquals("completed", memCompletion.status)
+                        assertEquals("staged-ok", memTurn.streamedText.trim())
+                    } finally {
+                        memConn.close()
+                    }
+                } finally {
+                    memChannel.cancel()
+                    memSocket.close()
+                }
+                val memStatus = memClient.getMemoryStatus("default")
+                assertEquals("Expected 2 staged memory items", 2, memStatus.pendingCount)
+                val memQueue = memClient.getPendingMemoryWrites("default")
+                assertEquals(2, memQueue.items.size)
+                val nicknameItem = memQueue.items.single { it.target == "user" }
+                val otherItem = memQueue.items.single { it.target == "memory" }
+                val approved = memClient.approvePendingMemory("default", nicknameItem.id)
+                assertTrue(approved.ok)
+                assertEquals(1, approved.applied)
+                assertEquals(1, approved.remaining)
+                assertEquals(listOf(otherItem.id), memClient.getPendingMemoryWrites("default").items.map { it.id })
+                val userFiles = mutableListOf<String>()
+                val memoryFiles = mutableListOf<String>()
+                Files.walk(isolated.toPath()).use { paths ->
+                    paths.forEach { path ->
+                        if (Files.isRegularFile(path) && !Files.isSymbolicLink(path)) {
+                            when (path.fileName.toString()) {
+                                "USER.md" -> userFiles += path.toFile().readText(Charsets.UTF_8)
+                                "MEMORY.md" -> memoryFiles += path.toFile().readText(Charsets.UTF_8)
+                            }
+                        }
+                    }
+                }
+                assertTrue("USER.md missing approved nickname", userFiles.any { it.contains("称呼：小陈") })
+                assertTrue("MEMORY.md unexpectedly wrote unapproved item", memoryFiles.none { it.contains("不该多记的内容") })
+
+                // (c) Cron batch approval selecting raw 1-based indices [1, 3] and checking real /api/cron/jobs + schedule_outcome.
+                val enableCronReq =
+                    Request
+                        .Builder()
+                        .url("$base/api/tools/toolsets/cronjob")
+                        .header("X-Hermes-Gateway-Ticket", worker.grant(false))
+                        .put("""{"enabled":true}""".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                transport.newCall(enableCronReq).execute().use { resp ->
+                    assertEquals("Failed to enable cronjob toolset: ${resp.body.string()}", 200, resp.code)
+                }
+                val cronSocket = NativeGatewaySocket(60_000L, onUnused = NativeGatewaySocket::close, profile = "default", onDevice = true)
+                val cronReq =
+                    Request
+                        .Builder()
+                        .url("$base/api/ws")
+                        .header(WS_PROTOCOL_HEADER, "$GATEWAY_PROTOCOL, hermes-gateway-ticket.${worker.grant(true)}")
+                        .build()
+                val cronChannel = transport.newWebSocket(cronReq, cronSocket)
+                try {
+                    withTimeout(60_000L) { cronSocket.awaitReady() }
+                    val cronConn = cronSocket.acquire(receivePrompts = true)
+                    try {
+                        val cronKey = Api.newIdempotencyKey()
+                        val cronAttached = attachNative(cronConn, null, cronKey)
+                        val cronCheckpoint =
+                            NativeCheckpoint(
+                                cronAttached.snapshot.getString("replay_epoch"),
+                                cronAttached.snapshot.getLong("last_sequence"),
+                            )
+                        val cronStream = NativeTurnStream(cronCheckpoint)
+                        val cronTurn = LiveTurn().apply { native = cronStream }
+                        val readJob =
+                            async {
+                                cronStream.read(
+                                    cronConn,
+                                    cronAttached,
+                                    cronTurn,
+                                    cronPrompt,
+                                    cronKey,
+                                    false,
+                                    cronCheckpoint,
+                                    save = { true },
+                                )
+                            }
+                        val card: Part.Approval =
+                            withTimeout(120_000L) {
+                                var found: Part.Approval? = null
+                                while (found == null) {
+                                    found =
+                                        cronTurn.parts
+                                            .filterIsInstance<Part.Approval>()
+                                            .firstOrNull { it.jobs.size == 3 && it.resolved == null }
+                                    if (found == null) {
+                                        if (readJob.isCompleted) {
+                                            val done = readJob.await()
+                                            error(
+                                                "Turn finished without 3-job approval card: " +
+                                                    "status=${done.status}, parts=${cronTurn.parts}",
+                                            )
+                                        }
+                                        delay(100)
+                                    }
+                                }
+                                found
+                            }
+                        assertEquals(listOf(1, 2, 3), card.jobs.map { it.index })
+                        val respondStatus =
+                            cronConn.respondNativeApproval(
+                                cronAttached.sessionId,
+                                cronStream.generation,
+                                card,
+                                "once",
+                                include = listOf(1, 3),
+                            )
+                        assertEquals(NativePromptStatus.Resolved, respondStatus)
+                        val cronCompletion = withTimeout(120_000L) { readJob.await() }
+                        assertEquals("completed", cronCompletion.status)
+                        assertTrue(
+                            "Expected attributed schedule_outcome note in turn.parts, got ${cronTurn.parts}",
+                            cronTurn.parts.any { it is Part.Note && it.text.isNotBlank() },
+                        )
+                    } finally {
+                        cronConn.close()
+                    }
+                } finally {
+                    cronChannel.cancel()
+                    cronSocket.close()
+                }
+                val jobsReq =
+                    Request
+                        .Builder()
+                        .url("$base/api/cron/jobs?profile=default")
+                        .header("X-Hermes-Gateway-Ticket", worker.grant(false))
+                        .build()
+                val jobNames =
+                    transport.newCall(jobsReq).execute().use { resp ->
+                        val body = resp.body.string()
+                        assertEquals("GET /api/cron/jobs?profile=default failed: $body", 200, resp.code)
+                        val arr =
+                            if (body.trimStart().startsWith("[")) {
+                                JSONArray(body)
+                            } else {
+                                JSONObject(body).optJSONArray("jobs") ?: JSONArray()
+                            }
+                        (0 until arr.length())
+                            .mapNotNull { arr.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
+                            .toSet()
+                    }
+                assertEquals(setOf("每日晨报", "晚间复盘"), jobNames)
+            } finally {
                 worker.close()
                 transport.connectionPool.evictAll()
                 transport.dispatcher.executorService.shutdown()

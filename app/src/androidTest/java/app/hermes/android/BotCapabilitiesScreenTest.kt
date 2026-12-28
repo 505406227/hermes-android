@@ -25,6 +25,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class BotCapabilitiesScreenTest {
     @get:Rule
@@ -71,10 +72,12 @@ class BotCapabilitiesScreenTest {
         val reads = mutableListOf<Pair<String, Boolean>>()
         val source = mutableStateOf("other")
         val sourceSnapshot = mutableStateOf(ProfileCapabilitySnapshot(skills = listOf(SkillCapabilityItem("private-other-model"))))
+        val storeRef = AtomicReference<BotProfileStore?>(null)
         try {
             ui.setContent {
                 val client = remember { BotProfileClient { _, _, _ -> error("unexpected profile read") } }
                 val profiles = remember { BotProfileStore(client, { NativeProfileDirectory("review", listOf("review", "other")) }) }
+                storeRef.set(profiles)
                 LaunchedEffect(profiles) { profiles.refreshDirectory() }
                 DisposableEffect(profiles) { onDispose(profiles::close) }
                 HermesTheme {
@@ -90,8 +93,10 @@ class BotCapabilitiesScreenTest {
                     )
                 }
             }
+            ui.waitUntil(5_000L) { storeRef.get()?.directoryVerified == true }
             ui.onAllNodesWithText("private-other-model", substring = true).assertCountEquals(0)
-            ui.onNodeWithText("Bot 能力").performScrollTo().performClick()
+            ui.onNodeWithTag("manage-Assistants").performScrollTo().performClick()
+            ui.onNodeWithText("助手能干什么").performScrollTo().performClick()
             ui.onAllNodesWithText("private-other-model", substring = true).assertCountEquals(0)
             ui.runOnIdle {
                 source.value = "review"
