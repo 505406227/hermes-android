@@ -62,6 +62,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Full Section M & N Bot Capability Center:
@@ -826,38 +827,46 @@ private fun RemoteMcpDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var testResult by remember(server.name) { mutableStateOf<McpServerTestResult?>(null) }
-    var oauthFlow by remember(server.name) { mutableStateOf<McpOAuthFlowState?>(null) }
+    var testResult by remember(profile, client, server.name) { mutableStateOf<McpServerTestResult?>(null) }
+    var oauthFlow by remember(profile, client, server.name) { mutableStateOf<McpOAuthFlowState?>(null) }
     val useIncludeAllowlist = server.toolFilter.include != null
     val includedTools =
-        remember(server.name) {
+        remember(profile, client, server.name) {
             mutableStateListOf<String>().apply { addAll(server.toolFilter.include.orEmpty()) }
         }
     val excludedTools =
-        remember(server.name) {
+        remember(profile, client, server.name) {
             mutableStateListOf<String>().apply { addAll(server.toolFilter.exclude.orEmpty()) }
         }
-    var busy by remember(server.name) { mutableStateOf(false) }
-    var confirmDelete by remember(server.name) { mutableStateOf(false) }
-    var error by remember(server.name) { mutableStateOf<String?>(null) }
+    var busy by remember(profile, client, server.name) { mutableStateOf(false) }
+    var confirmDelete by remember(profile, client, server.name) { mutableStateOf(false) }
+    var error by remember(profile, client, server.name) { mutableStateOf<String?>(null) }
 
     val activeOAuthFlowId = oauthFlow?.flowId?.takeIf { it.isNotBlank() }
     val latestOAuthStatus by rememberUpdatedState(oauthFlow?.status)
 
     // Cancel any unfinished OAuth flow when the dialog is dismissed so the server-side slot is freed.
-    DisposableEffect(activeOAuthFlowId) {
+    DisposableEffect(profile, client, activeOAuthFlowId) {
         onDispose {
             val flowId = activeOAuthFlowId ?: return@onDispose
             if (latestOAuthStatus in setOf("starting", "authorization_required")) {
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    runCatching { client.cancelMcpOAuthFlow(profile, flowId) }
+                    try {
+                        withTimeoutOrNull(5_000L) {
+                            client.cancelMcpOAuthFlow(profile, flowId)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Best-effort cancellation on dismiss.
+                    }
                 }
             }
         }
     }
 
     // Poll active OAuth flow every 2s until settled or dialog closes.
-    LaunchedEffect(activeOAuthFlowId) {
+    LaunchedEffect(profile, client, activeOAuthFlowId) {
         val activeFlowId = activeOAuthFlowId ?: return@LaunchedEffect
         while (isActive) {
             val currentStatus = oauthFlow?.status

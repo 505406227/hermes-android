@@ -1129,6 +1129,7 @@ class SessionState(
         }
         inputSlot = activeSlot
         if (store != null) {
+            store.absorbExternalDrafts(activeSlot)
             feedback.bind(store.readIssues(activeSlot))
             rewriteText = store.readRewrite(activeSlot)
             rewriteReply = store.readRewriteReply(activeSlot)
@@ -1160,6 +1161,7 @@ class SessionState(
         keyboardEdits.invalidate()
         inputDraftStore = store
         inputSlot = slot
+        store.absorbExternalDrafts(slot)
         feedback.bind(store.readIssues(slot))
         rewriteText = store.readRewrite(slot)
         rewriteReply = store.readRewriteReply(slot)

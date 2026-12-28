@@ -749,7 +749,7 @@ internal class LocalProjectOrigin {
     private val workerCounter = AtomicInteger(0)
 
     val port: Int
-        get() = serverSocket?.localPort ?: 0
+        get() = synchronized(lock) { serverSocket?.localPort ?: 0 }
 
     fun mount(
         rootDir: File,
@@ -760,68 +760,75 @@ internal class LocalProjectOrigin {
         require(LocalProjectSecurity.resolveAsset(rootDir, cleanEntry) != null) {
             "Entry file is missing or blocked by security policy: $cleanEntry"
         }
-        val activePort = ensureStarted()
-        val mountId = "mount-${UUID.randomUUID()}"
-        val token = UUID.randomUUID().toString().replace("-", "")
-        val baseUrl = "http://127.0.0.1:$activePort/$token/"
-        val entryUrl = "$baseUrl$cleanEntry"
-        val mount =
-            LocalProjectMount(
-                mountId = mountId,
-                token = token,
-                rootDir = rootDir.canonicalFile,
-                entryRelativePath = cleanEntry,
-                baseUrl = baseUrl,
-                entryUrl = entryUrl,
-            )
-        mountsByToken[token] = mount
-        return mount
+        val canonicalRoot = rootDir.canonicalFile
+        return synchronized(lock) {
+            val activePort = ensureStartedLocked()
+            val mountId = "mount-${UUID.randomUUID()}"
+            val token = UUID.randomUUID().toString().replace("-", "")
+            val baseUrl = "http://127.0.0.1:$activePort/$token/"
+            val entryUrl = "$baseUrl$cleanEntry"
+            val mount =
+                LocalProjectMount(
+                    mountId = mountId,
+                    token = token,
+                    rootDir = canonicalRoot,
+                    entryRelativePath = cleanEntry,
+                    baseUrl = baseUrl,
+                    entryUrl = entryUrl,
+                )
+            mountsByToken[token] = mount
+            mount
+        }
     }
 
     fun unmount(mountId: String) {
-        mountsByToken.entries.removeAll { it.value.mountId == mountId }
-        if (mountsByToken.isEmpty()) {
-            stop()
+        synchronized(lock) {
+            mountsByToken.entries.removeAll { it.value.mountId == mountId }
+            if (mountsByToken.isEmpty()) {
+                stopLocked()
+            }
         }
     }
 
     fun stop() {
         synchronized(lock) {
-            running.set(false)
-            mountsByToken.clear()
-            try {
-                serverSocket?.close()
-            } catch (_: IOException) {
-            }
-            workerPool?.shutdownNow()
-            workerPool = null
-            serverSocket = null
-            acceptThread = null
+            stopLocked()
         }
     }
 
-    private fun ensureStarted(): Int {
-        synchronized(lock) {
-            serverSocket?.takeIf { !it.isClosed }?.let { return it.localPort }
-            val socket = ServerSocket()
-            socket.reuseAddress = true
-            socket.soTimeout = 500
-            socket.bind(InetSocketAddress(loopback, 0), 16)
-            serverSocket = socket
-            val pool =
-                Executors.newFixedThreadPool(4) { runnable ->
-                    Thread(runnable, "hermes-local-preview-worker-${workerCounter.incrementAndGet()}").apply {
-                        isDaemon = true
-                    }
-                }
-            workerPool = pool
-            running.set(true)
-            acceptThread =
-                thread(start = true, isDaemon = true, name = "hermes-local-preview-${socket.localPort}") {
-                    acceptLoop(socket, pool)
-                }
-            return socket.localPort
+    private fun stopLocked() {
+        running.set(false)
+        mountsByToken.clear()
+        try {
+            serverSocket?.close()
+        } catch (_: IOException) {
         }
+        workerPool?.shutdownNow()
+        workerPool = null
+        serverSocket = null
+        acceptThread = null
+    }
+
+    private fun ensureStartedLocked(): Int {
+        serverSocket?.takeIf { !it.isClosed }?.let { return it.localPort }
+        val socket = ServerSocket()
+        socket.reuseAddress = true
+        socket.soTimeout = 500
+        socket.bind(InetSocketAddress(loopback, 0), 16)
+        serverSocket = socket
+        val pool =
+            Executors.newFixedThreadPool(4) { runnable ->
+                Thread(runnable, "hermes-local-preview-worker-${workerCounter.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            }
+        workerPool = pool
+        running.set(true)
+        acceptThread =
+            thread(start = true, isDaemon = true, name = "hermes-local-preview-${socket.localPort}") {
+                acceptLoop(socket, pool)
+            }
+        return socket.localPort
     }
 
     private fun acceptLoop(

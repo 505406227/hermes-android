@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -40,8 +41,9 @@ import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -57,10 +59,13 @@ internal fun PendingMemoryReviewSheet(
 ) {
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
     var loading by remember(profile, client) { mutableStateOf(false) }
     var busy by remember(profile, client) { mutableStateOf(false) }
+    val sheetState =
+        rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { !busy || it != SheetValue.Hidden },
+        )
     var legacyRuntime by remember(profile, client) { mutableStateOf(false) }
     var items by remember(profile, client) { mutableStateOf<List<PendingMemoryItem>>(emptyList()) }
     var itemErrors by remember(profile, client) { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -68,12 +73,16 @@ internal fun PendingMemoryReviewSheet(
     var actionNotice by remember(profile, client) { mutableStateOf<String?>(null) }
     var actionError by remember(profile, client) { mutableStateOf<String?>(null) }
     var resyncSeq by remember(profile, client) { mutableIntStateOf(0) }
+    var mutationSeq by remember(profile, client) { mutableIntStateOf(0) }
     var confirmMixedApprove by remember(profile, client) { mutableStateOf<PendingMemoryItem?>(null) }
     var confirmBatchApproveIds by remember(profile, client) { mutableStateOf<Pair<List<String>, List<String>>?>(null) }
     var confirmBatchDiscardIds by remember(profile, client) { mutableStateOf<List<String>?>(null) }
 
     fun clearOnAccessDenied() {
         resyncSeq++
+        mutationSeq++
+        loading = false
+        busy = false
         items = emptyList()
         itemErrors = emptyMap()
         warnings = emptyList()
@@ -123,6 +132,9 @@ internal fun PendingMemoryReviewSheet(
         scopedIds: List<String>?,
     ) {
         if (busy) return
+        val opSeq = ++resyncSeq
+        val mSeq = ++mutationSeq
+        loading = false
         val attempted = scopedIds?.toSet() ?: setOf(targetId)
         busy = true
         actionError = null
@@ -131,6 +143,7 @@ internal fun PendingMemoryReviewSheet(
         scope.launch {
             try {
                 val outcome = client.approvePendingMemory(profile, targetId, ids = scopedIds)
+                if (opSeq != resyncSeq) return@launch
                 val failedMap = outcome.failed.associate { it.id to it.error }
                 val knownSucceeded = attempted - failedMap.keys
                 val canDropConfirmed =
@@ -156,6 +169,7 @@ internal fun PendingMemoryReviewSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
+                if (opSeq != resyncSeq) return@launch
                 if (err.isMemoryAccessDenied()) {
                     clearOnAccessDenied()
                 } else if (err is ApiException && err.maybeAccepted) {
@@ -164,7 +178,7 @@ internal fun PendingMemoryReviewSheet(
                     actionError = err.message ?: "批准待审写入失败"
                 }
             } finally {
-                busy = false
+                if (mSeq == mutationSeq) busy = false
             }
         }
     }
@@ -174,6 +188,9 @@ internal fun PendingMemoryReviewSheet(
         scopedIds: List<String>?,
     ) {
         if (busy) return
+        val opSeq = ++resyncSeq
+        val mSeq = ++mutationSeq
+        loading = false
         val attempted = scopedIds?.toSet() ?: setOf(targetId)
         busy = true
         actionError = null
@@ -182,6 +199,7 @@ internal fun PendingMemoryReviewSheet(
         scope.launch {
             try {
                 val outcome = client.discardPendingMemory(profile, targetId, ids = scopedIds)
+                if (opSeq != resyncSeq) return@launch
                 val failedMap = outcome.failed.associate { it.id to it.error }
                 val knownSucceeded = attempted - failedMap.keys
                 val canDropConfirmed =
@@ -205,6 +223,7 @@ internal fun PendingMemoryReviewSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
+                if (opSeq != resyncSeq) return@launch
                 if (err.isMemoryAccessDenied()) {
                     clearOnAccessDenied()
                 } else if (err is ApiException && err.maybeAccepted) {
@@ -213,7 +232,7 @@ internal fun PendingMemoryReviewSheet(
                     actionError = err.message ?: "丢弃待审写入失败"
                 }
             } finally {
-                busy = false
+                if (mSeq == mutationSeq) busy = false
             }
         }
     }
@@ -221,7 +240,7 @@ internal fun PendingMemoryReviewSheet(
     LaunchedEffect(profile, client) { fetchQueue(preserveMessages = false) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
     ) {
         SelfAppControlGuard.ProtectScreen()
@@ -253,7 +272,7 @@ internal fun PendingMemoryReviewSheet(
                 ) {
                     Text("刷新")
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(enabled = !busy, onClick = { if (!busy) onDismiss() }) {
                     Text("关闭")
                 }
             }
@@ -587,7 +606,15 @@ private fun formatMemoryOrigin(raw: String): String =
         else -> raw.ifBlank { "待审" }
     }
 
+private val pendingMemoryTimestampFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
 private fun formatPendingMemoryTimestamp(seconds: Double): String {
     if (!seconds.isFinite() || seconds <= 0.0) return ""
-    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date((seconds * 1000.0).toLong()))
+    val millis = seconds * 1000.0
+    if (!millis.isFinite() || millis > Long.MAX_VALUE.toDouble()) return ""
+    return pendingMemoryTimestampFormatter
+        .withLocale(Locale.getDefault())
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.ofEpochMilli(millis.toLong()))
 }

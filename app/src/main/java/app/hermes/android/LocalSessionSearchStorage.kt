@@ -18,6 +18,22 @@ import java.io.File
 import java.util.UUID
 
 internal const val SESSION_SEARCH_DB_VERSION = 4
+private const val KEY_OWNER = "owner"
+private const val KEY_CLEARED_OWNERS = "cleared_owners"
+private val UUID_OWNER_PATTERN = Regex("[a-f0-9-]{36}")
+
+private fun readUuidOwner(prefs: android.content.SharedPreferences): String? =
+    try {
+        prefs.getString(KEY_OWNER, null)?.takeIf(UUID_OWNER_PATTERN::matches)
+    } catch (_: ClassCastException) {
+        null
+    }
+
+private fun readClearedOwners(prefs: android.content.SharedPreferences): Set<String> =
+    (prefs.all[KEY_CLEARED_OWNERS] as? Set<*>)
+        ?.mapNotNull { (it as? String)?.takeIf(UUID_OWNER_PATTERN::matches) }
+        ?.toSet()
+        .orEmpty()
 
 private fun SQLiteDatabase.tableHasColumn(
     schema: String,
@@ -154,7 +170,13 @@ internal fun copySearchIndex(
             db.endTransaction()
         }
     }
-    if (!prefs.edit().putString("owner", owner).commit()) throw LocalDataMigrationException()
+    val editor = prefs.edit().putString(KEY_OWNER, owner)
+    val cleared = readClearedOwners(prefs)
+    if (owner in cleared) {
+        val remaining = cleared - owner
+        if (remaining.isEmpty()) editor.remove(KEY_CLEARED_OWNERS) else editor.putStringSet(KEY_CLEARED_OWNERS, remaining)
+    }
+    if (!editor.commit()) throw LocalDataMigrationException()
 }
 
 /** A handle always addresses the database of the login that created it, including writes already waiting for IO. */
@@ -165,7 +187,6 @@ internal class LocalSessionSearchStorage(
     private class Access {
         val io = Mutex()
         val revision = MutableStateFlow(0L)
-        var verifiedFilesFor: String? = null
     }
 
     private companion object {
@@ -180,19 +201,46 @@ internal class LocalSessionSearchStorage(
     @SuppressLint("ApplySharedPref")
     val owner: String =
         synchronized(access) {
-            prefs.getString("owner", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("owner", it).commit() }
+            readUuidOwner(prefs) ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_OWNER, it).commit() }
         }
 
-    private fun current(): Boolean = owner == prefs.getString("owner", null)
+    private fun current(): Boolean = owner == readUuidOwner(prefs)
 
     private fun database(owner: String) = "$name.$owner.db"
 
-    private fun removeOldDatabases() {
-        val ownerNow = prefs.getString("owner", null) ?: return
-        if (access.verifiedFilesFor == ownerNow) return
-        val databasePattern = Regex("${Regex.escape(name)}\\.[a-f0-9-]{36}\\.db")
-        val stale = app.databaseList().filter { databasePattern.matches(it) && it != database(ownerNow) }
-        if (stale.all(app::deleteDatabase)) access.verifiedFilesFor = ownerNow
+    @SuppressLint("ApplySharedPref")
+    private fun removeClearedDatabases() {
+        val pending =
+            synchronized(access) {
+                val ownerNow = readUuidOwner(prefs)
+                readClearedOwners(prefs).filter { it != ownerNow }
+            }
+        if (pending.isEmpty()) return
+        val deleted = mutableSetOf<String>()
+        for (retired in pending) {
+            if (synchronized(access) { retired == readUuidOwner(prefs) }) continue
+            val dbName = database(retired)
+            val hasFile =
+                app.getDatabasePath(dbName).exists() ||
+                    app.getDatabasePath("$dbName-wal").exists() ||
+                    app.getDatabasePath("$dbName-shm").exists() ||
+                    app.getDatabasePath("$dbName-journal").exists()
+            if (!hasFile || app.deleteDatabase(dbName)) {
+                deleted += retired
+            }
+        }
+        if (deleted.isNotEmpty()) {
+            synchronized(access) {
+                val remaining = readClearedOwners(prefs) - deleted
+                val editor = prefs.edit()
+                if (remaining.isEmpty()) {
+                    editor.remove(KEY_CLEARED_OWNERS)
+                } else {
+                    editor.putStringSet(KEY_CLEARED_OWNERS, remaining)
+                }
+                editor.commit()
+            }
+        }
     }
 
     suspend fun <T> use(
@@ -202,7 +250,6 @@ internal class LocalSessionSearchStorage(
         withContext(Dispatchers.IO) {
             access.io.withLock {
                 if (!current()) return@withLock retired
-                removeOldDatabases()
                 val result = SessionSearchDatabase(app, database(owner)).use { action(it.writableDatabase) }
                 if (current()) result else retired
             }
@@ -212,9 +259,18 @@ internal class LocalSessionSearchStorage(
     fun clear() {
         synchronized(access) {
             if (!current()) return
-            prefs.edit().putString("owner", UUID.randomUUID().toString()).commit()
+            val retiredOwner = owner
+            val nextOwner = UUID.randomUUID().toString()
+            val pendingCleared = (readClearedOwners(prefs) + retiredOwner) - nextOwner
+            val committed =
+                prefs
+                    .edit()
+                    .putString(KEY_OWNER, nextOwner)
+                    .putStringSet(KEY_CLEARED_OWNERS, pendingCleared)
+                    .commit()
+            if (!committed) return
             access.revision.update { it + 1 }
         }
-        CoroutineScope(Dispatchers.IO).launch { access.io.withLock { removeOldDatabases() } }
+        CoroutineScope(Dispatchers.IO).launch { access.io.withLock { removeClearedDatabases() } }
     }
 }

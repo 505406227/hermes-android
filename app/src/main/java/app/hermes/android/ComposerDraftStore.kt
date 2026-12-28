@@ -58,6 +58,7 @@ internal class ComposerDraftStore(
                     rewriteKey("new"),
                     rewriteReplyKey("new"),
                     issuesKey("new"),
+                    quickReplyDraftsKey("new"),
                 ).any(prefs::contains)
             ) {
                 prefs.edit().remove("mo_composer_initial_bot").apply()
@@ -266,6 +267,54 @@ internal class ComposerDraftStore(
     fun readAttachments(slot: String): List<ComposerAttachment> =
         recoverEditableAttachments { prefs.getString(attachmentKey(slot), null)?.let(::JSONArray) }
 
+    fun readExternalDrafts(slot: String): List<QueuedPrompt> {
+        val raw = prefs.getString(quickReplyDraftsKey(slot), null) ?: return emptyList()
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return runCatching {
+            ComposerQueue.decode(JSONObject().put("entries", array).toString()).entries
+        }.getOrDefault(emptyList())
+    }
+
+    /** Persist an unsent external quick reply under a disjoint key so concurrent foreground composer edits never overwrite it. */
+    fun preserveExternalDraft(
+        slot: String,
+        text: String,
+    ): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        return prefs.writing {
+            val existing = readExternalDrafts(slot)
+            val entry = QueuedPrompt(id = Api.newIdempotencyKey(), text = clean, draftOnly = true, separateDraft = true)
+            val encoded = JSONArray().also { arr -> (existing + entry).forEach { arr.put(it.encode()) } }.toString()
+            prefs.edit().putString(quickReplyDraftsKey(slot), encoded).commit()
+        }
+    }
+
+    /** Atomically absorb preserved external quick replies into the active slot without overwriting drafts or auto-sending. */
+    fun absorbExternalDrafts(slot: String): Boolean =
+        prefs.writing {
+            val external = readExternalDrafts(slot)
+            if (external.isEmpty()) return@writing true
+            val draft = read(slot)
+            val queue = readQueue(slot)
+            val files = readAttachments(slot)
+            if (draft.isEmpty() && files.isEmpty() && queue == ComposerQueue() && external.size == 1) {
+                val editor = prefs.edit()
+                writeTo(editor, slot, ComposerQueue(), external.single().text, emptyList())
+                editor.remove(quickReplyDraftsKey(slot))
+                editor.commit()
+            } else {
+                var combined = queue
+                for (entry in external) {
+                    combined = combined.holdForReview(entry.copy(draftOnly = true, separateDraft = true))
+                }
+                prefs.commitRevocation {
+                    writeTo(this, slot, combined, draft, files)
+                    remove(quickReplyDraftsKey(slot))
+                }
+            }
+        }
+
     /** Draft and queue are one editor transaction, including drag-to-edit and the durable steer handoff. */
     fun save(
         slot: String,
@@ -401,6 +450,13 @@ internal class ComposerDraftStore(
             val separate = incoming && occupied
             val transfer = if (separate) queue.clearSources().copy(firstTurn = null) else queue
             var combined = moveBubble(editor, profile, from, to, destination.merge(transfer))
+            val externalFrom = readExternalDrafts(from)
+            if (externalFrom.isNotEmpty()) {
+                for (entry in externalFrom) {
+                    combined = combined.holdForReview(entry.copy(draftOnly = true, separateDraft = true))
+                }
+                editor.remove(quickReplyDraftsKey(from))
+            }
             if (separate) {
                 val held =
                     QueuedPrompt(
@@ -561,9 +617,12 @@ internal class ComposerDraftStore(
                 rewriteReplyKey(from) to rewriteReplyKey(to),
                 queueKey(from) to queueKey(to),
                 attachmentKey(from) to attachmentKey(to),
+                quickReplyDraftsKey(from) to quickReplyDraftsKey(to),
             )
 
         private fun key(slot: String): String = "mo_composer_draft:$slot"
+
+        private fun quickReplyDraftsKey(slot: String): String = "mo_quick_reply_drafts:$slot"
 
         private fun rewriteKey(slot: String): String = "mo_rewrite_draft:$slot"
 

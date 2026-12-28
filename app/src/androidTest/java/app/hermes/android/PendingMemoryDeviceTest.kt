@@ -1,22 +1,30 @@
 package app.hermes.android
 
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isOff
+import androidx.compose.ui.test.isOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import app.hermes.android.designsystem.HermesTheme
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.json.JSONArray
@@ -29,7 +37,10 @@ import org.junit.Rule
 import org.junit.Test
 import java.net.InetAddress
 import java.net.Proxy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class PendingMemoryDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -188,5 +199,103 @@ class PendingMemoryDeviceTest {
         ui.onNodeWithText("/memory approve", substring = true).assertDoesNotExist()
         ui.onNodeWithText("发送或复制 /memory pending").performClick()
         ui.runOnIdle { assertTrue(legacyTapped) }
+    }
+
+    @Test
+    fun outOfOrderRefreshAfterPendingApproveCannotOverwriteNewerConfigToggle() {
+        val statusReads = AtomicInteger(0)
+        val configReads = AtomicInteger(0)
+        val currentWriteApproval = AtomicBoolean(true)
+        val staleConfigEntered = CountDownLatch(1)
+        val releaseStaleConfig = CountDownLatch(1)
+        val staleConfigReturned = CountDownLatch(1)
+        val staleReleasedExplicitly = AtomicBoolean(false)
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    return when {
+                        path.startsWith("/api/memory/pending/aabbccdd/approve") -> {
+                            MockResponse().setBody("""{"ok":true,"applied":1,"failed":[],"warnings":[],"remaining":0}""")
+                        }
+                        path.startsWith("/api/memory/pending") -> {
+                            MockResponse().setBody(
+                                """{"write_approval":true,"items":[{"id":"aabbccdd","origin":"background_review","target":"user",""" +
+                                    """"action":"add","stale":false,"unpinned":false,"operations":[{"action":"add","target":"user","new_text":"偏好"}]}]}""",
+                            )
+                        }
+                        path.startsWith("/api/config") && request.method == "PUT" -> {
+                            val enabled =
+                                JSONObject(request.body.readUtf8())
+                                    .getJSONObject("config")
+                                    .getJSONObject("memory")
+                                    .getBoolean("write_approval")
+                            currentWriteApproval.set(enabled)
+                            MockResponse().setBody("""{"ok":true}""")
+                        }
+                        path.startsWith("/api/config") -> {
+                            val readIndex = configReads.incrementAndGet()
+                            if (readIndex == 2) {
+                                staleConfigEntered.countDown()
+                                staleReleasedExplicitly.set(releaseStaleConfig.await(30, TimeUnit.SECONDS))
+                                staleConfigReturned.countDown()
+                                return MockResponse().setBody("""{"memory":{"write_approval":true}}""")
+                            }
+                            MockResponse().setBody("""{"memory":{"write_approval":${currentWriteApproval.get()}}}""")
+                        }
+                        path.startsWith("/api/memory?") || path == "/api/memory" -> {
+                            val readIndex = statusReads.incrementAndGet()
+                            MockResponse().setBody(
+                                """{"active":"","providers":[],"builtin_files":{"memory":10,"user":5},"pending_count":${if (readIndex == 1) 1 else 0}}""",
+                            )
+                        }
+                        else -> MockResponse().setBody("""{"nodes":[],"memory":[]}""")
+                    }
+                }
+            }
+
+        try {
+            ui.setContent { HermesTheme { MemoryEditorScreen("alpha", client) } }
+            awaitText("待审写入 (1)")
+            awaitText("后台写入先暂存待审")
+            ui.onNodeWithText("待审写入 (1)").performClick()
+            ui.waitUntil(timeoutMillis = 10_000L) {
+                ui.onAllNodesWithTag("pending-memory-item-aabbccdd").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitForIdle()
+            val approveBtn =
+                ui.onNode(
+                    hasText("批准") and hasAnyAncestor(hasTestTag("pending-memory-item-aabbccdd")),
+                )
+            approveBtn.assertIsEnabled().performClick()
+            ui.waitUntil(timeoutMillis = 10_000L) { staleConfigEntered.count == 0L }
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                ui.onAllNodes(hasText("关闭") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("关闭").performClick()
+
+            // Toggle write_approval OFF while the stale pre-toggle refreshAfterApplied() config response is still blocked.
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                ui.onAllNodes(isToggleable()).fetchSemanticsNodes().size >= 3
+            }
+            val approvalSwitch = ui.onAllNodes(isToggleable())[2]
+            approvalSwitch.performScrollTo().assert(isOn()).performClick()
+            awaitText("允许直接写入")
+            approvalSwitch.assert(isOff())
+
+            // Ensure the stale pre-toggle config response was still blocked throughout the switch toggle.
+            assertEquals(1L, staleConfigReturned.count)
+
+            // Release the stale write_approval=true snapshot; it MUST NOT overwrite the newer switch value or leave switch disabled.
+            releaseStaleConfig.countDown()
+            ui.waitUntil(timeoutMillis = 5_000L) { staleConfigReturned.count == 0L }
+            assertTrue(staleReleasedExplicitly.get())
+            ui.waitForIdle()
+            ui.onNodeWithText("允许直接写入").assertIsDisplayed()
+            approvalSwitch.assertIsEnabled()
+            approvalSwitch.assert(isOff())
+        } finally {
+            releaseStaleConfig.countDown()
+        }
     }
 }

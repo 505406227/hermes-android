@@ -86,8 +86,22 @@ internal fun MessagingChannelsScreen(
         error = null
         try {
             snapshot = client.getPlatforms(profile)
-            pairing = runCatching { client.getPairing(profile) }.getOrNull()
-            relay = runCatching { client.getRelayLinks() }.getOrNull()
+            pairing =
+                try {
+                    client.getPairing(profile)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            relay =
+                try {
+                    client.getRelayLinks()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -106,7 +120,14 @@ internal fun MessagingChannelsScreen(
         val currentSig = snapshot?.signature?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
         while (isActive) {
             delay(8_000L)
-            val nextSig = runCatching { client.getPlatformsSignature(profile) }.getOrNull()
+            val nextSig =
+                try {
+                    client.getPlatformsSignature(profile)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
             if (!nextSig.isNullOrBlank() && nextSig != currentSig) {
                 revision++
                 break

@@ -63,6 +63,15 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 
+private inline fun <T> cancellableRunCatching(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (err: Throwable) {
+        Result.failure(err)
+    }
+
 /**
  * Chapter 5 progressive-disclosure navigation groups for all Hermes v1.0.8 parity features.
  * Ordinary users stay in clean Chat / Inbox / Workbench / Settings; power users reach every
@@ -1380,7 +1389,7 @@ internal fun ParityAnalyticsSplitPane(
                                 .map { (otherProfile, otherLabel) ->
                                     async {
                                         gate.withPermit {
-                                            runCatching {
+                                            cancellableRunCatching {
                                                 wave2.analytics.fetchEnhancedAnalytics(
                                                     profile = otherProfile,
                                                     days = days,
@@ -1772,7 +1781,7 @@ internal fun ParityRouteHost(
             ParityRoute.SkillCurator -> {
                 var skills by remember(activeProfile) { mutableStateOf<List<ManagedSkillItem>>(emptyList()) }
                 LaunchedEffect(activeProfile) {
-                    runCatching { capabilityClient.listSkills(activeProfile) }.onSuccess { skills = it }
+                    cancellableRunCatching { capabilityClient.listSkills(activeProfile) }.onSuccess { skills = it }
                 }
                 SkillCuratorSheet(
                     profile = activeProfile,
@@ -1781,7 +1790,7 @@ internal fun ParityRouteHost(
                     memoryClient = memoryClient,
                     onSkillsChanged = {
                         scope.launch {
-                            runCatching { capabilityClient.listSkills(activeProfile) }.onSuccess { skills = it }
+                            cancellableRunCatching { capabilityClient.listSkills(activeProfile) }.onSuccess { skills = it }
                         }
                     },
                     onSendSlashCommand = { cmd ->
@@ -2321,7 +2330,7 @@ private fun ParityAccountPlanRoute(
         val onDemandSlugs = providers.filter { it.quota?.onDemand == true }.map { it.slug }.toSet()
         if (onDemandSlugs.isNotEmpty()) {
             val watch = sprint.modelCatalogWatch(profile, uiAuth, wave2.hermesFeatures(api), onUnauthorized)
-            val fetched = runCatching { watch?.quota?.read(onDemandSlugs) }.getOrNull()
+            val fetched = cancellableRunCatching { watch?.quota?.read(onDemandSlugs) }.getOrNull()
             fetched?.providers?.forEach { (slug, quota) ->
                 if (quota != null) collected[slug] = quota
             }
@@ -2331,7 +2340,7 @@ private fun ParityAccountPlanRoute(
 
     suspend fun refreshOverview(): Result<Unit> {
         uiState = uiState.copy(loading = true, notice = null, lastError = null)
-        return runCatching {
+        return cancellableRunCatching {
             var firstError: BillingEnvelopeError? = null
 
             fun recordError(err: Throwable) {
@@ -2435,35 +2444,38 @@ private fun ParityAccountPlanRoute(
             object : AccountPlanActions {
                 override suspend fun refresh() = refreshOverview()
 
-                override suspend fun openPortalInBrowser(url: HttpUrl): Result<Unit> = runCatching { onOpenBrowser(url) }
+                override suspend fun openPortalInBrowser(url: HttpUrl): Result<Unit> = cancellableRunCatching { onOpenBrowser(url) }
 
-                override suspend fun signInNous(): Result<Unit> = runCatching { onSwitchServer() }
+                override suspend fun signInNous(): Result<Unit> = cancellableRunCatching { onSwitchServer() }
 
-                override suspend fun signOutOrSwitchAccount(): Result<Unit> = runCatching { onSignOut() }
+                override suspend fun signOutOrSwitchAccount(): Result<Unit> = cancellableRunCatching { onSignOut() }
 
                 override suspend fun reconnectServer(): Result<Unit> = refreshOverview()
 
-                override suspend fun previewTierChange(tierId: String) = runCatching { client.previewSubscriptionChange(tierId) }
+                override suspend fun previewTierChange(tierId: String) = cancellableRunCatching { client.previewSubscriptionChange(tierId) }
 
                 override suspend fun confirmTierUpgrade(
                     tierId: String,
                     idempotencyKey: String,
-                ) = runCatching { client.upgradeSubscription(tierId, idempotencyKey) }.also { refreshOverview() }
+                ) = cancellableRunCatching { client.upgradeSubscription(tierId, idempotencyKey) }.also { refreshOverview() }
 
                 override suspend fun scheduleTierChange(
                     tierId: String?,
                     cancel: Boolean,
-                ) = runCatching { client.scheduleSubscriptionChange(tierId, cancel) }.also { refreshOverview() }
+                ) = cancellableRunCatching { client.scheduleSubscriptionChange(tierId, cancel) }.also { refreshOverview() }
 
-                override suspend fun resumeSubscription() = runCatching { client.resumeSubscription() }.also { refreshOverview() }
+                override suspend fun resumeSubscription() =
+                    cancellableRunCatching {
+                        client.resumeSubscription()
+                    }.also { refreshOverview() }
 
                 override suspend fun startTopUp(
                     amountUsd: Double,
                     idempotencyKey: String,
-                ) = runCatching { client.startTopUpCharge(amountUsd, idempotencyKey) }
+                ) = cancellableRunCatching { client.startTopUpCharge(amountUsd, idempotencyKey) }
 
                 override suspend fun pollCharge(chargeId: String) =
-                    runCatching { client.pollChargeStatus(chargeId) }.onSuccess {
+                    cancellableRunCatching { client.pollChargeStatus(chargeId) }.onSuccess {
                         uiState = uiState.copy(activeChargeStatus = it)
                     }
 
@@ -2471,15 +2483,18 @@ private fun ParityAccountPlanRoute(
                     enabled: Boolean,
                     thresholdUsd: Double?,
                     topUpAmountUsd: Double?,
-                ) = runCatching { client.updateAutoReload(enabled, thresholdUsd, topUpAmountUsd) }.also { refreshOverview() }
+                ) = cancellableRunCatching { client.updateAutoReload(enabled, thresholdUsd, topUpAmountUsd) }.also { refreshOverview() }
 
                 override suspend fun updateKeepGoingOnCredits(enabled: Boolean) =
-                    runCatching { client.updateKeepGoingOnCredits(enabled) }.also { refreshOverview() }
+                    cancellableRunCatching { client.updateKeepGoingOnCredits(enabled) }.also { refreshOverview() }
 
                 override suspend fun requestStepUp() =
-                    runCatching { client.requestBillingStepUp() }.onSuccess { uiState = uiState.copy(activeStepUp = it) }
+                    cancellableRunCatching { client.requestBillingStepUp() }.onSuccess { uiState = uiState.copy(activeStepUp = it) }
 
-                override suspend fun provisionOrClaimFreeTier() = runCatching { client.provisionFreeTier() }.also { refreshOverview() }
+                override suspend fun provisionOrClaimFreeTier() =
+                    cancellableRunCatching {
+                        client.provisionFreeTier()
+                    }.also { refreshOverview() }
             }
         }
     AccountPlanScreen(state = uiState, actions = actions, onBack = onBack)
@@ -2515,9 +2530,9 @@ private fun ParityGatewayConnectionsRoute(
 
     suspend fun loadAll(): Result<Unit> {
         uiState = uiState.copy(loading = true, error = null)
-        return runCatching {
+        return cancellableRunCatching {
             val registry = client.listConnections()
-            val agents = runCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
+            val agents = cancellableRunCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
             val activeId = resolveActiveGatewayConnectionId(registry.connections, api.origin, api.phone != null)
             val surfaceNotice =
                 if (registry.surfaceUnsupported) {
@@ -2545,28 +2560,28 @@ private fun ParityGatewayConnectionsRoute(
                 override suspend fun refreshAll() = loadAll()
 
                 override suspend fun saveConnection(draft: GatewayConnectionDraft) =
-                    runCatching { client.saveConnection(draft) }.onSuccess {
+                    cancellableRunCatching { client.saveConnection(draft) }.onSuccess {
                         uiState = uiState.copy(registry = it.registry)
                     }
 
                 override suspend fun deleteConnection(connectionId: String) =
-                    runCatching { client.deleteConnection(connectionId) }.onSuccess {
+                    cancellableRunCatching { client.deleteConnection(connectionId) }.onSuccess {
                         uiState = uiState.copy(registry = it)
                     }
 
                 override suspend fun setPrimary(connectionId: String) =
-                    runCatching { client.setPrimary(connectionId) }.onSuccess {
+                    cancellableRunCatching { client.setPrimary(connectionId) }.onSuccess {
                         uiState = uiState.copy(registry = it)
                     }
 
                 override suspend fun setLaunchMode(mode: GatewayLaunchMode) =
-                    runCatching { client.setLaunchMode(mode) }.onSuccess {
+                    cancellableRunCatching { client.setLaunchMode(mode) }.onSuccess {
                         uiState = uiState.copy(registry = it)
                     }
 
                 override suspend fun testConnection(connectionId: String): Result<GatewayProbeResult> {
                     uiState = uiState.copy(probingIds = uiState.probingIds + connectionId)
-                    return runCatching { client.testConnection(connectionId) }
+                    return cancellableRunCatching { client.testConnection(connectionId) }
                         .onSuccess { res ->
                             uiState =
                                 uiState.copy(
@@ -2579,8 +2594,8 @@ private fun ParityGatewayConnectionsRoute(
                 }
 
                 override suspend fun switchConnection(connection: SavedGatewayConnection): Result<Unit> =
-                    runCatching {
-                        runCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
+                    cancellableRunCatching {
+                        cancellableRunCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
                             uiState = uiState.copy(registry = updated)
                         }
                         val dashboard = DashboardSessions.get(context)
@@ -2600,7 +2615,7 @@ private fun ParityGatewayConnectionsRoute(
                             is GatewaySwitchPlan.SwitchRemoteServer -> {
                                 if (plan.server.origin == api.origin) {
                                     uiState = uiState.copy(activeConnectionId = connection.id, notice = "当前已连接到「${plan.label}」")
-                                    return@runCatching
+                                    return@cancellableRunCatching
                                 }
                                 if (plan.server !in dashboard.servers) {
                                     dashboard.addServer(plan.server)
@@ -2637,38 +2652,38 @@ private fun ParityGatewayConnectionsRoute(
                         }
                     }
 
-                override suspend fun startOAuth(connectionId: String) = runCatching { client.startOAuth(connectionId) }
+                override suspend fun startOAuth(connectionId: String) = cancellableRunCatching { client.startOAuth(connectionId) }
 
                 @Suppress("unused")
                 suspend fun completeOAuthCallback(
                     connectionId: String,
                     redirectUrl: String,
                 ): Result<GatewayOAuthState> =
-                    runCatching { client.completeOAuth(connectionId, redirectUrl) }.also {
+                    cancellableRunCatching { client.completeOAuth(connectionId, redirectUrl) }.also {
                         if (it.isSuccess) loadAll()
                     }
 
                 override suspend fun revokeOAuth(connectionId: String) =
-                    runCatching { client.revokeOAuth(connectionId) }.also {
+                    cancellableRunCatching { client.revokeOAuth(connectionId) }.also {
                         if (it.isSuccess) loadAll()
                     }
 
                 override suspend fun saveSshConfig(
                     connectionId: String,
                     config: GatewaySshConfig,
-                ) = runCatching { client.saveSshConfig(connectionId, config) }.also {
+                ) = cancellableRunCatching { client.saveSshConfig(connectionId, config) }.also {
                     if (it.isSuccess) loadAll()
                 }
 
                 override suspend fun deleteSshConfig(connectionId: String) =
-                    runCatching { client.deleteSshConfig(connectionId) }.also {
+                    cancellableRunCatching { client.deleteSshConfig(connectionId) }.also {
                         if (it.isSuccess) loadAll()
                     }
 
                 override suspend fun refreshCloud(force: Boolean): Result<Unit> =
-                    runCatching {
+                    cancellableRunCatching {
                         wave2.refreshCloudMachines(refresh = force, authGen = uiAuth, onUnauthorized = onUnauthorized)
-                        val agents = runCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
+                        val agents = cancellableRunCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
                         uiState = uiState.copy(cloudMachines = wave2.cloudSnapshot, cloudAgents = agents)
                     }
 
@@ -2678,7 +2693,7 @@ private fun ParityGatewayConnectionsRoute(
                 ): Result<CloudAgentActionResult> {
                     uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds + agentId)
                     return try {
-                        runCatching { wave2.cloudDiscovery.startCloudAgent(agentId, accountId) }.also {
+                        cancellableRunCatching { wave2.cloudDiscovery.startCloudAgent(agentId, accountId) }.also {
                             loadAll()
                         }
                     } finally {
@@ -2692,7 +2707,7 @@ private fun ParityGatewayConnectionsRoute(
                 ): Result<CloudAgentConnectResult> {
                     uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds + agentId)
                     return try {
-                        runCatching { wave2.cloudDiscovery.connectCloudAgent(agentId, accountId) }
+                        cancellableRunCatching { wave2.cloudDiscovery.connectCloudAgent(agentId, accountId) }
                             .onSuccess { connected ->
                                 val rawUrl = connected.dashboardUrl?.trim().orEmpty()
                                 val validServer =
@@ -2877,7 +2892,7 @@ private fun ParityLiveVoiceRoute(
         val handle = activeReleaseRef.getAndSet(null) ?: return
         if (!handle.applicable) return
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching { handle.releaseOnce(currentOwner = ::currentOwnerScope) }
+            cancellableRunCatching { handle.releaseOnce(currentOwner = ::currentOwnerScope) }
         }
     }
 
@@ -2911,7 +2926,7 @@ private fun ParityLiveVoiceRoute(
         }
         scope.launch {
             if (!expectedOwner.matches(currentOwnerScope())) return@launch
-            runCatching {
+            cancellableRunCatching {
                 client.updateVoiceConfig(
                     mode = next.selectedMode,
                     sttProvider = next.selectedSttProvider,
@@ -3082,10 +3097,10 @@ private fun ParityLiveVoiceRoute(
         val seq = refreshGeneration.incrementAndGet()
         scope.launch {
             uiState = uiState.copy(loading = true, error = null)
-            runCatching {
+            cancellableRunCatching {
                 val snap = handshake.inspectCapabilities(expectedOwner, ::currentOwnerScope)
-                val gemini = runCatching { client.listGeminiLiveModels(profile) }.getOrDefault(emptyList())
-                val eleven = runCatching { client.listElevenLabsVoices(profile) }.getOrDefault(emptyList())
+                val gemini = cancellableRunCatching { client.listGeminiLiveModels(profile) }.getOrDefault(emptyList())
+                val eleven = cancellableRunCatching { client.listElevenLabsVoices(profile) }.getOrDefault(emptyList())
                 val persisted = prefsStore.load()
                 if (seq != refreshGeneration.get() || !expectedOwner.matches(currentOwnerScope())) return@launch
                 capabilitySnapshot = snap
@@ -3969,21 +3984,21 @@ private fun ParityMobileGrantsRoute(
     suspend fun refreshLocalTargets() {
         availableCalendars =
             withContext(Dispatchers.IO) {
-                if (calSource.permitted()) runCatching { calSource.calendars() }.getOrDefault(emptyList()) else emptyList()
+                if (calSource.permitted()) cancellableRunCatching { calSource.calendars() }.getOrDefault(emptyList()) else emptyList()
             }
         availableFolderRoots =
             withContext(Dispatchers.IO) {
                 val owner = dashboardAccount?.storage?.identity
                 if (owner != null) {
                     val multi =
-                        runCatching {
+                        cancellableRunCatching {
                             MultiFolderStorageManager(AndroidStorageGrantBackend(context))
                                 .reconcile(owner, activeProfile)
                                 .activeFolders
                                 .map { it.treeUri }
                         }.getOrDefault(emptyList())
                     val single =
-                        runCatching {
+                        cancellableRunCatching {
                             val folders = PhoneFolders(context)
                             folders
                                 .folder(owner, activeProfile)
@@ -4019,7 +4034,7 @@ private fun ParityMobileGrantsRoute(
                     policySyncJob =
                         scope.launch {
                             refreshLocalTargets()
-                            runCatching {
+                            cancellableRunCatching {
                                 MobileSharingSession(
                                     context = context,
                                     account = account,
@@ -4124,27 +4139,34 @@ private fun ParitySystemDiagnosticsRoute(
     }
     var pendingDownloadArchive by remember { mutableStateOf<String?>(null) }
     var pendingImportKeepHost by remember { mutableStateOf(false) }
+    var refreshJob by remember(client, profile) { mutableStateOf<Job?>(null) }
+    var refreshSeq by remember(client, profile) { mutableIntStateOf(0) }
 
     fun refresh() {
-        scope.launch {
-            uiState = uiState.copy(loading = true, error = null)
-            runCatching {
-                val status = runCatching { client.getStatus(profile) }.getOrNull()
-                val health = runCatching { client.getHealth() }.getOrNull()
-                val stats = runCatching { client.getSystemStats() }.getOrNull()
-                val identity = runCatching { client.getHostIdentity() }.getOrNull()
-                uiState =
-                    uiState.copy(
-                        status = status,
-                        health = health,
-                        stats = stats,
-                        identity = identity,
-                        loading = false,
-                    )
-            }.onFailure { err ->
-                uiState = uiState.copy(loading = false, error = err.message ?: "无法读取系统状态")
+        refreshJob?.cancel()
+        val seq = ++refreshSeq
+        refreshJob =
+            scope.launch {
+                uiState = uiState.copy(loading = true, error = null)
+                cancellableRunCatching {
+                    val status = cancellableRunCatching { client.getStatus(profile) }.getOrNull()
+                    val health = cancellableRunCatching { client.getHealth() }.getOrNull()
+                    val stats = cancellableRunCatching { client.getSystemStats() }.getOrNull()
+                    val identity = cancellableRunCatching { client.getHostIdentity() }.getOrNull()
+                    if (seq != refreshSeq) return@launch
+                    uiState =
+                        uiState.copy(
+                            status = status,
+                            health = health,
+                            stats = stats,
+                            identity = identity,
+                            loading = false,
+                        )
+                }.onFailure { err ->
+                    if (seq != refreshSeq) return@launch
+                    uiState = uiState.copy(loading = false, error = err.message ?: "无法读取系统状态")
+                }
             }
-        }
     }
 
     val backupSaveLauncher =
@@ -4154,7 +4176,7 @@ private fun ParitySystemDiagnosticsRoute(
             if (uri == null || archive.isNullOrBlank()) return@rememberLauncherForActivityResult
             scope.launch {
                 uiState = uiState.copy(loading = true, error = null, notice = null)
-                runCatching {
+                cancellableRunCatching {
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             client.downloadBackup(archive = archive, destination = out, profile = profile)
@@ -4174,7 +4196,7 @@ private fun ParitySystemDiagnosticsRoute(
             val keepHost = pendingImportKeepHost
             scope.launch {
                 uiState = uiState.copy(loading = true, error = null, notice = null)
-                runCatching {
+                cancellableRunCatching {
                     val (fileName, zipBytes) =
                         withContext(Dispatchers.IO) {
                             readDocumentBytesBounded(context, uri, MAX_BACKUP_IMPORT_BYTES)
@@ -4215,7 +4237,7 @@ private fun ParitySystemDiagnosticsRoute(
         onStartGateway = {
             scope.launch {
                 uiState = uiState.copy(error = null, notice = null)
-                runCatching { client.startGateway(profile) }
+                cancellableRunCatching { client.startGateway(profile) }
                     .onSuccess {
                         uiState = uiState.copy(notice = "已发送启动指令")
                         refresh()
@@ -4225,7 +4247,7 @@ private fun ParitySystemDiagnosticsRoute(
         onStopGateway = { interrupt ->
             scope.launch {
                 uiState = uiState.copy(error = null, notice = null)
-                runCatching { client.stopGateway(profile = profile, interrupt = interrupt) }
+                cancellableRunCatching { client.stopGateway(profile = profile, interrupt = interrupt) }
                     .onSuccess {
                         uiState = uiState.copy(notice = "已发送停止指令")
                         refresh()
@@ -4235,7 +4257,7 @@ private fun ParitySystemDiagnosticsRoute(
         onRestartGateway = {
             scope.launch {
                 uiState = uiState.copy(error = null, notice = null, recoveryState = GatewayRecoveryState.Restarting)
-                runCatching {
+                cancellableRunCatching {
                     client.restartGateway(profile)
                     client.awaitGatewayRecovery(profile = profile) { recovery ->
                         uiState = uiState.copy(recoveryState = recovery)
@@ -4271,7 +4293,7 @@ private fun ParitySystemDiagnosticsRoute(
         onRunDoctor = {
             scope.launch {
                 uiState = uiState.copy(error = null, notice = null)
-                runCatching {
+                cancellableRunCatching {
                     val receipt = client.runDoctor(profile)
                     pollOpsActionUntilComplete(
                         pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
@@ -4298,7 +4320,7 @@ private fun ParitySystemDiagnosticsRoute(
         onRunSecurityAudit = {
             scope.launch {
                 uiState = uiState.copy(error = null, notice = null)
-                runCatching {
+                cancellableRunCatching {
                     val receipt = client.runSecurityAudit(profile)
                     pollOpsActionUntilComplete(
                         pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
@@ -4325,7 +4347,7 @@ private fun ParitySystemDiagnosticsRoute(
         onCreateBackup = { paused ->
             scope.launch {
                 uiState = uiState.copy(error = null, notice = null)
-                runCatching {
+                cancellableRunCatching {
                     val receipt = client.createBackup(profile = profile, routinesPaused = paused)
                     uiState = uiState.copy(lastBackupReceipt = receipt, notice = "备份任务已创建，正在打包…")
                     pollOpsActionUntilComplete(
@@ -4377,7 +4399,7 @@ private fun ParitySystemDiagnosticsRoute(
         onConfirmDebugShare = { consent ->
             scope.launch {
                 uiState = uiState.copy(debugShareBusy = true, error = null)
-                runCatching { client.shareDebugReport(consent = consent, profile = profile) }
+                cancellableRunCatching { client.shareDebugReport(consent = consent, profile = profile) }
                     .onSuccess { outcome -> uiState = uiState.copy(debugShareBusy = false, debugShareOutcome = outcome) }
                     .onFailure { err -> uiState = uiState.copy(debugShareBusy = false, error = err.message) }
             }
@@ -4445,7 +4467,7 @@ private fun ParityLogsViewerRoute(
             pendingExportLogContent = null
             if (uri == null || content == null) return@rememberLauncherForActivityResult
             scope.launch {
-                runCatching {
+                cancellableRunCatching {
                     val safeText = LocalLogRedactor.redactFailClosed(content, includeBanner = false)
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { out ->

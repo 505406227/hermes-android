@@ -14,9 +14,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val ACTION_NOTIFICATION_QUICK_REPLY: String = "app.hermes.android.NOTIFICATION_QUICK_REPLY"
 internal const val KEY_NOTIFICATION_QUICK_REPLY_TEXT: String = "hermes_quick_reply_text"
@@ -29,6 +31,146 @@ internal const val EXTRA_QUICK_REPLY_NOTIF_TAG: String = "hermes_qr_notif_tag"
 internal const val EXTRA_QUICK_REPLY_NOTIF_ID: String = "hermes_qr_notif_id"
 
 internal const val MAX_QUICK_REPLY_CHARS: Int = 8_000
+internal const val QUICK_REPLY_BROADCAST_TIMEOUT_MS: Long = 8_000L
+
+private val QUICK_REPLY_POSITIVE_AUTHORITY_STATUSES =
+    setOf("admitted", "queued", "running", "started", "accepted", "terminal")
+
+private val QUICK_REPLY_AUTH_DENIED_RPC_REASONS =
+    setOf(
+        "permission_denied",
+        "unauthorized",
+        "unauthenticated",
+        "auth_required",
+        "token_expired",
+        "session_expired",
+        "profile_mismatch",
+        "profile_not_found",
+    )
+
+private val QUICK_REPLY_AMBIGUOUS_RPC_CODES = setOf(5001, -32603)
+private val QUICK_REPLY_AMBIGUOUS_RPC_REASONS =
+    setOf("timeout", "gateway_timeout", "internal_error", "unknown_execution")
+
+internal fun isQuickReplyAuthDeniedRpc(rpc: NativeGatewayRpcException): Boolean {
+    val reason = rpc.reason.trim().lowercase()
+    return rpc.code == 4001 || rpc.code == 4003 || reason in QUICK_REPLY_AUTH_DENIED_RPC_REASONS
+}
+
+internal fun isQuickReplyAmbiguousRpc(rpc: NativeGatewayRpcException): Boolean {
+    val reason = rpc.reason.trim().lowercase()
+    return rpc.code in QUICK_REPLY_AMBIGUOUS_RPC_CODES || reason in QUICK_REPLY_AMBIGUOUS_RPC_REASONS
+}
+
+internal class QuickReplyRejectedException(
+    message: String,
+) : Exception(message)
+
+internal fun preserveQuickReplyDraft(
+    store: ComposerDraftStore,
+    profile: String,
+    sessionId: String,
+    text: String,
+): Boolean = store.preserveExternalDraft(localSessionSlot(profile, sessionId, localArchive = false), text)
+
+internal suspend fun submitNativeQuickReply(
+    gateway: NativeGateway,
+    expectedAuthentication: Long,
+    profile: String,
+    sessionId: String,
+    text: String,
+    submissionId: String = Api.newIdempotencyKey(),
+    verifyAuthorized: () -> Unit,
+    onSubmitDispatched: () -> Unit = {},
+    onSubmitDefinitelyNotAccepted: () -> Unit = {},
+    openConnection: suspend () -> NativeGatewayConnection = {
+        gateway
+            .withProfile(profile)
+            .open(expectedAuthentication = expectedAuthentication, receivePrompts = true)
+    },
+) {
+    if (sessionId.isBlank() || sessionId.any(Char::isISOControl)) {
+        throw QuickReplyRejectedException("目标会话无效")
+    }
+    verifyAuthorized()
+    val connection = openConnection()
+    try {
+        verifyAuthorized()
+        val attached =
+            attachNative(
+                connection = connection,
+                sessionId = sessionId,
+                requestId = submissionId,
+                allowResolvedSession = false,
+                beforeSend = verifyAuthorized,
+            )
+        if (!attached.matches(sessionId, emptySet()) || attached.resumeSessionId != sessionId) {
+            throw ApiException("目标会话已变化，未发送快捷回复", maybeAccepted = false)
+        }
+        if (connection.contract == NativeChatContract.PlainDesktop && attached.snapshot.optBoolean("running")) {
+            throw ApiException("此会话正在运行，请稍后发送", maybeAccepted = false)
+        }
+
+        fun beforeSubmitWireSend() {
+            verifyAuthorized()
+            onSubmitDispatched()
+        }
+        val reply =
+            try {
+                if (connection.contract == NativeChatContract.SessionAuthority) {
+                    connection.submitPrompt(
+                        checkpoint = NativeCheckpoint(),
+                        owner = null,
+                        sessionId = attached.sessionId,
+                        text = text,
+                        submissionId = submissionId,
+                        batch = false,
+                        beforeSend = ::beforeSubmitWireSend,
+                    )
+                } else {
+                    connection.call(
+                        "prompt.submit",
+                        desktopSubmitParams(attached.sessionId, text),
+                        beforeSend = ::beforeSubmitWireSend,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (rejected: QuickReplyRejectedException) {
+                throw rejected
+            } catch (rpc: NativeGatewayRpcException) {
+                if (!isQuickReplyAuthDeniedRpc(rpc) && !isQuickReplyAmbiguousRpc(rpc)) {
+                    onSubmitDefinitelyNotAccepted()
+                }
+                throw rpc
+            } catch (api: ApiException) {
+                if (!api.maybeAccepted && api.httpCode != 401 && api.httpCode != 403) {
+                    onSubmitDefinitelyNotAccepted()
+                }
+                throw api
+            }
+        val confirmed =
+            if (connection.contract == NativeChatContract.SessionAuthority) {
+                val ref = reply.optJSONObject("ref")
+                val target = (ref?.opt("session_id") as? String)?.trim().orEmpty()
+                val receiptStatus = (reply.opt("status") as? String)?.trim()?.lowercase().orEmpty()
+                val receiptAdmissionId = (reply.opt("admission_id") as? String)?.trim().orEmpty()
+                target == attached.sessionId &&
+                    reply.matchesReplayEpoch(attached.snapshot.clean("replay_epoch")) &&
+                    attached.acceptsPromptEnvelope(reply, connection.profile, submissionId) &&
+                    receiptStatus in QUICK_REPLY_POSITIVE_AUTHORITY_STATUSES &&
+                    receiptAdmissionId.isNotBlank()
+            } else {
+                reply.nativeText("status") == "streaming" &&
+                    attached.acceptsPromptEnvelope(reply, connection.profile)
+            }
+        if (!confirmed) {
+            throw ApiException("快捷回复结果未确认，请打开应用核对（不会自动重发）", maybeAccepted = true)
+        }
+    } finally {
+        connection.close()
+    }
+}
 
 internal data class QuickReplyTarget(
     val accountKeyHash: String,
@@ -52,8 +194,7 @@ internal data class QuickReplyBinding(
     val notificationId: Int,
     val requestCode: Int,
 ) {
-    override fun toString(): String =
-        "QuickReplyBinding(profile=$profile, sessionId=$sessionId, notificationId=$notificationId)"
+    override fun toString(): String = "QuickReplyBinding(profile=$profile, sessionId=$sessionId, notificationId=$notificationId)"
 }
 
 internal fun stableQuickReplyRequestCode(
@@ -348,6 +489,9 @@ internal suspend fun processNotificationQuickReply(
     nonceStore: QuickReplyNonceStore,
     activeScopeProvider: suspend () -> QuickReplyActiveScope?,
     sender: QuickReplySender,
+    timeoutMs: Long = QUICK_REPLY_BROADCAST_TIMEOUT_MS,
+    wasSubmitDispatched: () -> Boolean = { false },
+    onPreserveUnsentText: ((String) -> Boolean)? = null,
 ): QuickReplyOutcome {
     val cleanText = sanitizeCapturedExternalText(rawReplyText).take(MAX_QUICK_REPLY_CHARS)
     if (cleanText.isEmpty()) {
@@ -359,30 +503,76 @@ internal suspend fun processNotificationQuickReply(
     if (target.sessionId.isBlank() || target.sessionId.any(Char::isISOControl)) {
         return QuickReplyOutcome.Rejected("目标会话无效")
     }
-    val active = activeScopeProvider() ?: return QuickReplyOutcome.Rejected("当前未登录原账号，已拒绝快捷回复")
-    if (!active.hasActiveSession ||
-        active.accountKeyHash != target.accountKeyHash ||
-        active.origin != target.origin
-    ) {
-        return QuickReplyOutcome.Rejected("账号或服务器已切换，已拒绝快捷回复")
-    }
-    if (target.profile !in active.authorizedProfiles) {
-        return QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
-    }
-    if (!nonceStore.consumeIfMatching(target)) {
-        return QuickReplyOutcome.Rejected("通知快捷回复已失效或已使用")
-    }
-    // Re-check scope immediately before dispatch to close account-switch TOCTOU window.
-    if (!verifyQuickReplyScopeMatches(activeScopeProvider(), target)) {
-        return QuickReplyOutcome.Rejected("账号或 Bot 权限在发送前已变化，已拒绝快捷回复")
-    }
-    return try {
-        sender.sendReply(target.profile, target.sessionId, cleanText)
-        QuickReplyOutcome.Sent(target.profile, target.sessionId)
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        QuickReplyOutcome.Failed("发送快捷回复失败，请打开应用核对")
+    var authorizedAndConsumed = false
+    return withTimeoutOrNull(timeoutMs) {
+        val active = activeScopeProvider() ?: return@withTimeoutOrNull QuickReplyOutcome.Rejected("当前未登录原账号，已拒绝快捷回复")
+        if (!active.hasActiveSession ||
+            active.accountKeyHash != target.accountKeyHash ||
+            active.origin != target.origin
+        ) {
+            return@withTimeoutOrNull QuickReplyOutcome.Rejected("账号或服务器已切换，已拒绝快捷回复")
+        }
+        if (target.profile !in active.authorizedProfiles) {
+            return@withTimeoutOrNull QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
+        }
+        if (!nonceStore.consumeIfMatching(target)) {
+            return@withTimeoutOrNull QuickReplyOutcome.Rejected("通知快捷回复已失效或已使用")
+        }
+        authorizedAndConsumed = true
+        // Re-check scope immediately before dispatch to close account-switch TOCTOU window.
+        if (!verifyQuickReplyScopeMatches(activeScopeProvider(), target)) {
+            return@withTimeoutOrNull QuickReplyOutcome.Rejected("账号或 Bot 权限在发送前已变化，已拒绝快捷回复")
+        }
+        try {
+            sender.sendReply(target.profile, target.sessionId, cleanText)
+            QuickReplyOutcome.Sent(target.profile, target.sessionId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (rejected: QuickReplyRejectedException) {
+            QuickReplyOutcome.Rejected(rejected.message ?: "账号或 Bot 权限在发送前已变化，已拒绝快捷回复")
+        } catch (rpc: NativeGatewayRpcException) {
+            if (isQuickReplyAuthDeniedRpc(rpc)) {
+                QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
+            } else if (isQuickReplyAmbiguousRpc(rpc)) {
+                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
+            } else {
+                val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+                QuickReplyOutcome.Failed(
+                    if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                )
+            }
+        } catch (api: ApiException) {
+            if (api.maybeAccepted) {
+                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
+            } else if (api.httpCode == 401) {
+                QuickReplyOutcome.Rejected("当前登录状态已失效，已拒绝快捷回复")
+            } else if (api.httpCode == 403) {
+                QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
+            } else {
+                val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+                QuickReplyOutcome.Failed(
+                    if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                )
+            }
+        } catch (_: Exception) {
+            if (!wasSubmitDispatched()) {
+                val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+                QuickReplyOutcome.Failed(
+                    if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                )
+            } else {
+                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
+            }
+        }
+    } ?: if (wasSubmitDispatched()) {
+        QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
+    } else if (authorizedAndConsumed) {
+        val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+        QuickReplyOutcome.Failed(
+            if (preserved) "发送快捷回复超时，原文已保留在原会话草稿" else "发送快捷回复超时，请打开应用核对",
+        )
+    } else {
+        QuickReplyOutcome.Failed("发送快捷回复超时，请打开应用核对")
     }
 }
 
@@ -405,7 +595,8 @@ internal object NotificationQuickReplySupport {
     fun clearOnAccountChange(context: Context? = null) {
         customSender = null
         persistentStore?.clearAll()
-        context?.applicationContext
+        context
+            ?.applicationContext
             ?.getSharedPreferences(QUICK_REPLY_NONCE_PREFS, Context.MODE_PRIVATE)
             ?.let { QuickReplyNonceStore(it).clearAll() }
     }
@@ -413,8 +604,7 @@ internal object NotificationQuickReplySupport {
     fun buildQuickReplyAction(
         context: Context,
         binding: QuickReplyBinding,
-    ): Notification.Action =
-        buildQuickReplyActionWithNonce(context, binding).first
+    ): Notification.Action = buildQuickReplyActionWithNonce(context, binding).first
 
     fun buildQuickReplyActionWithNonce(
         context: Context,
@@ -514,6 +704,128 @@ internal object NotificationQuickReplySupport {
     }
 }
 
+internal suspend fun executeQuickReplyRequest(
+    target: QuickReplyTarget,
+    rawReplyText: CharSequence?,
+    nonceStore: QuickReplyNonceStore,
+    currentAccount: () -> DashboardAccount?,
+    draftStoreFactory: (DashboardAccount) -> ComposerDraftStore,
+    customSender: QuickReplySender? = null,
+    timeoutMs: Long = QUICK_REPLY_BROADCAST_TIMEOUT_MS,
+    scopeProviderOverride: (suspend () -> QuickReplyActiveScope?)? = null,
+    connectionOpener: (suspend (DashboardAccount, Long, String) -> NativeGatewayConnection)? = null,
+    onSubmitDispatchedProbe: (() -> Unit)? = null,
+): QuickReplyOutcome {
+    val capturedAccount = currentAccount()
+    val capturedAuthGen = capturedAccount?.api?.nativeGateway?.authenticationGeneration
+    val submitDispatched = AtomicBoolean(false)
+
+    fun verifyStillAuthorized() {
+        val account = capturedAccount ?: throw QuickReplyRejectedException("当前未登录原账号，已拒绝快捷回复")
+        val authGen = capturedAuthGen ?: throw QuickReplyRejectedException("当前未登录原账号，已拒绝快捷回复")
+        if (currentAccount() !== account ||
+            !account.api.hasSession() ||
+            account.api.nativeGateway.authenticationGeneration != authGen ||
+            externalHandoffAccountHash(account.storage.identity) != target.accountKeyHash ||
+            account.api.origin.toString() != target.origin
+        ) {
+            throw QuickReplyRejectedException("账号或服务器已切换，已拒绝快捷回复")
+        }
+        val known =
+            account.api.nativeGateway.knownDirectory
+                ?.profiles
+                .orEmpty()
+        if (target.profile !in known) {
+            throw QuickReplyRejectedException("当前无权访问该 Agent，已拒绝快捷回复")
+        }
+    }
+
+    val defaultScopeProvider: suspend () -> QuickReplyActiveScope? = {
+        val account = currentAccount()
+        if (account == null) {
+            null
+        } else {
+            val profiles =
+                try {
+                    account.api.nativeGateway
+                        .profileDirectory()
+                        .profiles
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    account.api.nativeGateway.knownDirectory
+                        ?.profiles
+                        .orEmpty()
+                }.toSet()
+            QuickReplyActiveScope(
+                accountKeyHash = externalHandoffAccountHash(account.storage.identity),
+                origin = account.api.origin.toString(),
+                hasActiveSession = account.api.hasSession(),
+                authorizedProfiles = profiles,
+            )
+        }
+    }
+
+    return processNotificationQuickReply(
+        target = target,
+        rawReplyText = rawReplyText,
+        nonceStore = nonceStore,
+        activeScopeProvider = scopeProviderOverride ?: defaultScopeProvider,
+        sender = { profile, sessionId, text ->
+            verifyStillAuthorized()
+            if (customSender != null) {
+                customSender.sendReply(profile, sessionId, text)
+            } else {
+                val account = checkNotNull(capturedAccount)
+                val authGen = checkNotNull(capturedAuthGen)
+                submitNativeQuickReply(
+                    gateway = account.api.nativeGateway,
+                    expectedAuthentication = authGen,
+                    profile = profile,
+                    sessionId = sessionId,
+                    text = text,
+                    verifyAuthorized = ::verifyStillAuthorized,
+                    onSubmitDispatched = {
+                        submitDispatched.set(true)
+                        onSubmitDispatchedProbe?.invoke()
+                    },
+                    onSubmitDefinitelyNotAccepted = { submitDispatched.set(false) },
+                    openConnection = {
+                        connectionOpener?.invoke(account, authGen, profile)
+                            ?: account.api.nativeGateway
+                                .withProfile(profile)
+                                .open(expectedAuthentication = authGen, receivePrompts = true)
+                    },
+                )
+            }
+        },
+        timeoutMs = timeoutMs,
+        wasSubmitDispatched = submitDispatched::get,
+        onPreserveUnsentText = { unsent ->
+            val account = capturedAccount ?: return@processNotificationQuickReply false
+            val authGen = capturedAuthGen ?: return@processNotificationQuickReply false
+            val known = account.api.nativeGateway.knownDirectory
+            if (submitDispatched.get() ||
+                currentAccount() !== account ||
+                !account.api.hasSession() ||
+                account.api.nativeGateway.authenticationGeneration != authGen ||
+                externalHandoffAccountHash(account.storage.identity) != target.accountKeyHash ||
+                account.api.origin.toString() != target.origin ||
+                known == null ||
+                target.profile !in known.profiles
+            ) {
+                return@processNotificationQuickReply false
+            }
+            preserveQuickReplyDraft(
+                draftStoreFactory(account),
+                target.profile,
+                target.sessionId,
+                unsent,
+            )
+        },
+    )
+}
+
 /**
  * BroadcastReceiver handling `RemoteInput` inline quick replies from notifications.
  * Strictly verifies signed-in account, server origin, authorized bot profile, and single-use nonce.
@@ -539,49 +851,22 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val dashboard = DashboardSessions.get(context.applicationContext)
                 val outcome =
-                    processNotificationQuickReply(
-                        target = target,
-                        rawReplyText = replyText,
-                        nonceStore = NotificationQuickReplySupport.nonceStore(context),
-                        activeScopeProvider = {
-                            val account = dashboard.account ?: return@processNotificationQuickReply null
-                            val profiles =
-                                try {
-                                    account.api.nativeGateway.profileDirectory().profiles
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    account.api.nativeGateway.knownDirectory?.profiles.orEmpty()
-                                }.toSet()
-                            QuickReplyActiveScope(
-                                accountKeyHash = externalHandoffAccountHash(account.storage.identity),
-                                origin = account.api.origin.toString(),
-                                hasActiveSession = account.api.hasSession(),
-                                authorizedProfiles = profiles,
-                            )
-                        },
-                        sender = { profile, sessionId, text ->
-                            val account = checkNotNull(dashboard.account) { "Account not signed in" }
-                            check(
-                                account.api.hasSession() &&
-                                    externalHandoffAccountHash(account.storage.identity) == target.accountKeyHash &&
-                                    account.api.origin.toString() == target.origin,
-                            ) { "Account or origin changed before send" }
-                            val custom = NotificationQuickReplySupport.customSender
-                            if (custom != null) {
-                                custom.sendReply(profile, sessionId, text)
-                            } else {
-                                val params =
-                                    JSONObject()
-                                        .put("session_id", sessionId)
-                                        .put("text", text)
-                                        .put("submission_id", UUID.randomUUID().toString())
-                                account.api.nativeGateway.callProfile(profile, "prompt.submit", params)
-                            }
-                        },
-                    )
+                    try {
+                        val dashboard = DashboardSessions.get(context.applicationContext)
+                        executeQuickReplyRequest(
+                            target = target,
+                            rawReplyText = replyText,
+                            nonceStore = NotificationQuickReplySupport.nonceStore(context),
+                            currentAccount = { dashboard.account },
+                            draftStoreFactory = { account -> ComposerDraftStore(context.applicationContext, account.storage) },
+                            customSender = NotificationQuickReplySupport.customSender,
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        QuickReplyOutcome.Failed("发送快捷回复失败，请打开应用核对")
+                    }
                 updateQuickReplyNotification(context.applicationContext, target, outcome)
             } finally {
                 pendingResult.finish()

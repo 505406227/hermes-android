@@ -177,6 +177,8 @@ internal fun ProfileSettingsBot(
                 scope.launch {
                     try {
                         store.refreshDirectory()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (failure: Exception) {
                         notice = botProfileFeedback(failure)
                     }
@@ -202,6 +204,8 @@ internal fun ProfileSettingsBot(
             scope.launch {
                 try {
                     store.reload(name)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     notice = botProfileFeedback(e)
                 } finally {

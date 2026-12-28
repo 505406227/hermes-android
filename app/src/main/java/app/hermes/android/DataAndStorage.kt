@@ -464,13 +464,34 @@ private fun StorageContent(
                     val chat = async { access.search.offlineContent() }
                     val count =
                         async(Dispatchers.IO) {
-                            runCatching { access.workbench.savedPreviews().sumOf { it.offlineCount() } }.getOrNull()
+                            try {
+                                access.workbench.savedPreviews().sumOf { it.offlineCount() }
+                            } catch (stop: CancellationException) {
+                                throw stop
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
                     val local =
                         async(Dispatchers.IO) {
-                            runCatching { access.temporary.inspect() }.getOrElse { TemporaryReview(emptyList(), incomplete = true) }
+                            try {
+                                access.temporary.inspect()
+                            } catch (stop: CancellationException) {
+                                throw stop
+                            } catch (_: Exception) {
+                                TemporaryReview(emptyList(), incomplete = true)
+                            }
                         }
-                    val photos = async(Dispatchers.IO) { runCatching { access.photos?.review() }.getOrNull() }
+                    val photos =
+                        async(Dispatchers.IO) {
+                            try {
+                                access.photos?.review()
+                            } catch (stop: CancellationException) {
+                                throw stop
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
                     val legacy =
                         async(Dispatchers.IO) {
                             try {
@@ -503,7 +524,13 @@ private fun StorageContent(
         if (inspecting != null || !access.current()) return@LaunchedEffect
         val restored =
             withContext(Dispatchers.IO) {
-                runCatching { access.personal.snapshot().takeIf { exportProof(access.grant.scope, it.export()) == proof } }.getOrNull()
+                try {
+                    access.personal.snapshot().takeIf { exportProof(access.grant.scope, it.export()) == proof }
+                } catch (stop: CancellationException) {
+                    throw stop
+                } catch (_: Exception) {
+                    null
+                }
             }
         if (access.current() && inspectedProof == proof) {
             inspecting = restored

@@ -171,6 +171,7 @@ class LegacyRecordsCleanupDeviceTest {
 
             assertTrue(prefFile(context, prev.chatFile).exists())
             assertTrue(prefFile(context, imported.chatFile).exists())
+            assertTrue(context.getDatabasePath(retiredDb).exists())
             assertTrue(context.getDatabasePath(prevRetiredDb).exists())
             assertTrue(activeAvatar.exists())
             assertTrue(retiredAvatar.exists())

@@ -180,6 +180,11 @@ internal class WorkspaceReadCache(
                 onPublished(body)
             }
             return body
+        } catch (cancelled: CancellationException) {
+            synchronized(lock) {
+                if (pending[key] === request) pending.remove(key)
+            }
+            throw cancelled
         } catch (e: Exception) {
             synchronized(lock) {
                 if (pending[key] === request) {

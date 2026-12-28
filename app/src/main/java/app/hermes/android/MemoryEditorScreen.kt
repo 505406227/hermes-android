@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +95,8 @@ private fun MemoryEditorContent(
     var loading by remember { mutableStateOf(false) }
     var entriesUnavailable by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf<Job?>(null) }
+    var refreshSeq by remember(profile) { mutableIntStateOf(0) }
+    var configOpSeq by remember(profile) { mutableIntStateOf(0) }
     var busy by remember(profile) { mutableStateOf(false) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
     var notice by remember(profile) { mutableStateOf<String?>(null) }
@@ -104,7 +107,12 @@ private fun MemoryEditorContent(
     var showPendingSheet by remember(profile) { mutableStateOf(false) }
 
     fun accessDenied() {
+        refreshSeq++
+        configOpSeq++
         reload?.cancel()
+        reload = null
+        loading = false
+        busy = false
         editingEntry = null
         configProvider = null
         resetConfirmTarget = null
@@ -118,6 +126,8 @@ private fun MemoryEditorContent(
 
     fun loadAll() {
         if (loading) return
+        reload?.cancel()
+        val seq = ++refreshSeq
         loading = true
         error = null
         entriesUnavailable = false
@@ -127,7 +137,9 @@ private fun MemoryEditorContent(
         reload =
             scope.launch {
                 try {
-                    status = client.getMemoryStatus(profile, includeConfig = true)
+                    val refreshed = client.getMemoryStatus(profile, includeConfig = true)
+                    if (seq != refreshSeq) return@launch
+                    status = refreshed
                     val (memList, usrList) =
                         try {
                             client.loadMemoryEntries(profile)
@@ -135,21 +147,51 @@ private fun MemoryEditorContent(
                             throw cancelled
                         } catch (err: Exception) {
                             if (err.isMemoryAccessDenied()) throw err
-                            entriesUnavailable = true
+                            if (seq == refreshSeq) entriesUnavailable = true
                             emptyList<MemoryChunkEntry>() to emptyList()
                         }
+                    if (seq != refreshSeq) return@launch
                     memoryEntries = memList
                     userEntries = usrList
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (err: Exception) {
+                    if (seq != refreshSeq) return@launch
                     if (err.isMemoryAccessDenied()) {
                         accessDenied()
                     } else {
                         error = err.message ?: "无法读取记忆状态"
                     }
                 } finally {
-                    loading = false
+                    if (seq == refreshSeq) loading = false
+                }
+            }
+    }
+
+    fun refreshAfterApplied() {
+        reload?.cancel()
+        val seq = ++refreshSeq
+        loading = false
+        reload =
+            scope.launch {
+                try {
+                    val refreshed = client.getMemoryStatus(profile, includeConfig = true)
+                    if (seq != refreshSeq) return@launch
+                    status = refreshed
+                    val (memList, usrList) = client.loadMemoryEntries(profile)
+                    if (seq != refreshSeq) return@launch
+                    memoryEntries = memList
+                    userEntries = usrList
+                    entriesUnavailable = false
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    if (seq != refreshSeq) return@launch
+                    if (err.isMemoryAccessDenied()) {
+                        accessDenied()
+                    } else {
+                        entriesUnavailable = true
+                    }
                 }
             }
     }
@@ -220,22 +262,28 @@ private fun MemoryEditorContent(
                                     checked = snap.config.memoryEnabled,
                                     enabled = !busy,
                                     onCheckedChange = { enabled ->
+                                        if (busy || loading) return@Switch
+                                        reload?.cancel()
+                                        reload = null
+                                        val rSeq = ++refreshSeq
+                                        val cSeq = ++configOpSeq
+                                        busy = true
+                                        error = null
                                         scope.launch {
-                                            busy = true
-                                            error = null
                                             try {
                                                 val updated = client.updateMemoryConfig(profile, memoryEnabled = enabled)
-                                                status = snap.copy(config = updated)
+                                                if (rSeq == refreshSeq) status = status?.copy(config = updated)
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
                                             } catch (err: Exception) {
+                                                if (cSeq != configOpSeq) return@launch
                                                 if (err.isMemoryAccessDenied()) {
                                                     accessDenied()
                                                 } else {
                                                     error = err.message ?: "保存 MEMORY.md 开关失败"
                                                 }
                                             } finally {
-                                                busy = false
+                                                if (cSeq == configOpSeq) busy = false
                                             }
                                         }
                                     },
@@ -253,22 +301,28 @@ private fun MemoryEditorContent(
                                     checked = snap.config.userProfileEnabled,
                                     enabled = !busy,
                                     onCheckedChange = { enabled ->
+                                        if (busy || loading) return@Switch
+                                        reload?.cancel()
+                                        reload = null
+                                        val rSeq = ++refreshSeq
+                                        val cSeq = ++configOpSeq
+                                        busy = true
+                                        error = null
                                         scope.launch {
-                                            busy = true
-                                            error = null
                                             try {
                                                 val updated = client.updateMemoryConfig(profile, userProfileEnabled = enabled)
-                                                status = snap.copy(config = updated)
+                                                if (rSeq == refreshSeq) status = status?.copy(config = updated)
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
                                             } catch (err: Exception) {
+                                                if (cSeq != configOpSeq) return@launch
                                                 if (err.isMemoryAccessDenied()) {
                                                     accessDenied()
                                                 } else {
                                                     error = err.message ?: "保存 USER.md 开关失败"
                                                 }
                                             } finally {
-                                                busy = false
+                                                if (cSeq == configOpSeq) busy = false
                                             }
                                         }
                                     },
@@ -287,22 +341,28 @@ private fun MemoryEditorContent(
                                     checked = snap.config.writeApproval,
                                     enabled = !busy,
                                     onCheckedChange = { enabled ->
+                                        if (busy || loading) return@Switch
+                                        reload?.cancel()
+                                        reload = null
+                                        val rSeq = ++refreshSeq
+                                        val cSeq = ++configOpSeq
+                                        busy = true
+                                        error = null
                                         scope.launch {
-                                            busy = true
-                                            error = null
                                             try {
                                                 val updated = client.updateMemoryConfig(profile, writeApproval = enabled)
-                                                status = snap.copy(config = updated)
+                                                if (rSeq == refreshSeq) status = status?.copy(config = updated)
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
                                             } catch (err: Exception) {
+                                                if (cSeq != configOpSeq) return@launch
                                                 if (err.isMemoryAccessDenied()) {
                                                     accessDenied()
                                                 } else {
                                                     error = err.message ?: "保存写入审批开关失败"
                                                 }
                                             } finally {
-                                                busy = false
+                                                if (cSeq == configOpSeq) busy = false
                                             }
                                         }
                                     },
@@ -319,6 +379,7 @@ private fun MemoryEditorContent(
                         HermesButton(
                             text = buttonText,
                             style = HermesButtonStyle.Tonal,
+                            enabled = !busy,
                             modifier = Modifier.fillMaxWidth().testTag("memory-open-pending"),
                             onClick = { showPendingSheet = true },
                         )
@@ -621,26 +682,7 @@ private fun MemoryEditorContent(
         PendingMemoryReviewSheet(
             profile = profile,
             client = client,
-            onApplied = {
-                scope.launch {
-                    try {
-                        val refreshed = client.getMemoryStatus(profile, includeConfig = true)
-                        status = refreshed
-                        val (memList, usrList) = client.loadMemoryEntries(profile)
-                        memoryEntries = memList
-                        userEntries = usrList
-                        entriesUnavailable = false
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        if (err.isMemoryAccessDenied()) {
-                            accessDenied()
-                        } else {
-                            entriesUnavailable = true
-                        }
-                    }
-                }
-            },
+            onApplied = ::refreshAfterApplied,
             onRemainingChanged = { remaining ->
                 status = status?.copy(pendingCount = remaining)
             },
