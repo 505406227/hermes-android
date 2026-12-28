@@ -15,18 +15,17 @@ import org.json.JSONObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 internal const val MAX_YAML_CONFIG_BYTES: Int = 1024 * 1024
-internal const val DEFAULT_WEBHOOK_COALESCE_WINDOW_SECONDS: Int = 30
-internal const val DEFAULT_WEBHOOK_COALESCE_MAX_WAIT_SECONDS: Int = 300
+internal const val ROLLBACK_DIFF_MAX_CHARS: Int = 4000
 private const val MAX_VAULT_CONFIG_HTTP_BYTES: Long = 4L * 1024L * 1024L
 
 private val vaultJsonMediaType = "application/json; charset=utf-8".toMediaType()
 private val envKeyRegex = Regex("""^[A-Za-z_][A-Za-z0-9_]{0,127}$""")
 private val webhookRouteNameRegex = Regex("""^[a-z0-9][a-z0-9_-]{0,63}$""")
-private val headerNameRegex = Regex("""^[A-Za-z0-9-]{1,64}$""")
 
 // ---------------------------------------------------------------------------
 // 1. Encrypted Local Vault models (`vault.*` JSON-RPC)
@@ -66,8 +65,7 @@ internal data class VaultEntryWriteInput(
     val tags: List<String> = emptyList(),
     val source: String? = null,
 ) {
-    override fun toString(): String =
-        "VaultEntryWriteInput(id=$id, name=$name, kind=$kind, secret=redacted, notes=redacted)"
+    override fun toString(): String = "VaultEntryWriteInput(id=$id, name=$name, kind=$kind, secret=redacted, notes=redacted)"
 }
 
 @Immutable
@@ -153,6 +151,7 @@ internal data class YamlValidationResult(
 internal data class RollbackCheckpoint(
     val id: String,
     val label: String,
+    val timestampIso: String = "",
     val timestampMs: Long = 0L,
     val sessionId: String? = null,
     val filesCount: Int = 0,
@@ -161,18 +160,34 @@ internal data class RollbackCheckpoint(
 )
 
 @Immutable
+internal data class RollbackListResult(
+    val enabled: Boolean,
+    val checkpoints: List<RollbackCheckpoint> = emptyList(),
+)
+
+@Immutable
 internal data class RollbackDiffResult(
     val checkpointId: String,
     val summary: String = "",
     val changedFiles: List<String> = emptyList(),
     val unifiedDiff: String = "",
+    val rendered: String? = null,
 )
 
 @Immutable
 internal data class RollbackRestoreResult(
     val ok: Boolean,
     val checkpointId: String,
+    val restoredTo: String? = null,
+    val reason: String? = null,
+    val directory: String? = null,
+    val file: String? = null,
     val restoredFiles: List<String> = emptyList(),
+    val skippedUserEdits: List<String> = emptyList(),
+    val skippedOversize: List<String> = emptyList(),
+    val failedDeletes: List<String> = emptyList(),
+    val historyRemoved: Int = 0,
+    val error: String? = null,
     val message: String = "",
 )
 
@@ -180,87 +195,90 @@ internal data class RollbackRestoreResult(
 internal data class OpsCheckpointsSnapshot(
     val checkpoints: List<RollbackCheckpoint> = emptyList(),
     val totalBytes: Long = 0L,
-    val retentionCount: Int? = null,
 )
 
 @Immutable
 internal data class OpsCheckpointPruneResult(
-    val ok: Boolean,
-    val prunedCount: Int,
-    val freedBytes: Long,
+    val started: Boolean,
+    val pid: Long? = null,
+    val jobName: String = "",
 )
 
 // ---------------------------------------------------------------------------
-// 5. Inbound Webhooks models (`/api/webhooks*`)
+// 5. Inbound Webhooks models (`/api/webhooks*` + `/api/messaging/platforms/webhook`)
 // ---------------------------------------------------------------------------
 
-internal enum class WebhookSignatureAlgorithm(
+internal enum class WebhookSignatureScheme(
     val wireValue: String,
     val label: String,
+    val headerHint: String,
 ) {
-    HMAC_SHA256("hmac-sha256", "HMAC-SHA256"),
-    HMAC_SHA1("hmac-sha1", "HMAC-SHA1"),
-    BEARER("bearer", "Bearer Token"),
-    NONE("none", "无签名校验"),
+    GENERIC("generic", "Generic HMAC", "X-Hermes-Signature-256"),
+    GITHUB("github", "GitHub", "X-Hub-Signature-256"),
+    GITLAB("gitlab", "GitLab Token", "X-Gitlab-Token"),
+    LINEAR("linear", "Linear", "Linear-Signature"),
     ;
 
     companion object {
-        fun fromWire(raw: String?): WebhookSignatureAlgorithm =
-            entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase(Locale.ROOT) } ?: HMAC_SHA256
+        fun fromWire(raw: String?): WebhookSignatureScheme =
+            entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase(Locale.ROOT) } ?: GENERIC
     }
 }
 
 @Immutable
-internal data class WebhookCoalesceConfig(
-    val enabled: Boolean = false,
-    val key: String = "",
-    val windowSeconds: Int = DEFAULT_WEBHOOK_COALESCE_WINDOW_SECONDS,
-    val maxWaitSeconds: Int = DEFAULT_WEBHOOK_COALESCE_MAX_WAIT_SECONDS,
+internal data class WebhookPlatformRuntime(
+    val enabled: Boolean,
+    val configured: Boolean,
+    val gatewayRunning: Boolean,
+    val state: String,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val ingressUrl: String? = null,
+    val disabledByRelay: Boolean = false,
+    val relayFronted: Boolean = false,
+    val relayExclusive: Boolean = false,
+)
+
+@Immutable
+internal data class WebhookToggleResult(
+    val ok: Boolean,
+    val enabled: Boolean,
+    val hotServed: Boolean,
+    val liveState: String? = null,
+    val liveDetail: String? = null,
 )
 
 @Immutable
 internal data class WebhookRouteConfig(
     val name: String,
     val enabled: Boolean = true,
-    val profile: String? = null,
-    val promptTemplate: String = "",
-    val deliver: String = "inbox",
-    val signatureAlgorithm: WebhookSignatureAlgorithm = WebhookSignatureAlgorithm.HMAC_SHA256,
-    val signatureHeader: String = "X-Hermes-Signature-256",
-    val secretEnv: String = "",
-    val coalesce: WebhookCoalesceConfig = WebhookCoalesceConfig(),
-    val batchEnabled: Boolean = true,
-    val signatureScheme: String? = null,
-    val secret: String? = null,
     val description: String = "",
     val events: List<String> = emptyList(),
+    val promptTemplate: String = "",
+    val script: String = "",
+    val skills: List<String> = emptyList(),
+    val deliver: String = "log",
+    val deliverOnly: Boolean = false,
+    val deliverChatId: String? = null,
+    val signatureScheme: WebhookSignatureScheme = WebhookSignatureScheme.GENERIC,
+    val secret: String? = null,
     val secretSet: Boolean = false,
     val url: String = "",
+    val createdAt: String = "",
 ) {
-    fun inboundPath(profilePrefix: Boolean = false): String {
-        val base = "/webhooks/$name"
-        return if (profilePrefix && !profile.isNullOrBlank()) "/p/$profile$base" else base
-    }
-
-    /** Maps to live v1.0.8 `WebhookCreate.signature` (`generic | github | gitlab | linear`). */
-    fun resolvedWireSignature(): String {
-        val explicit = signatureScheme?.trim()?.lowercase(Locale.ROOT)
-        if (explicit in LIVE_WEBHOOK_SIGNATURES) return explicit!!
-        val headerLower = signatureHeader.trim().lowercase(Locale.ROOT)
-        return when {
-            "hub" in headerLower || "github" in headerLower -> "github"
-            "gitlab" in headerLower -> "gitlab"
-            "linear" in headerLower -> "linear"
-            else -> "generic"
-        }
-    }
+    fun inboundPath(): String = url.ifBlank { "/webhooks/$name" }
 
     override fun toString(): String =
-        "WebhookRouteConfig(name=$name, enabled=$enabled, deliver=$deliver, secretSet=$secretSet, secret=redacted)"
+        "WebhookRouteConfig(name=$name, enabled=$enabled, deliver=$deliver, signature=${signatureScheme.wireValue}, " +
+            "secretSet=$secretSet, secret=redacted)"
+}
 
-    companion object {
-        internal val LIVE_WEBHOOK_SIGNATURES: Set<String> = setOf("generic", "github", "gitlab", "linear")
-    }
+@Immutable
+internal data class WebhookUpsertResult(
+    val route: WebhookRouteConfig,
+    val oneTimeSecret: String? = null,
+) {
+    override fun toString(): String = "WebhookUpsertResult(route=${route.name}, hasOneTimeSecret=${!oneTimeSecret.isNullOrBlank()})"
 }
 
 @Immutable
@@ -284,24 +302,9 @@ internal fun validateWebhookRouteConfig(route: WebhookRouteConfig): List<String>
     if (!isValidWebhookRouteName(route.name)) {
         errors.add("路由名仅支持小写字母、数字、连字符和下划线（1-64 字符）")
     }
-    if (route.signatureAlgorithm != WebhookSignatureAlgorithm.NONE) {
-        if (!headerNameRegex.matches(route.signatureHeader.trim())) {
-            errors.add("签名请求头名称无效")
-        }
-        if (route.secretEnv.isNotBlank() && !isValidEnvVarKey(route.secretEnv)) {
-            errors.add("签名密钥环境变量名无效")
-        }
-    }
-    if (route.coalesce.enabled) {
-        if (route.coalesce.windowSeconds !in 1..3600) {
-            errors.add("聚合窗口时长须在 1 到 3600 秒之间")
-        }
-        if (route.coalesce.maxWaitSeconds !in 1..3600) {
-            errors.add("最大等待时长须在 1 到 3600 秒之间")
-        }
-        if (route.coalesce.maxWaitSeconds < route.coalesce.windowSeconds) {
-            errors.add("最大等待时长不能小于聚合窗口时长")
-        }
+    val cleanDeliver = route.deliver.trim().ifEmpty { "log" }
+    if (route.deliverOnly && cleanDeliver == "log") {
+        errors.add("仅投递模式不能选择 log，请指定实际投递目标")
     }
     return errors
 }
@@ -440,7 +443,10 @@ internal class VaultAndConfigClient(
                     if (input.url.isNotBlank()) put("url", input.url.trim())
                     if (input.notes.isNotBlank()) put("notes", input.notes)
                     if (input.tags.isNotEmpty()) put("tags", JSONArray(input.tags.map(String::trim).filter(String::isNotEmpty)))
-                    input.source?.trim()?.takeIf { it.isNotEmpty() }?.let { put("source", it) }
+                    input.source
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("source", it) }
                 }
         val obj = rpc.call("vault.add", params, beforeSend)
         return parseVaultEntry(obj.optJSONObject("item") ?: obj.optJSONObject("entry") ?: obj)
@@ -751,103 +757,119 @@ internal class VaultAndConfigClient(
     // =========================================================================
 
     suspend fun listRollbackCheckpoints(
-        sessionId: String? = null,
+        sessionId: String,
         beforeSend: () -> Unit = {},
-    ): List<RollbackCheckpoint> {
-        val params =
-            profileParams().apply {
-                sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
-            }
+    ): RollbackListResult {
+        val cleanSession = sessionId.trim()
+        require(cleanSession.isNotEmpty() && cleanSession.none(Char::isISOControl)) { "请先打开一个有效会话再查看检查点" }
+        val params = profileParams().put("session_id", cleanSession)
         val obj = rpc.call("rollback.list", params, beforeSend)
-        return parseCheckpointsArray(obj.optJSONArray("checkpoints") ?: obj.optJSONArray("items"))
+        val enabled = obj.optBoolean("enabled", true)
+        return RollbackListResult(
+            enabled = enabled,
+            checkpoints = parseCheckpointsArray(obj.optJSONArray("checkpoints")),
+        )
     }
 
     suspend fun diffRollbackCheckpoint(
-        checkpointId: String,
-        sessionId: String? = null,
+        hash: String,
+        sessionId: String,
         beforeSend: () -> Unit = {},
     ): RollbackDiffResult {
-        val cleanId = checkpointId.trim()
-        require(cleanId.isNotEmpty() && cleanId.none(Char::isISOControl)) { "检查点 ID 无效" }
+        val cleanSession = sessionId.trim()
+        require(cleanSession.isNotEmpty() && cleanSession.none(Char::isISOControl)) { "会话 ID 无效" }
+        val cleanHash = hash.trim()
+        require(cleanHash.isNotEmpty() && cleanHash.none(Char::isISOControl)) { "检查点 hash 无效" }
         val params =
             profileParams()
-                .put("checkpoint_id", cleanId)
-                .put("id", cleanId)
-                .apply {
-                    sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
-                }
+                .put("session_id", cleanSession)
+                .put("hash", cleanHash)
         val obj = rpc.call("rollback.diff", params, beforeSend)
-        val changedFiles = obj.optJSONArray("files")?.toVcStrings().orEmpty()
         return RollbackDiffResult(
-            checkpointId = cleanId,
-            summary = obj.vcString("summary").orEmpty(),
-            changedFiles = changedFiles,
-            unifiedDiff = (obj.opt("diff") as? String) ?: (obj.opt("unified_diff") as? String) ?: "",
+            checkpointId = cleanHash,
+            summary = obj.vcString("stat").orEmpty(),
+            changedFiles = obj.optJSONArray("files")?.toVcStrings().orEmpty(),
+            unifiedDiff = (obj.opt("diff") as? String) ?: "",
+            rendered = obj.opt("rendered") as? String,
         )
     }
 
     suspend fun restoreRollbackCheckpoint(
-        checkpointId: String,
-        sessionId: String? = null,
+        hash: String,
+        sessionId: String,
+        filePath: String? = null,
+        revertAll: Boolean = false,
         confirmedByUser: Boolean,
         beforeSend: () -> Unit = {},
     ): RollbackRestoreResult {
         require(confirmedByUser) { "执行检查点回滚前必须经过用户明确确认" }
-        val cleanId = checkpointId.trim()
-        require(cleanId.isNotEmpty() && cleanId.none(Char::isISOControl)) { "检查点 ID 无效" }
+        val cleanSession = sessionId.trim()
+        require(cleanSession.isNotEmpty() && cleanSession.none(Char::isISOControl)) { "会话 ID 无效" }
+        val cleanHash = hash.trim()
+        require(cleanHash.isNotEmpty() && cleanHash.none(Char::isISOControl)) { "检查点 hash 无效" }
+        val cleanFile = filePath?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanFile != null) {
+            require(cleanFile.none(Char::isISOControl)) { "文件路径无效" }
+            require(!revertAll) { "单文件恢复固定覆盖整文件，不能与 --all 同时使用" }
+        }
         val params =
             profileParams()
-                .put("checkpoint_id", cleanId)
-                .put("id", cleanId)
-                .put("confirm", true)
+                .put("session_id", cleanSession)
+                .put("hash", cleanHash)
                 .apply {
-                    sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
+                    if (cleanFile != null) put("file_path", cleanFile)
+                    if (revertAll) put("all", true)
                 }
         val obj = rpc.call("rollback.restore", params, beforeSend)
+        // Upstream rollback.restore returns RPC OK even on failure; fail closed unless success == true.
+        val ok = obj.opt("success") == true
+        val error = obj.vcString("error")
         return RollbackRestoreResult(
-            ok = obj.optBoolean("ok", obj.optBoolean("restored", true)),
-            checkpointId = cleanId,
+            ok = ok,
+            checkpointId = cleanHash,
+            restoredTo = obj.vcString("restored_to"),
+            reason = obj.vcString("reason"),
+            directory = obj.vcString("directory"),
+            file = obj.vcString("file"),
             restoredFiles = obj.optJSONArray("restored_files")?.toVcStrings().orEmpty(),
-            message = obj.vcString("message").orEmpty(),
+            skippedUserEdits = obj.optJSONArray("skipped_user_edits")?.toVcStrings().orEmpty(),
+            skippedOversize = obj.optJSONArray("skipped_oversize")?.toVcStrings().orEmpty(),
+            failedDeletes = obj.optJSONArray("failed_deletes")?.toVcStrings().orEmpty(),
+            historyRemoved = obj.vcLong("history_removed")?.toInt()?.coerceAtLeast(0) ?: 0,
+            error = error,
+            message = if (ok) obj.vcString("reason").orEmpty() else error ?: "服务端未确认回滚成功",
         )
     }
 
     suspend fun listOpsCheckpoints(beforeSend: () -> Unit = {}): OpsCheckpointsSnapshot {
         val url = withProfile("/api/ops/checkpoints").build()
         val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
-        // Live v1.0.8 GET /api/ops/checkpoints returns {sessions: [{session, files, bytes}], total_bytes}.
-        val arr = obj.optJSONArray("sessions") ?: obj.optJSONArray("checkpoints") ?: obj.optJSONArray("items")
+        val arr = obj.optJSONArray("sessions") ?: obj.optJSONArray("checkpoints")
         return OpsCheckpointsSnapshot(
-            checkpoints = parseCheckpointsArray(arr),
+            checkpoints = parseOpsCheckpointDirs(arr),
             totalBytes = obj.vcLong("total_bytes") ?: obj.vcLong("size_bytes") ?: 0L,
-            retentionCount = obj.vcLong("retention_count")?.toInt(),
         )
     }
 
-    suspend fun pruneOpsCheckpoints(
-        keepCount: Int,
-        beforeSend: () -> Unit = {},
-    ): OpsCheckpointPruneResult {
-        require(keepCount in 0..500) { "保留数量须在 0 到 500 之间" }
+    suspend fun pruneOpsCheckpoints(beforeSend: () -> Unit = {}): OpsCheckpointPruneResult {
+        // Upstream v1.1.2 POST /api/ops/checkpoints/prune accepts no body (ignores keep) and only starts a detached CLI job.
         val url = withProfile("/api/ops/checkpoints/prune").build()
-        val body = JSONObject().put("keep", keepCount)
-        val obj = executeJson(Request.Builder().url(url).post(oneShotJson(body)), beforeSend)
+        val obj = executeJson(Request.Builder().url(url).post(oneShotJson(JSONObject())), beforeSend)
         return OpsCheckpointPruneResult(
-            ok = obj.optBoolean("ok", true),
-            prunedCount = obj.vcLong("pruned")?.toInt() ?: obj.vcLong("removed")?.toInt() ?: 0,
-            freedBytes = obj.vcLong("freed_bytes") ?: 0L,
+            started = obj.opt("ok") == true,
+            pid = obj.vcLong("pid"),
+            jobName = obj.vcString("name").orEmpty(),
         )
     }
 
     // =========================================================================
-    // E. Inbound Webhooks CRUD (`/api/webhooks*`)
+    // E. Inbound Webhooks CRUD (`/api/webhooks*` + `/api/messaging/platforms/webhook`)
     // =========================================================================
 
     suspend fun listWebhooks(beforeSend: () -> Unit = {}): WebhooksSnapshot {
         val url = withProfile("/api/webhooks").build()
         val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
-        // Live v1.0.8 GET /api/webhooks returns {enabled, base_url, subscriptions: [...]}.
-        val arr = obj.optJSONArray("subscriptions") ?: obj.optJSONArray("routes") ?: obj.optJSONArray("webhooks")
+        val arr = obj.optJSONArray("subscriptions")
         val routes =
             buildList {
                 if (arr != null) {
@@ -864,53 +886,85 @@ internal class VaultAndConfigClient(
         )
     }
 
+    suspend fun getWebhookPlatformStatus(beforeSend: () -> Unit = {}): WebhookPlatformRuntime? {
+        val url = withProfile("/api/messaging/platforms").build()
+        val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
+        val platforms = obj.optJSONArray("platforms") ?: return null
+        for (i in 0 until platforms.length()) {
+            val row = platforms.optJSONObject(i) ?: continue
+            if (row.vcString("id") != "webhook") continue
+            return WebhookPlatformRuntime(
+                enabled = row.optBoolean("enabled", false),
+                configured = row.optBoolean("configured", false),
+                gatewayRunning = row.optBoolean("gateway_running", false),
+                state = row.vcString("state").orEmpty(),
+                errorCode = row.vcString("error_code"),
+                errorMessage = row.vcString("error_message")?.let(::sanitizeFreeTextHostPaths),
+                ingressUrl = row.vcString("ingress_url"),
+                disabledByRelay = row.optBoolean("disabled_by_relay", false),
+                relayFronted = row.optBoolean("relay_fronted", false),
+                relayExclusive = row.optBoolean("relay_exclusive", false),
+            )
+        }
+        return null
+    }
+
     suspend fun setWebhooksEnabled(
         enabled: Boolean,
         beforeSend: () -> Unit = {},
-    ): Boolean {
-        val url = withProfile("/api/webhooks/enable").build()
-        val body = JSONObject().put("enabled", enabled)
-        val obj = executeJson(Request.Builder().url(url).post(oneShotJson(body)), beforeSend)
-        return obj.optBoolean("enabled", enabled)
+    ): WebhookToggleResult {
+        // Native v1.1.2 toggle: PUT /api/messaging/platforms/webhook changes only `enabled` without restarting or touching other fields.
+        val url = withProfile("/api/messaging/platforms/webhook").build()
+        val body =
+            JSONObject()
+                .put("enabled", enabled)
+                .put("env", JSONObject())
+                .put("clear_env", JSONArray())
+                .apply { profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) } }
+        val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
+        val live = obj.optJSONObject("live")
+        return WebhookToggleResult(
+            ok = obj.opt("ok") == true,
+            enabled = enabled,
+            hotServed = obj.optBoolean("hot_served", false),
+            liveState = live?.vcString("state"),
+            liveDetail = live?.vcString("detail")?.let(::sanitizeFreeTextHostPaths),
+        )
     }
 
     suspend fun upsertWebhookRoute(
         route: WebhookRouteConfig,
         beforeSend: () -> Unit = {},
-    ): WebhookRouteConfig {
+    ): WebhookUpsertResult {
         val validationErrors = validateWebhookRouteConfig(route)
         require(validationErrors.isEmpty()) { validationErrors.first() }
         val url = withProfile("/api/webhooks").build()
-        // Live v1.0.8 WebhookCreate expects {name, description, events, prompt, deliver, secret, signature (generic|github|gitlab|linear)}.
+        val cleanDeliver = route.deliver.trim().ifEmpty { "log" }
         val body =
             JSONObject()
                 .put("name", route.name.trim())
-                .put("enabled", route.enabled)
                 .put("prompt", route.promptTemplate)
-                .put("deliver", route.deliver.trim().ifEmpty { "log" })
-                .put("signature", route.resolvedWireSignature())
-                .put("batch_enabled", route.batchEnabled)
+                .put("deliver", cleanDeliver)
+                .put("deliver_only", route.deliverOnly)
+                .put("signature", route.signatureScheme.wireValue)
                 .apply {
                     if (route.description.isNotBlank()) put("description", route.description.trim())
                     if (route.events.isNotEmpty()) put("events", JSONArray(route.events))
-                    route.secret?.trim()?.takeIf { it.isNotEmpty() }?.let { put("secret", it) }
-                    route.profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
-                    if (route.signatureHeader.isNotBlank()) put("signature_header", route.signatureHeader.trim())
-                    route.secretEnv.trim().takeIf { it.isNotEmpty() }?.let { put("secret_env", it) }
-                    if (route.coalesce.enabled) {
-                        put(
-                            "coalesce",
-                            JSONObject()
-                                .put("key", route.coalesce.key.trim())
-                                .put("window_seconds", route.coalesce.windowSeconds)
-                                .put("max_wait_seconds", route.coalesce.maxWaitSeconds),
-                        )
-                    } else {
-                        put("coalesce", JSONObject.NULL)
-                    }
+                    if (route.script.isNotBlank()) put("script", route.script)
+                    if (route.skills.isNotEmpty()) put("skills", JSONArray(route.skills))
+                    route.deliverChatId
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("deliver_chat_id", it) }
+                    route.secret
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("secret", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).post(oneShotJson(body)), beforeSend)
-        return parseWebhookRoute(obj.optJSONObject("route") ?: obj.optJSONObject("webhook") ?: obj) ?: route
+        val parsed = parseWebhookRoute(obj) ?: route
+        val secret = obj.vcString("secret")
+        return WebhookUpsertResult(route = parsed.copy(secret = null), oneTimeSecret = secret)
     }
 
     suspend fun setWebhookRouteEnabled(
@@ -923,6 +977,9 @@ internal class VaultAndConfigClient(
         val url = withProfile("/api/webhooks/$clean/enabled").build()
         val body = JSONObject().put("enabled", enabled)
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
+        if (obj.opt("ok") != true) {
+            throw ApiException(obj.vcString("detail") ?: obj.vcString("error") ?: "服务端未确认路由启停变更", 502)
+        }
         return obj.optBoolean("enabled", enabled)
     }
 
@@ -934,7 +991,10 @@ internal class VaultAndConfigClient(
         require(isValidWebhookRouteName(clean)) { "Webhook 路由名无效" }
         val url = withProfile("/api/webhooks/$clean").build()
         val obj = executeJson(Request.Builder().url(url).delete(), beforeSend)
-        return obj.optBoolean("ok", obj.optBoolean("deleted", true))
+        if (obj.opt("ok") != true) {
+            throw ApiException(obj.vcString("detail") ?: obj.vcString("error") ?: "服务端未确认删除路由", 502)
+        }
+        return true
     }
 
     // =========================================================================
@@ -953,8 +1013,7 @@ internal class VaultAndConfigClient(
                 profile?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("profile", it) }
             }
 
-    private fun oneShotJson(body: JSONObject) =
-        OneShotRequestBody(body.toString().encodeToByteArray(), vaultJsonMediaType)
+    private fun oneShotJson(body: JSONObject) = OneShotRequestBody(body.toString().encodeToByteArray(), vaultJsonMediaType)
 
     private fun parseVaultEntry(obj: JSONObject): VaultEntrySummary? {
         val id = obj.vcString("id") ?: obj.vcString("entry_id") ?: return null
@@ -1033,24 +1092,41 @@ internal class VaultAndConfigClient(
         return buildList {
             for (i in 0 until arr.length()) {
                 val row = arr.optJSONObject(i) ?: continue
-                val id = row.vcString("id") ?: row.vcString("checkpoint_id") ?: row.vcString("session") ?: continue
-                val filesCount =
-                    row.vcLong("files_count")?.toInt()
-                        ?: row.vcLong("files")?.toInt()
-                        ?: row.optJSONArray("files")?.length()
-                        ?: 0
+                val hash = row.vcString("hash") ?: continue
+                val iso = row.vcString("timestamp").orEmpty()
+                val parsedMs =
+                    if (iso.isNotEmpty()) {
+                        runCatching { Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
+                    } else {
+                        0L
+                    }
+                val message = row.vcString("message").orEmpty()
                 add(
                     RollbackCheckpoint(
-                        id = id,
-                        label = row.vcString("label") ?: row.vcString("title") ?: row.vcString("session") ?: id,
-                        timestampMs =
-                            row.vcLong("timestamp_ms")
-                                ?: row.vcLong("created_at")?.let { if (it < 10_000_000_000L) it * 1000L else it }
-                                ?: 0L,
-                        sessionId = row.vcString("session_id") ?: row.vcString("session"),
-                        filesCount = filesCount,
-                        sizeBytes = row.vcLong("size_bytes") ?: row.vcLong("bytes") ?: row.vcLong("size"),
-                        summary = row.vcString("summary") ?: row.vcString("reason") ?: "",
+                        id = hash,
+                        label = message.ifEmpty { hash },
+                        timestampIso = iso,
+                        timestampMs = parsedMs,
+                        summary = message,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseOpsCheckpointDirs(arr: JSONArray?): List<RollbackCheckpoint> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val name = row.vcString("session") ?: continue
+                add(
+                    RollbackCheckpoint(
+                        id = name,
+                        label = name,
+                        sessionId = name,
+                        filesCount = row.vcLong("files")?.toInt() ?: 0,
+                        sizeBytes = row.vcLong("bytes"),
                     ),
                 )
             }
@@ -1059,54 +1135,22 @@ internal class VaultAndConfigClient(
 
     private fun parseWebhookRoute(row: JSONObject): WebhookRouteConfig? {
         val name = row.vcString("name") ?: return null
-        val coalesceObj = row.optJSONObject("coalesce")
-        val coalesce =
-            if (coalesceObj != null) {
-                WebhookCoalesceConfig(
-                    enabled = coalesceObj.optBoolean("enabled", true),
-                    key = coalesceObj.vcString("key").orEmpty(),
-                    windowSeconds =
-                        coalesceObj.vcLong("window_seconds")?.toInt()
-                            ?: DEFAULT_WEBHOOK_COALESCE_WINDOW_SECONDS,
-                    maxWaitSeconds =
-                        coalesceObj.vcLong("max_wait_seconds")?.toInt()
-                            ?: DEFAULT_WEBHOOK_COALESCE_MAX_WAIT_SECONDS,
-                )
-            } else {
-                WebhookCoalesceConfig(enabled = false)
-            }
-        val liveSignature = row.vcString("signature")?.lowercase(Locale.ROOT)
-        val defaultHeaderForScheme =
-            when (liveSignature) {
-                "github" -> "X-Hub-Signature-256"
-                "gitlab" -> "X-Gitlab-Token"
-                "linear" -> "Linear-Signature"
-                else -> "X-Hermes-Signature-256"
-            }
-        val sigAlgo =
-            when {
-                row.vcString("signature_algorithm") != null ->
-                    WebhookSignatureAlgorithm.fromWire(row.vcString("signature_algorithm"))
-                liveSignature == "gitlab" -> WebhookSignatureAlgorithm.BEARER
-                else -> WebhookSignatureAlgorithm.HMAC_SHA256
-            }
         return WebhookRouteConfig(
             name = name,
             enabled = row.optBoolean("enabled", true),
-            profile = row.vcString("profile"),
-            promptTemplate = (row.opt("prompt") as? String) ?: (row.opt("prompt_template") as? String) ?: "",
-            deliver = row.vcString("deliver") ?: "log",
-            signatureAlgorithm = sigAlgo,
-            signatureHeader = row.vcString("signature_header") ?: defaultHeaderForScheme,
-            secretEnv = row.vcString("secret_env").orEmpty(),
-            coalesce = coalesce,
-            batchEnabled = row.optBoolean("batch_enabled", true),
-            signatureScheme = liveSignature,
-            secret = row.vcString("secret"),
             description = row.vcString("description").orEmpty(),
             events = row.optJSONArray("events")?.toVcStrings().orEmpty(),
-            secretSet = row.optBoolean("secret_set", row.vcString("secret") != null),
+            promptTemplate = (row.opt("prompt") as? String).orEmpty(),
+            script = (row.opt("script") as? String).orEmpty(),
+            skills = row.optJSONArray("skills")?.toVcStrings().orEmpty(),
+            deliver = row.vcString("deliver") ?: "log",
+            deliverOnly = row.optBoolean("deliver_only", false),
+            deliverChatId = row.vcString("deliver_chat_id"),
+            signatureScheme = WebhookSignatureScheme.fromWire(row.vcString("signature")),
+            secret = null,
+            secretSet = row.optBoolean("secret_set", false),
             url = row.vcString("url").orEmpty(),
+            createdAt = row.vcString("created_at").orEmpty(),
         )
     }
 

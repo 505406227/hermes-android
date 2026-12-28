@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesShimmerList
@@ -64,20 +65,36 @@ internal enum class VaultConfigTab(
 internal data class VaultAndConfigUiState(
     val serverLabel: String = "本机",
     val profile: String = "default",
+    val activeSessionId: String? = null,
     val activeTab: VaultConfigTab = VaultConfigTab.VAULT,
     val vault: VaultListResult = VaultListResult(locked = true),
     val envVars: List<EnvVarEntry> = emptyList(),
     val revealedEnvValues: Map<String, String> = emptyMap(),
     val rawYaml: RawYamlConfigDocument = RawYamlConfigDocument(yaml = ""),
     val checkpoints: List<RollbackCheckpoint> = emptyList(),
+    val checkpointsEnabled: Boolean = true,
+    val checkpointsLoaded: Boolean = false,
+    val checkpointsError: String? = null,
+    val opsCheckpoints: List<RollbackCheckpoint> = emptyList(),
     val opsCheckpointsTotalBytes: Long = 0L,
+    val opsCheckpointsError: String? = null,
+    val historyRewoundCount: Int = 0,
     val activeDiff: RollbackDiffResult? = null,
     val webhooks: WebhooksSnapshot = WebhooksSnapshot(),
+    val webhooksLoaded: Boolean = false,
+    val webhooksError: String? = null,
+    val webhookRuntime: WebhookPlatformRuntime? = null,
+    val webhookRuntimeError: String? = null,
+    val oneTimeWebhookSecret: Pair<String, String>? = null,
     val loading: Boolean = false,
     val saving: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
-)
+) {
+    override fun toString(): String =
+        "VaultAndConfigUiState(server=$serverLabel, profile=$profile, session=$activeSessionId, tab=$activeTab, " +
+            "revealedEnvCount=${revealedEnvValues.size}, hasOneTimeSecret=${oneTimeWebhookSecret != null})"
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -96,14 +113,17 @@ internal fun VaultAndConfigScreen(
     onSaveEnvVar: (key: String, value: String) -> Unit = { _, _ -> },
     onDeleteEnvVar: (key: String) -> Unit = {},
     onSaveRawYaml: (yaml: String, expectedHash: String?) -> Unit = { _, _ -> },
-    onInspectCheckpointDiff: (checkpointId: String) -> Unit = {},
+    onInspectCheckpointDiff: (hash: String) -> Unit = {},
     onCloseCheckpointDiff: () -> Unit = {},
-    onRestoreCheckpointConfirmed: (checkpointId: String) -> Unit = {},
-    onPruneCheckpoints: (keepCount: Int) -> Unit = {},
+    onRestoreCheckpointConfirmed: (hash: String, filePath: String?, revertAll: Boolean) -> Unit = { _, _, _ -> },
+    onPruneCheckpoints: () -> Unit = {},
     onToggleWebhooksGlobal: (Boolean) -> Unit = {},
     onUpsertWebhookRoute: (WebhookRouteConfig) -> Unit = {},
+    onDismissOneTimeSecret: () -> Unit = {},
+    onCopySecret: (String) -> Unit = {},
     onToggleWebhookRoute: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
     onDeleteWebhookRoute: (name: String) -> Unit = {},
+    onOpenBoundSession: (() -> Unit)? = null,
     onBack: () -> Unit = {},
 ) {
     SelfAppControlGuard.ProtectScreen()
@@ -123,11 +143,14 @@ internal fun VaultAndConfigScreen(
     var yamlDraft by remember(state.rawYaml.yaml, state.rawYaml.hash) { mutableStateOf(state.rawYaml.yaml) }
     var showYamlSaveConfirm by rememberSaveable { mutableStateOf(false) }
 
-    var restoreCheckpointConfirm by remember { mutableStateOf<RollbackCheckpoint?>(null) }
+    var restoreCheckpointConfirm by remember(state.activeSessionId, state.profile) {
+        mutableStateOf<Pair<String, RollbackCheckpoint>?>(null)
+    }
+    var showPruneConfirm by rememberSaveable(state.profile) { mutableStateOf(false) }
 
-    var editingWebhook by remember { mutableStateOf<WebhookRouteConfig?>(null) }
-    var showAddWebhookDialog by rememberSaveable { mutableStateOf(false) }
-    var deleteWebhookConfirm by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingWebhook by remember(state.profile) { mutableStateOf<WebhookRouteConfig?>(null) }
+    var showAddWebhookDialog by rememberSaveable(state.profile) { mutableStateOf(false) }
+    var deleteWebhookConfirm by rememberSaveable(state.profile) { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onBack)
 
@@ -308,7 +331,7 @@ internal fun VaultAndConfigScreen(
                 }
             }
             VaultConfigTab.CHECKPOINTS -> {
-                if (state.loading && state.checkpoints.isEmpty()) {
+                if (state.loading && !state.checkpointsLoaded && state.opsCheckpoints.isEmpty()) {
                     HermesShimmerList(
                         count = 3,
                         lines = 2,
@@ -316,17 +339,30 @@ internal fun VaultAndConfigScreen(
                     )
                 } else {
                     CheckpointsTabContent(
+                        activeSessionId = state.activeSessionId,
                         checkpoints = state.checkpoints,
+                        checkpointsEnabled = state.checkpointsEnabled,
+                        checkpointsLoaded = state.checkpointsLoaded,
+                        checkpointsError = state.checkpointsError,
+                        opsDirs = state.opsCheckpoints,
                         totalBytes = state.opsCheckpointsTotalBytes,
+                        opsError = state.opsCheckpointsError,
+                        historyRewoundCount = state.historyRewoundCount,
+                        saving = state.saving,
+                        onOpenBoundSession = onOpenBoundSession,
                         onInspectDiff = onInspectCheckpointDiff,
-                        onRequestRestore = { restoreCheckpointConfirm = it },
-                        onPruneKeep5 = { onPruneCheckpoints(5) },
+                        onRequestRestore = { cp ->
+                            state.activeSessionId?.takeIf(String::isNotBlank)?.let { sid ->
+                                restoreCheckpointConfirm = sid to cp
+                            }
+                        },
+                        onRequestPrune = { showPruneConfirm = true },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
             }
             VaultConfigTab.WEBHOOKS -> {
-                if (state.loading && state.webhooks.routes.isEmpty()) {
+                if (state.loading && !state.webhooksLoaded && state.webhooks.routes.isEmpty()) {
                     HermesShimmerList(
                         count = 3,
                         lines = 2,
@@ -335,6 +371,11 @@ internal fun VaultAndConfigScreen(
                 } else {
                     WebhooksTabContent(
                         snapshot = state.webhooks,
+                        loaded = state.webhooksLoaded,
+                        loadError = state.webhooksError,
+                        runtime = state.webhookRuntime,
+                        runtimeError = state.webhookRuntimeError,
+                        saving = state.saving,
                         onToggleGlobal = onToggleWebhooksGlobal,
                         onAdd = { showAddWebhookDialog = true },
                         onEdit = { editingWebhook = it },
@@ -476,6 +517,13 @@ internal fun VaultAndConfigScreen(
                     if (diff.changedFiles.isNotEmpty()) {
                         Text("变更文件: ${diff.changedFiles.joinToString(", ")}", style = MaterialTheme.typography.labelSmall)
                     }
+                    if (diff.unifiedDiff.length >= ROLLBACK_DIFF_MAX_CHARS) {
+                        Text(
+                            text = "差异内容已在服务端截断（上限 $ROLLBACK_DIFF_MAX_CHARS 字符）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
                     HorizontalDivider()
                     Text(
                         text = diff.unifiedDiff.ifBlank { "无文本差异" },
@@ -488,16 +536,88 @@ internal fun VaultAndConfigScreen(
         )
     }
 
-    restoreCheckpointConfirm?.let { cp ->
+    restoreCheckpointConfirm?.let { (expectedSessionId, cp) ->
+        var revertAll by remember(expectedSessionId, cp.id) { mutableStateOf(false) }
+        var singleFilePath by remember(expectedSessionId, cp.id) { mutableStateOf("") }
+        val isWholeTree = singleFilePath.isBlank()
         SettingsConfirmDialog(
             title = "确认回滚到检查点",
-            impact = "即将把工作区恢复到检查点「${cp.label}」(${cp.id})，未保存的较新改动将被覆盖。确定继续吗？",
             confirmLabel = "确认回滚",
             destructive = true,
             onDismiss = { restoreCheckpointConfirm = null },
             onConfirm = {
+                val targetFile = singleFilePath.trim().takeIf { it.isNotEmpty() }
                 restoreCheckpointConfirm = null
-                onRestoreCheckpointConfirmed(cp.id)
+                if (state.activeSessionId == expectedSessionId) {
+                    onRestoreCheckpointConfirmed(cp.id, targetFile, revertAll && targetFile == null)
+                }
+            },
+            body = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text =
+                            "会话：$expectedSessionId\n" +
+                                "检查点：${cp.label}（${cp.id}）",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text =
+                            if (isWholeTree) {
+                                "将执行工作区全量恢复（不能替代定向撤销）。服务端会自动保存回滚前安全快照；" +
+                                    "默认安全模式仅在代理写入账本非空时跳过手动修改过的文件（账本为空时会退回整树恢复），" +
+                                    "不支持同文件局部合并或保留 Git 暂存区差异；" +
+                                    "若最新对话轮次包含或晚于此检查点，服务端可能撤回该最新对话记录。"
+                            } else {
+                                "将仅恢复指定文件「${singleFilePath.trim()}」。" +
+                                    "服务端对单文件恢复固定使用 safe=False，会覆盖该文件全部内容（含同文件手动修改与暂存改动），" +
+                                    "不会撤回对话历史。"
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.warning,
+                    )
+                    OutlinedTextField(
+                        value = singleFilePath,
+                        onValueChange = { singleFilePath = it },
+                        label = { Text("仅恢复单个文件路径（留空恢复工作区）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (isWholeTree) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "同时还原手动修改（--all）",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = revertAll,
+                                onCheckedChange = { revertAll = it },
+                                colors = hermesSwitchColors(LocalPalette.current),
+                            )
+                        }
+                        Text(
+                            text = if (revertAll) "注意：将覆盖您在代理写入之外的手动改动。" else "默认安全模式：保留您的手动改动。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    if (showPruneConfirm) {
+        SettingsConfirmDialog(
+            title = "启动检查点存储清理",
+            impact =
+                "即将触发服务端默认后台清理任务（hermes checkpoints prune：默认保留 7 天、上限 500 MiB、不含自定义保留个数参数）。" +
+                    "接口仅返回启动回执，清理结果需稍后刷新核对；若存在孤儿项目且无交互确认，服务端 CLI 可能会自动中止。",
+            confirmLabel = "启动清理",
+            destructive = true,
+            onDismiss = { showPruneConfirm = false },
+            onConfirm = {
+                showPruneConfirm = false
+                onPruneCheckpoints()
             },
         )
     }
@@ -505,7 +625,6 @@ internal fun VaultAndConfigScreen(
     if (showAddWebhookDialog || editingWebhook != null) {
         WebhookRouteEditorDialog(
             existing = editingWebhook,
-            defaultProfile = state.profile,
             onSave = { route ->
                 showAddWebhookDialog = false
                 editingWebhook = null
@@ -514,6 +633,37 @@ internal fun VaultAndConfigScreen(
             onDismiss = {
                 showAddWebhookDialog = false
                 editingWebhook = null
+            },
+        )
+    }
+
+    state.oneTimeWebhookSecret?.let { (routeName, secretValue) ->
+        AlertDialog(
+            onDismissRequest = onDismissOneTimeSecret,
+            properties = DialogProperties(dismissOnClickOutside = false),
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("请立即保存一次性密钥", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
+            text = {
+                SecureDialogWindowEffect()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "路由 /webhooks/$routeName 的 HMAC 密钥仅在创建或重建后展示一次，关闭后无法再次读取。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = secretValue,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = scheme.onSurface,
+                    )
+                }
+            },
+            dismissButton = {
+                HermesButton("复制密钥", style = HermesButtonStyle.Tonal, onClick = { onCopySecret(secretValue) })
+            },
+            confirmButton = {
+                HermesButton("我已保存", onClick = onDismissOneTimeSecret)
             },
         )
     }
@@ -705,11 +855,20 @@ private fun EnvTabContent(
 
 @Composable
 private fun CheckpointsTabContent(
+    activeSessionId: String?,
     checkpoints: List<RollbackCheckpoint>,
+    checkpointsEnabled: Boolean,
+    checkpointsLoaded: Boolean,
+    checkpointsError: String?,
+    opsDirs: List<RollbackCheckpoint>,
     totalBytes: Long,
+    opsError: String?,
+    historyRewoundCount: Int,
+    saving: Boolean,
+    onOpenBoundSession: (() -> Unit)?,
     onInspectDiff: (String) -> Unit,
     onRequestRestore: (RollbackCheckpoint) -> Unit,
-    onPruneKeep5: () -> Unit,
+    onRequestPrune: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -718,26 +877,41 @@ private fun CheckpointsTabContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "cp_header") {
-            Row(
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .hermesTonalSurface(HermesSurfaceLevel.Standard, RoundedCornerShape(14.dp))
                         .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("可用检查点 (${checkpoints.size})", style = MaterialTheme.typography.titleSmall)
-                    if (totalBytes > 0L) {
-                        Text(
-                            text = "占用空间: ${formatArtifactSize(totalBytes)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                Text(
+                    text = if (activeSessionId.isNullOrBlank()) "未绑定活动会话" else "绑定会话：$activeSessionId",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                if (activeSessionId.isNullOrBlank()) {
+                    Text(
+                        text = "请先在聊天中打开目标会话后再查看或恢复文件检查点。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (!checkpointsError.isNullOrBlank()) {
+                    HermesStateBanner(title = "读取检查点失败：$checkpointsError", tone = HermesStateTone.Error)
+                } else if (checkpointsLoaded && !checkpointsEnabled) {
+                    HermesStateBanner(title = "当前会话未启用文件系统检查点", tone = HermesStateTone.Neutral)
+                } else {
+                    Text(
+                        text = "可用检查点 (${checkpoints.size})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                if (checkpoints.size > 5) {
-                    HermesButton(text = "清理旧快照", style = HermesButtonStyle.Tonal, onClick = onPruneKeep5)
+                if (historyRewoundCount > 0 && onOpenBoundSession != null) {
+                    HermesButton(
+                        text = "打开并同步会话",
+                        style = HermesButtonStyle.Tonal,
+                        onClick = onOpenBoundSession,
+                    )
                 }
             }
         }
@@ -751,23 +925,99 @@ private fun CheckpointsTabContent(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(cp.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                val tsPart =
+                    cp.timestampIso
+                        .takeIf { it.isNotBlank() }
+                        ?.let { " · $it" }
+                        .orEmpty()
                 Text(
-                    text = "${cp.id} · ${cp.filesCount} 个文件${if (cp.summary.isNotBlank()) " · ${cp.summary}" else ""}",
+                    text = "${cp.id}$tsPart",
                     style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { onInspectDiff(cp.id) }) { Text("查看差异") }
-                    TextButton(onClick = { onRequestRestore(cp) }) { Text("回滚到此状态") }
+                    TextButton(enabled = !saving && !activeSessionId.isNullOrBlank(), onClick = { onInspectDiff(cp.id) }) {
+                        Text("查看差异")
+                    }
+                    TextButton(enabled = !saving && !activeSessionId.isNullOrBlank(), onClick = { onRequestRestore(cp) }) {
+                        Text("回滚到此状态")
+                    }
+                }
+            }
+        }
+        item(key = "cp_storage") {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesTonalSurface(HermesSurfaceLevel.Low, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("检查点存储目录（只读统计）", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "总占用：${formatArtifactSize(totalBytes)} · ${opsDirs.size} 个目录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    HermesButton(
+                        text = "清理存储",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !saving,
+                        onClick = onRequestPrune,
+                    )
+                }
+                if (!opsError.isNullOrBlank()) {
+                    HermesStateBanner(title = opsError, tone = HermesStateTone.Error)
+                } else {
+                    opsDirs.forEach { dir ->
+                        Text(
+                            text = "${dir.id} · ${dir.filesCount} 个文件 · ${formatArtifactSize(dir.sizeBytes ?: 0L)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+private fun webhookRuntimeLabel(
+    runtime: WebhookPlatformRuntime?,
+    runtimeError: String?,
+): Pair<String, HermesBadgeTone> {
+    if (!runtimeError.isNullOrBlank()) return "运行状态读取失败" to HermesBadgeTone.Danger
+    if (runtime == null) return "运行状态未返回" to HermesBadgeTone.Neutral
+    return when {
+        runtime.disabledByRelay -> "由团队网关托管" to HermesBadgeTone.Secondary
+        runtime.state == "connected" -> "运行中" to HermesBadgeTone.Success
+        runtime.state == "connecting" -> "连接中" to HermesBadgeTone.Waiting
+        runtime.state == "retrying" -> "重试中" to HermesBadgeTone.Waiting
+        runtime.state == "pending_restart" -> "待重启生效" to HermesBadgeTone.Warning
+        runtime.state == "startup_failed" || runtime.state == "error" -> "启动失败" to HermesBadgeTone.Danger
+        runtime.state == "gateway_stopped" -> "网关未运行" to HermesBadgeTone.Neutral
+        runtime.state == "shared" -> "共享监听" to HermesBadgeTone.Secondary
+        runtime.state == "unavailable" -> "暂不可用" to HermesBadgeTone.Warning
+        runtime.state == "not_configured" -> "待配置" to HermesBadgeTone.Warning
+        runtime.state == "disabled" || !runtime.enabled -> "已停用" to HermesBadgeTone.Neutral
+        else -> runtime.state.ifBlank { "未知" } to HermesBadgeTone.Neutral
+    }
+}
+
 @Composable
 private fun WebhooksTabContent(
     snapshot: WebhooksSnapshot,
+    loaded: Boolean,
+    loadError: String?,
+    runtime: WebhookPlatformRuntime?,
+    runtimeError: String?,
+    saving: Boolean,
     onToggleGlobal: (Boolean) -> Unit,
     onAdd: () -> Unit,
     onEdit: (WebhookRouteConfig) -> Unit,
@@ -780,30 +1030,75 @@ private fun WebhooksTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (!loadError.isNullOrBlank()) {
+            item(key = "wh_error") {
+                HermesStateBanner(title = "读取 Webhook 配置失败：$loadError", tone = HermesStateTone.Error)
+            }
+        }
         item(key = "wh_global") {
-            Row(
+            val (rtLabel, rtTone) = webhookRuntimeLabel(runtime, runtimeError)
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .hermesTonalSurface(HermesSurfaceLevel.Standard, RoundedCornerShape(16.dp))
                         .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("入站 Webhook 服务", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = if (snapshot.enabled) "已启用 · ${snapshot.routes.size} 条路由" else "已关闭",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("入站 Webhook 服务", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        val cfgText =
+                            when {
+                                !loaded && !loadError.isNullOrBlank() -> "配置未知"
+                                snapshot.enabled -> "配置已启用 · ${snapshot.routes.size} 条路由"
+                                else -> "配置已关闭 · ${snapshot.routes.size} 条路由"
+                            }
+                        Text(
+                            text = cfgText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = snapshot.enabled,
+                        enabled = !saving && loaded,
+                        onCheckedChange = onToggleGlobal,
+                        colors = hermesSwitchColors(LocalPalette.current),
+                    )
+                    HermesButton(
+                        text = "新建路由",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !saving && (loaded || loadError.isNullOrBlank()),
+                        onClick = onAdd,
                     )
                 }
-                Switch(
-                    checked = snapshot.enabled,
-                    onCheckedChange = onToggleGlobal,
-                    colors = hermesSwitchColors(LocalPalette.current),
-                )
-                HermesButton(text = "新建路由", style = HermesButtonStyle.Tonal, onClick = onAdd)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesTonalBadge(text = rtLabel, tone = rtTone, tabular = false)
+                    runtime?.ingressUrl?.let { url ->
+                        Text(
+                            text = url,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                runtime?.errorMessage?.let { err ->
+                    HermesStateBanner(title = "运行错误：$err", tone = HermesStateTone.Error)
+                }
+                if (!runtimeError.isNullOrBlank()) {
+                    HermesStateBanner(title = runtimeError, tone = HermesStateTone.Warn)
+                }
             }
         }
         items(snapshot.routes, key = { it.name }) { route ->
@@ -819,7 +1114,7 @@ private fun WebhooksTabContent(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(route.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                         Text(
-                            text = route.inboundPath(profilePrefix = !route.profile.isNullOrBlank()),
+                            text = route.inboundPath(),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.primary,
@@ -827,24 +1122,28 @@ private fun WebhooksTabContent(
                     }
                     Switch(
                         checked = route.enabled,
+                        enabled = !saving,
                         colors = hermesSwitchColors(LocalPalette.current),
                         onCheckedChange = { onToggleRoute(route.name, it) },
                     )
                 }
-                val coalesceText =
-                    if (route.coalesce.enabled) {
-                        "聚合 ${route.coalesce.windowSeconds}s / 最长 ${route.coalesce.maxWaitSeconds}s"
-                    } else {
-                        "实时触发"
-                    }
+                val secretStatus = if (route.secretSet) "已设密钥" else "未设密钥"
+                val deliverStatus = if (route.deliverOnly) "仅投递→${route.deliver}" else "投递→${route.deliver}"
                 Text(
-                    text = "签名: ${route.signatureAlgorithm.label} (${route.signatureHeader}) · $coalesceText",
+                    text = "签名: ${route.signatureScheme.label} (${route.signatureScheme.headerHint}) · $secretStatus · $deliverStatus",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (route.description.isNotBlank()) {
+                    Text(
+                        text = route.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { onEdit(route) }) { Text("配置") }
-                    TextButton(onClick = { onRequestDelete(route.name) }) { Text("删除") }
+                    TextButton(enabled = !saving, onClick = { onEdit(route) }) { Text("重建/替换路由") }
+                    TextButton(enabled = !saving, onClick = { onRequestDelete(route.name) }) { Text("删除") }
                 }
             }
         }
@@ -962,62 +1261,86 @@ private fun EnvVarEditorDialog(
 @Composable
 private fun WebhookRouteEditorDialog(
     existing: WebhookRouteConfig?,
-    defaultProfile: String,
     onSave: (WebhookRouteConfig) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val dialogKey = existing?.name ?: "__new__"
     var name by rememberSaveable(dialogKey) { mutableStateOf(existing?.name.orEmpty()) }
-    var deliver by rememberSaveable(dialogKey) { mutableStateOf(existing?.deliver ?: "inbox") }
+    var description by rememberSaveable(dialogKey) { mutableStateOf(existing?.description.orEmpty()) }
+    var eventsStr by rememberSaveable(dialogKey) { mutableStateOf(existing?.events?.joinToString(", ").orEmpty()) }
+    var deliver by rememberSaveable(dialogKey) { mutableStateOf(existing?.deliver ?: "log") }
+    var deliverOnly by rememberSaveable(dialogKey) { mutableStateOf(existing?.deliverOnly ?: false) }
+    var deliverChatId by rememberSaveable(dialogKey) { mutableStateOf(existing?.deliverChatId.orEmpty()) }
     var promptTemplate by rememberSaveable(dialogKey) { mutableStateOf(existing?.promptTemplate.orEmpty()) }
-    var algo by rememberSaveable(dialogKey) { mutableStateOf(existing?.signatureAlgorithm ?: WebhookSignatureAlgorithm.HMAC_SHA256) }
-    var sigHeader by rememberSaveable(dialogKey) { mutableStateOf(existing?.signatureHeader ?: "X-Hermes-Signature-256") }
-    var secretEnv by rememberSaveable(dialogKey) { mutableStateOf(existing?.secretEnv.orEmpty()) }
-    var coalesceEnabled by rememberSaveable(dialogKey) { mutableStateOf(existing?.coalesce?.enabled ?: false) }
-    var coalesceKey by rememberSaveable(dialogKey) { mutableStateOf(existing?.coalesce?.key.orEmpty()) }
-    var windowStr by rememberSaveable(dialogKey) {
-        mutableStateOf((existing?.coalesce?.windowSeconds ?: DEFAULT_WEBHOOK_COALESCE_WINDOW_SECONDS).toString())
-    }
-    var maxWaitStr by rememberSaveable(dialogKey) {
-        mutableStateOf((existing?.coalesce?.maxWaitSeconds ?: DEFAULT_WEBHOOK_COALESCE_MAX_WAIT_SECONDS).toString())
-    }
+    var script by rememberSaveable(dialogKey) { mutableStateOf(existing?.script.orEmpty()) }
+    var skillsStr by rememberSaveable(dialogKey) { mutableStateOf(existing?.skills?.joinToString(", ").orEmpty()) }
+    var signature by rememberSaveable(dialogKey) { mutableStateOf(existing?.signatureScheme ?: WebhookSignatureScheme.GENERIC) }
+    var newSecret by remember(dialogKey) { mutableStateOf("") }
 
     val candidate =
         WebhookRouteConfig(
             name = name.trim(),
             enabled = existing?.enabled ?: true,
-            profile = existing?.profile ?: defaultProfile,
+            description = description.trim(),
+            events = eventsStr.split(',').map(String::trim).filter(String::isNotEmpty),
             promptTemplate = promptTemplate,
-            deliver = deliver.trim(),
-            signatureAlgorithm = algo,
-            signatureHeader = sigHeader.trim(),
-            secretEnv = secretEnv.trim(),
-            coalesce =
-                WebhookCoalesceConfig(
-                    enabled = coalesceEnabled,
-                    key = coalesceKey.trim(),
-                    windowSeconds = windowStr.toIntOrNull() ?: 0,
-                    maxWaitSeconds = maxWaitStr.toIntOrNull() ?: 0,
-                ),
+            script = script,
+            skills = skillsStr.split(',').map(String::trim).filter(String::isNotEmpty),
+            deliver = deliver.trim().ifEmpty { "log" },
+            deliverOnly = deliverOnly,
+            deliverChatId = deliverChatId.trim().takeIf(String::isNotEmpty),
+            signatureScheme = signature,
+            secret = newSecret.trim().takeIf(String::isNotEmpty),
         )
     val errors = validateWebhookRouteConfig(candidate)
+    val semantic = LocalHermesSemanticColors.current
 
     SettingsConfirmDialog(
-        title = if (existing == null) "新建入站 Webhook" else "配置 Webhook · ${existing.name}",
-        confirmLabel = "保存",
+        title = if (existing == null) "新建入站 Webhook" else "重建/替换路由 · ${existing.name}",
+        confirmLabel = if (existing == null) "创建" else "确认替换",
+        destructive = existing != null,
         confirmEnabled = errors.isEmpty(),
         onDismiss = onDismiss,
-        onConfirm = { onSave(candidate) },
+        onConfirm = {
+            newSecret = ""
+            onSave(candidate)
+        },
         body = {
+            SecureDialogWindowEffect()
             Column(
-                modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (existing != null) {
+                    Text(
+                        text =
+                            "上游 v1.1.2 仅支持整条重建（无局部修改接口）。保存会覆盖原路由：" +
+                                "若留空新密钥将自动轮换 HMAC 密钥；服务端未回传的字段" +
+                                "（deliver_chat_id、cron_job、batch、coalesce、mirror_to_session、profile、toolsets）将被重置。" +
+                                "仅需启停路由请直接使用列表开关。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.warning,
+                    )
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.lowercase() },
                     enabled = existing == null,
                     label = { Text("路由名（如 github-pr）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("说明（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = eventsStr,
+                    onValueChange = { eventsStr = it },
+                    label = { Text("事件过滤（逗号分隔，可选）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1028,9 +1351,38 @@ private fun WebhookRouteEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
+                    value = script,
+                    onValueChange = { script = it },
+                    label = { Text("预处理脚本（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = skillsStr,
+                    onValueChange = { skillsStr = it },
+                    label = { Text("关联技能（逗号分隔，可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
                     value = deliver,
                     onValueChange = { deliver = it },
-                    label = { Text("结果投递目标（如 inbox）") },
+                    label = { Text("结果投递目标（如 log / telegram）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("仅投递结果（不调用 Agent）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = deliverOnly,
+                        onCheckedChange = { deliverOnly = it },
+                        colors = hermesSwitchColors(LocalPalette.current),
+                    )
+                }
+                OutlinedTextField(
+                    value = deliverChatId,
+                    onValueChange = { deliverChatId = it },
+                    label = { Text("投递会话 ID（deliver_chat_id，可选）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1038,63 +1390,22 @@ private fun WebhookRouteEditorDialog(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    WebhookSignatureAlgorithm.entries.forEach { option ->
+                    WebhookSignatureScheme.entries.forEach { option ->
                         HermesFilterChip(
                             label = option.label,
-                            selected = algo == option,
-                            onClick = { algo = option },
+                            selected = signature == option,
+                            onClick = { signature = option },
                         )
                     }
                 }
-                if (algo != WebhookSignatureAlgorithm.NONE) {
-                    OutlinedTextField(
-                        value = sigHeader,
-                        onValueChange = { sigHeader = it },
-                        label = { Text("签名请求头") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = secretEnv,
-                        onValueChange = { secretEnv = it.uppercase() },
-                        label = { Text("密钥环境变量名（可选）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("开启事件聚合窗口", modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = coalesceEnabled,
-                        onCheckedChange = { coalesceEnabled = it },
-                        colors = hermesSwitchColors(LocalPalette.current),
-                    )
-                }
-                if (coalesceEnabled) {
-                    OutlinedTextField(
-                        value = coalesceKey,
-                        onValueChange = { coalesceKey = it },
-                        label = { Text("聚合键路径（如 repo.full_name）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = windowStr,
-                            onValueChange = { windowStr = it.filter(Char::isDigit) },
-                            label = { Text("窗口(秒)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = maxWaitStr,
-                            onValueChange = { maxWaitStr = it.filter(Char::isDigit) },
-                            label = { Text("最大等待(秒)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+                OutlinedTextField(
+                    value = newSecret,
+                    onValueChange = { newSecret = it },
+                    label = { Text(if (existing == null) "HMAC 密钥（留空自动生成）" else "新密钥（留空将自动轮换）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 if (errors.isNotEmpty()) {
                     Text(
                         text = errors.first(),

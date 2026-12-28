@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -249,112 +250,202 @@ class VaultAndConfigTest {
         }
 
     @Test
-    fun checkpointRollbackAndOpsCheckpointsWorkWithMandatoryRestoreConfirmation() =
+    fun checkpointRollbackAndOpsCheckpointsFollowV112Contracts() =
         runTest {
             withVaultConfigClient(
-                rpcHandler = { method, _ ->
+                rpcHandler = { method, params ->
                     when (method) {
-                        "rollback.list" ->
-                            JSONObject().put(
-                                "checkpoints",
-                                JSONArray().put(
-                                    JSONObject().put("id", "cp-1").put("label", "Before refactor").put("files_count", 3),
-                                ),
-                            )
-                        "rollback.diff" ->
+                        "rollback.list" -> {
+                            assertEquals("s-1", params.getString("session_id"))
                             JSONObject()
-                                .put("summary", "3 files changed")
-                                .put("files", JSONArray().put("App.kt"))
+                                .put("enabled", true)
+                                .put(
+                                    "checkpoints",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("hash", "abc12345")
+                                            .put("timestamp", "2026-12-28T08:00:00Z")
+                                            .put("message", "Before refactor"),
+                                    ),
+                                )
+                        }
+                        "rollback.diff" -> {
+                            assertEquals("s-1", params.getString("session_id"))
+                            assertEquals("abc12345", params.getString("hash"))
+                            assertFalse(params.has("checkpoint_id"))
+                            assertFalse(params.has("id"))
+                            JSONObject()
+                                .put("stat", "1 file changed")
                                 .put("diff", "-old\n+new")
-                        "rollback.restore" ->
-                            JSONObject()
-                                .put("ok", true)
-                                .put("restored_files", JSONArray().put("App.kt"))
-                                .put("message", "Restored")
+                        }
+                        "rollback.restore" -> {
+                            assertEquals("s-1", params.getString("session_id"))
+                            assertEquals("abc12345", params.getString("hash"))
+                            assertFalse(params.has("checkpoint_id"))
+                            assertFalse(params.has("id"))
+                            assertFalse(params.has("confirm"))
+                            if (params.optBoolean("all")) {
+                                JSONObject()
+                                    .put("success", false)
+                                    .put("error", "container refused restore")
+                            } else {
+                                JSONObject()
+                                    .put("success", true)
+                                    .put("restored_to", "abc12345")
+                                    .put("restored_files", JSONArray().put("App.kt"))
+                                    .put("skipped_user_edits", JSONArray().put("Notes.md"))
+                                    .put("skipped_oversize", JSONArray().put("big.bin"))
+                                    .put("failed_deletes", JSONArray())
+                                    .put("history_removed", 2)
+                            }
+                        }
                         else -> JSONObject().put("ok", true)
                     }
                 },
             ) { server, client, calls ->
-                // Live v1.0.8 GET /api/ops/checkpoints returns {"sessions": [{session, files, bytes}], "total_bytes": ...}
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"sessions":[{"session":"sess-42","files":7,"bytes":4096}],"total_bytes":4096}""",
+                        """{"sessions":[{"session":"store","files":7,"bytes":4096}],"total_bytes":4096}""",
                     ),
                 )
-                server.enqueue(MockResponse().setBody("""{"ok":true,"pruned":3,"freed_bytes":12000}"""))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"pid":12345,"name":"checkpoints-prune"}"""))
 
-                val list = client.listRollbackCheckpoints(sessionId = "s-1")
-                assertEquals("cp-1", list.single().id)
-                val diff = client.diffRollbackCheckpoint("cp-1", sessionId = "s-1")
+                val listed = client.listRollbackCheckpoints(sessionId = "s-1")
+                assertTrue(listed.enabled)
+                val cp = listed.checkpoints.single()
+                assertEquals("abc12345", cp.id)
+                assertEquals("Before refactor", cp.label)
+                assertEquals("2026-12-28T08:00:00Z", cp.timestampIso)
+
+                val diff = client.diffRollbackCheckpoint("abc12345", sessionId = "s-1")
+                assertEquals("1 file changed", diff.summary)
                 assertEquals("-old\n+new", diff.unifiedDiff)
 
                 try {
-                    client.restoreRollbackCheckpoint("cp-1", confirmedByUser = false)
+                    client.listRollbackCheckpoints(sessionId = "   ")
+                    fail("Expected blank session_id rejection")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+                try {
+                    client.restoreRollbackCheckpoint("abc12345", sessionId = "s-1", confirmedByUser = false)
                     fail("Expected confirmation requirement")
                 } catch (_: IllegalArgumentException) {
                     // expected
                 }
 
-                val restored = client.restoreRollbackCheckpoint("cp-1", sessionId = "s-1", confirmedByUser = true)
+                val restored = client.restoreRollbackCheckpoint("abc12345", sessionId = "s-1", confirmedByUser = true)
                 assertTrue(restored.ok)
+                assertEquals("abc12345", restored.restoredTo)
                 assertEquals(listOf("App.kt"), restored.restoredFiles)
-                assertEquals(listOf("rollback.list", "rollback.diff", "rollback.restore"), calls.map { it.first })
+                assertEquals(listOf("Notes.md"), restored.skippedUserEdits)
+                assertEquals(listOf("big.bin"), restored.skippedOversize)
+                assertEquals(2, restored.historyRemoved)
+
+                // RPC OK with success=false must fail closed.
+                val failed = client.restoreRollbackCheckpoint("abc12345", sessionId = "s-1", revertAll = true, confirmedByUser = true)
+                assertFalse(failed.ok)
+                assertEquals("container refused restore", failed.error)
+                // Single-file restore cannot combine file_path with revertAll=true.
+                try {
+                    client.restoreRollbackCheckpoint(
+                        "abc12345",
+                        sessionId = "s-1",
+                        filePath = "App.kt",
+                        revertAll = true,
+                        confirmedByUser = true,
+                    )
+                    fail("Expected file_path + revertAll rejection")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+                assertEquals(listOf("rollback.list", "rollback.diff", "rollback.restore", "rollback.restore"), calls.map { it.first })
 
                 val ops = client.listOpsCheckpoints()
                 assertEquals(1, ops.checkpoints.size)
-                assertEquals("sess-42", ops.checkpoints.single().sessionId)
+                assertEquals("store", ops.checkpoints.single().sessionId)
                 assertEquals(7, ops.checkpoints.single().filesCount)
                 assertEquals(4096L, ops.checkpoints.single().sizeBytes)
                 assertEquals(4096L, ops.totalBytes)
                 assertEquals("/api/ops/checkpoints?profile=rose", server.takeRequest().path)
 
-                val pruned = client.pruneOpsCheckpoints(keepCount = 5)
-                assertEquals(3, pruned.prunedCount)
-                assertEquals(12000L, pruned.freedBytes)
-                assertEquals("/api/ops/checkpoints/prune?profile=rose", server.takeRequest().path)
+                val prune = client.pruneOpsCheckpoints()
+                assertTrue(prune.started)
+                assertEquals(12345L, prune.pid)
+                assertEquals("checkpoints-prune", prune.jobName)
+                val pruneReq = server.takeRequest()
+                assertEquals("/api/ops/checkpoints/prune?profile=rose", pruneReq.path)
+                val pruneBody = JSONObject(pruneReq.body.readUtf8())
+                assertFalse(pruneBody.has("keep"))
             }
         }
 
     @Test
-    fun inboundWebhooksCrudCoversEnableCoalesceWindowAndSignatureConfig() =
+    fun inboundWebhooksUsePlatformToggleRuntimeStateAndStrictWebhookCreate() =
         runTest {
-            val invalidCoalesce =
-                WebhookRouteConfig(
-                    name = "github-pr",
-                    coalesce = WebhookCoalesceConfig(enabled = true, key = "pr.id", windowSeconds = 120, maxWaitSeconds = 60),
-                )
-            assertTrue(validateWebhookRouteConfig(invalidCoalesce).isNotEmpty())
             assertTrue(validateWebhookRouteConfig(WebhookRouteConfig(name = "INVALID NAME!")).isNotEmpty())
+            assertTrue(validateWebhookRouteConfig(WebhookRouteConfig(name = "ok-hook", deliver = "log", deliverOnly = true)).isNotEmpty())
+            assertTrue(validateWebhookRouteConfig(WebhookRouteConfig(name = "ok-hook", deliver = "telegram", deliverOnly = true)).isEmpty())
 
             withVaultConfigClient { server, client, _ ->
-                // Live v1.0.8 GET /api/webhooks returns {"enabled": bool, "base_url": str, "subscriptions": [...]}
                 server.enqueue(
                     MockResponse().setBody(
                         """{
                           "enabled": true,
-                          "base_url": "http://127.0.0.1:8642",
+                          "base_url": "http://127.0.0.1:8644",
                           "subscriptions": [{
                             "name": "github-pr",
                             "description": "GitHub PR reviews",
                             "events": ["pull_request"],
                             "enabled": true,
-                            "deliver": "inbox",
+                            "deliver": "log",
+                            "deliver_only": false,
                             "prompt": "Review PR {{payload}}",
+                            "script": "jq .",
+                            "skills": ["code-review"],
                             "signature": "github",
                             "secret_set": true,
-                            "url": "http://127.0.0.1:8642/webhooks/github-pr",
-                            "coalesce": {"key": "pull_request.id", "window_seconds": 30, "max_wait_seconds": 300}
+                            "url": "http://127.0.0.1:8644/webhooks/github-pr"
                           }]
                         }""",
                     ),
                 )
-                server.enqueue(MockResponse().setBody("""{"ok":true,"enabled":true}"""))
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{
+                          "platforms": [
+                            {"id": "telegram", "enabled": false, "configured": false, "gateway_running": true, "state": "disabled"},
+                            {
+                              "id": "webhook",
+                              "enabled": true,
+                              "configured": true,
+                              "gateway_running": true,
+                              "state": "connected",
+                              "ingress_url": "https://example.invalid/webhooks"
+                            }
+                          ]
+                        }""",
+                    ),
+                )
+                // Disable global webhook via PUT /api/messaging/platforms/webhook (NEVER /api/webhooks/enable).
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"ok":true,"platform":"webhook","hot_served":true,"live":{"applied":true,"state":"disabled"}}""",
+                    ),
+                )
+                // Enable returning hot_served=true while live.state=connecting must NOT be reported as connected.
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"ok":true,"platform":"webhook","hot_served":true,"live":{"applied":true,"state":"connecting","detail":"warming"}}""",
+                    ),
+                )
                 server.enqueue(
                     MockResponse().setBody(
                         """{
                           "name": "ci-alerts",
                           "enabled": true,
-                          "deliver": "inbox",
+                          "deliver": "telegram",
+                          "deliver_only": false,
                           "prompt": "分析 CI 失败：{{payload}}",
                           "signature": "generic",
                           "secret_set": true,
@@ -367,38 +458,54 @@ class VaultAndConfigTest {
 
                 val snap = client.listWebhooks()
                 assertTrue(snap.enabled)
-                assertTrue(snap.secretConfigured)
-                assertEquals("http://127.0.0.1:8642", snap.baseUrl)
                 val gh = snap.routes.single()
                 assertEquals("github-pr", gh.name)
-                assertEquals("Review PR {{payload}}", gh.promptTemplate)
-                assertEquals("github", gh.signatureScheme)
-                assertEquals("X-Hub-Signature-256", gh.signatureHeader)
-                assertTrue(gh.secretSet)
-                assertTrue(gh.coalesce.enabled)
-                assertEquals(30, gh.coalesce.windowSeconds)
-                assertEquals(300, gh.coalesce.maxWaitSeconds)
+                assertEquals(WebhookSignatureScheme.GITHUB, gh.signatureScheme)
+                assertEquals("jq .", gh.script)
+                assertEquals(listOf("code-review"), gh.skills)
                 assertEquals("/api/webhooks?profile=rose", server.takeRequest().path)
 
-                assertTrue(client.setWebhooksEnabled(true))
-                assertEquals("/api/webhooks/enable?profile=rose", server.takeRequest().path)
+                val runtime = client.getWebhookPlatformStatus()
+                assertEquals("connected", runtime?.state)
+                assertEquals("https://example.invalid/webhooks", runtime?.ingressUrl)
+                assertEquals("/api/messaging/platforms?profile=rose", server.takeRequest().path)
+
+                val disabled = client.setWebhooksEnabled(false)
+                assertTrue(disabled.ok)
+                assertFalse(disabled.enabled)
+                assertEquals("disabled", disabled.liveState)
+                val disableReq = server.takeRequest()
+                assertEquals("PUT", disableReq.method)
+                assertEquals("/api/messaging/platforms/webhook?profile=rose", disableReq.path)
+                val disableBody = JSONObject(disableReq.body.readUtf8())
+                assertFalse(disableBody.getBoolean("enabled"))
+                assertEquals(0, disableBody.getJSONObject("env").length())
+                assertEquals(0, disableBody.getJSONArray("clear_env").length())
+                assertEquals(setOf("enabled", "env", "clear_env", "profile"), disableBody.keys().asSequence().toSet())
+
+                val enabled = client.setWebhooksEnabled(true)
+                assertTrue(enabled.hotServed)
+                assertEquals("connecting", enabled.liveState)
+                val msg = formatMessagingLiveOutcome("入站 Webhook", enabled.hotServed, enabled.liveState, enabled.liveDetail)
+                assertTrue(msg.contains("连接中"))
+                assertFalse(msg.contains("已连接生效"))
+                server.takeRequest()
 
                 val created =
                     client.upsertWebhookRoute(
                         WebhookRouteConfig(
                             name = "ci-alerts",
-                            profile = "rose",
                             promptTemplate = "分析 CI 失败：{{payload}}",
-                            deliver = "inbox",
-                            signatureAlgorithm = WebhookSignatureAlgorithm.HMAC_SHA256,
-                            signatureHeader = "X-CI-Signature",
+                            deliver = "telegram",
+                            deliverOnly = false,
+                            deliverChatId = "chat-42",
+                            signatureScheme = WebhookSignatureScheme.GENERIC,
                             secret = "my-custom-secret",
-                            signatureScheme = "generic",
-                            coalesce = WebhookCoalesceConfig(enabled = true, key = "pipeline.id", windowSeconds = 45, maxWaitSeconds = 180),
                         ),
                     )
-                assertEquals("ci-alerts", created.name)
-                assertEquals("whsec-once-only", created.secret)
+                assertEquals("ci-alerts", created.route.name)
+                assertNull(created.route.secret)
+                assertEquals("whsec-once-only", created.oneTimeSecret)
                 assertFalse(created.toString().contains("whsec-once-only"))
                 val postReq = server.takeRequest()
                 assertEquals("POST", postReq.method)
@@ -406,8 +513,13 @@ class VaultAndConfigTest {
                 assertEquals("分析 CI 失败：{{payload}}", sentJson.getString("prompt"))
                 assertEquals("generic", sentJson.getString("signature"))
                 assertEquals("my-custom-secret", sentJson.getString("secret"))
-                assertEquals(45, sentJson.getJSONObject("coalesce").getInt("window_seconds"))
-                assertEquals(180, sentJson.getJSONObject("coalesce").getInt("max_wait_seconds"))
+                assertEquals("chat-42", sentJson.getString("deliver_chat_id"))
+                assertFalse(sentJson.has("enabled"))
+                assertFalse(sentJson.has("coalesce"))
+                assertFalse(sentJson.has("signature_header"))
+                assertFalse(sentJson.has("secret_env"))
+                assertFalse(sentJson.has("batch_enabled"))
+                assertFalse(sentJson.has("profile"))
 
                 assertFalse(client.setWebhookRouteEnabled("ci-alerts", false))
                 val toggleReq = server.takeRequest()
@@ -419,9 +531,25 @@ class VaultAndConfigTest {
                 assertEquals("DELETE", delReq.method)
                 assertEquals("/api/webhooks/ci-alerts?profile=rose", delReq.path)
 
-                // Header-based fallback maps X-Hub-Signature-256 -> "github" when signatureScheme is omitted
-                val inferredGithub = WebhookRouteConfig(name = "gh-hook", signatureHeader = "X-Hub-Signature-256")
-                assertEquals("github", inferredGithub.resolvedWireSignature())
+                // Verify ok!=true fails closed on route toggle & delete.
+                server.enqueue(MockResponse().setBody("""{"ok":false,"detail":"route locked"}"""))
+                try {
+                    client.setWebhookRouteEnabled("ci-alerts", true)
+                    fail("Expected ApiException on ok=false")
+                } catch (_: ApiException) {
+                    // expected
+                }
+                server.enqueue(MockResponse().setBody("""{"ok":false,"detail":"delete failed"}"""))
+                try {
+                    client.deleteWebhookRoute("ci-alerts")
+                    fail("Expected ApiException on ok=false")
+                } catch (_: ApiException) {
+                    // expected
+                }
+                assertTrue(formatMessagingLiveOutcome("Webhook", true, "disabled", null).contains("已停用"))
+                assertTrue(formatMessagingLiveOutcome("Webhook", true, "shared", null).contains("共享监听"))
+                assertTrue(formatMessagingLiveOutcome("Webhook", false, "unavailable", null).contains("暂不可用"))
+                assertFalse(formatMessagingLiveOutcome("Webhook", true, null, null).contains("已连接生效"))
             }
         }
 }

@@ -352,9 +352,6 @@ private val parityToolAllowedMethods: Set<String> =
 
 private val parityToolOptionalSessionMethods: Set<String> =
     setOf(
-        "rollback.list",
-        "rollback.diff",
-        "rollback.restore",
         "onboarding.state",
         "onboarding.start",
         "onboarding.set_run",
@@ -372,6 +369,13 @@ private val parityToolOptionalSessionMethods: Set<String> =
         "approval.pending",
     )
 
+private val parityToolRequiredSessionMethods: Set<String> =
+    setOf(
+        "rollback.list",
+        "rollback.diff",
+        "rollback.restore",
+    )
+
 private fun parityToolCallAllowed(
     boundProfile: String,
     method: String,
@@ -380,9 +384,33 @@ private fun parityToolCallAllowed(
     if (!nativeProfileName.matches(boundProfile) || boundProfile in setOf("all", "current")) return false
     if (params.has("profile") && params.opt("profile") != boundProfile) return false
     if (params.has("session_id")) {
-        if (method !in parityToolOptionalSessionMethods) return false
+        if (method !in parityToolOptionalSessionMethods && method !in parityToolRequiredSessionMethods) return false
         val sid = params.opt("session_id") as? String ?: return false
         if (sid.isBlank() || sid.any(Char::isISOControl)) return false
+    }
+    if (method == "rollback.list") {
+        return params.keysAre("session_id", "profile", "undo_since", "undo_message_id") &&
+            params.strictNonBlankString("session_id")
+    }
+    if (method == "rollback.diff") {
+        val hash = params.opt("hash") as? String ?: return false
+        return params.keysAre("session_id", "hash", "profile") &&
+            params.strictNonBlankString("session_id") &&
+            hash.isNotBlank() &&
+            hash.none(Char::isISOControl)
+    }
+    if (method == "rollback.restore") {
+        val hash = params.opt("hash") as? String ?: return false
+        val hasFile = params.has("file_path")
+        val fileValue = params.opt("file_path") as? String
+        if (hasFile && (fileValue.isNullOrBlank() || fileValue.any(Char::isISOControl))) return false
+        val allFlag = params.opt("all")
+        if (params.has("all") && allFlag !is Boolean) return false
+        if (hasFile && allFlag == true) return false
+        return params.keysAre("session_id", "hash", "file_path", "all", "profile") &&
+            params.strictNonBlankString("session_id") &&
+            hash.isNotBlank() &&
+            hash.none(Char::isISOControl)
     }
     if (method in setOf("process.list", "subagent.list", "approval.pending", "session.control.read")) {
         return params.keysAre("session_id", "profile") && params.strictNonBlankString("session_id")

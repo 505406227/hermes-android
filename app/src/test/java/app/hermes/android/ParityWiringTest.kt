@@ -250,9 +250,34 @@ class ParityWiringTest {
         assertTrue(rose.allows("display.lease.acquire", JSONObject()))
         assertTrue(rose.allows("vault.list", JSONObject()))
         assertTrue(rose.allows("vault.unlock", JSONObject().put("passphrase", "demo")))
-        assertTrue(rose.allows("rollback.list", JSONObject()))
+        assertFalse(rose.allows("rollback.list", JSONObject()))
         assertTrue(rose.allows("rollback.list", JSONObject().put("session_id", "sess-123")))
-        assertTrue(rose.allows("rollback.restore", JSONObject().put("checkpoint_id", "cp-1").put("session_id", "sess-123")))
+        assertFalse(rose.allows("rollback.diff", JSONObject().put("checkpoint_id", "cp-1").put("session_id", "sess-123")))
+        assertTrue(rose.allows("rollback.diff", JSONObject().put("hash", "abc123").put("session_id", "sess-123")))
+        assertFalse(rose.allows("rollback.restore", JSONObject().put("checkpoint_id", "cp-1").put("session_id", "sess-123")))
+        assertFalse(
+            rose.allows(
+                "rollback.restore",
+                JSONObject().put("hash", "abc123").put("session_id", "sess-123").put("confirm", true),
+            ),
+        )
+        assertTrue(
+            rose.allows(
+                "rollback.restore",
+                JSONObject().put("hash", "abc123").put("session_id", "sess-123").put("all", true),
+            ),
+        )
+        assertFalse(
+            rose.allows(
+                "rollback.restore",
+                JSONObject()
+                    .put("hash", "abc123")
+                    .put("session_id", "sess-123")
+                    .put("file_path", "App.kt")
+                    .put("all", true),
+            ),
+        )
+        assertFalse(rose.allows("rollback.diff", JSONObject().put("hash", "abc\n123").put("session_id", "sess-123")))
         assertTrue(rose.allows("skills.reload", JSONObject()))
         assertTrue(rose.allows("prompt.history.list", JSONObject()))
         assertTrue(rose.allows("prompt.history.add", JSONObject().put("text", "hello")))

@@ -391,14 +391,41 @@ private fun channelStateBadge(item: MessagingPlatformItem): Pair<String, HermesB
     when {
         item.disabledByRelay -> "团队网关" to HermesBadgeTone.Secondary
         item.state == "connected" -> "已连接" to HermesBadgeTone.Success
-        item.state == "retrying" || item.state == "connecting" -> "重连中" to HermesBadgeTone.Waiting
+        item.state == "shared" -> "共享监听" to HermesBadgeTone.Secondary
+        item.state == "retrying" || item.state == "connecting" -> "连接中" to HermesBadgeTone.Waiting
         item.state == "pending_restart" -> "待重启" to HermesBadgeTone.Warning
         item.state == "startup_failed" || item.state == "error" -> "启动失败" to HermesBadgeTone.Danger
+        item.state == "unavailable" -> "暂不可用" to HermesBadgeTone.Warning
         item.state == "gateway_stopped" -> "网关未运行" to HermesBadgeTone.Neutral
-        !item.enabled -> "已停用" to HermesBadgeTone.Neutral
-        !item.configured -> "待配置" to HermesBadgeTone.Warning
+        item.state == "disabled" || !item.enabled -> "已停用" to HermesBadgeTone.Neutral
+        item.state == "not_configured" || !item.configured -> "待配置" to HermesBadgeTone.Warning
         else -> "未连接" to HermesBadgeTone.Neutral
     }
+
+internal fun formatMessagingLiveOutcome(
+    label: String,
+    hotServed: Boolean,
+    liveState: String?,
+    liveDetail: String?,
+): String {
+    val detailSuffix = liveDetail?.takeIf(String::isNotBlank)?.let { "（$it）" }.orEmpty()
+    return when (liveState?.trim()?.lowercase()) {
+        "connected" -> "$label 配置已保存并已连接生效$detailSuffix"
+        "disabled" -> "$label 已停用并生效$detailSuffix"
+        "connecting" -> "$label 配置已保存，网关正在连接中，请稍后刷新核对$detailSuffix"
+        "retrying" -> "$label 配置已保存，网关正在重试连接$detailSuffix"
+        "not_configured" -> "$label 配置已保存，但尚缺少必要配置，暂未启动$detailSuffix"
+        "shared" -> "$label 配置已保存，当前由共享监听承载$detailSuffix"
+        "unavailable" -> "$label 配置已保存，但实时应用暂不可用$detailSuffix"
+        null, "" ->
+            if (hotServed) {
+                "$label 配置已保存，已通知网关热加载，请刷新核对实际运行状态$detailSuffix"
+            } else {
+                "$label 配置已保存，请重启网关或刷新核对实际运行状态$detailSuffix"
+            }
+        else -> "$label 配置已保存（运行状态：$liveState）$detailSuffix"
+    }
+}
 
 @Composable
 private fun MessagingPlatformDetailScreen(
@@ -587,11 +614,12 @@ private fun MessagingPlatformDetailScreen(
                                     profile = profile,
                                 )
                             val msg =
-                                if (res.hotServed) {
-                                    "${platform.displayTitle} 配置已保存并实时生效"
-                                } else {
-                                    "${platform.displayTitle} 配置已保存，请重启网关生效${res.liveDetail?.let { "（$it）" }.orEmpty()}"
-                                }
+                                formatMessagingLiveOutcome(
+                                    label = platform.displayTitle,
+                                    hotServed = res.hotServed,
+                                    liveState = res.liveState,
+                                    liveDetail = res.liveDetail,
+                                )
                             clearedKeys.clear()
                             platform.envVars.forEach { field ->
                                 if (field.isPassword) draftValues[field.key] = ""
@@ -736,8 +764,19 @@ private fun MessagingPairingAndRelaySection(
                                 busy = true
                                 scope.launch {
                                     try {
-                                        client.approvePairing(req.platform, requestId = req.requestId, code = req.code, profile = profile)
-                                        onChanged("已批准 ${req.platform} 用户配对")
+                                        val res =
+                                            client.approvePairing(
+                                                req.platform,
+                                                requestId = req.requestId,
+                                                code = req.code,
+                                                profile = profile,
+                                            )
+                                        if (!res.ok) {
+                                            onError("服务端未确认批准 ${req.platform} 用户配对，请刷新核对")
+                                        } else {
+                                            val approvedLabel = res.username ?: res.userId ?: req.username.ifBlank { req.userId }
+                                            onChanged("已批准 ${req.platform} 用户配对：$approvedLabel")
+                                        }
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (ex: Exception) {
@@ -802,9 +841,15 @@ private fun MessagingPairingAndRelaySection(
                 busy = true
                 scope.launch {
                     try {
-                        client.approvePairing(manualPlatform, code = manualCode, profile = profile)
-                        manualCode = ""
-                        onChanged("已批准 $manualPlatform 配对码")
+                        val res = client.approvePairing(manualPlatform, code = manualCode, profile = profile)
+                        if (!res.ok) {
+                            onError("服务端未确认批准 $manualPlatform 配对码，请核对后重试")
+                        } else {
+                            manualCode = ""
+                            val approvedLabel = res.username ?: res.userId
+                            val suffix = approvedLabel?.let { "：$it" }.orEmpty()
+                            onChanged("已批准 $manualPlatform 配对码$suffix")
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (ex: Exception) {
