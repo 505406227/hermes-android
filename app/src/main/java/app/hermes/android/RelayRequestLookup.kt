@@ -44,15 +44,22 @@ internal fun JSONObject.replayedQuestion(
     if (opt("truncated") != false || opt("snapshot_required") != false) return null
     val frames = optJSONArray("events") ?: return null
     val size = frames.length()
-    if (size !in 1..512 || nativeInteger("count") != size.toLong() || nativeInteger("latest_seq") != from + size) return null
+    val latest = nativeInteger("latest_seq") ?: return null
+    if (size !in 1..512 || nativeInteger("count") != size.toLong() || latest <= from) return null
     if (openSections(profile, event.session).isNotEmpty()) return null
     val outstanding = linkedMapOf<String, Long>()
     var owner: Triple<Long, String, Long>? = null
+    var prevSeq = from
     for (i in 0 until size) {
         val row = frames.getJSONObject(i)
-        if (row.nativeInteger("seq") != from + i + 1 || row.opt("replay_epoch") != epoch) return null
-        if (row.opt("session_id") != event.session || !row.matchesActionOwner(profile, event.session)) return null
+        val rowSeq = row.nativeInteger("seq") ?: return null
         val type = row.nativeText("type")
+        val coalescable = isReplayCoalescableDelta(type, row.optJSONObject("payload"))
+        if (rowSeq <= prevSeq || rowSeq > latest) return null
+        if (!coalescable && rowSeq != prevSeq + 1L) return null
+        if (row.opt("replay_epoch") != epoch) return null
+        prevSeq = rowSeq
+        if (row.opt("session_id") != event.session || !row.matchesActionOwner(profile, event.session)) return null
         if (type in setOf("message.complete", "message.error", "message.start")) {
             outstanding.clear()
             owner = null
@@ -78,6 +85,7 @@ internal fun JSONObject.replayedQuestion(
         owner = Triple(authority, admission, generation)
         if (outstanding.put(id, generation) != null) return null
     }
+    if (prevSeq != latest) return null
     return outstanding.keys.singleOrNull()?.let { "clarify:$it" }
 }
 

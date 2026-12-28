@@ -6,8 +6,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.1.1"
-REV = "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec"
+VERSION = "1.1.2"
+REV = "d8778557d325ba4ad5c7da02ec9717c7e7b72e66"
 STAMP = "app/install-stamp.json"
 
 

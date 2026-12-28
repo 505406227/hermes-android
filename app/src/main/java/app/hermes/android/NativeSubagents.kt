@@ -137,6 +137,17 @@ internal fun JSONObject.nativeRecoveredSubagentDispatch(): List<NativeSubagentDi
         }.distinctBy { it.target }
 }
 
+/** Upstream `tui_gateway/event_replay_deltas.py` coalesces only these three delta types in replay. */
+internal fun isReplayCoalescableDelta(
+    type: String,
+    payload: JSONObject?,
+): Boolean =
+    when (type) {
+        "message.delta", "reasoning.delta" -> payload?.opt("text") is String
+        "agent.terminal.output" -> payload?.opt("chunk") is String
+        else -> false
+    }
+
 /** The session sequence covers all activity, while delivery is limited to already owned children. */
 internal class NativeSubagentFeed(
     val sessionId: String,
@@ -155,15 +166,21 @@ internal class NativeSubagentFeed(
         cursor = next
     }
 
-    fun accept(event: NativeEvent): Boolean {
+    fun accept(event: NativeEvent): Boolean = accept(event, allowCoalescedDelta = false)
+
+    private fun accept(
+        event: NativeEvent,
+        allowCoalescedDelta: Boolean,
+    ): Boolean {
         if (event.sessionId != sessionId) return false
         if (event.type == "session.replay_gap" || (event.seq >= 0L && event.epoch != cursor.epoch)) {
             throw NativeReconnectNeeded()
         }
         if (event.seq <= cursor.sequence) return false
-        // Canonical session sequences are contiguous on a single subscription. Keep the old
-        // cursor on a jump so the next socket can replay the missing frame, including a completion.
-        if (event.seq != cursor.sequence + 1L) throw NativeReconnectNeeded()
+        // Live canonical streams stay contiguous; replay may coalesce consecutive text/tool deltas
+        // into one frame stamped with the run's final seq (v1.1.2 `replay_coalesce_deltas`).
+        val coalescable = allowCoalescedDelta && isReplayCoalescableDelta(event.type, event.payload)
+        if (!coalescable && event.seq != cursor.sequence + 1L) throw NativeReconnectNeeded()
         cursor = NativeSubagentCursor(event.epoch, event.seq)
         if (!event.isNativeSubagentEvent() || !matches(event.payload)) return false
         // Deliver first so a persisted watermark can never skip a child update after a cold start.
@@ -172,12 +189,49 @@ internal class NativeSubagentFeed(
         return true
     }
 
-    fun replay(events: JSONArray?): Boolean =
-        events
-            .objects()
-            .map(NativeEvent::read)
-            .sortedBy { it.seq }
-            .fold(false) { matched, event -> accept(event) || matched }
+    fun replay(events: JSONArray?): Boolean = replay(events, expectedEpoch = cursor.epoch, expectedLatest = null, expectedProfile = null)
+
+    internal fun replay(
+        events: JSONArray?,
+        expectedEpoch: String,
+        expectedLatest: Long?,
+        expectedProfile: String? = null,
+    ): Boolean {
+        val raw = events.objects()
+        if (expectedLatest != null && events != null && raw.size != events.length()) throw NativeTurnUnconfirmed()
+        val parsed = raw.map(NativeEvent::read)
+        // Validate the entire window in wire order before mutating cursor or delivering any frame.
+        var prevSeq = cursor.sequence
+        var sawNewFrame = false
+        for (index in parsed.indices) {
+            val obj = raw[index]
+            val event = parsed[index]
+            if (expectedLatest != null &&
+                (event.sessionId != sessionId || (expectedProfile != null && !obj.matchesActionOwner(expectedProfile, sessionId)))
+            ) {
+                throw NativeTurnUnconfirmed()
+            }
+            if (event.sessionId != sessionId) continue
+            if (event.type == "session.replay_gap" || (event.seq >= 0L && event.epoch != expectedEpoch)) {
+                throw NativeReconnectNeeded()
+            }
+            if (event.seq < 0L) throw NativeReconnectNeeded()
+            if (event.seq <= prevSeq) {
+                if (expectedLatest != null && (sawNewFrame || event.seq != prevSeq)) {
+                    throw NativeReconnectNeeded()
+                }
+                if (sawNewFrame) throw NativeReconnectNeeded()
+                continue
+            }
+            sawNewFrame = true
+            if (expectedLatest != null && event.seq > expectedLatest) throw NativeReconnectNeeded()
+            val coalescable = isReplayCoalescableDelta(event.type, event.payload)
+            if (!coalescable && event.seq != prevSeq + 1L) throw NativeReconnectNeeded()
+            prevSeq = event.seq
+        }
+        if (expectedLatest != null && prevSeq != expectedLatest) throw NativeReconnectNeeded()
+        return parsed.fold(false) { matched, event -> accept(event, allowCoalescedDelta = true) || matched }
+    }
 
     fun snapshot(result: JSONObject): Boolean {
         val matched = result.optJSONArray("subagents").objects().filter(::matches)
@@ -291,7 +345,10 @@ internal suspend fun NativeSubagentFeed.pollChildren(
         } else {
             if (next < from.sequence) throw NativeTurnUnconfirmed()
             val entries = reply.optJSONArray("events") ?: throw NativeTurnUnconfirmed()
-            val delivered = replay(entries)
+            if (reply.has("count") && reply.nativeInteger("count") != entries.length().toLong()) {
+                throw NativeTurnUnconfirmed()
+            }
+            val delivered = replay(entries, expectedEpoch = epoch, expectedLatest = next, expectedProfile = profile)
             if (hasTargets() && cursor.sequence != next) throw NativeReconnectNeeded()
             delivered
         }

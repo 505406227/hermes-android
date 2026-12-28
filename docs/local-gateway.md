@@ -54,7 +54,7 @@
 ./gradlew :app:assembleDebug
 ```
 
-Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.1.1 的固定提交](https://github.com/NousResearch/hermes-agent/tree/4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
+Windows 使用 `.\gradlew.bat`。x86_64 模拟器加 `-PgatewayAbi=x86_64`。首次构建会下载运行环境和[文件工具](../gateway/phone-shell/prepare.py)用到的 npm 软件包，无需安装 Node.js。缓存齐备后可加 `--offline`。构建脚本读取 [Hermes v1.1.2 的固定提交](https://github.com/NousResearch/hermes-agent/tree/d8778557d325ba4ad5c7da02ec9717c7e7b72e66)，按上游 `uv.lock` 校验依赖。镜像分层与 Termux 组件的校验值见 [sources.json](../gateway/runtime/sources.json)。
 
 Termux 主站可能移除旧版软件包。在线构建遇到 HTTP 404 或 410 时，会依次从 [Termux 镜像清单](https://github.com/termux/termux-packages/wiki/Mirrors)中的 `repository.su`、`termux.librehat.com` 请求同一路径，仍按原定的大小上限和 SHA-256 校验。摘要不符时构建立刻失败。若各站均已移除该版本，可将与 `sources.json` 匹配的原始 `.deb` 文件按原文件名放到 `build/hermes-cache`。离线构建不会访问镜像。
 

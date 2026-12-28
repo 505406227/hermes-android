@@ -1,6 +1,6 @@
-# 连接 Hermes Agent 1.0.8
+# 连接 Hermes Agent 1.1.2
 
-本客户端按 [Hermes Agent v1.0.8 正式标签](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8) 的 [`a6a705983d77`](https://github.com/NousResearch/hermes-agent/tree/a6a705983d77be85fa50121eb5f7768f4f6c321d) 核对。Android 的版本号用来标识本次对照的上游版本。每个站点开放的功能还受登录方式、网关配置、插件和 Bot 权限影响。
+本客户端按 [Hermes Agent v1.1.2 正式标签](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2) 的 [`d8778557d325`](https://github.com/NousResearch/hermes-agent/tree/d8778557d325ba4ad5c7da02ec9717c7e7b72e66) 对齐内置运行时与协议基线。远端 `v1.1.1` 服务器继续受支持，未提高最低远端服务版本。Android 的版本号用来标识本次对照的上游版本。每个站点开放的功能还受登录方式、网关配置、插件和 Bot 权限影响。
 
 ## 断线、排队和保存
 
