@@ -162,11 +162,12 @@ internal fun agentHistory(
                     )
             }
         val status = if (item.isTerminalSubagent()) item.status else match?.status?.takeIf(String::isNotBlank) ?: item.status
+        val parsedState = subStateOf(status) ?: return
         tasks[rowKey] =
             AgentActivity(
                 rowKey,
                 item.goal.ifBlank { match?.goal.orEmpty() }.ifBlank { "子代理任务" },
-                subStateOf(status),
+                parsedState,
                 item,
                 match,
             )
@@ -210,12 +211,13 @@ internal fun agentHistory(
     }
     for ((id, item) in current) {
         if (id in consumed) continue
+        val parsedState = subStateOf(item.status) ?: continue
         val rowId = if ("id:$id" in tasks) "roster:$id" else "id:$id"
         tasks[rowId] =
             AgentActivity(
                 rowId,
                 item.goal.ifBlank { "子代理任务" },
-                subStateOf(item.status),
+                parsedState,
                 roster = item,
             )
     }
@@ -733,17 +735,13 @@ internal fun SubagentHistoryPane(
     val past = session.retainedSubagents
     val messages = session.displayHistory
     val admission = live?.native?.admissionId
-    val watch = session.subagentWatchStatus
-    val confirmed = session.confirmedSubagentTargets
     val notice = live?.native?.delegationNoticeMessage(live.startedAt)
     val rows =
-        remember(messages, past, admission, watch, confirmed, notice) {
+        remember(messages, past, admission, notice) {
             subagentTimelineMessages(
                 messages,
                 past,
                 admission,
-                observationUnconfirmed = watch != null && watch != NativeSubagentWatchStatus.Following,
-                confirmedTargets = confirmed,
                 showUnanchored = true,
             ).withLiveDelegationNotice(notice)
         }

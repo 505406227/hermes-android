@@ -35,6 +35,8 @@ internal data class NativeSubagentTarget(
 internal data class NativeSubagentSnapshot(
     val sessionId: String,
     val subagents: List<JSONObject>,
+    val outcomes: List<JSONObject> = emptyList(),
+    val delegations: List<JSONObject> = emptyList(),
 )
 
 internal data class NativeSubagentDispatch(
@@ -235,11 +237,20 @@ internal class NativeSubagentFeed(
 
     fun snapshot(result: JSONObject): Boolean {
         val matched = result.optJSONArray("subagents").objects().filter(::matches)
-        onSnapshot(NativeSubagentSnapshot(sessionId, matched))
-        return matched.isNotEmpty()
+        val outcomes = result.optJSONArray("outcomes").objects().filter(::matchesDelegationTask)
+        val delegations = result.optJSONArray("delegations").objects().filter(::matchesDelegationTask)
+        onSnapshot(NativeSubagentSnapshot(sessionId, matched, outcomes, delegations))
+        return matched.isNotEmpty() || outcomes.isNotEmpty() || delegations.isNotEmpty()
     }
 
     private fun matches(payload: JSONObject): Boolean = tracked().any { it.matches(payload.nativeSubagentTarget()) }
+
+    private fun matchesDelegationTask(payload: JSONObject): Boolean {
+        val delegationId = payload.clean("delegation_id")
+        val taskIndex = payload.optInt("task_index", -1)
+        if (delegationId.isBlank() || taskIndex < 0) return false
+        return tracked().any { it.delegationId == delegationId && it.taskIndex == taskIndex }
+    }
 }
 
 private const val ROSTER_REFRESH_MILLIS = 5_000L

@@ -177,12 +177,12 @@ internal fun formatSubagentBottomRoundLabel(state: SubagentBottomRoundState): St
     if (!state.visible || state.totalCount <= 0) return ""
     if (state.activeCount > 0) return "活跃子代理 ${state.activeCount}"
     val prefix = "子代理 ${state.totalCount}"
-    val states = state.entries.map { subStateOf(it.status) }
+    val states = state.entries.mapNotNull { subStateOf(it.status) }
     return when {
         SubState.FAILED in states -> "$prefix · 含失败"
-        SubState.UNCONFIRMED in states || states.size != state.totalCount -> "$prefix · 状态待确认"
         SubState.QUEUED in states -> "$prefix · 排队中"
         SubState.INTERRUPTED in states -> "$prefix · 已中断"
+        states.size != state.totalCount -> prefix
         else -> "子代理已完成 ${state.totalCount}"
     }
 }

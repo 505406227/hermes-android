@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -523,7 +522,6 @@ private fun RemoteMcpManagementSection(
     var error by remember(profile) { mutableStateOf<String?>(null) }
     var notice by remember(profile) { mutableStateOf<String?>(null) }
     var selected by remember(profile) { mutableStateOf<McpServerEntry?>(null) }
-    var showCatalog by remember(profile) { mutableStateOf(false) }
 
     fun load() {
         scope.launch {
@@ -564,11 +562,9 @@ private fun RemoteMcpManagementSection(
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        HermesButton("浏览 MCP 目录", style = HermesButtonStyle.Tonal, onClick = { showCatalog = true })
-        Spacer(Modifier.weight(1f))
         Text(
             text = "共 ${servers?.size ?: 0} 个服务",
             style = MaterialTheme.typography.labelMedium.tabular(),
@@ -659,18 +655,6 @@ private fun RemoteMcpManagementSection(
                 load()
             },
             onDismiss = { selected = null },
-        )
-    }
-
-    if (showCatalog) {
-        McpCatalogDialog(
-            profile = profile,
-            client = client,
-            onInstalled = {
-                showCatalog = false
-                load()
-            },
-            onDismiss = { showCatalog = false },
         )
     }
 }
@@ -1143,92 +1127,6 @@ private fun RemoteMcpDetailDialog(
 }
 
 @Composable
-private fun McpCatalogDialog(
-    profile: String,
-    client: CapabilityManagementClient,
-    onInstalled: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var result by remember(profile) { mutableStateOf<McpCatalogResult?>(null) }
-    var loading by remember(profile) { mutableStateOf(true) }
-    var busy by remember(profile) { mutableStateOf(false) }
-    var error by remember(profile) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(profile, client) {
-        loading = true
-        try {
-            result = client.getMcpCatalog(profile)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: Exception) {
-            error = capabilityActionNotice(err, "无法读取 MCP 目录。请稍后重试。")
-        } finally {
-            loading = false
-        }
-    }
-
-    val dialogScheme = MaterialTheme.colorScheme
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = dialogScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(28.dp),
-        title = { Text("MCP 目录", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-                if (loading) {
-                    HermesShimmerList(count = 3, lines = 2)
-                } else {
-                    val entries = result?.entries.orEmpty()
-                    if (entries.isEmpty()) {
-                        Text(
-                            text = "暂无内置目录条目，可使用「添加远程 MCP 服务」手动添加。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        entries.forEach { entry ->
-                            HermesListRow(
-                                title = entry.name,
-                                subtitle = entry.description,
-                                trailingContent = {
-                                    HermesButton(
-                                        text = if (entry.installed) "已安装" else "安装",
-                                        style = HermesButtonStyle.Tonal,
-                                        enabled = !busy && !entry.installed,
-                                        onClick = {
-                                            scope.launch {
-                                                busy = true
-                                                error = null
-                                                try {
-                                                    client.installMcpCatalogEntry(profile, entry.name)
-                                                    onInstalled()
-                                                } catch (cancelled: CancellationException) {
-                                                    throw cancelled
-                                                } catch (err: Exception) {
-                                                    error = capabilityActionNotice(err, "安装未确认。请刷新核对。")
-                                                } finally {
-                                                    busy = false
-                                                }
-                                            }
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
-}
-
-@Composable
 private fun SkillsSection(
     profile: String,
     snapshot: ProfileCapabilitySnapshot,
@@ -1356,7 +1254,6 @@ internal fun capabilityActionNotice(
         failure is ApiException && failure.maybeAccepted -> "结果未确认。请先刷新核对。"
         failure is ApiException && failure.httpCode == 401 -> LOGIN_EXPIRED_MESSAGE
         failure is ApiException && failure.httpCode == 403 -> "无权访问。请核对 Bot 权限。"
-        failure is ApiException && failure.httpCode == 410 -> "服务器已停用此入口。请手动添加 MCP 服务。"
         failure is ApiException && failure.httpCode in setOf(408, 429, 504) -> connectionProblem(httpIssue(failure.httpCode))
         else -> fallback
     }

@@ -325,8 +325,6 @@ internal fun ChatScreen(
                 messages,
                 subagentTurns,
                 liveAdmission,
-                observationUnconfirmed = watchStatus != null && watchStatus != NativeSubagentWatchStatus.Following,
-                confirmedTargets = confirmedTargets,
                 showUnanchored = showUnanchored,
             ).withSearchMatch(visibleCachedMatch).withLiveInput(stream).withLiveDelegationNotice(liveNotice)
         }

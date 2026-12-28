@@ -72,7 +72,8 @@ internal fun SubagentLines(
                         .heightIn(min = 48.dp)
                         .clickable(role = Role.Button, onClickLabel = "查看子任务过程") { show(SubagentReadingRequest(entry)) }
                 }
-            AgentStatusLine(entry.goal, subStateOf(entry.status), p, interaction)
+            val state = subStateOf(entry.status) ?: continue
+            AgentStatusLine(entry.goal, state, p, interaction)
         }
     }
 }

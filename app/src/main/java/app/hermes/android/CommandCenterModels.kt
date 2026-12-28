@@ -639,22 +639,21 @@ internal object CommandCenterAggregator {
             for (sub in slice.subagents) {
                 val profile = sub.ownerProfile ?: continue
                 if (!allowed(profile)) continue
-                val state = subStateOf(sub.status)
+                val state = subStateOf(sub.status) ?: continue
                 val stage =
                     when (state) {
                         SubState.RUNNING -> CommandCenterStage.DELEGATING
                         SubState.QUEUED -> CommandCenterStage.QUEUED
                         SubState.FAILED -> CommandCenterStage.FAILED
                         SubState.INTERRUPTED -> CommandCenterStage.INTERRUPTED
-                        SubState.UNCONFIRMED -> CommandCenterStage.UNCONFIRMED
-                        else -> CommandCenterStage.COMPLETED
+                        SubState.DONE -> CommandCenterStage.COMPLETED
                     }
                 val category =
                     when (state) {
-                        SubState.RUNNING, SubState.QUEUED, SubState.UNCONFIRMED -> CommandCenterCategory.SUBAGENT
+                        SubState.RUNNING, SubState.QUEUED -> CommandCenterCategory.SUBAGENT
                         SubState.FAILED -> CommandCenterCategory.FAILED
                         SubState.INTERRUPTED -> CommandCenterCategory.INTERRUPTED
-                        else -> CommandCenterCategory.COMPLETED
+                        SubState.DONE -> CommandCenterCategory.COMPLETED
                     }
                 val active = state == SubState.RUNNING || state == SubState.QUEUED
                 val id = itemId("subagent", profile, sub.sessionId, sub.subagentId)

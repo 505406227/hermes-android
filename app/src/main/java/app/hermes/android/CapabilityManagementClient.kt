@@ -491,7 +491,7 @@ internal data class BackgroundActionReceipt(
  * Core Section M capability management transport & authorization guard for Hermes `v1.0.8`.
  * Domain APIs live as same-package extensions on this client:
  * - [SkillsApi.kt]: Skills CRUD, Skill Hub, write approval & Skill Curator
- * - [McpToolsApi.kt]: Remote MCP CRUD/OAuth/catalog, Toolsets & Terminal Backends
+ * - [McpToolsApi.kt]: Remote MCP CRUD/OAuth, Toolsets & Terminal Backends
  * - [PluginsApi.kt]: Per-profile & server-primary Plugins + Managed OAuth Connectors
  */
 internal class CapabilityManagementClient(

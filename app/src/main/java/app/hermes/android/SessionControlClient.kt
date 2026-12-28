@@ -798,7 +798,12 @@ internal fun projectSubagentRoster(
                 return
             }
             val goal = sanitizeFreeTextHostPaths((row.opt("goal") as? String).orEmpty()).take(MAX_WORKTREE_GOAL_CHARS)
-            val status = (row.opt("status") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown"
+            val rawStatus = (row.opt("status") as? String)?.trim()?.lowercase()
+            if (rawStatus == null || rawStatus !in validUpstreamSubagentStatuses) {
+                if (expectedProfile != null) throw NativeTurnUnconfirmed()
+                return
+            }
+            val status = rawStatus
             val model = (row.opt("model") as? String)?.trim()?.takeIf { it.isNotEmpty() }
             val elapsedMs = row.nativeInteger("elapsed_ms")?.takeIf { it >= 0L }
             val branch =

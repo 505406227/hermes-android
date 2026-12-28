@@ -86,12 +86,28 @@ class CapabilityManagementTest {
                 assertEquals("devops", createBody.getString("category"))
 
                 // 3. Toggle + Lock + Reload RPC + write_approval config
-                server.enqueue(jsonResponse(JSONObject().put("ok", true).put("name", "release-check").put("enabled", false).toString()))
+                server.enqueue(
+                    jsonResponse(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("name", "release-check")
+                            .put("enabled", false)
+                            .toString(),
+                    ),
+                )
                 val toggled = client.toggleSkill("alpha", "release-check", false)
                 assertEquals(false, toggled.enabled)
                 assertEquals("PUT", server.takeRequest().method)
 
-                server.enqueue(jsonResponse(JSONObject().put("ok", true).put("name", "release-check").put("locked", false).toString()))
+                server.enqueue(
+                    jsonResponse(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("name", "release-check")
+                            .put("locked", false)
+                            .toString(),
+                    ),
+                )
                 val unlocked = client.lockSkill("alpha", "release-check", false)
                 assertEquals(false, unlocked.locked)
                 assertEquals("/api/skills/lock?profile=alpha", server.takeRequest().path)
@@ -141,7 +157,15 @@ class CapabilityManagementTest {
                 assertEquals("/api/curator/paused?profile=alpha", pauseReq.path)
                 assertTrue(JSONObject(pauseReq.body.readUtf8()).getBoolean("paused"))
 
-                server.enqueue(jsonResponse(JSONObject().put("ok", true).put("pid", 9123).put("name", "curator-run").toString()))
+                server.enqueue(
+                    jsonResponse(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("pid", 9123)
+                            .put("name", "curator-run")
+                            .toString(),
+                    ),
+                )
                 val runReceipt = client.runCuratorNow("alpha")
                 assertTrue(runReceipt.ok)
                 assertEquals(9123L, runReceipt.pid)
@@ -159,7 +183,7 @@ class CapabilityManagementTest {
         }
 
     @Test
-    fun remoteMcpCrudOAuthFlowToolFilterAndCatalog410Handling() =
+    fun remoteMcpCrudOAuthFlowAndToolFilter() =
         runTest {
             withDashboardTestApi { server, api ->
                 val client = api.capabilities.management()
@@ -292,7 +316,15 @@ class CapabilityManagementTest {
                 assertEquals("/api/mcp/oauth/flows/flow_abc123?profile=default", cancelReq.path)
 
                 // Enable toggle + Tool filter + Delete
-                server.enqueue(jsonResponse(JSONObject().put("ok", true).put("name", "docs").put("enabled", false).toString()))
+                server.enqueue(
+                    jsonResponse(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("name", "docs")
+                            .put("enabled", false)
+                            .toString(),
+                    ),
+                )
                 assertFalse(client.setMcpServerEnabled("default", "docs", false))
                 assertEquals("/api/mcp/servers/docs/enabled?profile=default", server.takeRequest().path)
 
@@ -313,16 +345,6 @@ class CapabilityManagementTest {
                 val delReq = server.takeRequest()
                 assertEquals("DELETE", delReq.method)
                 assertEquals("/api/mcp/servers/docs?profile=default", delReq.path)
-
-                // Catalog GET + 410 Gone on install
-                server.enqueue(jsonResponse(JSONObject().put("entries", JSONArray()).put("diagnostics", JSONArray()).toString()))
-                val catalog = client.getMcpCatalog("default")
-                assertTrue(catalog.removedOnServer)
-                assertEquals("/api/mcp/catalog?profile=default", server.takeRequest().path)
-
-                server.enqueue(MockResponse().setResponseCode(410).setHeader("Content-Type", "application/json").setBody("""{"detail":"removed"}"""))
-                val installErr = runCatching { client.installMcpCatalogEntry("default", "github") }.exceptionOrNull()
-                assertTrue(installErr is ApiException && installErr.httpCode == 410)
             }
         }
 
@@ -527,7 +549,15 @@ class CapabilityManagementTest {
                 assertEquals("/api/dashboard/agent-plugins/install", server.takeRequest().path)
 
                 // Retry install with capability_consent & inspected_sha (must hit install, NOT update)
-                server.enqueue(jsonResponse(JSONObject().put("ok", true).put("plugin_name", "spotify").put("enabled", true).toString()))
+                server.enqueue(
+                    jsonResponse(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("plugin_name", "spotify")
+                            .put("enabled", true)
+                            .toString(),
+                    ),
+                )
                 val confirmedInstall =
                     client.installAgentPlugin(
                         catalogName = "spotify",

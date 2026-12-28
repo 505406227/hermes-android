@@ -4634,7 +4634,12 @@ internal fun Root(
                         onSnapshot = { snapshot ->
                             if (ownsSession() && snapshot.sessionId == sessionId) {
                                 s.confirmedSubagentTargets = snapshot.subagents.map { it.nativeSubagentTarget() }.toSet()
-                                val updated = s.retainedSubagents.updateChildRoster(snapshot.subagents)
+                                val updated =
+                                    s.retainedSubagents.updateChildRoster(
+                                        rows = snapshot.subagents,
+                                        outcomes = snapshot.outcomes,
+                                        delegations = snapshot.delegations,
+                                    )
                                 if (updated != s.retainedSubagents) {
                                     showSubagentUpdates(s, updated)
                                     persist()

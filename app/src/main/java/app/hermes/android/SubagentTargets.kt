@@ -102,6 +102,16 @@ internal fun JSONObject.subagentExecution(): SubagentExecution? {
 }
 
 /** v1.0.8 subagent.list is scoped to a parent session, including its nested workers. */
+internal val validUpstreamSubagentStatuses: Set<String> =
+    setOf("queued", "running", "completed", "failed", "error", "timeout", "interrupted")
+
+private fun JSONObject.readSnapshotSubagentStatus(): String {
+    if (!has("status") || isNull("status")) return ""
+    val raw = (opt("status") as? String)?.trim()?.lowercase() ?: throw NativeTurnUnconfirmed()
+    if (raw !in validUpstreamSubagentStatuses) throw NativeTurnUnconfirmed()
+    return raw
+}
+
 internal fun JSONObject.ownedChildren(
     profile: String,
     parent: String,
@@ -124,7 +134,7 @@ internal fun JSONObject.ownedChildren(
                     sessionId = parent,
                     ownerProfile = profile,
                     goal = sanitizeFreeTextHostPaths((raw.opt("goal") as? String).orEmpty()).take(512),
-                    status = raw.opt("status") as? String ?: "unknown",
+                    status = raw.readSnapshotSubagentStatus(),
                     model = (raw.opt("model") as? String)?.takeIf(String::isNotBlank),
                     startedAtEpochMs = normalizeEpochMillis(raw.opt("started_at")),
                     execution = raw.subagentExecution(),

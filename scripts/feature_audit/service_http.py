@@ -64,7 +64,7 @@ def rest(service, c, method, path, *, via="", condition="", **kw):
         policy, effect = "private", "sensitive"
     if not side and ("/hub" in path or "/catalog" in path or name.startswith("searchHuggingFace")):
         policy = "market"
-    if name in {"installMcpCatalogEntry", "installAgentPlugin", "installCatalogPlatform", "updateAgentPlugin",
+    if name in {"installAgentPlugin", "installCatalogPlatform", "updateAgentPlugin",
                 "installRuntime", "startDownload", "installSkillHub", "downloadBrowsedModel", "updateAllAgentPlugins"}:
         policy, effect = "artifact", "acquire"
     if not side and name in {"download", "readDataUrl", "prepareManagedSave", "downloadFile", "streamDownload"}:

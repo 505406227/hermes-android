@@ -106,23 +106,6 @@ internal data class McpOAuthFlowState(
     val tools: List<McpToolDescriptor> = emptyList(),
 )
 
-@Immutable
-internal data class McpCatalogEntry(
-    val name: String,
-    val description: String = "",
-    val url: String? = null,
-    val command: String? = null,
-    val auth: McpAuthMode = McpAuthMode.NONE,
-    val installed: Boolean = false,
-)
-
-@Immutable
-internal data class McpCatalogResult(
-    val entries: List<McpCatalogEntry> = emptyList(),
-    val diagnostics: List<String> = emptyList(),
-    val removedOnServer: Boolean = false,
-)
-
 // ── Toolsets & Terminal Backends Models ───────────────────────────────────────
 
 @Immutable
@@ -241,7 +224,7 @@ internal data class TerminalBackendsSnapshot(
     val backends: List<TerminalBackendOption> = emptyList(),
 )
 
-// ── Remote MCP CRUD, OAuth & Catalog ──────────────────────────────────────────
+// ── Remote MCP CRUD & OAuth ───────────────────────────────────────────────────
 
 internal suspend fun CapabilityManagementClient.listMcpServers(profile: String): List<McpServerEntry> {
     validateCapabilityProfile(profile)
@@ -415,48 +398,6 @@ internal suspend fun CapabilityManagementClient.setMcpServerTools(
         executeJson("PUT", "/api/mcp/servers/$cleanName/tools", profile = profile, body = body) as? JSONObject
             ?: throw invalidCapabilityPayload()
     return parseMcpToolFilter(json.opt("tools"))
-}
-
-internal suspend fun CapabilityManagementClient.getMcpCatalog(profile: String): McpCatalogResult {
-    validateCapabilityProfile(profile)
-    val json = executeJson("GET", "/api/mcp/catalog", profile = profile) as? JSONObject ?: throw invalidCapabilityPayload()
-    val entries =
-        json
-            .optJSONArray("entries")
-            .mapObjects { row ->
-                McpCatalogEntry(
-                    name = row.optStringTrim("name"),
-                    description = row.optStringTrim("description"),
-                    url = row.optNullableString("url"),
-                    command = row.optNullableString("command"),
-                    auth = McpAuthMode.fromWire(row.optNullableString("auth")),
-                    installed = row.opt("installed") as? Boolean ?: false,
-                )
-            }.filter { it.name.isNotEmpty() }
-    val diagnostics = json.optJSONArray("diagnostics").toTrimmedStringList()
-    return McpCatalogResult(
-        entries = entries,
-        diagnostics = diagnostics,
-        removedOnServer = entries.isEmpty() && diagnostics.isEmpty(),
-    )
-}
-
-internal suspend fun CapabilityManagementClient.installMcpCatalogEntry(
-    profile: String,
-    name: String,
-): JSONObject {
-    validateCapabilityProfile(profile)
-    val cleanName = requireNonBlankField(name, "MCP 目录条目名称")
-    val body = JSONObject().put("name", cleanName).put("profile", profile)
-    return try {
-        executeJson("POST", "/api/mcp/catalog/install", profile = profile, body = body) as? JSONObject
-            ?: throw invalidCapabilityPayload()
-    } catch (error: ApiException) {
-        if (error.httpCode == 410) {
-            throw ApiException("当前 Hermes 版本已移除内置 MCP 目录安装，请直接使用“添加 MCP 服务”配置 URL 或命令", 410)
-        }
-        throw error
-    }
 }
 
 // ── Toolsets & Terminal Backends ──────────────────────────────────────────────

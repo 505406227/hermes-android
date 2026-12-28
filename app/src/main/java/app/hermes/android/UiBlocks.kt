@@ -139,19 +139,18 @@ internal enum class SubState(
     DONE("已完成"),
     FAILED("失败"),
     INTERRUPTED("已中断"),
-    UNCONFIRMED("状态待确认"),
 }
 
-internal fun subStateOf(part: Part.Subagent): SubState = subStateOf(part.status)
+internal fun subStateOf(part: Part.Subagent): SubState? = subStateOf(part.status)
 
-internal fun subStateOf(status: String): SubState =
+internal fun subStateOf(status: String): SubState? =
     when (status.trim().lowercase()) {
         "queued", "pending", "排队中" -> SubState.QUEUED
         "running", "active", "运行中" -> SubState.RUNNING
         "complete", "completed", "done", "success", "succeeded", "finished", "完成", "已完成" -> SubState.DONE
         "fail", "failed", "error", "timeout", "timed_out", "失败" -> SubState.FAILED
         "interrupted", "cancelled", "canceled", "stopped", "中断", "已中断", "已停" -> SubState.INTERRUPTED
-        else -> SubState.UNCONFIRMED
+        else -> null
     }
 
 // ============================================================================

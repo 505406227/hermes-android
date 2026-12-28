@@ -29,7 +29,7 @@ internal fun updateSubagentPart(
     val status =
         when (type) {
             "subagent.spawn_requested" -> old?.status ?: "queued"
-            "subagent.complete" -> info.status.takeIf { it in terminalSubagentStatuses } ?: "unconfirmed"
+            "subagent.complete" -> info.status.takeIf { it in terminalSubagentStatuses } ?: old?.status ?: return null
             else -> "running"
         }
     val tail = payload.optJSONArray("output_tail")
@@ -171,6 +171,7 @@ private fun JSONObject.readSavedSubagent(): Part.Subagent? {
     val sourceId = clean("sourceId")
     val delegation = clean("delegation")
     if (sourceId.isBlank() && delegation.isBlank()) return null
+    val savedStatus = clean("status").takeIf { it.isNotBlank() } ?: return null
     return SubagentInfo(
         subagentId = id,
         childSessionId = clean("childSession").ifBlank { null },
@@ -178,7 +179,7 @@ private fun JSONObject.readSavedSubagent(): Part.Subagent? {
         taskIndex = optInt("index"),
         taskCount = optInt("count"),
         model = clean("model").ifBlank { null },
-        status = clean("status").ifBlank { "unconfirmed" },
+        status = savedStatus,
         preview = "",
         toolCount = optInt("toolCount"),
         summary = nativeText("summary"),
@@ -408,8 +409,6 @@ internal fun subagentTimelineMessages(
     history: List<ChatMsg>,
     turns: List<RetainedSubagentTurn>,
     liveAdmissionId: String?,
-    observationUnconfirmed: Boolean,
-    confirmedTargets: Set<NativeSubagentTarget>? = null,
     showUnanchored: Boolean = true,
 ): List<SubagentTimelineMessage> {
     val original = history.mapIndexed { index, message -> SubagentTimelineMessage(message, index) }.toMutableList()
@@ -417,13 +416,9 @@ internal fun subagentTimelineMessages(
     val afterUser = mutableMapOf<Int, MutableList<SubagentTimelineMessage>>()
     for (turn in turns) {
         if (!turn.parentFinished || turn.admissionId == liveAdmissionId) continue
-        val cards =
-            turn.cards.map { card ->
-                val unconfirmed =
-                    observationUnconfirmed ||
-                        confirmedTargets?.none { it.matches(card.nativeTrackingTarget()) } == true
-                if (unconfirmed && !card.isTerminalSubagent()) card.copy(status = "unconfirmed") else card
-            }
+        // Retain last server-confirmed card status while replay + subagent.list reconcile automatically;
+        // never fabricate "unconfirmed" or assume completion on absence.
+        val cards = turn.cards
         val assistant =
             history.indexOfFirst { message ->
                 message.role == "assistant" &&
@@ -462,19 +457,41 @@ internal fun subagentTimelineMessages(
     return orphaned + original.flatMap { row -> listOf(row) + row.historyIndex?.let { afterUser[it] }.orEmpty() }
 }
 
-internal fun List<RetainedSubagentTurn>.updateChildRoster(rows: List<JSONObject>): List<RetainedSubagentTurn> =
+internal fun List<RetainedSubagentTurn>.updateChildRoster(
+    rows: List<JSONObject>,
+    outcomes: List<JSONObject> = emptyList(),
+    delegations: List<JSONObject> = emptyList(),
+): List<RetainedSubagentTurn> =
     map { turn ->
         if (!turn.parentFinished) {
             turn
         } else {
             val cards =
                 turn.cards.map { card ->
+                    if (card.isTerminalSubagent()) return@map card
                     val row = rows.singleOrNull { card.matchesNativeSubagent(it) }
-                    when {
-                        row == null || card.isTerminalSubagent() -> card
-                        row.clean("status") == "queued" -> updateSubagentPart("subagent.spawn_requested", row, card) ?: card
-                        row.clean("status") == "running" -> updateSubagentPart("subagent.start", row, card) ?: card
-                        else -> card
+                    if (row != null) {
+                        val status = row.clean("status")
+                        return@map when (status) {
+                            "queued" -> updateSubagentPart("subagent.spawn_requested", row, card) ?: card
+                            "running" -> updateSubagentPart("subagent.start", row, card) ?: card
+                            in terminalSubagentStatuses -> updateSubagentPart("subagent.complete", row, card) ?: card
+                            else -> card
+                        }
+                    }
+                    if (card.delegationId.isBlank()) return@map card
+                    val durable =
+                        (outcomes + delegations).singleOrNull { entry ->
+                            entry.clean("delegation_id") == card.delegationId &&
+                                entry.optInt("task_index", -1) == card.taskIndex &&
+                                entry.clean("status") in terminalSubagentStatuses
+                        }
+                    if (durable != null) {
+                        val durableStatus = durable.clean("status")
+                        val durableSummary = card.summary.ifBlank { durable.nativeText("error") }
+                        card.copy(status = durableStatus, summary = durableSummary)
+                    } else {
+                        card
                     }
                 }
             turn.copy(cards = cards)
