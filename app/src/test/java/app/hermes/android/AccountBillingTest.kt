@@ -407,4 +407,143 @@ class AccountBillingTest {
         coord.recordOutcome(action = "charge", target = "50.00", succeeded = true, error = null)
         assertEquals("key-4", coord.keyFor("charge", "50.00"))
     }
+
+    @Test
+    fun parseSubscriptionStateFollowsUpstreamV112TierIdAndCurrentFields() {
+        val json =
+            JSONObject()
+                .put(
+                    "current",
+                    JSONObject()
+                        .put("tier_id", "tier_pro")
+                        .put("tier_name", "Pro")
+                        .put("cycle_ends_at", "2027-02-01T00:00:00Z")
+                        .put("pending_downgrade_tier_name", "Starter")
+                        .put("pending_downgrade_at", "2027-02-01T00:00:00Z"),
+                ).put(
+                    "tiers",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("tier_id", "tier_pro")
+                                .put("name", "Pro")
+                                .put("dollars_per_month_display", "$20")
+                                .put("monthly_credits", "22")
+                                .put("is_current", true)
+                                .put("is_enabled", false),
+                        ).put(
+                            JSONObject()
+                                .put("tier_id", "tier_max")
+                                .put("name", "Max")
+                                .put("dollars_per_month_display", "$100")
+                                .put("monthly_credits", "$110")
+                                .put("is_current", false)
+                                .put("is_enabled", true),
+                        ).put(
+                            JSONObject()
+                                .put("tier_id", "tier_legacy")
+                                .put("name", "Legacy")
+                                .put("dollars_per_month_display", "$5")
+                                .put("is_current", false)
+                                .put("is_enabled", false),
+                        ),
+                )
+        val parsed = parseSubscriptionState(json)
+        assertEquals("tier_pro", parsed.currentTierId)
+        assertEquals("Pro", parsed.currentTierName)
+        assertEquals("2027-02-01T00:00:00Z", parsed.renewsAt)
+        assertEquals("downgrade", parsed.pendingChange?.kind)
+        assertEquals("Starter", parsed.pendingChange?.targetTierName)
+        assertEquals(listOf("tier_pro", "tier_max"), parsed.tiers.map { it.id })
+        assertEquals("$20", parsed.tiers[0].priceDisplay)
+        assertEquals("$22", parsed.tiers[0].monthlyCreditsDisplay)
+        assertEquals("$110", parsed.tiers[1].monthlyCreditsDisplay)
+
+        val cancelJson =
+            JSONObject()
+                .put(
+                    "current",
+                    JSONObject()
+                        .put("tier_id", "tier_pro")
+                        .put("cancel_at_period_end", true)
+                        .put("cancellation_effective_at", "2027-03-01T00:00:00Z"),
+                )
+        val cancelled = parseSubscriptionState(cancelJson)
+        assertEquals("cancellation", cancelled.pendingChange?.kind)
+        assertEquals("2027-03-01T00:00:00Z", cancelled.pendingChange?.effectiveAt)
+    }
+
+    @Test
+    fun parseBillingStateReadsReloadToUsdAndUpdateAutoReloadAlwaysSendsRequiredAmounts() =
+        runBlocking {
+            val stateJson =
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "auto_reload",
+                        JSONObject()
+                            .put("enabled", true)
+                            .put("threshold_usd", "10.00")
+                            .put("reload_to_usd", "60.00"),
+                    )
+            val parsed = parseBillingState(stateJson)
+            assertEquals(true, parsed.autoReload?.enabled)
+            assertEquals(10.0, parsed.autoReload?.thresholdUsd ?: -1.0, 0.001)
+            assertEquals(60.0, parsed.autoReload?.topUpAmountUsd ?: -1.0, 0.001)
+
+            val client = AccountBillingClient(origin, httpClient, rpcCaller)
+            rpcReplies.add(JSONObject().put("ok", true))
+            assertTrue(client.updateAutoReload(enabled = false, thresholdUsd = 10.0, topUpAmountUsd = 60.0).ok)
+            assertEquals(false, rpcCalls.last().second.getBoolean("enabled"))
+            assertEquals(10.0, rpcCalls.last().second.getDouble("threshold"), 0.001)
+            assertEquals(60.0, rpcCalls.last().second.getDouble("top_up_amount"), 0.001)
+
+            rpcReplies.add(JSONObject().put("ok", true))
+            assertTrue(client.updateAutoReload(enabled = false, thresholdUsd = null, topUpAmountUsd = null).ok)
+            assertEquals(false, rpcCalls.last().second.getBoolean("enabled"))
+            assertEquals(0.0, rpcCalls.last().second.getDouble("threshold"), 0.001)
+            assertEquals(0.0, rpcCalls.last().second.getDouble("top_up_amount"), 0.001)
+
+            var rejected = false
+            try {
+                client.updateAutoReload(enabled = true, thresholdUsd = 20.0, topUpAmountUsd = 20.0)
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue(rejected)
+        }
+
+    @Test
+    fun idempotencyCoordinatorPreservesKeyOnAmbiguousOutcomesAndTracksVerification() {
+        var seq = 0
+        val coord = BillingIdempotencyCoordinator { "key-${++seq}" }
+        assertEquals("key-1", coord.keyFor("charge", "25.00"))
+
+        for (code in listOf("insufficient_scope", "session_revoked", "remote_spending_revoked")) {
+            coord.recordOutcome(
+                action = "charge",
+                target = "25.00",
+                succeeded = false,
+                error = BillingEnvelopeError(code, "ambiguous"),
+            )
+            assertTrue(coord.hasPendingVerification)
+            assertEquals("key-1", coord.pendingVerificationKeyFor("charge", "25.00"))
+            assertEquals("key-1", coord.keyFor("charge", "25.00"))
+        }
+
+        coord.recordOutcome(
+            action = "charge",
+            target = "25.00",
+            succeeded = false,
+            error = BillingEnvelopeError("network_error", "dropped"),
+            ambiguous = true,
+        )
+        assertTrue(coord.hasPendingVerification)
+        assertEquals("key-1", coord.keyFor("charge", "25.00"))
+
+        coord.markReconciled()
+        assertFalse(coord.hasPendingVerification)
+        assertNull(coord.pendingVerificationKeyFor("charge", "25.00"))
+        assertEquals("key-1", coord.keyFor("charge", "25.00"))
+    }
 }

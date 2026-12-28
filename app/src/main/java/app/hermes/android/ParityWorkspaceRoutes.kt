@@ -2296,6 +2296,7 @@ private fun ParityAccountPlanRoute(
                         isSelfHostedServer = api.phone == null,
                     ),
                 accountDisplayName = api.userId,
+                serverLabel = api.origin.toString().removeSuffix("/"),
                 loading = true,
                 initialized = false,
             ),
@@ -2340,102 +2341,114 @@ private fun ParityAccountPlanRoute(
 
     suspend fun refreshOverview(): Result<Unit> {
         uiState = uiState.copy(loading = true, notice = null, lastError = null)
-        return cancellableRunCatching {
-            var firstError: BillingEnvelopeError? = null
+        var refreshedError: BillingEnvelopeError? = null
+        val outcome =
+            cancellableRunCatching {
+                var firstError: BillingEnvelopeError? = null
 
-            fun recordError(err: Throwable) {
-                if (err is CancellationException) throw err
-                if (err is ApiException && err.httpCode == 401) {
-                    onUnauthorized(uiAuth)
+                fun recordError(err: Throwable) {
+                    if (err is CancellationException) throw err
+                    if (err is ApiException && err.httpCode == 401) {
+                        onUnauthorized(uiAuth)
+                    }
+                    if (firstError == null) {
+                        firstError = err.asBillingError()
+                    }
                 }
-                if (firstError == null) {
-                    firstError = err.asBillingError()
-                }
-            }
 
-            val portal =
-                try {
-                    client.fetchPortalStatus()
-                } catch (err: ApiException) {
-                    if (err.httpCode == 404) {
-                        PortalAccountStatus(supported = false)
-                    } else {
+                val portal =
+                    try {
+                        client.fetchPortalStatus()
+                    } catch (err: ApiException) {
+                        if (err.httpCode == 404) {
+                            PortalAccountStatus(supported = false)
+                        } else {
+                            recordError(err)
+                            PortalAccountStatus(supported = false)
+                        }
+                    } catch (err: Exception) {
                         recordError(err)
                         PortalAccountStatus(supported = false)
                     }
-                } catch (err: Exception) {
-                    recordError(err)
-                    PortalAccountStatus(supported = false)
-                }
-            val usage =
-                try {
-                    client.fetchUsageBars()
-                } catch (err: ApiException) {
-                    if (err.httpCode != 404) recordError(err)
-                    BillingUsageModel()
-                } catch (err: Exception) {
-                    recordError(err)
-                    BillingUsageModel()
-                }
-            val billing =
-                try {
-                    client.fetchBillingState()
-                } catch (err: ApiException) {
-                    if (err.httpCode != 404) recordError(err)
-                    null
-                } catch (err: Exception) {
-                    recordError(err)
-                    null
-                }
-            val subscription =
-                try {
-                    client.fetchSubscriptionState()
-                } catch (err: ApiException) {
-                    if (err.httpCode != 404) recordError(err)
-                    null
-                } catch (err: Exception) {
-                    recordError(err)
-                    null
-                }
-            val freeTier =
-                try {
-                    client.fetchFreeTierStatus()
-                } catch (err: ApiException) {
-                    if (err.httpCode != 404) recordError(err)
-                    null
-                } catch (err: Exception) {
-                    recordError(err)
-                    null
-                }
-            val providerQuotas = collectProviderQuotas()
-            val effectiveError = firstError ?: billing?.error ?: subscription?.error ?: freeTier?.error
-            uiState =
-                uiState.copy(
-                    overview =
-                        AccountPlanOverview(
-                            portal = portal,
-                            usage = usage,
-                            billing = billing,
-                            subscription = subscription,
-                            freeTier = freeTier,
-                            hostedCloudMachineCount = wave2.cloudSnapshot.machines.size,
-                            hostedCloudRunningCount = wave2.cloudSnapshot.machines.count { it.status.equals("running", ignoreCase = true) },
-                            providerQuotas = providerQuotas,
-                            isSelfHostedServer = api.phone == null,
-                        ),
-                    loading = false,
-                    initialized = true,
-                    lastError = effectiveError,
-                )
-        }.onFailure { err ->
-            if (err is CancellationException) throw err
-            uiState =
-                uiState.copy(
-                    loading = false,
-                    initialized = true,
-                    lastError = err.asBillingError(),
-                    notice = err.message,
-                )
+                val usage =
+                    try {
+                        client.fetchUsageBars()
+                    } catch (err: ApiException) {
+                        if (err.httpCode != 404) recordError(err)
+                        BillingUsageModel()
+                    } catch (err: Exception) {
+                        recordError(err)
+                        BillingUsageModel()
+                    }
+                val billing =
+                    try {
+                        client.fetchBillingState()
+                    } catch (err: ApiException) {
+                        if (err.httpCode != 404) recordError(err)
+                        null
+                    } catch (err: Exception) {
+                        recordError(err)
+                        null
+                    }
+                val subscription =
+                    try {
+                        client.fetchSubscriptionState()
+                    } catch (err: ApiException) {
+                        if (err.httpCode != 404) recordError(err)
+                        null
+                    } catch (err: Exception) {
+                        recordError(err)
+                        null
+                    }
+                val freeTier =
+                    try {
+                        client.fetchFreeTierStatus()
+                    } catch (err: ApiException) {
+                        if (err.httpCode != 404) recordError(err)
+                        null
+                    } catch (err: Exception) {
+                        recordError(err)
+                        null
+                    }
+                val providerQuotas = collectProviderQuotas()
+                val effectiveError = firstError ?: billing?.error ?: subscription?.error ?: freeTier?.error
+                refreshedError = effectiveError
+                uiState =
+                    uiState.copy(
+                        overview =
+                            AccountPlanOverview(
+                                portal = portal,
+                                usage = usage,
+                                billing = billing,
+                                subscription = subscription,
+                                freeTier = freeTier,
+                                hostedCloudMachineCount = wave2.cloudSnapshot.machines.size,
+                                hostedCloudRunningCount =
+                                    wave2.cloudSnapshot.machines.count {
+                                        it.status.equals("running", ignoreCase = true)
+                                    },
+                                providerQuotas = providerQuotas,
+                                isSelfHostedServer = api.phone == null,
+                            ),
+                        loading = false,
+                        initialized = true,
+                        lastError = effectiveError,
+                    )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                uiState =
+                    uiState.copy(
+                        loading = false,
+                        initialized = true,
+                        lastError = err.asBillingError(),
+                        notice = err.message,
+                    )
+            }
+        val err = refreshedError
+        return if (outcome.isSuccess && err != null) {
+            Result.failure(ApiException(err.message))
+        } else {
+            outcome
         }
     }
     LaunchedEffect(client) { refreshOverview() }
@@ -2448,7 +2461,7 @@ private fun ParityAccountPlanRoute(
 
                 override suspend fun signInNous(): Result<Unit> = cancellableRunCatching { onSwitchServer() }
 
-                override suspend fun signOutOrSwitchAccount(): Result<Unit> = cancellableRunCatching { onSignOut() }
+                override suspend fun signOutCurrentServer(): Result<Unit> = cancellableRunCatching { onSignOut() }
 
                 override suspend fun reconnectServer(): Result<Unit> = refreshOverview()
 
@@ -2457,17 +2470,17 @@ private fun ParityAccountPlanRoute(
                 override suspend fun confirmTierUpgrade(
                     tierId: String,
                     idempotencyKey: String,
-                ) = cancellableRunCatching { client.upgradeSubscription(tierId, idempotencyKey) }.also { refreshOverview() }
+                ) = cancellableRunCatching { client.upgradeSubscription(tierId, idempotencyKey) }
 
                 override suspend fun scheduleTierChange(
                     tierId: String?,
                     cancel: Boolean,
-                ) = cancellableRunCatching { client.scheduleSubscriptionChange(tierId, cancel) }.also { refreshOverview() }
+                ) = cancellableRunCatching { client.scheduleSubscriptionChange(tierId, cancel) }
 
                 override suspend fun resumeSubscription() =
                     cancellableRunCatching {
                         client.resumeSubscription()
-                    }.also { refreshOverview() }
+                    }
 
                 override suspend fun startTopUp(
                     amountUsd: Double,
@@ -2483,10 +2496,10 @@ private fun ParityAccountPlanRoute(
                     enabled: Boolean,
                     thresholdUsd: Double?,
                     topUpAmountUsd: Double?,
-                ) = cancellableRunCatching { client.updateAutoReload(enabled, thresholdUsd, topUpAmountUsd) }.also { refreshOverview() }
+                ) = cancellableRunCatching { client.updateAutoReload(enabled, thresholdUsd, topUpAmountUsd) }
 
                 override suspend fun updateKeepGoingOnCredits(enabled: Boolean) =
-                    cancellableRunCatching { client.updateKeepGoingOnCredits(enabled) }.also { refreshOverview() }
+                    cancellableRunCatching { client.updateKeepGoingOnCredits(enabled) }
 
                 override suspend fun requestStepUp() =
                     cancellableRunCatching { client.requestBillingStepUp() }.onSuccess { uiState = uiState.copy(activeStepUp = it) }
@@ -2494,7 +2507,7 @@ private fun ParityAccountPlanRoute(
                 override suspend fun provisionOrClaimFreeTier() =
                     cancellableRunCatching {
                         client.provisionFreeTier()
-                    }.also { refreshOverview() }
+                    }
             }
         }
     AccountPlanScreen(state = uiState, actions = actions, onBack = onBack)

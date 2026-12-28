@@ -575,7 +575,7 @@ class V50AllSubPagesCaptureDeviceTest {
 
                 override suspend fun signInNous() = Result.success(Unit)
 
-                override suspend fun signOutOrSwitchAccount() = Result.success(Unit)
+                override suspend fun signOutCurrentServer() = Result.success(Unit)
 
                 override suspend fun reconnectServer() = Result.success(Unit)
 

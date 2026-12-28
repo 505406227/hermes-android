@@ -381,6 +381,19 @@ internal class BillingIdempotencyCoordinator(
 ) {
     private var activeFingerprint: String? = null
     private var activeKey: String? = null
+    private var ambiguousPendingVerification: Boolean = false
+
+    val hasPendingVerification: Boolean
+        get() = ambiguousPendingVerification && activeKey != null
+
+    fun pendingVerificationKeyFor(
+        action: String,
+        target: String,
+    ): String? = if (ambiguousPendingVerification && activeFingerprint == "$action:$target") activeKey else null
+
+    fun markReconciled() {
+        ambiguousPendingVerification = false
+    }
 
     fun keyFor(
         action: String,
@@ -394,6 +407,7 @@ internal class BillingIdempotencyCoordinator(
         val fresh = keyGenerator()
         activeFingerprint = fingerprint
         activeKey = fresh
+        ambiguousPendingVerification = false
         return fresh
     }
 
@@ -402,6 +416,8 @@ internal class BillingIdempotencyCoordinator(
         target: String,
         succeeded: Boolean,
         error: BillingEnvelopeError?,
+        ambiguous: Boolean = error?.policy?.ambiguousMidPoll == true,
+        echoedKey: String? = null,
     ) {
         val fingerprint = "$action:$target"
         if (activeFingerprint != fingerprint) return
@@ -409,8 +425,12 @@ internal class BillingIdempotencyCoordinator(
             clear()
             return
         }
-        val keep = error?.policy?.reuseIdempotencyKey == true
-        if (!keep) {
+        val preserved = echoedKey?.trim()?.takeIf { it.isNotEmpty() } ?: activeKey
+        val keep = ambiguous || error?.policy?.reuseIdempotencyKey == true
+        if (keep && preserved != null) {
+            activeKey = preserved
+            ambiguousPendingVerification = ambiguous
+        } else {
             clear()
         }
     }
@@ -418,6 +438,7 @@ internal class BillingIdempotencyCoordinator(
     fun clear() {
         activeFingerprint = null
         activeKey = null
+        ambiguousPendingVerification = false
     }
 }
 
@@ -637,15 +658,24 @@ internal class AccountBillingClient(
         topUpAmountUsd: Double? = null,
         beforeSend: () -> Unit = {},
     ): BillingMutationResult {
+        val resolvedThreshold: Double
+        val resolvedTopUp: Double
         if (enabled) {
             require(thresholdUsd != null && thresholdUsd.isFinite() && thresholdUsd >= 0.0) { "请填写有效的自动充值阈值" }
             require(topUpAmountUsd != null && topUpAmountUsd.isFinite() && topUpAmountUsd > 0.0) { "请填写有效的自动充值金额" }
+            require(topUpAmountUsd > thresholdUsd) { "补至余额目标须高于触发阈值" }
+            resolvedThreshold = thresholdUsd
+            resolvedTopUp = topUpAmountUsd
+        } else {
+            // Upstream billing.auto_reload requires both threshold and top_up_amount even when disabling.
+            resolvedThreshold = thresholdUsd?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            resolvedTopUp = topUpAmountUsd?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         }
         val params =
             profileParams().apply {
                 put("enabled", enabled)
-                thresholdUsd?.let { put("threshold", it) }
-                topUpAmountUsd?.let { put("top_up_amount", it) }
+                put("threshold", resolvedThreshold)
+                put("top_up_amount", resolvedTopUp)
             }
         return parseBillingMutation(rpc.call("billing.auto_reload", params, beforeSend))
     }
@@ -841,8 +871,15 @@ internal fun parseBillingState(obj: JSONObject): BillingStateSnapshot {
         autoObj?.let {
             BillingAutoReloadConfig(
                 enabled = it.opt("enabled") == true,
-                thresholdUsd = it.optNumberDouble("threshold", "threshold_usd"),
-                topUpAmountUsd = it.optNumberDouble("top_up_amount", "amount_usd", "reload_amount"),
+                thresholdUsd = it.optNumberDouble("threshold_usd", "threshold", "thresholdUsd"),
+                topUpAmountUsd =
+                    it.optNumberDouble(
+                        "reload_to_usd",
+                        "top_up_amount",
+                        "reloadToUsd",
+                        "amount_usd",
+                        "reload_amount",
+                    ),
                 disabledReason = it.firstNonBlank("disabled_reason", "reason"),
             )
         }
@@ -872,13 +909,18 @@ internal fun parseBillingState(obj: JSONObject): BillingStateSnapshot {
 internal fun parseSubscriptionState(obj: JSONObject): SubscriptionStateSnapshot {
     val error = parseBillingEnvelopeError(obj)
     val ok = obj.opt("ok") != false && error == null
-    val currentTierId = obj.firstNonBlank("current_tier_id", "subscription_type_id")
+    val currentObj = obj.optJSONObject("current")
+    val currentTierId =
+        obj.firstNonBlank("current_tier_id", "subscription_type_id")
+            ?: currentObj?.firstNonBlank("tier_id", "id", "subscription_type_id")
     val tiersArray = obj.optJSONArray("tiers") ?: obj.optJSONArray("plans") ?: JSONArray()
     val tiers =
         buildList {
             for (i in 0 until tiersArray.length()) {
                 val row = tiersArray.optJSONObject(i) ?: continue
-                val id = row.firstNonBlank("id", "subscription_type_id") ?: continue
+                val id = row.firstNonBlank("tier_id", "id", "subscription_type_id") ?: continue
+                val isCurrent = row.opt("is_current") == true || id == currentTierId
+                if (row.opt("is_enabled") == false && !isCurrent) continue
                 val name = row.firstNonBlank("name", "title") ?: id
                 val featsArr = row.optJSONArray("features")
                 val feats =
@@ -889,15 +931,21 @@ internal fun parseSubscriptionState(obj: JSONObject): SubscriptionStateSnapshot 
                             }
                         }
                     }
+                val monthlyCreditsDisplay =
+                    row.firstNonBlank("monthly_credits_display", "credits_display")
+                        ?: (
+                            row.firstNonBlank("monthly_credits")
+                                ?: (row.opt("monthly_credits") as? Number)?.toDouble()?.takeIf(Double::isFinite)?.toString()
+                        )?.let { raw -> if (raw.startsWith("$")) raw else "$$raw" }
                 add(
                     SubscriptionTierOption(
                         id = id,
                         name = name,
-                        priceDisplay = row.firstNonBlank("price_display", "price") ?: "",
-                        monthlyCreditsDisplay = row.firstNonBlank("monthly_credits_display", "credits_display"),
+                        priceDisplay = row.firstNonBlank("dollars_per_month_display", "price_display", "price") ?: "",
+                        monthlyCreditsDisplay = monthlyCreditsDisplay,
                         billingPeriod = row.firstNonBlank("billing_period", "interval"),
                         features = feats,
-                        isCurrent = row.opt("is_current") == true || id == currentTierId,
+                        isCurrent = isCurrent,
                         isRecommended = row.opt("recommended") == true || row.opt("is_recommended") == true,
                     ),
                 )
@@ -912,13 +960,32 @@ internal fun parseSubscriptionState(obj: JSONObject): SubscriptionStateSnapshot 
                 targetTierName = it.firstNonBlank("target_tier_name", "name"),
                 effectiveAt = it.firstNonBlank("effective_at", "effectiveAt"),
             )
+        } ?: currentObj?.let { current ->
+            val downgradeName = current.firstNonBlank("pending_downgrade_tier_name")
+            when {
+                downgradeName != null ->
+                    PendingSubscriptionChange(
+                        kind = "downgrade",
+                        targetTierId = null,
+                        targetTierName = downgradeName,
+                        effectiveAt = current.firstNonBlank("pending_downgrade_at", "pending_downgrade_display"),
+                    )
+                current.opt("cancel_at_period_end") == true ->
+                    PendingSubscriptionChange(
+                        kind = "cancellation",
+                        targetTierId = null,
+                        targetTierName = null,
+                        effectiveAt = current.firstNonBlank("cancellation_effective_at", "cancellation_effective_display"),
+                    )
+                else -> null
+            }
         }
     return SubscriptionStateSnapshot(
         ok = ok,
         currentTierId = currentTierId,
-        currentTierName = obj.firstNonBlank("current_tier_name", "plan_name"),
+        currentTierName = obj.firstNonBlank("current_tier_name", "plan_name") ?: currentObj?.firstNonBlank("tier_name", "name"),
         status = obj.firstNonBlank("status"),
-        renewsAt = obj.firstNonBlank("renews_at", "renewsAt"),
+        renewsAt = obj.firstNonBlank("renews_at", "renewsAt") ?: currentObj?.firstNonBlank("cycle_ends_at"),
         tiers = tiers,
         pendingChange = pendingChange,
         usage = obj.optJSONObject("usage")?.let(::parseUsageModel) ?: BillingUsageModel(),

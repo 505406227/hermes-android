@@ -16492,7 +16492,7 @@ internal fun Root(
             onContinueRoutineInChat = { prof, sid, reply ->
                 openWorkspaceSession(id = sid, profile = prof, draft = reply, allowRoutineContinuation = true)
             },
-            onSwitchServer = onSwitchServer,
+            onSwitchServer = { leaveWorkspace(onSwitchServer) },
             onSignOut = { endSession(state.authGeneration, null) },
             onUnauthorized = ::handle401,
         )
