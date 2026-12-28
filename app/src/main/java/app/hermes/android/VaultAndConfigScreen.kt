@@ -50,6 +50,7 @@ import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesStateBanner
 import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import java.util.Locale
 
 internal enum class VaultConfigTab(
     val label: String,
@@ -118,6 +119,7 @@ internal fun VaultAndConfigScreen(
     onRestoreCheckpointConfirmed: (hash: String, filePath: String?, revertAll: Boolean) -> Unit = { _, _, _ -> },
     onPruneCheckpoints: () -> Unit = {},
     onToggleWebhooksGlobal: (Boolean) -> Unit = {},
+    onCreateWebhookRoute: ((WebhookRouteConfig) -> Unit)? = null,
     onUpsertWebhookRoute: (WebhookRouteConfig) -> Unit = {},
     onDismissOneTimeSecret: () -> Unit = {},
     onCopySecret: (String) -> Unit = {},
@@ -542,7 +544,7 @@ internal fun VaultAndConfigScreen(
         val isWholeTree = singleFilePath.isBlank()
         SettingsConfirmDialog(
             title = "确认回滚到检查点",
-            confirmLabel = "确认回滚",
+            confirmLabel = if (isWholeTree) "确认整树回滚" else "确认覆盖单文件",
             destructive = true,
             onDismiss = { restoreCheckpointConfirm = null },
             onConfirm = {
@@ -596,9 +598,16 @@ internal fun VaultAndConfigScreen(
                             )
                         }
                         Text(
-                            text = if (revertAll) "注意：将覆盖您在代理写入之外的手动改动。" else "默认安全模式：保留您的手动改动。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
+                            text =
+                                if (revertAll) {
+                                    "已开启 --all：将直接覆盖工作区中所有文件（包括全部手动修改）。"
+                                } else {
+                                    "未开启 --all：仅在服务端存在代理写入账本时尝试跳过手动修改；" +
+                                        "若账本为空，服务端仍会退回整树全量恢复并覆盖手改。" +
+                                        "若必须保留手改，请勿执行整树回滚，先用差异预览核对再定向手动撤销。"
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (revertAll) semantic.danger else semantic.warning,
                         )
                     }
                 }
@@ -623,12 +632,22 @@ internal fun VaultAndConfigScreen(
     }
 
     if (showAddWebhookDialog || editingWebhook != null) {
+        val existingRouteNames =
+            remember(state.webhooks.routes) {
+                state.webhooks.routes.mapTo(HashSet()) { it.name.trim().lowercase(Locale.ROOT) }
+            }
         WebhookRouteEditorDialog(
             existing = editingWebhook,
+            existingRouteNames = existingRouteNames,
             onSave = { route ->
+                val isCreate = editingWebhook == null
                 showAddWebhookDialog = false
                 editingWebhook = null
-                onUpsertWebhookRoute(route)
+                if (isCreate) {
+                    (onCreateWebhookRoute ?: onUpsertWebhookRoute)(route)
+                } else {
+                    onUpsertWebhookRoute(route)
+                }
             },
             onDismiss = {
                 showAddWebhookDialog = false
@@ -1073,7 +1092,7 @@ private fun WebhooksTabContent(
                     HermesButton(
                         text = "新建路由",
                         style = HermesButtonStyle.Tonal,
-                        enabled = !saving && (loaded || loadError.isNullOrBlank()),
+                        enabled = !saving && loaded,
                         onClick = onAdd,
                     )
                 }
@@ -1261,6 +1280,7 @@ private fun EnvVarEditorDialog(
 @Composable
 private fun WebhookRouteEditorDialog(
     existing: WebhookRouteConfig?,
+    existingRouteNames: Set<String> = emptySet(),
     onSave: (WebhookRouteConfig) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1292,7 +1312,12 @@ private fun WebhookRouteEditorDialog(
             signatureScheme = signature,
             secret = newSecret.trim().takeIf(String::isNotEmpty),
         )
-    val errors = validateWebhookRouteConfig(candidate)
+    val errors =
+        validateWebhookRouteConfig(
+            route = candidate,
+            existingNames = existingRouteNames,
+            allowOverwrite = existing != null,
+        )
     val semantic = LocalHermesSemanticColors.current
 
     SettingsConfirmDialog(
@@ -1302,6 +1327,7 @@ private fun WebhookRouteEditorDialog(
         confirmEnabled = errors.isEmpty(),
         onDismiss = onDismiss,
         onConfirm = {
+            if (existing == null && errors.isNotEmpty()) return@SettingsConfirmDialog
             newSecret = ""
             onSave(candidate)
         },

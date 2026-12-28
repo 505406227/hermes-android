@@ -552,4 +552,175 @@ class VaultAndConfigTest {
                 assertFalse(formatMessagingLiveOutcome("Webhook", true, null, null).contains("已连接生效"))
             }
         }
+
+    @Test
+    fun createWebhookRouteBlocksDuplicateNamesLocallyAndAgainstLiveList() =
+        runTest {
+            assertTrue(
+                validateWebhookRouteConfig(
+                    route = WebhookRouteConfig(name = "github-pr", deliver = "log"),
+                    existingNames = setOf("GITHUB-PR"),
+                    allowOverwrite = false,
+                ).isNotEmpty(),
+            )
+            assertTrue(
+                validateWebhookRouteConfig(
+                    route = WebhookRouteConfig(name = "github-pr", deliver = "log"),
+                    existingNames = setOf("github-pr"),
+                    allowOverwrite = true,
+                ).isEmpty(),
+            )
+
+            withVaultConfigClient { server, client, _ ->
+                // Local known-name collision -> 0 HTTP requests.
+                try {
+                    client.createWebhookRoute(
+                        route = WebhookRouteConfig(name = "github-pr", deliver = "log"),
+                        existingRouteNames = setOf("github-pr"),
+                    )
+                    fail("Expected local duplicate rejection")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+                assertEquals(0, server.requestCount)
+
+                // Live server collision -> 1 GET, 0 POST, HTTP 409 ApiException.
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"enabled":true,"subscriptions":[{"name":"race-hook","enabled":true,"deliver":"log"}]}""",
+                    ),
+                )
+                try {
+                    client.createWebhookRoute(
+                        route = WebhookRouteConfig(name = "race-hook", deliver = "log"),
+                        existingRouteNames = setOf("other-hook"),
+                    )
+                    fail("Expected live duplicate rejection")
+                } catch (err: ApiException) {
+                    assertEquals(409, err.httpCode)
+                }
+                assertEquals(1, server.requestCount)
+                val getReq = server.takeRequest()
+                assertEquals("GET", getReq.method)
+                assertEquals("/api/webhooks?profile=rose", getReq.path)
+
+                // Non-duplicate create -> GET + POST succeeds.
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"enabled":true,"subscriptions":[{"name":"race-hook","enabled":true,"deliver":"log"}]}""",
+                    ),
+                )
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"fresh-hook","enabled":true,"deliver":"telegram","secret_set":true,"secret":"whsec-new"}""",
+                    ),
+                )
+                val created =
+                    client.createWebhookRoute(
+                        route = WebhookRouteConfig(name = "fresh-hook", deliver = "telegram"),
+                        existingRouteNames = setOf("race-hook"),
+                    )
+                assertEquals("fresh-hook", created.route.name)
+                assertEquals("whsec-new", created.oneTimeSecret)
+                assertEquals(3, server.requestCount)
+                assertEquals("GET", server.takeRequest().method)
+                assertEquals("POST", server.takeRequest().method)
+
+                // Malformed GET missing subscriptions must block POST to prevent silent overwrite.
+                server.enqueue(MockResponse().setBody("""{"enabled":true}"""))
+                try {
+                    client.createWebhookRoute(route = WebhookRouteConfig(name = "another-hook", deliver = "log"))
+                    fail("Expected missing subscriptions rejection")
+                } catch (err: ApiException) {
+                    assertEquals(502, err.httpCode)
+                }
+                assertEquals(4, server.requestCount)
+                assertEquals("GET", server.takeRequest().method)
+            }
+        }
+
+    @Test
+    fun rollbackRestoreOutcomeSeparatesFileChangesFromSessionHistoryRewind() =
+        runTest {
+            withVaultConfigClient(
+                rpcHandler = { method, _ ->
+                    check(method == "rollback.restore")
+                    JSONObject()
+                        .put("success", true)
+                        .put("restored_to", "abc12345")
+                        .put("reason", "nothing to restore (all changed files were user-edited)")
+                        .put("restored_files", JSONArray())
+                        .put("skipped_user_edits", JSONArray().put("a.kt"))
+                        .put("history_removed", 2)
+                },
+            ) { _, client, _ ->
+                val result = client.restoreRollbackCheckpoint("abc12345", sessionId = "s-1", confirmedByUser = true)
+                assertTrue(result.ok)
+                assertTrue(result.restoredFilesReported)
+                assertTrue(result.restoredFiles.isEmpty())
+                val outcome = formatRollbackRestoreOutcome(result)
+                assertFalse(outcome.filesChanged)
+                assertTrue(outcome.historyChanged)
+                assertTrue(outcome.warning)
+                assertFalse(outcome.summary.contains("已恢复至"))
+                assertTrue(outcome.summary.contains("文件未改动"))
+                assertTrue(outcome.summary.contains("保留手改 1 个"))
+                assertTrue(outcome.summary.contains("会话已撤回最新 2 条对话记录"))
+
+                val noHistoryOutcome = formatRollbackRestoreOutcome(result.copy(historyRemoved = 0))
+                assertFalse(noHistoryOutcome.filesChanged)
+                assertFalse(noHistoryOutcome.historyChanged)
+                assertTrue(noHistoryOutcome.warning)
+                assertTrue(noHistoryOutcome.summary.contains("文件未改动"))
+                assertTrue(noHistoryOutcome.summary.contains("会话未改动"))
+
+                val partialOutcome =
+                    formatRollbackRestoreOutcome(
+                        result.copy(
+                            restoredFiles = listOf("b.kt"),
+                            failedDeletes = listOf("c.kt"),
+                            historyRemoved = 0,
+                        ),
+                    )
+                assertTrue(partialOutcome.filesChanged)
+                assertFalse(partialOutcome.historyChanged)
+                assertTrue(partialOutcome.warning)
+                assertTrue(partialOutcome.summary.contains("文件已恢复：1 个"))
+                assertTrue(partialOutcome.summary.contains("保留手改 1 个"))
+                assertTrue(partialOutcome.summary.contains("未能删除 1 个"))
+                assertTrue(partialOutcome.summary.contains("会话未改动"))
+
+                val fullCheckoutOutcome =
+                    formatRollbackRestoreOutcome(
+                        RollbackRestoreResult(
+                            ok = true,
+                            checkpointId = "def67890",
+                            restoredTo = "def67890",
+                            restoredFilesReported = false,
+                            historyRemoved = 1,
+                        ),
+                    )
+                assertTrue(fullCheckoutOutcome.filesChanged)
+                assertTrue(fullCheckoutOutcome.historyChanged)
+                assertFalse(fullCheckoutOutcome.warning)
+                assertTrue(fullCheckoutOutcome.summary.contains("文件已整树覆盖"))
+                assertTrue(fullCheckoutOutcome.summary.contains("会话已撤回最新 1 条对话记录"))
+
+                val singleFileOutcome =
+                    formatRollbackRestoreOutcome(
+                        RollbackRestoreResult(
+                            ok = true,
+                            checkpointId = "def67890",
+                            restoredTo = "def67890",
+                            file = "App.kt",
+                            restoredFilesReported = false,
+                            historyRemoved = 0,
+                        ),
+                    )
+                assertTrue(singleFileOutcome.filesChanged)
+                assertFalse(singleFileOutcome.historyChanged)
+                assertTrue(singleFileOutcome.summary.contains("文件已覆盖：App.kt"))
+                assertTrue(singleFileOutcome.summary.contains("会话未改动"))
+            }
+        }
 }

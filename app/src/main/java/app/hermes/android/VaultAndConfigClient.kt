@@ -183,6 +183,7 @@ internal data class RollbackRestoreResult(
     val directory: String? = null,
     val file: String? = null,
     val restoredFiles: List<String> = emptyList(),
+    val restoredFilesReported: Boolean = false,
     val skippedUserEdits: List<String> = emptyList(),
     val skippedOversize: List<String> = emptyList(),
     val failedDeletes: List<String> = emptyList(),
@@ -190,6 +191,70 @@ internal data class RollbackRestoreResult(
     val error: String? = null,
     val message: String = "",
 )
+
+@Immutable
+internal data class RollbackRestoreNotice(
+    val summary: String,
+    val filesChanged: Boolean,
+    val historyChanged: Boolean,
+    val warning: Boolean,
+)
+
+internal fun formatRollbackRestoreOutcome(result: RollbackRestoreResult): RollbackRestoreNotice {
+    val target = result.restoredTo?.takeIf(String::isNotBlank) ?: result.checkpointId
+    val extras =
+        buildList {
+            if (result.skippedUserEdits.isNotEmpty()) add("保留手改 ${result.skippedUserEdits.size} 个")
+            if (result.skippedOversize.isNotEmpty()) add("跳过超大文件 ${result.skippedOversize.size} 个")
+            if (result.failedDeletes.isNotEmpty()) add("未能删除 ${result.failedDeletes.size} 个")
+        }
+    val extraSuffix = if (extras.isEmpty()) "" else "（${extras.joinToString("，")}）"
+    val filesChanged: Boolean
+    val fileWarning: Boolean
+    val fileText =
+        when {
+            result.restoredFilesReported && result.restoredFiles.isEmpty() -> {
+                filesChanged = false
+                fileWarning = true
+                val detail = extras.joinToString("，").ifBlank { "已跳过全部变更文件" }
+                val reasonText =
+                    result.reason
+                        ?.trim()
+                        ?.takeIf(String::isNotEmpty)
+                        ?.let { "：$it" }
+                        .orEmpty()
+                "文件未改动（目标 $target：$detail$reasonText）"
+            }
+            !result.file.isNullOrBlank() -> {
+                filesChanged = true
+                fileWarning = false
+                "文件已覆盖：${result.file}（目标 $target）"
+            }
+            result.restoredFilesReported -> {
+                filesChanged = true
+                fileWarning = result.skippedOversize.isNotEmpty() || result.failedDeletes.isNotEmpty()
+                "文件已恢复：${result.restoredFiles.size} 个（目标 $target）$extraSuffix"
+            }
+            else -> {
+                filesChanged = true
+                fileWarning = result.skippedOversize.isNotEmpty() || result.failedDeletes.isNotEmpty()
+                "文件已整树覆盖（目标 $target，服务端未返回逐文件清单）$extraSuffix"
+            }
+        }
+    val historyChanged = result.historyRemoved > 0
+    val sessionText =
+        if (historyChanged) {
+            "会话已撤回最新 ${result.historyRemoved} 条对话记录，请同步会话"
+        } else {
+            "会话未改动"
+        }
+    return RollbackRestoreNotice(
+        summary = "$fileText；$sessionText",
+        filesChanged = filesChanged,
+        historyChanged = historyChanged,
+        warning = fileWarning || (!filesChanged && historyChanged),
+    )
+}
 
 @Immutable
 internal data class OpsCheckpointsSnapshot(
@@ -297,10 +362,20 @@ internal fun isValidEnvVarKey(key: String): Boolean = envKeyRegex.matches(key.tr
 
 internal fun isValidWebhookRouteName(name: String): Boolean = webhookRouteNameRegex.matches(name.trim())
 
-internal fun validateWebhookRouteConfig(route: WebhookRouteConfig): List<String> {
+internal fun validateWebhookRouteConfig(
+    route: WebhookRouteConfig,
+    existingNames: Set<String> = emptySet(),
+    allowOverwrite: Boolean = true,
+): List<String> {
     val errors = mutableListOf<String>()
-    if (!isValidWebhookRouteName(route.name)) {
+    val cleanName = route.name.trim()
+    if (!isValidWebhookRouteName(cleanName)) {
         errors.add("路由名仅支持小写字母、数字、连字符和下划线（1-64 字符）")
+    } else if (!allowOverwrite) {
+        val normalized = cleanName.lowercase(Locale.ROOT)
+        if (existingNames.any { it.trim().lowercase(Locale.ROOT) == normalized }) {
+            errors.add("路由名「$cleanName」已存在，新建不会覆盖原路由；如需重建替换请在列表中编辑该路由。")
+        }
     }
     val cleanDeliver = route.deliver.trim().ifEmpty { "log" }
     if (route.deliverOnly && cleanDeliver == "log") {
@@ -832,6 +907,7 @@ internal class VaultAndConfigClient(
             directory = obj.vcString("directory"),
             file = obj.vcString("file"),
             restoredFiles = obj.optJSONArray("restored_files")?.toVcStrings().orEmpty(),
+            restoredFilesReported = obj.has("restored_files") && obj.optJSONArray("restored_files") != null,
             skippedUserEdits = obj.optJSONArray("skipped_user_edits")?.toVcStrings().orEmpty(),
             skippedOversize = obj.optJSONArray("skipped_oversize")?.toVcStrings().orEmpty(),
             failedDeletes = obj.optJSONArray("failed_deletes")?.toVcStrings().orEmpty(),
@@ -866,10 +942,18 @@ internal class VaultAndConfigClient(
     // E. Inbound Webhooks CRUD (`/api/webhooks*` + `/api/messaging/platforms/webhook`)
     // =========================================================================
 
-    suspend fun listWebhooks(beforeSend: () -> Unit = {}): WebhooksSnapshot {
+    suspend fun listWebhooks(beforeSend: () -> Unit = {}): WebhooksSnapshot = fetchWebhooks(beforeSend, requireSubscriptionsArray = false)
+
+    private suspend fun fetchWebhooks(
+        beforeSend: () -> Unit,
+        requireSubscriptionsArray: Boolean,
+    ): WebhooksSnapshot {
         val url = withProfile("/api/webhooks").build()
         val obj = executeJson(Request.Builder().url(url).get(), beforeSend)
         val arr = obj.optJSONArray("subscriptions")
+        if (requireSubscriptionsArray && arr == null) {
+            throw ApiException("服务端未返回有效路由列表，已阻止创建以防误覆盖原配置", 502)
+        }
         val routes =
             buildList {
                 if (arr != null) {
@@ -930,6 +1014,27 @@ internal class VaultAndConfigClient(
             liveState = live?.vcString("state"),
             liveDetail = live?.vcString("detail")?.let(::sanitizeFreeTextHostPaths),
         )
+    }
+
+    suspend fun createWebhookRoute(
+        route: WebhookRouteConfig,
+        existingRouteNames: Set<String> = emptySet(),
+        beforeSend: () -> Unit = {},
+    ): WebhookUpsertResult {
+        val validationErrors =
+            validateWebhookRouteConfig(
+                route = route,
+                existingNames = existingRouteNames,
+                allowOverwrite = false,
+            )
+        require(validationErrors.isEmpty()) { validationErrors.first() }
+        val cleanName = route.name.trim()
+        val normalizedName = cleanName.lowercase(Locale.ROOT)
+        val live = fetchWebhooks(beforeSend, requireSubscriptionsArray = true)
+        if (live.routes.any { it.name.trim().lowercase(Locale.ROOT) == normalizedName }) {
+            throw ApiException("路由「$cleanName」已存在，已阻止覆盖原配置；如需替换请从列表进入重建编辑。", 409)
+        }
+        return upsertWebhookRoute(route, beforeSend)
     }
 
     suspend fun upsertWebhookRoute(

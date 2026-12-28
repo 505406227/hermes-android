@@ -3828,19 +3828,11 @@ private fun ParityVaultAndConfigRoute(
                                 error = result.error ?: result.message.ifBlank { "回滚未成功，请检查当前会话状态" },
                             )
                     } else {
-                        val details =
-                            buildList {
-                                result.restoredTo?.let { add("已恢复至 $it") }
-                                if (result.restoredFiles.isNotEmpty()) add("恢复 ${result.restoredFiles.size} 个文件")
-                                if (result.skippedUserEdits.isNotEmpty()) add("保留手动修改 ${result.skippedUserEdits.size} 个")
-                                if (result.skippedOversize.isNotEmpty()) add("跳过超大文件 ${result.skippedOversize.size} 个")
-                                if (result.failedDeletes.isNotEmpty()) add("未能删除 ${result.failedDeletes.size} 个文件")
-                                if (result.historyRemoved > 0) add("已撤回最新 ${result.historyRemoved} 条对话记录，请同步会话")
-                            }
+                        val outcome = formatRollbackRestoreOutcome(result)
                         uiState =
                             uiState.copy(
                                 saving = false,
-                                notice = details.joinToString(" · ").ifBlank { "检查点已恢复" },
+                                notice = outcome.summary,
                                 historyRewoundCount = result.historyRemoved,
                             )
                         refresh()
@@ -3883,6 +3875,28 @@ private fun ParityVaultAndConfigRoute(
                     liveState = res.liveState,
                     liveDetail = res.liveDetail,
                 )
+            }
+        },
+        onCreateWebhookRoute = { route ->
+            if (!uiState.webhooksLoaded) {
+                uiState = uiState.copy(error = "尚未完成路由列表加载，无法校验重名，未执行创建")
+                return@VaultAndConfigScreen
+            }
+            val knownNames = uiState.webhooks.routes.mapTo(HashSet()) { it.name }
+            scope.launch {
+                uiState = uiState.copy(saving = true, error = null, notice = null)
+                safeCall { client.createWebhookRoute(route, existingRouteNames = knownNames) }
+                    .onSuccess { res ->
+                        uiState =
+                            uiState.copy(
+                                saving = false,
+                                notice = "已创建路由 /webhooks/${res.route.name}",
+                                oneTimeWebhookSecret = res.oneTimeSecret?.let { res.route.name to it },
+                            )
+                        refresh()
+                    }.onFailure { err ->
+                        uiState = uiState.copy(saving = false, error = err.message ?: "创建 Webhook 路由失败")
+                    }
             }
         },
         onUpsertWebhookRoute = { route ->
