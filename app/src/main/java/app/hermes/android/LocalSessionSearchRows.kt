@@ -128,15 +128,25 @@ internal class AndroidSessionSearchDb(
 internal const val SEARCH_SESSION_COLUMNS =
     "stored_id,session_id,lineage,title,aliases,started,active,message_count,from_directory,source,archived,pinned,project_id"
 
-private fun SearchRowCursor.searchEntry(): DirectorySession {
-    val ids = JSONArray(getString(4))
+private fun SearchRowCursor.searchEntryOrNull(): DirectorySession? {
+    val storedId = getString(0)
+    val sessionId = getString(1)
+    if (storedId.isBlank() || sessionId.isBlank()) return null
+    val ids = runCatching { JSONArray(getString(4)) }.getOrNull() ?: return null
+    val aliases =
+        buildSet {
+            for (i in 0 until ids.length()) {
+                val value = ids.opt(i) as? String ?: return null
+                add(value)
+            }
+        }
     val source = if (columnCount > 9 && !isNull(9)) getString(9).trim() else ""
     return DirectorySession(
-        storedSessionId = getString(0),
-        sessionId = getString(1),
+        storedSessionId = storedId,
+        sessionId = sessionId,
         lineageRootId = getString(2),
         title = getString(3),
-        aliases = (0 until ids.length()).mapTo(mutableSetOf()) { ids.getString(it) },
+        aliases = aliases,
         startedAt = getLong(5),
         lastActiveAt = getLong(6),
         messageCount = getInt(7),
@@ -150,7 +160,7 @@ private fun SearchRowCursor.searchEntry(): DirectorySession {
 
 internal fun SessionSearchDb.searchEntries(): List<DirectorySession> =
     rawQuery("SELECT $SEARCH_SESSION_COLUMNS FROM sessions ORDER BY active DESC, started DESC, stored_id DESC", null).use { rows ->
-        buildList { while (rows.moveToNext()) add(rows.searchEntry()) }
+        buildList { while (rows.moveToNext()) rows.searchEntryOrNull()?.let(::add) }
     }
 
 internal fun SessionSearchDb.readDirectoryPreview(): List<DirectorySession> {
@@ -162,7 +172,7 @@ internal fun SessionSearchDb.readDirectoryPreview(): List<DirectorySession> {
             // Preserve all sessions indexed before saved directory snapshots were introduced.
             "SELECT $SEARCH_SESSION_COLUMNS FROM sessions ORDER BY active DESC, started DESC, stored_id DESC"
         }
-    return rawQuery(query, null).use { rows -> buildList { while (rows.moveToNext()) add(rows.searchEntry()) } }
+    return rawQuery(query, null).use { rows -> buildList { while (rows.moveToNext()) rows.searchEntryOrNull()?.let(::add) } }
 }
 
 internal fun SessionSearchDb.saveDirectoryPreview(entries: List<DirectorySession>) {
@@ -218,7 +228,7 @@ internal fun SessionSearchDb.saveSearchEntry(
     if (entry.title.isBlank() || entry.storedSessionId.isBlank() || entry.sessionId.isBlank()) return false
     val old =
         rawQuery("SELECT $SEARCH_SESSION_COLUMNS FROM sessions WHERE stored_id=?", arrayOf(entry.storedSessionId)).use {
-            if (it.moveToFirst()) it.searchEntry() to (it.getInt(8) != 0) else null
+            if (it.moveToFirst()) it.searchEntryOrNull()?.let { row -> row to (it.getInt(8) != 0) } else null
         }
     val merged = mergeSearchEntry(old, entry, fromDirectory)
     val trusted = fromDirectory || old?.second == true

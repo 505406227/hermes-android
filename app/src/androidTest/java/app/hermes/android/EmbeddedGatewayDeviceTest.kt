@@ -981,8 +981,10 @@ class EmbeddedGatewayDeviceTest {
                         val cronCompletion = withTimeout(120_000L) { readJob.await() }
                         assertEquals("completed", cronCompletion.status)
                         assertTrue(
-                            "Expected attributed schedule_outcome note in turn.parts, got ${cronTurn.parts}",
-                            cronTurn.parts.any { it is Part.Note && it.text.isNotBlank() },
+                            "Expected attributed schedule_outcome note naming saved jobs in turn.parts, got ${cronTurn.parts}",
+                            cronTurn.parts.any {
+                                it is Part.Note && it.text.contains("每日晨报") && it.text.contains("晚间复盘")
+                            },
                         )
                     } finally {
                         cronConn.close()
@@ -997,7 +999,7 @@ class EmbeddedGatewayDeviceTest {
                         .url("$base/api/cron/jobs?profile=default")
                         .header("X-Hermes-Gateway-Ticket", worker.grant(false))
                         .build()
-                val jobNames =
+                val jobs =
                     transport.newCall(jobsReq).execute().use { resp ->
                         val body = resp.body.string()
                         assertEquals("GET /api/cron/jobs?profile=default failed: $body", 200, resp.code)
@@ -1007,10 +1009,13 @@ class EmbeddedGatewayDeviceTest {
                             } else {
                                 JSONObject(body).optJSONArray("jobs") ?: JSONArray()
                             }
-                        (0 until arr.length())
-                            .mapNotNull { arr.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
-                            .toSet()
+                        assertEquals("Expected exact 2 cron jobs, got ${arr.length()}: $body", 2, arr.length())
+                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
                     }
+                val jobIds = jobs.mapNotNull { it.optString("id").takeIf(String::isNotBlank) }
+                assertEquals(2, jobIds.size)
+                assertEquals(2, jobIds.toSet().size)
+                val jobNames = jobs.mapNotNull { it.optString("name").takeIf(String::isNotBlank) }.toSet()
                 assertEquals(setOf("每日晨报", "晚间复盘"), jobNames)
             } finally {
                 worker.close()

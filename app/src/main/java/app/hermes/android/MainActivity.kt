@@ -15129,6 +15129,14 @@ internal fun Root(
                                             TemporaryFiles(ctx.cacheDir, ctx.filesDir),
                                             api.sentPhotos(),
                                             SettingsFileGrant(accountKey, dashboardAccount ?: api, pageAuth, gatewayAuth),
+                                            legacyRecords =
+                                                dashboardAccount?.let {
+                                                    LegacyRecordsCleaner(
+                                                        ctx.applicationContext,
+                                                        it.storage,
+                                                        activity.dashboard.migration,
+                                                    )
+                                                },
                                         ) {
                                             state.logged &&
                                                 state.authGeneration == pageAuth &&

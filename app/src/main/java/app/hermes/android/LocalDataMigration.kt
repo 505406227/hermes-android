@@ -65,6 +65,67 @@ internal class LocalDataMigration(
             }
         }
 
+    internal fun <T> withMigrationLock(block: () -> T): T = synchronized(index) { block() }
+
+    internal fun migratedSourceScopes(scope: AccountStorageScope): List<AccountStorageScope> =
+        synchronized(index) {
+            if (index.getString(scope.identity, null) != RECOVERED || scope.key != scope.recovered().key) {
+                return@synchronized emptyList()
+            }
+            val raw = index.getString(RECOVERED_SOURCES + scope.identity, null) ?: return@synchronized emptyList()
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@synchronized emptyList()
+            val recorded =
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val value = arr.opt(i) as? String
+                        if (value.isNullOrBlank()) return@synchronized emptyList()
+                        add(value)
+                    }
+                }
+            if (recorded.isEmpty()) return@synchronized emptyList()
+            val allowed =
+                buildList {
+                    add(AccountStorageScope.registered(scope.identity))
+                    add(scope.recovering())
+                    previousAccount(scope)?.let { prev ->
+                        add(prev)
+                        add(prev.recovering())
+                        add(prev.recovered())
+                    }
+                }
+            allowed
+                .filter {
+                    it.key in recorded &&
+                        it.key != scope.key &&
+                        it.key != scope.legacyImport().key &&
+                        !it.key.endsWith("-imported")
+                }.distinctBy { it.key }
+        }
+
+    internal fun activeBotAvatarDir(scope: AccountStorageScope): File? =
+        synchronized(index) {
+            val portal = accountPortal(scope)
+            val login = prefs(portal.file("bot-profiles")).all["login"] as? String ?: return@synchronized null
+            if (!uuidPattern.matches(login)) return@synchronized null
+            File(app.filesDir, "bot-avatars/${portal.hash}/$login")
+        }
+
+    internal fun migrationState(scope: AccountStorageScope): String? = synchronized(index) { index.getString(scope.identity, null) }
+
+    internal fun namespacePrefMap(
+        scope: AccountStorageScope,
+        existingNames: Set<String>,
+    ): Map<String, String> = accountPortal(scope).stores(existingNames)
+
+    internal fun readPrefSnapshot(prefName: String): Map<String, Any?>? =
+        synchronized(index) {
+            try {
+                prefs(prefName).all
+            } catch (_: Exception) {
+                null
+            }
+        }
+
     internal fun previousAccount(scope: AccountStorageScope): AccountStorageScope? =
         synchronized(index) {
             val id = scope.previousIdentity ?: return@synchronized null
@@ -159,7 +220,7 @@ internal class LocalDataMigration(
                 if (snapshot(preferenceNames()) != original) {
                     throw LocalDataMigrationException("认领期间本机数据发生了变化，两份原件均已保留，请重试。")
                 }
-                saveIndex(scope.identity, RECOVERED)
+                saveRecovered(scope, (previous + scope).map { it.key })
             } catch (failure: LocalDataMigrationException) {
                 throw failure
             } catch (_: Exception) {
@@ -249,6 +310,31 @@ internal class LocalDataMigration(
         }
     }
 
+    private fun saveRecovered(
+        scope: AccountStorageScope,
+        sourceKeys: List<String>,
+    ) {
+        val stateKey = scope.identity
+        val sourcesKey = RECOVERED_SOURCES + scope.identity
+        val oldState = index.getString(stateKey, null)
+        val oldSources = index.getString(sourcesKey, null)
+        val payload = JSONArray(sourceKeys.distinct()).toString()
+        val committed =
+            index
+                .edit()
+                .putString(stateKey, RECOVERED)
+                .putString(sourcesKey, payload)
+                .commit()
+        if (!committed) {
+            index
+                .edit()
+                .putString(stateKey, oldState)
+                .putString(sourcesKey, oldSources)
+                .commit()
+            throw LocalDataMigrationException()
+        }
+    }
+
     private fun saveIndex(
         name: String,
         value: String,
@@ -265,6 +351,7 @@ internal class LocalDataMigration(
         const val SHARE_INBOX = "mo_dashboard_shared_inbox"
 
         private const val PREVIOUS_OWNER = "previous-owner:"
+        private const val RECOVERED_SOURCES = "recovered-sources:"
         private const val PRIMARY = "primary"
         private const val LEGACY_IMPORTED = "imported"
         private const val RECOVERED = "recovered"

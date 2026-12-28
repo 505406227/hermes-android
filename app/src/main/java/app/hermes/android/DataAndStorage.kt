@@ -81,6 +81,7 @@ internal class StorageAccess(
     val temporary: TemporaryFiles,
     val photos: SentPhotoStore? = null,
     val grant: SettingsFileGrant = SettingsFileGrant(owner, personal, 0, 0L),
+    val legacyRecords: LegacyRecordsCleaner? = null,
     val current: () -> Boolean,
 )
 
@@ -172,6 +173,7 @@ private class OfflineSummary(
     val workspaceRows: Int?,
     val temporary: TemporaryReview,
     val photos: PhotoReview?,
+    val legacyRecords: LegacyRecordsReview?,
 ) {
     fun count(part: OfflinePart): Int? =
         when (part) {
@@ -295,6 +297,100 @@ internal class SettingsImportSession {
 }
 
 @Composable
+private fun LegacyRecordsRows(
+    review: LegacyRecordsReview?,
+    enabled: Boolean,
+    reload: () -> Unit,
+    onRequestClean: (LegacyRecordsReview) -> Unit,
+) {
+    val context = LocalContext.current
+    SettingsSectionHeader("升级遗留旧记录")
+    if (review == null || review.incomplete) {
+        TextButton(onClick = reload, enabled = enabled) { Text("部分旧记录无法统计，重新计算") }
+    }
+    if (review != null && review.hasItems) {
+        SettingsSegmentedGroup {
+            review.groups.forEachIndexed { index, group ->
+                val valueText =
+                    when {
+                        group.fileBytes > 0L -> "${group.itemCount} 项 · 文件记录约 ${Formatter.formatShortFileSize(context, group.fileBytes)}"
+                        group.logicalBytes > 0L -> "${group.itemCount} 条 · 逻辑记录大小 ${group.logicalBytes} B"
+                        else -> "${group.itemCount} 项"
+                    }
+                ProfileSettingsRow(
+                    title = group.category.label,
+                    value = valueText,
+                    enabled = enabled,
+                    index = index,
+                    count = review.groups.size,
+                    showChevron = false,
+                ) {}
+            }
+        }
+        Text(
+            "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        HermesButton(
+            text = "清理旧记录",
+            onClick = { onRequestClean(review) },
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().testTag("legacy-records-clean-button"),
+        )
+    } else if (review != null && !review.incomplete) {
+        Text(
+            "暂无可清理的升级遗留旧记录",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("legacy-records-empty"),
+        )
+        Text(
+            "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        HermesButton(
+            text = "清理旧记录",
+            onClick = {},
+            enabled = false,
+            modifier = Modifier.fillMaxWidth().testTag("legacy-records-clean-button"),
+        )
+    }
+}
+
+private fun formatLegacyRecordsPreview(
+    context: android.content.Context,
+    review: LegacyRecordsReview,
+): String =
+    buildString {
+        appendLine("将清理当前账号以下已确认不再引用的本机旧记录：")
+        for (group in review.groups) {
+            append("• ")
+            append(group.category.label)
+            append("：")
+            append(group.itemCount)
+            when {
+                group.fileBytes > 0L -> {
+                    append(" 项（文件记录约 ")
+                    append(Formatter.formatShortFileSize(context, group.fileBytes))
+                    appendLine("）")
+                }
+                group.logicalBytes > 0L -> {
+                    append(" 条（逻辑记录大小 ")
+                    append(group.logicalBytes)
+                    appendLine(" B）")
+                }
+                else -> appendLine(" 项")
+            }
+        }
+        appendLine("记录大小仅统计所选条目或文件本身，不承诺系统等量释放可用空间。")
+        append(
+            "不会删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式、" +
+                "登录账号、其他账号或助手数据，也不会影响服务器记录。",
+        )
+    }
+
+@Composable
 internal fun DataAndStorage(
     access: StorageAccess,
     onBack: () -> Unit,
@@ -324,6 +420,7 @@ private fun StorageContent(
         }
     }
     var deleting by remember(access) { mutableStateOf<OfflinePart?>(null) }
+    var confirmingLegacyCleanup by remember(access) { mutableStateOf<LegacyRecordsReview?>(null) }
     var summary by remember(access) { mutableStateOf<OfflineSummary?>(null) }
     var revision by remember(access) { mutableIntStateOf(0) }
     var choices by rememberSaveable(access.owner) { mutableStateOf<List<String>?>(null) }
@@ -374,7 +471,17 @@ private fun StorageContent(
                             runCatching { access.temporary.inspect() }.getOrElse { TemporaryReview(emptyList(), incomplete = true) }
                         }
                     val photos = async(Dispatchers.IO) { runCatching { access.photos?.review() }.getOrNull() }
-                    OfflineSummary(chat.await(), count.await(), local.await(), photos.await())
+                    val legacy =
+                        async(Dispatchers.IO) {
+                            try {
+                                access.legacyRecords?.inspect()
+                            } catch (stop: CancellationException) {
+                                throw stop
+                            } catch (_: Exception) {
+                                LegacyRecordsReview.incompleteReview()
+                            }
+                        }
+                    OfflineSummary(chat.await(), count.await(), local.await(), photos.await(), legacy.await())
                 }
             if (access.current()) summary = next
         } finally {
@@ -532,7 +639,7 @@ private fun StorageContent(
         backEnabled = !busy,
         scrollState = scroll,
         refreshing = checking && summary != null,
-        onRefresh = { if (!busy && !checking && deleting == null) revision++ },
+        onRefresh = { if (!busy && !checking && deleting == null && confirmingLegacyCleanup == null) revision++ },
     ) {
         importing.status?.let { SettingsNoticeCard(it.notice, tone = it.tone) }
         report?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
@@ -575,6 +682,14 @@ private fun StorageContent(
             }
             if (snapshot.chat == null || snapshot.workspaceRows == null || (access.photos != null && snapshot.photos == null)) {
                 TextButton(onClick = { revision++ }, enabled = !busy && !checking) { Text("重新统计离线内容") }
+            }
+            if (access.legacyRecords != null) {
+                LegacyRecordsRows(
+                    review = snapshot.legacyRecords,
+                    enabled = !busy && !checking,
+                    reload = { revision++ },
+                    onRequestClean = { confirmingLegacyCleanup = it },
+                )
             }
         }
         SettingsSectionHeader("个人配置")
@@ -632,6 +747,59 @@ private fun StorageContent(
                     if (access.current()) {
                         report = if (done) null else "部分记录未清理，请重试。"
                         revision++
+                    }
+                }
+            },
+        )
+    }
+
+    confirmingLegacyCleanup?.let { reviewed ->
+        val cleaner = access.legacyRecords ?: return@let
+        SettingsConfirmDialog(
+            title = "清理旧记录？",
+            impact = formatLegacyRecordsPreview(context, reviewed),
+            confirmLabel = "确认清理",
+            destructive = true,
+            onDismiss = { confirmingLegacyCleanup = null },
+            onConfirm = {
+                confirmingLegacyCleanup = null
+                execute("清理未完成，请重新检查。") {
+                    val result =
+                        try {
+                            withContext(Dispatchers.IO) {
+                                cleaner.clean(reviewed, access.current)
+                            }
+                        } finally {
+                            if (access.current()) revision++
+                        }
+                    if (access.current()) {
+                        val removedDetail =
+                            when {
+                                result.removedFileBytes > 0L && result.removedLogicalBytes > 0L ->
+                                    "（原文件记录约 ${Formatter.formatShortFileSize(context, result.removedFileBytes)}，" +
+                                        "原逻辑记录大小 ${result.removedLogicalBytes} B；实际可用空间以系统为准）"
+                                result.removedFileBytes > 0L ->
+                                    "（原文件记录约 ${Formatter.formatShortFileSize(context, result.removedFileBytes)}；" +
+                                        "实际可用空间以系统为准）"
+                                result.removedLogicalBytes > 0L ->
+                                    "（原逻辑记录大小 ${result.removedLogicalBytes} B）"
+                                else -> ""
+                            }
+                        report =
+                            when {
+                                result.removedItems == 0 &&
+                                    result.protectedOrChangedItems == 0 &&
+                                    result.failedItems == 0 ->
+                                    "暂无可清理的升级遗留旧记录"
+                                else ->
+                                    buildList {
+                                        if (result.removedItems > 0) add("已清理 ${result.removedItems} 项旧记录$removedDetail")
+                                        if (result.protectedOrChangedItems > 0) {
+                                            add("保留 ${result.protectedOrChangedItems} 项（预览后已变化或已受保护）")
+                                        }
+                                        if (result.failedItems > 0) add("${result.failedItems} 项删除失败，请重试")
+                                    }.joinToString("；") + "。"
+                            }
                     }
                 }
             },
