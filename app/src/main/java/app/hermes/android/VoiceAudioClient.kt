@@ -2,15 +2,11 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
@@ -267,63 +263,40 @@ internal class VoiceAudioClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(Result.failure(ApiException("网络或语音服务暂不可用", retryable = true)))
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        throw ApiException(
-                                            httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                        )
-                                    }
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > maxResponseBytes || source.request(maxResponseBytes + 1)) {
-                                        throw ApiException("语音服务返回数据超出上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    StrictJsonReader(raw, skipKeys = voiceSkippedResponseKeys).read() as? JSONObject
-                                        ?: throw ApiException("语音服务返回格式无效", 502)
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("语音服务返回格式无效", 502)
-                                    is IOException -> throw ApiException("读取语音响应失败", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+        return http.newCall(request).awaitResponse(
+            onFailure = { ApiException("网络或语音服务暂不可用", retryable = true) },
+        ) { response ->
+            try {
+                if (!response.isSuccessful) {
+                    throw ApiException(
+                        httpMessage(response.code),
+                        httpCode = response.code,
+                        retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                    )
+                }
+                val source = response.body.source()
+                if (response.body.contentLength() > maxResponseBytes || source.request(maxResponseBytes + 1)) {
+                    throw ApiException("语音服务返回数据超出上限", 503, retryable = true)
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                StrictJsonReader(raw, skipKeys = voiceSkippedResponseKeys).read() as? JSONObject
+                    ?: throw ApiException("语音服务返回格式无效", 502)
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: Exception) {
+                when (error) {
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw ApiException("语音服务返回格式无效", 502)
+                    is IOException -> throw ApiException("读取语音响应失败", 503, retryable = true)
+                    else -> throw error
+                }
+            }
         }
     }
 

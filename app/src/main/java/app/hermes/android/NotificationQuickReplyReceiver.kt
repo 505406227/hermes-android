@@ -52,14 +52,46 @@ private val QUICK_REPLY_AMBIGUOUS_RPC_CODES = setOf(5001, -32603)
 private val QUICK_REPLY_AMBIGUOUS_RPC_REASONS =
     setOf("timeout", "gateway_timeout", "internal_error", "unknown_execution")
 
+private val QUICK_REPLY_EXPLICIT_UNACCEPTED_4001_REASONS =
+    setOf(
+        "runtime_draining",
+        "queue_full",
+        "session_busy",
+        "invalid_params",
+        "not_found",
+        "compacted",
+        "rate_limited",
+        "rate_limit",
+        "too_many_requests",
+        "overloaded",
+        "admission_conflict",
+        "revision_conflict",
+        "stale_generation",
+        "command_unavailable",
+        "steer_unavailable",
+        "execution_not_ready",
+        "session_idle",
+        "unsupported_control",
+        "unknown_method",
+        "method_not_found",
+    )
+
 internal fun isQuickReplyAuthDeniedRpc(rpc: NativeGatewayRpcException): Boolean {
     val reason = rpc.reason.trim().lowercase()
-    return rpc.code == 4001 || rpc.code == 4003 || reason in QUICK_REPLY_AUTH_DENIED_RPC_REASONS
+    return rpc.code == 4003 || reason in QUICK_REPLY_AUTH_DENIED_RPC_REASONS
 }
 
 internal fun isQuickReplyAmbiguousRpc(rpc: NativeGatewayRpcException): Boolean {
     val reason = rpc.reason.trim().lowercase()
     return rpc.code in QUICK_REPLY_AMBIGUOUS_RPC_CODES || reason in QUICK_REPLY_AMBIGUOUS_RPC_REASONS
+}
+
+internal fun isQuickReplyPreservableRpc(rpc: NativeGatewayRpcException): Boolean {
+    if (isQuickReplyAuthDeniedRpc(rpc) || isQuickReplyAmbiguousRpc(rpc)) return false
+    if (rpc.code == 4001) {
+        return rpc.reason.trim().lowercase() in QUICK_REPLY_EXPLICIT_UNACCEPTED_4001_REASONS
+    }
+    return true
 }
 
 internal class QuickReplyRejectedException(
@@ -139,7 +171,7 @@ internal suspend fun submitNativeQuickReply(
             } catch (rejected: QuickReplyRejectedException) {
                 throw rejected
             } catch (rpc: NativeGatewayRpcException) {
-                if (!isQuickReplyAuthDeniedRpc(rpc) && !isQuickReplyAmbiguousRpc(rpc)) {
+                if (isQuickReplyPreservableRpc(rpc)) {
                     onSubmitDefinitelyNotAccepted()
                 }
                 throw rpc
@@ -535,11 +567,13 @@ internal suspend fun processNotificationQuickReply(
                 QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
             } else if (isQuickReplyAmbiguousRpc(rpc)) {
                 QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
-            } else {
+            } else if (isQuickReplyPreservableRpc(rpc)) {
                 val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
                 QuickReplyOutcome.Failed(
                     if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
                 )
+            } else {
+                QuickReplyOutcome.Failed("发送快捷回复失败，请打开应用核对")
             }
         } catch (api: ApiException) {
             if (api.maybeAccepted) {

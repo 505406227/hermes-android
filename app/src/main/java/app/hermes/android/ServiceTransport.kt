@@ -224,7 +224,10 @@ internal fun ServiceAvailability.requestTarget(request: Request): ServiceTarget 
 }
 
 /** Consume and close a bounded body on the OkHttp dispatcher. Leaving the page cancels the wire call. */
-internal suspend fun <T> Call.consumeRead(parse: (Response) -> T): T =
+internal suspend fun <T> Call.awaitResponse(
+    onFailure: (IOException) -> Throwable = { it },
+    parse: (Response) -> T,
+): T =
     suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(
@@ -233,7 +236,9 @@ internal suspend fun <T> Call.consumeRead(parse: (Response) -> T): T =
                     call: Call,
                     e: IOException,
                 ) {
-                    continuation.resumeWith(Result.failure(e))
+                    if (!continuation.isActive) return
+                    val failure = if (e is NativeWriteGuardAbortedException) e.originalCause else onFailure(e)
+                    continuation.resumeWith(Result.failure(failure))
                 }
 
                 override fun onResponse(
@@ -249,6 +254,9 @@ internal suspend fun <T> Call.consumeRead(parse: (Response) -> T): T =
             },
         )
     }
+
+/** Consume and close a bounded body on the OkHttp dispatcher. Leaving the page cancels the wire call. */
+internal suspend fun <T> Call.consumeRead(parse: (Response) -> T): T = awaitResponse(parse = parse)
 
 /** Decorate a dedicated client only, never an arbitrary redirecting client serving multiple providers. */
 internal fun OkHttpClient.observing(

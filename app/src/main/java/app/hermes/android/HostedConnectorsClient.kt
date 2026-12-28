@@ -100,6 +100,11 @@ internal fun resolveHostedConnectorErrorMessage(
     error: Throwable,
     fallback: String,
 ): String {
+    (error as? NativeGatewayRpcException)
+        ?.reason
+        ?.let(HostedConnectorErrorReason::fromWire)
+        ?.userHint
+        ?.let { return it }
     val raw = error.message?.trim().orEmpty()
     HostedConnectorErrorReason.detectInText(raw)?.let { return it.userHint }
     return raw.ifBlank { fallback }
@@ -389,8 +394,7 @@ internal data class HostedConnectionOperation(
         return incoming
     }
 
-    override fun toString(): String =
-        "HostedConnectionOperation(opId=$opId, seq=$seq, settled=$settled, targets=${targets.size})"
+    override fun toString(): String = "HostedConnectionOperation(opId=$opId, seq=$seq, settled=$settled, targets=${targets.size})"
 }
 
 @Immutable
@@ -810,7 +814,11 @@ private fun JSONObject.optStringList(key: String): List<String> {
     val array = optJSONArray(key) ?: return emptyList()
     return buildList(array.length()) {
         for (index in 0 until array.length()) {
-            array.optString(index).trim().takeIf { it.isNotEmpty() }?.let(::add)
+            array
+                .optString(index)
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let(::add)
         }
     }
 }

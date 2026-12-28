@@ -13,9 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,7 +22,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.ByteBuffer
@@ -1154,50 +1150,28 @@ internal class TerminalClient(
                 .header("Cache-Control", "no-store")
                 .post(OneShotRequestBody())
                 .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = ticketHttp.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        continuation.resumeWith(Result.failure(ApiException("无法获取终端认证票据", retryable = true)))
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { resp ->
-                                    if (!resp.isSuccessful) {
-                                        throw ApiException(httpMessage(resp.code), httpCode = resp.code)
-                                    }
-                                    val source = resp.body.source()
-                                    val tooLarge =
-                                        resp.body.contentLength() > TERMINAL_MAX_TICKET_BYTES ||
-                                            source.request(TERMINAL_MAX_TICKET_BYTES + 1)
-                                    if (tooLarge) {
-                                        throw ApiException("终端票据响应超出大小上限", 502)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    val obj = StrictJsonReader(raw).read() as? JSONObject
-                                    val ticket = (obj?.opt("ticket") as? String)?.trim().orEmpty()
-                                    if (ticket.isEmpty()) throw ApiException("终端票据格式无效", 502)
-                                    ticket
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+        return ticketHttp.newCall(request).awaitResponse(
+            onFailure = { ApiException("无法获取终端认证票据", retryable = true) },
+        ) { resp ->
+            if (!resp.isSuccessful) {
+                throw ApiException(httpMessage(resp.code), httpCode = resp.code)
+            }
+            val source = resp.body.source()
+            val tooLarge =
+                resp.body.contentLength() > TERMINAL_MAX_TICKET_BYTES ||
+                    source.request(TERMINAL_MAX_TICKET_BYTES + 1)
+            if (tooLarge) {
+                throw ApiException("终端票据响应超出大小上限", 502)
+            }
+            val raw =
+                Charsets.UTF_8
+                    .newDecoder()
+                    .decode(ByteBuffer.wrap(source.readByteArray()))
+                    .toString()
+            val obj = StrictJsonReader(raw).read() as? JSONObject
+            val ticket = (obj?.opt("ticket") as? String)?.trim().orEmpty()
+            if (ticket.isEmpty()) throw ApiException("终端票据格式无效", 502)
+            ticket
         }
     }
 

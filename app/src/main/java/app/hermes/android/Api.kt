@@ -3,14 +3,10 @@ package app.hermes.android
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -626,50 +622,30 @@ private suspend fun OkHttpClient.dashboardObject(
     url: HttpUrl,
     beforeSend: (() -> Unit)? = null,
 ): JSONObject =
-    suspendCancellableCoroutine { continuation ->
-        val call =
-            newCall(
-                Request
-                    .Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .apply { if (beforeSend != null) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
-                    .build(),
-            )
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(
-            object : Callback {
-                override fun onFailure(
-                    call: Call,
-                    e: IOException,
-                ) {
-                    val cause = (e as? NativeWriteGuardAbortedException)?.originalCause ?: DashboardTransportFailure(e)
-                    continuation.resumeWith(Result.failure(cause))
-                }
-
-                override fun onResponse(
-                    call: Call,
-                    response: Response,
-                ) {
-                    val result =
-                        try {
-                            response.use {
-                                if (!it.isSuccessful) {
-                                    throw ApiException(httpMessage(it.code), it.code, retryable = it.code == 429 || it.code in 500..599)
-                                }
-                                Result.success(JSONObject(it.body.string()))
-                            }
-                        } catch (failure: ApiException) {
-                            Result.failure(failure)
-                        } catch (_: JSONException) {
-                            Result.failure(ApiException("Dashboard 响应格式无效", retryable = true))
-                        } catch (failure: IOException) {
-                            Result.failure(DashboardTransportFailure(failure))
-                        }
-                    continuation.resumeWith(result)
-                }
-            },
-        )
+    newCall(
+        Request
+            .Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .apply { if (beforeSend != null) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
+            .build(),
+    ).awaitResponse(onFailure = { DashboardTransportFailure(it) }) { response ->
+        try {
+            if (!response.isSuccessful) {
+                throw ApiException(
+                    httpMessage(response.code),
+                    response.code,
+                    retryable = response.code == 429 || response.code in 500..599,
+                )
+            }
+            JSONObject(response.body.string())
+        } catch (failure: ApiException) {
+            throw failure
+        } catch (_: JSONException) {
+            throw ApiException("Dashboard 响应格式无效", retryable = true)
+        } catch (failure: IOException) {
+            throw DashboardTransportFailure(failure)
+        }
     }
 
 internal fun JSONObject.checkedHistoryPage(

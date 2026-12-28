@@ -286,6 +286,7 @@ internal fun ServiceAvailability.rpc(
 internal fun ServiceAvailability.socket(
     profile: String,
     voice: VoiceStreamPath? = null,
+    probe: Boolean = false,
 ) = ServiceTarget(
     if (voice == null) ServiceId.HERMES_WS_RPC else ServiceId.HERMES_WS_AUDIO,
     when (voice) {
@@ -295,6 +296,7 @@ internal fun ServiceAvailability.socket(
     },
     instancePath,
     profile = ServiceScope.of(profile),
+    operation = if (probe && voice == null) ServiceScope.of("probe") else null,
 )
 
 /** The embedded engine uses an in-process grant, remote transports mint their own ticket. */

@@ -24,6 +24,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import kotlin.coroutines.CoroutineContext
 
 internal data class GroupChangeHint(
     val profile: String,
@@ -87,6 +88,7 @@ internal class NativeGatewaySocket(
     private val stoppedPhoneWork: StoppedPhoneWork = StoppedPhoneWork(),
     private val serverRequestRouter: ServerRequestRouter? = null,
     private val services: ServiceAvailability? = null,
+    private val isProbe: Boolean = false,
 ) : WebSocketListener() {
     private val lock = Any()
     private var connectionCheck: ServiceObservation? = null
@@ -603,7 +605,7 @@ internal class NativeGatewaySocket(
 
     fun connecting() {
         synchronized(lock) {
-            if (!isClosed) connectionCheck = services?.begin(services.socket(profile))
+            if (!isClosed) connectionCheck = services?.begin(services.socket(profile, probe = isProbe))
         }
     }
 
@@ -737,7 +739,15 @@ internal class NativeGatewaySocket(
             lifetime.async {
                 subscriptionRpc.withLock {
                     caller.ensureActive()
-                    request(handle, method, params, Binding(handle, params.string("session_id")), beforeSend = beforeSend, gate = gate)
+                    request(
+                        handle,
+                        method,
+                        params,
+                        Binding(handle, params.string("session_id")),
+                        beforeSend = beforeSend,
+                        gate = gate,
+                        caller = caller,
+                    )
                 }
             }
         return try {
@@ -777,8 +787,9 @@ internal class NativeGatewaySocket(
         onWritten: (() -> Unit)? = null,
         beforeSend: () -> Unit = {},
         gate: RpcGateOptions = RpcGateOptions(),
+        caller: CoroutineContext? = null,
     ): JSONObject {
-        val caller = currentCoroutineContext()
+        val callerContext = caller ?: currentCoroutineContext()
         val reply = CompletableDeferred<JSONObject>()
         val id = synchronized(lock) { ++nextId }
         val workspace =
@@ -831,7 +842,7 @@ internal class NativeGatewaySocket(
         }
         if (handle != null && workspace == null && method == "session.events.since") {
             synchronized(lock) {
-                caller.ensureActive()
+                callerContext.ensureActive()
                 activeSocket(handle)
                 authorizeCall(handle, method, params, false)
                 services?.requireRpc(
@@ -848,6 +859,7 @@ internal class NativeGatewaySocket(
                 if (route != null && !route.replayGap && handle.receivePrompts) {
                     hello.take(params, route.epoch, route.sequence)?.let { result ->
                         beforeSend()
+                        callerContext.ensureActive()
                         restrictReplay(result, sid)
                         return result
                     }
@@ -880,10 +892,10 @@ internal class NativeGatewaySocket(
         val pendingRpc: PendingRpc
         val sent =
             synchronized(lock) {
-                caller.ensureActive()
+                callerContext.ensureActive()
                 // Reject an already stale handle before its caller persists an attempted write.
                 // Keep the second check too, as a callback can release the handle synchronously.
-                activeSocket(handle)
+                val preActive = activeSocket(handle)
                 if (handle != null) authorizeCall(handle, method, params, binding != null)
                 val initialTarget =
                     services?.requireRpc(
@@ -895,7 +907,13 @@ internal class NativeGatewaySocket(
                         includeSocket = gate.includeSocket,
                         enforceRevocationOnExempt = handle != null,
                     )
+                val maxQueueBytes = 15L * 1024L * 1024L
+                val frameBytes = frame.encodeToByteArray().size.toLong()
+                if (preActive.queueSize() + frameBytes > maxQueueBytes) {
+                    throw ApiException("发送队列已满，请稍后重试", retryable = true, maybeAccepted = false)
+                }
                 beforeSend()
+                callerContext.ensureActive()
                 val active = activeSocket(handle)
                 if (handle != null) authorizeCall(handle, method, params, binding != null)
                 val verifiedTarget =
@@ -908,6 +926,9 @@ internal class NativeGatewaySocket(
                         includeSocket = gate.includeSocket,
                         enforceRevocationOnExempt = handle != null,
                     ) ?: initialTarget
+                if (active.queueSize() + frameBytes > maxQueueBytes) {
+                    throw ApiException("发送队列已满，请稍后重试", retryable = true, maybeAccepted = false)
+                }
                 val session = params.string("session_id")
                 operation = if (services != null && verifiedTarget != null) services.begin(verifiedTarget) else null
                 if (method == "display.install") {
@@ -1173,7 +1194,7 @@ internal class NativeGatewaySocket(
             synchronized(lock) {
                 if (!isClosed) connectionCheck?.httpFailure(response)
             }
-            finish(ApiException("连接已中断"))
+            finish(gatewayHttpError(response.code, upgrading = true, retryAfterHeader = response.header("Retry-After")))
             webSocket.cancel()
             return
         }
@@ -2379,6 +2400,7 @@ internal class NativeGatewaySocket(
         listeners.forEach { it.terminate(error, discardBuffered) }
         calls.forEach { it.response.completeExceptionally(error.unknownAcceptance()) }
         lifetime.cancel()
+        onUnused(this)
         return active
     }
 }
@@ -2527,10 +2549,12 @@ private val knownRpcReasons =
         "internal_error",
         "overloaded",
         "runtime_draining",
+        "runtime_retired",
         "storage_unavailable",
         "stale_generation",
         "revision_conflict",
         "session_busy",
+        "queue_full",
         "profile_mismatch",
         "profile_not_found",
         "profile_unavailable",
@@ -2546,7 +2570,7 @@ private val knownRpcReasons =
         "session_idle",
         "admission_started",
         "compacted",
-    )
+    ) + HostedConnectorErrorReason.entries.map { it.wireValue }
 
 private fun String.isAttachmentUpload() =
     this == "image.attach_bytes" ||

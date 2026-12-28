@@ -1,5 +1,6 @@
 package app.hermes.android.gateway
 
+import app.hermes.android.OneShotRequestBody
 import app.hermes.android.ServiceIssue
 import app.hermes.android.httpIssue
 import app.hermes.android.retryAfterMillis
@@ -10,7 +11,6 @@ import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -171,7 +171,7 @@ internal object ProviderModels {
             .Builder()
             .url(url)
             .authorize(entry, messages, forInference = true)
-            .post(body.toRequestBody(jsonMediaType))
+            .post(OneShotRequestBody(body, jsonMediaType))
             .build()
     }
 
@@ -225,7 +225,7 @@ internal object ProviderModels {
                 .addPathSegment("api")
                 .addPathSegment("show")
                 .build()
-        val payload = JSONObject().put("name", model.trim()).toString().toRequestBody(jsonMediaType)
+        val payload = OneShotRequestBody(JSONObject().put("name", model.trim()).toString().encodeToByteArray(), jsonMediaType)
         return Request
             .Builder()
             .url(target)
@@ -280,7 +280,7 @@ internal object ProviderModels {
                 .addPathSegment("models")
                 .addPathSegment("load")
                 .build()
-        val payload = JSONObject().put("model", modelId.trim()).toString().toRequestBody(jsonMediaType)
+        val payload = OneShotRequestBody(JSONObject().put("model", modelId.trim()).toString().encodeToByteArray(), jsonMediaType)
         return Request
             .Builder()
             .url(target)

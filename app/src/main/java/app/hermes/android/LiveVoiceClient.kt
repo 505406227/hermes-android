@@ -5,14 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -665,103 +661,78 @@ internal class LiveVoiceClient(
                 .build()
         val isWrite = request.method in setOf("POST", "PUT", "DELETE", "PATCH")
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(
-                                ApiException(
-                                    message = if (isWrite) "语音操作结果尚未确认，请刷新核对" else "语音服务暂不可用",
-                                    retryable = !isWrite,
-                                    maybeAccepted = isWrite,
-                                ),
-                            ),
+        return http.newCall(request).awaitResponse(
+            onFailure = {
+                ApiException(
+                    message = if (isWrite) "语音操作结果尚未确认，请刷新核对" else "语音服务暂不可用",
+                    retryable = !isWrite,
+                    maybeAccepted = isWrite,
+                )
+            },
+        ) { resp ->
+            try {
+                if (!resp.isSuccessful) {
+                    val errBody = runCatching { resp.peekBody(8192L).string() }.getOrDefault("")
+                    val errObj = runCatching { StrictJsonReader(errBody).read() as? JSONObject }.getOrNull()
+                    val detailObj = errObj?.optJSONObject("detail")
+                    if (detailObj?.lvString("kind") == "api_key_rejected") {
+                        val keyName = detailObj.lvString("key").orEmpty()
+                        val msg =
+                            detailObj
+                                .lvString("message")
+                                ?.let(::sanitizeLiveVoiceErrorMessage)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: httpMessage(resp.code)
+                        throw LiveVoiceApiKeyRejectedException(
+                            message = msg,
+                            keyName = keyName,
+                            httpCode = resp.code,
                         )
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { resp ->
-                                    if (!resp.isSuccessful) {
-                                        val errBody = runCatching { resp.peekBody(8192L).string() }.getOrDefault("")
-                                        val errObj = runCatching { StrictJsonReader(errBody).read() as? JSONObject }.getOrNull()
-                                        val detailObj = errObj?.optJSONObject("detail")
-                                        if (detailObj?.lvString("kind") == "api_key_rejected") {
-                                            val keyName = detailObj.lvString("key").orEmpty()
-                                            val msg =
-                                                detailObj
-                                                    .lvString("message")
-                                                    ?.let(::sanitizeLiveVoiceErrorMessage)
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?: httpMessage(resp.code)
-                                            throw LiveVoiceApiKeyRejectedException(
-                                                message = msg,
-                                                keyName = keyName,
-                                                httpCode = resp.code,
-                                            )
-                                        }
-                                        val detail =
-                                            errObj?.lvString("detail")
-                                                ?: detailObj?.lvString("message")
-                                                ?: errObj?.lvString("error")
-                                                ?: errObj?.lvString("message")
-                                        throw ApiException(
-                                            message =
-                                                detail
-                                                    ?.let(::sanitizeLiveVoiceErrorMessage)
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?: httpMessage(resp.code),
-                                            httpCode = resp.code,
-                                            retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
-                                        )
-                                    }
-                                    val source = resp.body.source()
-                                    if (resp.body.contentLength() > MAX_LIVE_VOICE_HTTP_BYTES ||
-                                        source.request(MAX_LIVE_VOICE_HTTP_BYTES + 1)
-                                    ) {
-                                        throw ApiException("语音配置响应过大", 502)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (raw.isBlank()) {
-                                        JSONObject().put("ok", true)
-                                    } else {
-                                        StrictJsonReader(raw, skipKeys = skipKeys).read() as? JSONObject
-                                            ?: throw ApiException("语音服务返回格式无效", 502)
-                                    }
-                                }
-                            }.recoverCatching { err ->
-                                when (err) {
-                                    is ApiException -> throw err
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("语音服务返回格式无效", 502)
-                                    is IOException -> throw ApiException("读取语音响应失败", 503, retryable = true)
-                                    else -> throw err
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                    val detail =
+                        errObj?.lvString("detail")
+                            ?: detailObj?.lvString("message")
+                            ?: errObj?.lvString("error")
+                            ?: errObj?.lvString("message")
+                    throw ApiException(
+                        message =
+                            detail
+                                ?.let(::sanitizeLiveVoiceErrorMessage)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: httpMessage(resp.code),
+                        httpCode = resp.code,
+                        retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                    )
+                }
+                val source = resp.body.source()
+                if (resp.body.contentLength() > MAX_LIVE_VOICE_HTTP_BYTES ||
+                    source.request(MAX_LIVE_VOICE_HTTP_BYTES + 1)
+                ) {
+                    throw ApiException("语音配置响应过大", 502)
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                if (raw.isBlank()) {
+                    JSONObject().put("ok", true)
+                } else {
+                    StrictJsonReader(raw, skipKeys = skipKeys).read() as? JSONObject
+                        ?: throw ApiException("语音服务返回格式无效", 502)
+                }
+            } catch (err: ApiException) {
+                throw err
+            } catch (err: Exception) {
+                when (err) {
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw ApiException("语音服务返回格式无效", 502)
+                    is IOException -> throw ApiException("读取语音响应失败", 503, retryable = true)
+                    else -> throw err
+                }
+            }
         }
     }
 }

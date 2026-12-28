@@ -1,8 +1,5 @@
 package app.hermes.android
 
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -119,47 +116,30 @@ internal class MobileCapabilitiesClient(
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
                 .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = readHttp.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(capabilityUnavailable()))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (it.code != 200) throw capabilityHttpError(it.code)
-                                    val json = it.readCapabilityJson()
-                                    if (identity() != owner) throw ApiException("登录状态已更改")
-                                    if (profile != null && json is JSONObject && json.has("profile") && json.opt("profile") != profile) {
-                                        throw ApiException("返回的能力与所选 Bot 不一致", 502)
-                                    }
-                                    decode(json)
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw invalidCapabilityData()
-                                    is IOException -> throw capabilityUnavailable()
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
+        return readHttp
+            .newCall(request)
+            .awaitResponse(onFailure = { capabilityUnavailable() }) { response ->
+                try {
+                    if (response.code != 200) throw capabilityHttpError(response.code)
+                    val json = response.readCapabilityJson()
+                    if (identity() != owner) throw ApiException("登录状态已更改")
+                    if (profile != null && json is JSONObject && json.has("profile") && json.opt("profile") != profile) {
+                        throw ApiException("返回的能力与所选 Bot 不一致", 502)
                     }
-                },
-            )
-        }
+                    decode(json)
+                } catch (error: ApiException) {
+                    throw error
+                } catch (error: Exception) {
+                    when (error) {
+                        is JSONException,
+                        is IllegalArgumentException,
+                        is CharacterCodingException,
+                        -> throw invalidCapabilityData()
+                        is IOException -> throw capabilityUnavailable()
+                        else -> throw error
+                    }
+                }
+            }
     }
 }
 

@@ -7,14 +7,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -403,71 +399,47 @@ internal class AutoArchiveConfigClient(
         owner: NativeAccountIdentity,
         expectedGeneration: Long,
         isWrite: Boolean,
-    ): JSONObject =
-        suspendCancellableCoroutine { continuation ->
-            val transport = if (isWrite) writeHttp else readHttp
-            val call = transport.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(
-                                ApiException(
-                                    "暂时无法连接服务器同步自动归档设置",
-                                    503,
-                                    retryable = true,
-                                    maybeAccepted = isWrite,
-                                ),
-                            ),
-                        )
+    ): JSONObject {
+        val transport = if (isWrite) writeHttp else readHttp
+        return transport.newCall(request).awaitResponse(
+            onFailure = {
+                ApiException(
+                    "暂时无法连接服务器同步自动归档设置",
+                    503,
+                    retryable = true,
+                    maybeAccepted = isWrite,
+                )
+            },
+        ) { response ->
+            try {
+                if (response.code != 200) {
+                    throw when (response.code) {
+                        401 -> ApiException("登录已过期，请重新登录", 401)
+                        403 -> ApiException("当前账号无权修改自动归档设置", 403)
+                        404, 405 -> ApiException("当前服务器不支持共享自动归档配置", response.code)
+                        409 -> ApiException("服务器配置由管理员托管，当前为只读", 409)
+                        else -> ApiException("同步自动归档设置失败", response.code, retryable = true)
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (it.code != 200) {
-                                        throw when (it.code) {
-                                            401 -> ApiException("登录已过期，请重新登录", 401)
-                                            403 -> ApiException("当前账号无权修改自动归档设置", 403)
-                                            404, 405 -> ApiException("当前服务器不支持共享自动归档配置", it.code)
-                                            409 -> ApiException("服务器配置由管理员托管，当前为只读", 409)
-                                            else -> ApiException("同步自动归档设置失败", it.code, retryable = true)
-                                        }
-                                    }
-                                    val parsed = it.readCapabilityJson() as? JSONObject ?: throw ApiException("配置数据格式无效", 502)
-                                    if (identity() != owner || generation() != expectedGeneration) {
-                                        throw ApiException("登录状态已更改", 401)
-                                    }
-                                    parsed
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("配置数据格式无效", 502)
-                                    is IOException -> throw ApiException("暂时无法连接服务器同步自动归档设置", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                }
+                val parsed = response.readCapabilityJson() as? JSONObject ?: throw ApiException("配置数据格式无效", 502)
+                if (identity() != owner || generation() != expectedGeneration) {
+                    throw ApiException("登录状态已更改", 401)
+                }
+                parsed
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: Exception) {
+                when (error) {
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw ApiException("配置数据格式无效", 502)
+                    is IOException -> throw ApiException("暂时无法连接服务器同步自动归档设置", 503, retryable = true)
+                    else -> throw error
+                }
+            }
         }
+    }
 }
 
 @Immutable

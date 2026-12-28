@@ -2,13 +2,9 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -287,71 +283,51 @@ internal class AnalyticsAndPreviewClient(
                 .header("Cache-Control", "no-store")
                 .get()
                 .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        val cause =
-                            (e as? NativeWriteGuardAbortedException)?.originalCause
-                                ?: ApiException("网络或服务暂不可用", retryable = true)
-                        continuation.resumeWith(Result.failure(cause))
+        return http
+            .newCall(request)
+            .awaitResponse(
+                onFailure = { ApiException("网络或服务暂不可用", retryable = true) },
+            ) { response ->
+                try {
+                    if (!response.isSuccessful) {
+                        throw ApiException(
+                            httpMessage(response.code),
+                            httpCode = response.code,
+                            retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                        )
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        throw ApiException(
-                                            httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                        )
-                                    }
-                                    val source = it.body.source()
-                                    val tooLarge =
-                                        it.body.contentLength() > MAX_ANALYTICS_HTTP_BYTES ||
-                                            source.request(MAX_ANALYTICS_HTTP_BYTES + 1)
-                                    if (tooLarge) {
-                                        throw ApiException("统计或摘要数据超过 1 MiB 上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    val obj =
-                                        StrictJsonReader(raw, skipKeys = analyticsSkippedKeys).read() as? JSONObject
-                                            ?: throw ApiException("服务器返回的数据格式无效", 502)
-                                    if (obj.has("profile") && !obj.isNull("profile") && obj.opt("profile") != expectedProfile) {
-                                        throw ApiException("返回数据与所选 Bot 不一致", 502)
-                                    }
-                                    obj
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("服务器返回的数据格式无效", 502)
-                                    is IOException -> throw ApiException("读取服务器响应失败", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
+                    val source = response.body.source()
+                    val tooLarge =
+                        response.body.contentLength() > MAX_ANALYTICS_HTTP_BYTES ||
+                            source.request(MAX_ANALYTICS_HTTP_BYTES + 1)
+                    if (tooLarge) {
+                        throw ApiException("统计或摘要数据超过 1 MiB 上限", 503, retryable = true)
                     }
-                },
-            )
-        }
+                    val raw =
+                        Charsets.UTF_8
+                            .newDecoder()
+                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                            .toString()
+                    val obj =
+                        StrictJsonReader(raw, skipKeys = analyticsSkippedKeys).read() as? JSONObject
+                            ?: throw ApiException("服务器返回的数据格式无效", 502)
+                    if (obj.has("profile") && !obj.isNull("profile") && obj.opt("profile") != expectedProfile) {
+                        throw ApiException("返回数据与所选 Bot 不一致", 502)
+                    }
+                    obj
+                } catch (error: ApiException) {
+                    throw error
+                } catch (error: Exception) {
+                    when (error) {
+                        is JSONException,
+                        is IllegalArgumentException,
+                        is CharacterCodingException,
+                        -> throw ApiException("服务器返回的数据格式无效", 502)
+                        is IOException -> throw ApiException("读取服务器响应失败", 503, retryable = true)
+                        else -> throw error
+                    }
+                }
+            }
     }
 }
 

@@ -2,9 +2,6 @@ package app.hermes.android
 
 import androidx.compose.runtime.Immutable
 import app.hermes.android.gateway.Provider
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -1373,69 +1370,46 @@ internal class ModelAdvancedClient(
         access?.beforeRequest(request)
         beforeSend()
         return access.withAccess {
-            suspendCancellableCoroutine { continuation ->
-                val call = http.newCall(request)
-                continuation.invokeOnCancellation { call.cancel() }
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) {
-                            if (e is NativeWriteGuardAbortedException) {
-                                continuation.resumeWith(Result.failure(e.originalCause))
-                                return
-                            }
-                            continuation.resumeWith(
-                                Result.failure(ApiException("模型配置接口暂不可用", retryable = true, maybeAccepted = write)),
-                            )
-                        }
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            val result =
-                                runCatching {
-                                    response.use {
-                                        if (!it.isSuccessful) {
-                                            val detail = extractErrorDetail(it)
-                                            throw ApiException(
-                                                detail ?: httpMessage(it.code),
-                                                httpCode = it.code,
-                                                retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                                maybeAccepted = write && (it.code == 408 || (it.code in 500..599 && it.code != 501)),
-                                            )
-                                        }
-                                        val source = it.body.source()
-                                        if (it.body.contentLength() > MAX_MODEL_ADV_HTTP_BYTES ||
-                                            source.request(MAX_MODEL_ADV_HTTP_BYTES + 1)
-                                        ) {
-                                            throw ApiException("模型配置响应超过 1 MiB 上限", 503, retryable = true)
-                                        }
-                                        val raw =
-                                            Charsets.UTF_8
-                                                .newDecoder()
-                                                .decode(ByteBuffer.wrap(source.readByteArray()))
-                                                .toString()
-                                        StrictJsonReader(raw).read() as? JSONObject
-                                            ?: throw ApiException("模型配置响应格式无效", 502, maybeAccepted = write)
-                                    }
-                                }.recoverCatching { error ->
-                                    when (error) {
-                                        is ApiException -> if (write && error.httpCode >= 500) unconfirmedModelWrite() else throw error
-                                        is JSONException,
-                                        is IllegalArgumentException,
-                                        is CharacterCodingException,
-                                        -> throw ApiException("模型配置响应格式无效", 502, maybeAccepted = write)
-                                        is IOException -> throw ApiException("读取模型配置响应失败", 503, retryable = true, maybeAccepted = write)
-                                        else -> throw error
-                                    }
-                                }
-                            continuation.resumeWith(result)
-                        }
-                    },
-                )
+            http.newCall(request).awaitResponse(
+                onFailure = {
+                    ApiException("模型配置接口暂不可用", retryable = true, maybeAccepted = write)
+                },
+            ) { response ->
+                try {
+                    if (!response.isSuccessful) {
+                        val detail = extractErrorDetail(response)
+                        throw ApiException(
+                            detail ?: httpMessage(response.code),
+                            httpCode = response.code,
+                            retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                            maybeAccepted = write && (response.code == 408 || (response.code in 500..599 && response.code != 501)),
+                        )
+                    }
+                    val source = response.body.source()
+                    if (response.body.contentLength() > MAX_MODEL_ADV_HTTP_BYTES ||
+                        source.request(MAX_MODEL_ADV_HTTP_BYTES + 1)
+                    ) {
+                        throw ApiException("模型配置响应超过 1 MiB 上限", 503, retryable = true)
+                    }
+                    val raw =
+                        Charsets.UTF_8
+                            .newDecoder()
+                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                            .toString()
+                    StrictJsonReader(raw).read() as? JSONObject
+                        ?: throw ApiException("模型配置响应格式无效", 502, maybeAccepted = write)
+                } catch (error: ApiException) {
+                    if (write && error.httpCode >= 500) unconfirmedModelWrite() else throw error
+                } catch (error: Exception) {
+                    when (error) {
+                        is JSONException,
+                        is IllegalArgumentException,
+                        is CharacterCodingException,
+                        -> throw ApiException("模型配置响应格式无效", 502, maybeAccepted = write)
+                        is IOException -> throw ApiException("读取模型配置响应失败", 503, retryable = true, maybeAccepted = write)
+                        else -> throw error
+                    }
+                }
             }
         }
     }

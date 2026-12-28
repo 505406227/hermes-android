@@ -33,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -817,6 +818,57 @@ private fun AddRemoteMcpDialog(
     )
 }
 
+internal fun applyMcpOAuthCancelResult(
+    current: McpOAuthFlowState?,
+    flowId: String,
+    returnedStatus: String,
+): McpOAuthFlowState? {
+    if (current?.flowId != flowId) return current
+    val normalized = returnedStatus.trim().lowercase()
+    return when (normalized) {
+        "approved" -> current.copy(status = "approved", error = null)
+        "expired" -> current.copy(status = "expired", error = null)
+        "error", "cancelled", "" -> current.copy(status = "cancelled", error = null)
+        else -> current.copy(status = normalized, error = null)
+    }
+}
+
+internal fun applyMcpOAuthPollError(
+    current: McpOAuthFlowState?,
+    flowId: String,
+    error: Exception,
+    consecutiveTransientErrors: Int = 0,
+): Pair<McpOAuthFlowState?, Boolean> {
+    if (current?.flowId != flowId) return current to false
+    if (error is ApiException && error.httpCode == 404) {
+        return current.copy(status = "expired", error = null) to true
+    }
+    if (error is ApiException && error.httpCode in setOf(401, 403, 409)) {
+        return current.copy(
+            status = "error",
+            error = capabilityActionNotice(error, "授权状态核对已停止"),
+        ) to true
+    }
+    if (consecutiveTransientErrors >= 5) {
+        return current.copy(
+            status = "error",
+            error = capabilityActionNotice(error, "授权状态多次核对失败，请重试"),
+        ) to true
+    }
+    return current to false
+}
+
+private fun localizeMcpOAuthStatus(status: String): String =
+    when (status.trim().lowercase()) {
+        "starting" -> "正在准备授权"
+        "authorization_required" -> "等待浏览器授权"
+        "approved" -> "已授权"
+        "cancelled" -> "已取消"
+        "expired" -> "已过期"
+        "error" -> "授权失败"
+        else -> status
+    }
+
 @Composable
 private fun RemoteMcpDetailDialog(
     profile: String,
@@ -829,6 +881,8 @@ private fun RemoteMcpDetailDialog(
     val scope = rememberCoroutineScope()
     var testResult by remember(profile, client, server.name) { mutableStateOf<McpServerTestResult?>(null) }
     var oauthFlow by remember(profile, client, server.name) { mutableStateOf<McpOAuthFlowState?>(null) }
+    var oauthOpSeq by remember(profile, client, server.name) { mutableLongStateOf(0L) }
+    var pollRestartSeq by remember(profile, client, server.name) { mutableLongStateOf(0L) }
     val useIncludeAllowlist = server.toolFilter.include != null
     val includedTools =
         remember(profile, client, server.name) {
@@ -866,20 +920,34 @@ private fun RemoteMcpDetailDialog(
     }
 
     // Poll active OAuth flow every 2s until settled or dialog closes.
-    LaunchedEffect(profile, client, activeOAuthFlowId) {
+    LaunchedEffect(profile, client, activeOAuthFlowId, pollRestartSeq) {
         val activeFlowId = activeOAuthFlowId ?: return@LaunchedEffect
+        val gen = oauthOpSeq
+        var consecutivePollErrors = 0
         while (isActive) {
             val currentStatus = oauthFlow?.status
             if (currentStatus in setOf("approved", "error", "cancelled", "expired")) break
             delay(2000L)
             try {
                 val updated = client.pollMcpOAuthFlow(profile, activeFlowId)
+                if (oauthFlow?.flowId != activeFlowId || oauthOpSeq != gen) break
+                consecutivePollErrors = 0
                 oauthFlow = updated
-                if (updated.status in setOf("approved", "error", "cancelled", "expired")) break
+                if (updated.status == "approved") {
+                    onChanged("已完成 ${server.name} OAuth 授权")
+                    break
+                }
+                if (updated.status in setOf("error", "cancelled", "expired")) break
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // Keep polling transiently until user cancels or closes dialog.
+            } catch (err: Exception) {
+                if (oauthFlow?.flowId != activeFlowId || oauthOpSeq != gen) break
+                consecutivePollErrors++
+                val (nextState, shouldStop) = applyMcpOAuthPollError(oauthFlow, activeFlowId, err, consecutivePollErrors)
+                if (shouldStop) {
+                    oauthFlow = nextState
+                    break
+                }
             }
         }
     }
@@ -934,22 +1002,29 @@ private fun RemoteMcpDetailDialog(
                             },
                         )
                         if (server.transport == McpTransport.HTTP && server.auth != McpAuthMode.HEADER) {
+                            val oauthActive = oauthFlow?.status in setOf("starting", "authorization_required")
                             HermesButton(
                                 text = "OAuth 授权",
                                 style = HermesButtonStyle.Primary,
-                                enabled = !busy,
+                                enabled = !busy && !oauthActive,
                                 onClick = {
                                     scope.launch {
                                         busy = true
                                         error = null
                                         try {
+                                            val gen = ++oauthOpSeq
                                             val flow = client.startMcpOAuth(profile, server.name)
-                                            oauthFlow = flow
-                                            flow.authorizationUrl?.let(onLaunchOAuth)
+                                            if (oauthOpSeq == gen) {
+                                                oauthFlow = flow
+                                                flow.authorizationUrl?.let(onLaunchOAuth)
+                                            }
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
                                             error = capabilityActionNotice(err, "无法发起授权。请核对服务设置。")
+                                            if (oauthFlow?.status in setOf("starting", "authorization_required")) {
+                                                pollRestartSeq++
+                                            }
                                         } finally {
                                             busy = false
                                         }
@@ -960,8 +1035,9 @@ private fun RemoteMcpDetailDialog(
                     }
 
                     oauthFlow?.let { flow ->
+                        val detail = listOfNotNull(flow.error, flow.discoveryError).joinToString(" · ")
                         SettingsNoticeCard(
-                            text = "OAuth 状态：${flow.status}${flow.error?.let { "（$it）" }.orEmpty()}",
+                            text = "OAuth 状态：${localizeMcpOAuthStatus(flow.status)}${if (detail.isNotEmpty()) "（$detail）" else ""}",
                             tone =
                                 when (flow.status) {
                                     "approved" -> HermesBadgeTone.Success
@@ -984,14 +1060,28 @@ private fun RemoteMcpDetailDialog(
                                     destructive = true,
                                     onClick = {
                                         scope.launch {
+                                            val targetFlowId = flow.flowId
+                                            val gen = ++oauthOpSeq
+                                            error = null
                                             try {
-                                                client.cancelMcpOAuthFlow(profile, flow.flowId)
+                                                val settled = client.cancelMcpOAuthFlow(profile, targetFlowId)
+                                                if (oauthOpSeq == gen) {
+                                                    val next = applyMcpOAuthCancelResult(oauthFlow, targetFlowId, settled)
+                                                    oauthFlow = next
+                                                    if (next?.status == "approved") {
+                                                        onChanged("已完成 ${server.name} OAuth 授权")
+                                                    }
+                                                }
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
-                                            } catch (_: Exception) {
-                                                // Flow may already have expired server-side.
+                                            } catch (err: Exception) {
+                                                if (oauthOpSeq == gen) {
+                                                    error = capabilityActionNotice(err, "取消授权失败，请核对当前授权状态")
+                                                    if (oauthFlow?.status in setOf("starting", "authorization_required")) {
+                                                        pollRestartSeq++
+                                                    }
+                                                }
                                             }
-                                            oauthFlow = flow.copy(status = "cancelled")
                                         }
                                     },
                                 )

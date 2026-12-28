@@ -5,16 +5,25 @@ import app.hermes.android.gateway.PublicLinks
 import app.hermes.android.gateway.ToolHosts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class PhoneServer(val name: String, val host: String, val enabled: Boolean)
+internal data class PhoneServer(
+    val name: String,
+    val host: String,
+    val enabled: Boolean,
+)
 
 internal fun parsePhoneServers(payload: JSONObject): List<PhoneServer> {
     val entries = payload.getJSONArray("servers")
@@ -31,87 +40,215 @@ internal fun parsePhoneServers(payload: JSONObject): List<PhoneServer> {
 }
 
 /** Only the phone's own ticketed connection can edit its default profile. */
-internal class PhoneMcp(context: Context, private val api: Api) {
-    private val access = requireNotNull(api.phone)
-    private val hosts = ToolHosts(context.applicationContext)
-    private val lock = Mutex()
+internal class PhoneMcp internal constructor(
+    private val httpClient: OkHttpClient,
+    private val activeIdentity: () -> NativeAccountIdentity?,
+    private val updateHost: (String, String?, () -> Unit) -> Unit,
+    private val refreshTools: suspend () -> Unit,
+    private val permitted: () -> Boolean = { true },
+) {
+    constructor(
+        context: Context,
+        api: Api,
+        permitted: () -> Boolean = { true },
+    ) : this(
+        httpClient = requireNotNull(api.phone).client,
+        activeIdentity = { requireNotNull(api.phone).identity },
+        updateHost = { name, host, beforeWrite -> ToolHosts(context.applicationContext).update(name, host, beforeWrite) },
+        refreshTools = { api.nativeGateway.refreshPhoneTools() },
+        permitted = permitted,
+    )
 
-    private fun request(method: String, route: String, data: JSONObject? = null): JSONObject {
+    private val lock = Mutex()
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+
+    fun cancelAll() {
+        activeCalls.forEach { runCatching { it.cancel() } }
+    }
+
+    private suspend fun ensureAllowed() {
+        currentCoroutineContext().ensureActive()
+        if (activeIdentity() == null || !permitted()) throw ApiException("无权查看 MCP 服务", 403)
+    }
+
+    private suspend fun request(
+        method: String,
+        route: String,
+        data: JSONObject? = null,
+        onWireGuardAbort: (() -> Unit)? = null,
+    ): JSONObject {
+        ensureAllowed()
+        val callerContext = currentCoroutineContext()
         val endpoint = checkNotNull(phoneOrigin.resolve("/api/mcp/servers$route"))
-        val body = data?.toString()?.toRequestBody("application/json".toMediaType())
-        val request = Request.Builder().url(endpoint).method(method, body).build()
-        return access.client.newCall(request).execute().use { response ->
-            if (response.code == 401 || response.code == 403) throw ApiException("无权查看 MCP 服务", response.code)
-            check(response.isSuccessful && !response.body.source().request(4_194_305))
-            JSONObject(response.body.string())
+        val isWrite = method != "GET"
+        val body =
+            if (isWrite) {
+                val bytes = data?.toString()?.encodeToByteArray() ?: byteArrayOf()
+                OneShotRequestBody(bytes, "application/json".toMediaType())
+            } else {
+                null
+            }
+        val wireAborted = AtomicBoolean(false)
+        val requestBuilder = Request.Builder().url(endpoint).method(method, body)
+        if (isWrite) {
+            requestBuilder.tag(
+                NativeWriteGuard::class.java,
+                NativeWriteGuard {
+                    try {
+                        callerContext.ensureActive()
+                        if (activeIdentity() == null || !permitted()) throw ApiException("无权查看 MCP 服务", 403)
+                    } catch (cancelled: CancellationException) {
+                        wireAborted.set(true)
+                        onWireGuardAbort?.invoke()
+                        throw cancelled
+                    } catch (denied: ApiException) {
+                        wireAborted.set(true)
+                        onWireGuardAbort?.invoke()
+                        throw denied
+                    }
+                },
+            )
+        }
+        val call = httpClient.newCall(requestBuilder.build())
+        activeCalls.add(call)
+        return try {
+            call.awaitResponse { response ->
+                if (response.code == 401 || response.code == 403) throw ApiException("无权查看 MCP 服务", response.code)
+                check(response.isSuccessful && !response.body.source().request(4_194_305))
+                JSONObject(response.body.string())
+            }
+        } finally {
+            activeCalls.remove(call)
+            if (wireAborted.get()) onWireGuardAbort?.invoke()
         }
     }
 
-    private suspend fun <T> io(work: () -> T): T = withContext(Dispatchers.IO) {
-        lock.withLock { check(access.identity != null); work() }
-    }
+    private suspend fun <T> io(work: suspend () -> T): T =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                ensureAllowed()
+                work()
+            }
+        }
 
     // The save is authoritative. If the current connection is lost, Hermes reconciles
     // the saved configuration on the next attach. Do not replay a successful POST.
-    private suspend fun applyChange(work: () -> Unit) = withContext(Dispatchers.IO) {
-        lock.withLock {
-            check(access.identity != null)
-            work()
-            try {
-                api.nativeGateway.refreshPhoneTools()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
+    private suspend fun applyChange(work: suspend () -> Unit) =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                ensureAllowed()
+                work()
+                ensureAllowed()
+                try {
+                    refreshTools()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
             }
+        }
+
+    private suspend fun hostWriteGuard(): () -> Unit {
+        val callerContext = currentCoroutineContext()
+        return {
+            callerContext.ensureActive()
+            if (activeIdentity() == null || !permitted()) throw ApiException("无权查看 MCP 服务", 403)
         }
     }
 
     suspend fun list() = io { parsePhoneServers(request("GET", "")) }
 
-    suspend fun add(name: String, address: String, secret: String) = applyChange {
+    suspend fun add(
+        name: String,
+        address: String,
+        secret: String,
+    ) = applyChange {
         require(nativeProfileName.matches(name))
         val target = requireNotNull(PublicLinks.url(address))
         require(target.query == null && secret.length <= 2048 && secret.none(Char::isISOControl))
+        ensureAllowed()
         val existing = parsePhoneServers(request("GET", ""))
         require(existing.none { it.name == name })
-        hosts.update(name, target.host)
+        ensureAllowed()
+        val beforeHostWrite = hostWriteGuard()
+        updateHost(name, target.host, beforeHostWrite)
         val data = JSONObject().put("name", name).put("url", target.toString())
         if (secret.isBlank()) data.put("auth", "none") else data.put("auth", "header").put("bearer_token", secret)
+        var postStarted = false
+        val postWireAborted = AtomicBoolean(false)
         try {
-            check(request("POST", "", data).optString("name") == name)
+            ensureAllowed()
+            postStarted = true
+            check(
+                request(
+                    method = "POST",
+                    route = "",
+                    data = data,
+                    onWireGuardAbort = { postWireAborted.set(true) },
+                ).optString("name") == name,
+            )
+        } catch (cancelled: CancellationException) {
+            if (!postStarted || postWireAborted.get()) {
+                runCatching { updateHost(name, null, {}) }
+            }
+            throw cancelled
         } catch (failure: Exception) {
-            if (failure.isBotPermissionDenied()) {
-                runCatching { hosts.update(name, null) }
+            if (!postStarted ||
+                postWireAborted.get() ||
+                failure.isBotPermissionDenied() ||
+                (failure is ApiException && failure.httpCode in setOf(401, 403) && !failure.maybeAccepted)
+            ) {
+                runCatching { updateHost(name, null, {}) }
                 throw failure
             }
+            if (activeIdentity() == null || !permitted()) throw failure
             // A response can be lost after a successful save.
             val saved = runCatching { parsePhoneServers(request("GET", "")).any { it.name == name && it.host == target.host } }
-            if (saved.getOrNull() == false) runCatching { hosts.update(name, null) }
+            if (saved.getOrNull() == false) runCatching { updateHost(name, null, {}) }
             if (saved.getOrNull() != true) throw failure
         }
     }
 
-    suspend fun toggle(server: PhoneServer, enabled: Boolean) = applyChange {
+    suspend fun toggle(
+        server: PhoneServer,
+        enabled: Boolean,
+    ) = applyChange {
         require(nativeProfileName.matches(server.name))
-        if (enabled) hosts.update(server.name, server.host)
-        check(request("PUT", "/${server.name}/enabled", JSONObject().put("enabled", enabled)).optBoolean("ok"))
-        if (!enabled) hosts.update(server.name, null)
+        ensureAllowed()
+        val beforeHostWrite = hostWriteGuard()
+        if (enabled) updateHost(server.name, server.host, beforeHostWrite)
+        try {
+            ensureAllowed()
+            check(request("PUT", "/${server.name}/enabled", JSONObject().put("enabled", enabled)).optBoolean("ok"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        }
+        if (!enabled) {
+            ensureAllowed()
+            updateHost(server.name, null, beforeHostWrite)
+        }
     }
 
-    suspend fun remove(server: PhoneServer) = applyChange {
-        require(nativeProfileName.matches(server.name))
-        check(request("DELETE", "/${server.name}").optBoolean("ok"))
-        hosts.update(server.name, null)
-    }
+    suspend fun remove(server: PhoneServer) =
+        applyChange {
+            require(nativeProfileName.matches(server.name))
+            ensureAllowed()
+            check(request("DELETE", "/${server.name}").optBoolean("ok"))
+            ensureAllowed()
+            updateHost(server.name, null, hostWriteGuard())
+        }
 
-    suspend fun tools(server: PhoneServer): List<String> = io {
-        require(server.enabled && nativeProfileName.matches(server.name))
-        hosts.update(server.name, server.host)
-        val reply = request("POST", "/${server.name}/test?refresh=true", JSONObject())
-        check(reply.optBoolean("ok"))
-        val rows = reply.optJSONArray("tools") ?: JSONArray()
-        List(rows.length()) { i -> rows.optJSONObject(i)?.optString("name") ?: rows.optString(i) }
-            .filter { it.length in 1..128 && it.none(Char::isISOControl) }
-    }
+    suspend fun tools(server: PhoneServer): List<String> =
+        io {
+            require(server.enabled && nativeProfileName.matches(server.name))
+            ensureAllowed()
+            updateHost(server.name, server.host, hostWriteGuard())
+            ensureAllowed()
+            val reply = request("POST", "/${server.name}/test?refresh=true", JSONObject())
+            check(reply.optBoolean("ok"))
+            val rows = reply.optJSONArray("tools") ?: JSONArray()
+            List(rows.length()) { i -> rows.optJSONObject(i)?.optString("name") ?: rows.optString(i) }
+                .filter { it.length in 1..128 && it.none(Char::isISOControl) }
+        }
 }

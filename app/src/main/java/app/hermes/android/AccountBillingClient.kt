@@ -1,14 +1,10 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -510,71 +506,50 @@ internal class AccountBillingClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(Result.failure(ApiException("无法读取账号状态", retryable = true)))
+        return http
+            .newCall(request)
+            .awaitResponse(
+                onFailure = { ApiException("无法读取账号状态", retryable = true) },
+            ) { response ->
+                try {
+                    if (response.code in setOf(404, 405, 501)) {
+                        return@awaitResponse PortalAccountStatus(supported = false)
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (it.code in setOf(404, 405, 501)) {
-                                        return@use PortalAccountStatus(supported = false)
-                                    }
-                                    if (!it.isSuccessful) {
-                                        throw ApiException(
-                                            httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || it.code in 500..599,
-                                        )
-                                    }
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_PORTAL_HTTP_BYTES ||
-                                        source.request(MAX_PORTAL_HTTP_BYTES + 1)
-                                    ) {
-                                        throw ApiException("账号状态响应过大", 502)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    val parsed =
-                                        StrictJsonReader(raw, skipKeys = portalSkippedResponseKeys).read() as? JSONObject
-                                            ?: throw ApiException("账号状态格式无效", 502)
-                                    parsePortalAccountStatus(parsed)
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("账号状态格式无效", 502)
-                                    is IOException -> throw ApiException("读取账号状态失败", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
+                    if (!response.isSuccessful) {
+                        throw ApiException(
+                            httpMessage(response.code),
+                            httpCode = response.code,
+                            retryable = response.code == 429 || response.code in 500..599,
+                        )
                     }
-                },
-            )
-        }
+                    val source = response.body.source()
+                    if (response.body.contentLength() > MAX_PORTAL_HTTP_BYTES ||
+                        source.request(MAX_PORTAL_HTTP_BYTES + 1)
+                    ) {
+                        throw ApiException("账号状态响应过大", 502)
+                    }
+                    val raw =
+                        Charsets.UTF_8
+                            .newDecoder()
+                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                            .toString()
+                    val parsed =
+                        StrictJsonReader(raw, skipKeys = portalSkippedResponseKeys).read() as? JSONObject
+                            ?: throw ApiException("账号状态格式无效", 502)
+                    parsePortalAccountStatus(parsed)
+                } catch (error: ApiException) {
+                    throw error
+                } catch (error: Exception) {
+                    when (error) {
+                        is JSONException,
+                        is IllegalArgumentException,
+                        is CharacterCodingException,
+                        -> throw ApiException("账号状态格式无效", 502)
+                        is IOException -> throw ApiException("读取账号状态失败", 503, retryable = true)
+                        else -> throw error
+                    }
+                }
+            }
     }
 
     suspend fun fetchUsageBars(beforeSend: () -> Unit = {}): BillingUsageModel =

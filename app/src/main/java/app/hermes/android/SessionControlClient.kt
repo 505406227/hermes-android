@@ -4,10 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -3123,63 +3120,38 @@ internal class SessionControlClient(
                 .apply { if (write || guardRead) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
                 .build()
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(
-                                if (write) {
-                                    ApiException("请求结果未确认，请刷新核对", retryable = true, maybeAccepted = true)
-                                } else {
-                                    ControlReadDisconnected()
-                                },
-                            ),
-                        )
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        throw ApiException(
-                                            httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                            maybeAccepted = write && (it.code == 408 || (it.code in 500..599 && it.code != 501)),
-                                        )
-                                    }
-                                    readBoundedStrictJsonObject(it)
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("服务器返回的数据格式无效", 502, retryable = true, maybeAccepted = write)
-                                    is IOException ->
-                                        throw ApiException("读取服务器响应失败", 503, retryable = true, maybeAccepted = write)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+        return http.newCall(request).awaitResponse(
+            onFailure = {
+                if (write) {
+                    ApiException("请求结果未确认，请刷新核对", retryable = true, maybeAccepted = true)
+                } else {
+                    ControlReadDisconnected()
+                }
+            },
+        ) { response ->
+            try {
+                if (!response.isSuccessful) {
+                    throw ApiException(
+                        httpMessage(response.code),
+                        httpCode = response.code,
+                        retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                        maybeAccepted = write && (response.code == 408 || (response.code in 500..599 && response.code != 501)),
+                    )
+                }
+                readBoundedStrictJsonObject(response)
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: Exception) {
+                when (error) {
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw ApiException("服务器返回的数据格式无效", 502, retryable = true, maybeAccepted = write)
+                    is IOException ->
+                        throw ApiException("读取服务器响应失败", 503, retryable = true, maybeAccepted = write)
+                    else -> throw error
+                }
+            }
         }
     }
 
@@ -3200,128 +3172,105 @@ internal class SessionControlClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(ApiException("删除结果未确认，请刷新核对", retryable = true, maybeAccepted = true)),
+        return http.newCall(request).awaitResponse(
+            onFailure = {
+                ApiException("删除结果未确认，请刷新核对", retryable = true, maybeAccepted = true)
+            },
+        ) { response ->
+            try {
+                when {
+                    response.code == 204 -> SessionDeleteResult(setOf(physicalSessionId))
+                    response.code == 404 -> null
+                    !response.isSuccessful ->
+                        throw ApiException(
+                            httpMessage(response.code),
+                            httpCode = response.code,
+                            retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                            maybeAccepted = response.code == 408 || (response.code in 500..599 && response.code != 501),
                         )
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    when {
-                                        it.code == 204 -> SessionDeleteResult(setOf(physicalSessionId))
-                                        it.code == 404 -> null // Caller verifies exact target absence via mutation-snapshot.
-                                        !it.isSuccessful ->
-                                            throw ApiException(
-                                                httpMessage(it.code),
-                                                httpCode = it.code,
-                                                retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                                maybeAccepted = it.code == 408 || (it.code in 500..599 && it.code != 501),
-                                            )
-                                        else -> {
-                                            val json = readBoundedStrictJsonObject(it)
-                                            if (json.has("profile") && json.opt("profile") != profile) {
-                                                throw ApiException("删除回执属于其他 Bot，请刷新核对", 502, maybeAccepted = true)
-                                            }
-                                            if (json.has("session_id") &&
-                                                json.opt("session_id") != physicalSessionId
-                                            ) {
-                                                throw ApiException("删除回执会话不匹配，请刷新核对", 502, maybeAccepted = true)
-                                            }
-                                            val confirmed = json.opt("ok") == true || json.opt("deleted") == true
-                                            if (json.has("deleted") &&
-                                                json.opt("deleted") != true ||
-                                                json.has("ok") &&
-                                                json.opt("ok") != true ||
-                                                json.has("success") &&
-                                                json.opt("success") != true ||
-                                                json.has("id") &&
-                                                json.opt("id") != physicalSessionId ||
-                                                json.has("request_id") &&
-                                                json.opt("request_id") != url.queryParameter("request_id") ||
-                                                json.has("operation") &&
-                                                json.opt("operation") != "delete" ||
-                                                json.has("error") &&
-                                                !json.isNull("error") ||
-                                                json.has("status") &&
-                                                json.opt("status") !in setOf<Any>("ok", "success", "deleted", "replayed")
-                                            ) {
-                                                throw ApiException("删除回执不一致。请刷新核对。", 502, maybeAccepted = true)
-                                            }
-                                            if (json.opt("already_absent") == true && confirmed) return@use null
-                                            if (json.has("operation") &&
-                                                (
-                                                    json.opt("session_id") != physicalSessionId ||
-                                                        !json.has("deleted_ids") ||
-                                                        json.nativeInteger("execution_generation") !=
-                                                        url.queryParameter("expected_generation")?.toLongOrNull() ||
-                                                        (json.nativeInteger("revision") ?: -1) <=
-                                                        (url.queryParameter("expected_revision")?.toLongOrNull() ?: -1)
-                                                )
-                                            ) {
-                                                throw ApiException("删除结果未确认。请刷新核对。", 502, maybeAccepted = true)
-                                            }
-                                            if (!confirmed) throw ApiException("删除回执未确认成功，请刷新核对", 502, maybeAccepted = true)
-                                            val deletedIds =
-                                                if (json.has("deleted_ids")) {
-                                                    val rawDeleted =
-                                                        json.optJSONArray("deleted_ids")
-                                                            ?: throw ApiException("删除回执列表格式无效，请刷新核对", 502, maybeAccepted = true)
-                                                    buildSet {
-                                                        for (index in 0 until rawDeleted.length()) {
-                                                            val entry = rawDeleted.opt(index) as? String
-                                                            if (entry == null || validatePhysicalSessionIdForMutation(entry) != null) {
-                                                                throw ApiException("删除回执包含无效会话标识，请刷新核对", 502, maybeAccepted = true)
-                                                            }
-                                                            add(entry)
-                                                        }
-                                                    }.also { ids ->
-                                                        if (physicalSessionId !in ids) {
-                                                            throw ApiException("删除回执未包含目标会话，请刷新核对", 502, maybeAccepted = true)
-                                                        }
-                                                    }
-                                                } else {
-                                                    setOf(physicalSessionId)
-                                                }
-                                            SessionDeleteResult(
-                                                deletedIds.intersect(reviewedIds),
-                                                unreviewedIds = deletedIds - reviewedIds,
-                                            )
+                    else -> {
+                        val json = readBoundedStrictJsonObject(response)
+                        if (json.has("profile") && json.opt("profile") != profile) {
+                            throw ApiException("删除回执属于其他 Bot，请刷新核对", 502, maybeAccepted = true)
+                        }
+                        if (json.has("session_id") &&
+                            json.opt("session_id") != physicalSessionId
+                        ) {
+                            throw ApiException("删除回执会话不匹配，请刷新核对", 502, maybeAccepted = true)
+                        }
+                        val confirmed = json.opt("ok") == true || json.opt("deleted") == true
+                        if (json.has("deleted") &&
+                            json.opt("deleted") != true ||
+                            json.has("ok") &&
+                            json.opt("ok") != true ||
+                            json.has("success") &&
+                            json.opt("success") != true ||
+                            json.has("id") &&
+                            json.opt("id") != physicalSessionId ||
+                            json.has("request_id") &&
+                            json.opt("request_id") != url.queryParameter("request_id") ||
+                            json.has("operation") &&
+                            json.opt("operation") != "delete" ||
+                            json.has("error") &&
+                            !json.isNull("error") ||
+                            json.has("status") &&
+                            json.opt("status") !in setOf<Any>("ok", "success", "deleted", "replayed")
+                        ) {
+                            throw ApiException("删除回执不一致。请刷新核对。", 502, maybeAccepted = true)
+                        }
+                        if (json.opt("already_absent") == true && confirmed) return@awaitResponse null
+                        if (json.has("operation") &&
+                            (
+                                json.opt("session_id") != physicalSessionId ||
+                                    !json.has("deleted_ids") ||
+                                    json.nativeInteger("execution_generation") !=
+                                    url.queryParameter("expected_generation")?.toLongOrNull() ||
+                                    (json.nativeInteger("revision") ?: -1) <=
+                                    (url.queryParameter("expected_revision")?.toLongOrNull() ?: -1)
+                            )
+                        ) {
+                            throw ApiException("删除结果未确认。请刷新核对。", 502, maybeAccepted = true)
+                        }
+                        if (!confirmed) throw ApiException("删除回执未确认成功，请刷新核对", 502, maybeAccepted = true)
+                        val deletedIds =
+                            if (json.has("deleted_ids")) {
+                                val rawDeleted =
+                                    json.optJSONArray("deleted_ids")
+                                        ?: throw ApiException("删除回执列表格式无效，请刷新核对", 502, maybeAccepted = true)
+                                buildSet {
+                                    for (index in 0 until rawDeleted.length()) {
+                                        val entry = rawDeleted.opt(index) as? String
+                                        if (entry == null || validatePhysicalSessionIdForMutation(entry) != null) {
+                                            throw ApiException("删除回执包含无效会话标识，请刷新核对", 502, maybeAccepted = true)
                                         }
+                                        add(entry)
+                                    }
+                                }.also { ids ->
+                                    if (physicalSessionId !in ids) {
+                                        throw ApiException("删除回执未包含目标会话，请刷新核对", 502, maybeAccepted = true)
                                     }
                                 }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    is IOException,
-                                    -> throw ApiException("删除回执格式异常，请刷新核对", 502, maybeAccepted = true)
-                                    else -> throw error
-                                }
+                            } else {
+                                setOf(physicalSessionId)
                             }
-                        continuation.resumeWith(result)
+                        SessionDeleteResult(
+                            deletedIds.intersect(reviewedIds),
+                            unreviewedIds = deletedIds - reviewedIds,
+                        )
                     }
-                },
-            )
+                }
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: Exception) {
+                when (error) {
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    is IOException,
+                    -> throw ApiException("删除回执格式异常，请刷新核对", 502, maybeAccepted = true)
+                    else -> throw error
+                }
+            }
         }
     }
 

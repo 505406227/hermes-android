@@ -8,20 +8,17 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Authenticator
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 
 /** This is the upstream publisher's listing. An intent dispatch never counts as a network result. */
 internal object OfficialHermesPlay {
@@ -71,35 +68,18 @@ internal object OfficialHermesPlay {
         return services.state(target)
     }
 
-    internal suspend fun head(observation: ServiceObservation) =
-        suspendCancellableCoroutine<Unit> { continuation ->
-            val call = client.newCall(request())
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (!continuation.isActive) return
-                        val issue = transportIssue(e)
-                        if (issue != null) observation.failure(issue) else observation.unknown()
-                        continuation.resume(Unit)
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        response.use {
-                            if (!continuation.isActive) return
-                            record(it, observation)
-                        }
-                        continuation.resume(Unit)
-                    }
-                },
-            )
+    internal suspend fun head(observation: ServiceObservation) {
+        try {
+            client.newCall(request()).awaitResponse { response ->
+                record(response, observation)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: IOException) {
+            val issue = transportIssue(e)
+            if (issue != null) observation.failure(issue) else observation.unknown()
         }
+    }
 
     internal fun record(
         response: Response,

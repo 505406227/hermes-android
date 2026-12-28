@@ -12,8 +12,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -309,62 +307,49 @@ class OnboardingTest {
                 wsCalls.map { it.first },
             )
 
-            // Optional hardened HTTP fallback transport
-            val server = MockWebServer()
-            server.start()
-            try {
-                fun enqueueResult(result: JSONObject) {
-                    server.enqueue(
-                        MockResponse()
-                            .setResponseCode(200)
-                            .setBody(
-                                JSONObject()
-                                    .put("jsonrpc", "2.0")
-                                    .put("id", "1")
-                                    .put("result", result)
-                                    .toString(),
-                            ),
-                    )
-                }
-                enqueueResult(
-                    JSONObject()
-                        .put("completed", false)
-                        .put("skipped", false)
-                        .put("run_id", "run-123")
-                        .put("current_beat", "basic_preferences")
-                        .put("theme_id", "paper")
-                        .put("accent", "preset:cyan"),
+            // WS JSON-RPC transport contract verification (forHttp retired in #936)
+            val secondWsCalls = mutableListOf<Pair<String, JSONObject>>()
+            val replies =
+                ArrayDeque(
+                    listOf(
+                        JSONObject()
+                            .put("completed", false)
+                            .put("skipped", false)
+                            .put("run_id", "run-123")
+                            .put("current_beat", "basic_preferences")
+                            .put("theme_id", "paper")
+                            .put("accent", "preset:cyan"),
+                        JSONObject().put("completed", false).put("skipped", false).put("run_id", "run-123"),
+                        JSONObject()
+                            .put("completed", false)
+                            .put("skipped", false)
+                            .put("run_id", "run-123")
+                            .put("current_beat", "first_agent"),
+                        JSONObject().put("completed", false).put("skipped", true),
+                    ),
                 )
-                enqueueResult(JSONObject().put("completed", false).put("skipped", false).put("run_id", "run-123"))
-                enqueueResult(
-                    JSONObject()
-                        .put("completed", false)
-                        .put("skipped", false)
-                        .put("run_id", "run-123")
-                        .put("current_beat", "first_agent"),
+            val client =
+                OnboardingRpcClient(
+                    transport =
+                        OnboardingGatewayTransport { method, params ->
+                            secondWsCalls += method to params
+                            replies.removeFirst()
+                        },
                 )
-                enqueueResult(JSONObject().put("completed", false).put("skipped", true))
+            val fetched = client.fetchState()
+            assertEquals("run-123", fetched.activeRunId)
+            assertEquals("basic_preferences", fetched.currentBeat)
+            assertEquals("paper", fetched.selectedThemeId)
 
-                val client =
-                    OnboardingRpcClient.forHttp(
-                        endpoint = server.url("/api/rpc"),
-                        authHeader = { "Bearer synthetic-token" },
-                    )
-                val fetched = client.fetchState()
-                assertEquals("run-123", fetched.activeRunId)
-                assertEquals("basic_preferences", fetched.currentBeat)
-                assertEquals("paper", fetched.selectedThemeId)
+            client.start(OnboardingFactsSource.Remote)
+            client.setRun(true, OnboardingStep.Preferences)
+            val skipped = client.skip(sessionId = "sess-123")
+            assertTrue(skipped.skipped)
 
-                client.start(OnboardingFactsSource.Remote)
-                client.setRun(true, OnboardingStep.Preferences)
-                val skipped = client.skip(sessionId = "sess-123")
-                assertTrue(skipped.skipped)
-
-                val methods = List(4) { JSONObject(server.takeRequest().body.readUtf8()).getString("method") }
-                assertEquals(listOf("onboarding.state", "onboarding.start", "onboarding.set_run", "onboarding.skip"), methods)
-            } finally {
-                server.shutdown()
-            }
+            assertEquals(
+                listOf("onboarding.state", "onboarding.start", "onboarding.set_run", "onboarding.skip"),
+                secondWsCalls.map { it.first },
+            )
         }
 
     @Test

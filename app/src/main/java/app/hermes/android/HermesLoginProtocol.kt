@@ -5,12 +5,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Authenticator
 import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -539,105 +537,32 @@ internal class HermesLoginProtocol(
     }
 
     private suspend fun Call.awaitStrictJson(): Any =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { cancel() }
-            enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        continuation.resumeWith(
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) throw it.loginFailure()
-                                    val source = it.body.source()
-                                    if (source.request(256 * 1024L + 1)) throw NativeSignInException("登录未完成，请核对服务器地址")
-                                    StrictJsonReader(source.readUtf8()).read()
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is AuthHttpFailure, is NativeSignInException -> throw error
-                                    is JSONException, is IllegalArgumentException ->
-                                        throw NativeSignInException("登录未完成，请核对服务器地址")
-                                    else -> throw error
-                                }
-                            },
-                        )
-                    }
-                },
-            )
+        awaitResponse(onFailure = { it.loginTransportFailure() }) { response ->
+            try {
+                if (!response.isSuccessful) throw response.loginFailure()
+                val source = response.body.source()
+                if (source.request(256 * 1024L + 1)) throw NativeSignInException("登录未完成，请核对服务器地址")
+                StrictJsonReader(source.readUtf8()).read()
+            } catch (error: AuthHttpFailure) {
+                throw error
+            } catch (error: NativeSignInException) {
+                throw error
+            } catch (_: JSONException) {
+                throw NativeSignInException("登录未完成，请核对服务器地址")
+            } catch (_: IllegalArgumentException) {
+                throw NativeSignInException("登录未完成，请核对服务器地址")
+            }
         }
 
     private suspend fun Call.awaitStatusOnly(): Int =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { cancel() }
-            enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        continuation.resumeWith(
-                            runCatching {
-                                response.use {
-                                    if (it.code !in 200..399) throw it.loginFailure()
-                                    it.code
-                                }
-                            },
-                        )
-                    }
-                },
-            )
+        awaitResponse(onFailure = { it.loginTransportFailure() }) { response ->
+            if (response.code !in 200..399) throw response.loginFailure()
+            response.code
         }
 
     private suspend fun Call.awaitJson(): JSONObject =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { cancel() }
-            enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        continuation.resumeWith(runCatching { response.use { it.readJson() } })
-                    }
-                },
-            )
-        }
+        awaitResponse(onFailure = { it.loginTransportFailure() }) { response -> response.readJson() }
 
     private suspend fun Call.awaitJsonWithLoginId(): Pair<JSONObject, String?> =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { cancel() }
-            enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        continuation.resumeWith(runCatching { response.use { it.readJsonWithLoginId() } })
-                    }
-                },
-            )
-        }
+        awaitResponse(onFailure = { it.loginTransportFailure() }) { response -> response.readJsonWithLoginId() }
 }

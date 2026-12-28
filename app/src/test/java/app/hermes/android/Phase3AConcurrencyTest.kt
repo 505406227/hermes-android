@@ -1168,4 +1168,147 @@ class Phase3AConcurrencyTest {
                 assertTrue(draftStoreB.readQueue(slot).entries.isEmpty())
             }
         }
+
+    @Test
+    fun workspaceReadCacheSelfThrownCancellationWithActiveReadersDoesNotInvokeOnFailure() =
+        runTest {
+            val cache = WorkspaceReadCache(ChatReadingPositionStoreTest.InMemoryReadingPrefs()) { 1_000L }
+            val failedCallbacks = AtomicInteger(0)
+            val gate = CompletableDeferred<Unit>()
+            val reader1 =
+                launch {
+                    try {
+                        cache.read(
+                            key = "shared-cancel",
+                            force = true,
+                            onFailure = { failedCallbacks.incrementAndGet() },
+                            fetch = {
+                                gate.await()
+                                throw CancellationException("upstream cancelled")
+                            },
+                        )
+                    } catch (_: CancellationException) {
+                        // Expected propagation.
+                    }
+                }
+            val reader2 =
+                launch {
+                    try {
+                        cache.read(
+                            key = "shared-cancel",
+                            force = true,
+                            onFailure = { failedCallbacks.incrementAndGet() },
+                            fetch = { error("reader2 must share reader1 pending flight") },
+                        )
+                    } catch (_: CancellationException) {
+                        // Expected propagation.
+                    }
+                }
+            runCurrent()
+            gate.complete(Unit)
+            reader1.join()
+            reader2.join()
+            assertEquals(0, failedCallbacks.get())
+        }
+
+    @Test(timeout = 15_000L)
+    fun quickReply4001PreservesOnlyExplicitUnacceptedReasonsAndBlocksUnknownOrAuth4001() =
+        runBlocking {
+            // Explicit unaccepted 4001 reasons (runtime_draining, queue_full) preserve draft under valid production guard.
+            for (reason in listOf("runtime_draining", "queue_full")) {
+                withDashboardTestApi { server, api ->
+                    val methods = CopyOnWriteArrayList<String>()
+                    val submitted = CopyOnWriteArrayList<JSONObject>()
+                    configureWsAndDirectoryDispatcher(
+                        server,
+                        "rose",
+                        authorityPeer(
+                            methods,
+                            submitted,
+                            onSubmit = { ws, req ->
+                                ws.send(
+                                    JSONObject()
+                                        .put("jsonrpc", "2.0")
+                                        .put("id", req.get("id"))
+                                        .put(
+                                            "error",
+                                            JSONObject()
+                                                .put("code", 4001)
+                                                .put("message", reason)
+                                                .put("data", JSONObject().put("reason", reason)),
+                                        ).toString(),
+                                )
+                            },
+                        ),
+                    )
+                    val account = testDashboardAccount(api)
+                    val (nonceStore, target) = productionQuickReplyTarget(account)
+                    val draftStore = ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs())
+                    val outcome =
+                        executeQuickReplyRequest(
+                            target = target,
+                            rawReplyText = "保留-$reason",
+                            nonceStore = nonceStore,
+                            currentAccount = { account },
+                            draftStoreFactory = { draftStore },
+                        )
+                    assertTrue("Expected Failed for $reason, got $outcome", outcome is QuickReplyOutcome.Failed)
+                    assertTrue(
+                        "Expected preserved notice for $reason: $outcome",
+                        (outcome as QuickReplyOutcome.Failed).reason.contains("原文已保留"),
+                    )
+                    val slot = localSessionSlot("rose", "sess-1", false)
+                    assertTrue(draftStore.absorbExternalDrafts(slot))
+                    assertEquals("保留-$reason", draftStore.read(slot))
+                }
+            }
+
+            // Unknown/blank 4001 and auth-denied 4001 save zero draft.
+            for (reason in listOf("", "custom_unknown_reason", "unauthorized")) {
+                withDashboardTestApi { server, api ->
+                    val methods = CopyOnWriteArrayList<String>()
+                    val submitted = CopyOnWriteArrayList<JSONObject>()
+                    configureWsAndDirectoryDispatcher(
+                        server,
+                        "rose",
+                        authorityPeer(
+                            methods,
+                            submitted,
+                            onSubmit = { ws, req ->
+                                val errObj = JSONObject().put("code", 4001).put("message", reason.ifEmpty { "refused" })
+                                if (reason.isNotEmpty()) errObj.put("data", JSONObject().put("reason", reason))
+                                ws.send(
+                                    JSONObject()
+                                        .put("jsonrpc", "2.0")
+                                        .put("id", req.get("id"))
+                                        .put("error", errObj)
+                                        .toString(),
+                                )
+                            },
+                        ),
+                    )
+                    val account = testDashboardAccount(api)
+                    val (nonceStore, target) = productionQuickReplyTarget(account)
+                    val draftStore = ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs())
+                    val outcome =
+                        executeQuickReplyRequest(
+                            target = target,
+                            rawReplyText = "不应保留-$reason",
+                            nonceStore = nonceStore,
+                            currentAccount = { account },
+                            draftStoreFactory = { draftStore },
+                        )
+                    if (reason == "unauthorized") {
+                        assertTrue(outcome is QuickReplyOutcome.Rejected)
+                    } else {
+                        assertTrue(outcome is QuickReplyOutcome.Failed)
+                        assertFalse((outcome as QuickReplyOutcome.Failed).reason.contains("原文已保留"))
+                    }
+                    val slot = localSessionSlot("rose", "sess-1", false)
+                    assertTrue(draftStore.absorbExternalDrafts(slot))
+                    assertEquals("", draftStore.read(slot))
+                    assertTrue(draftStore.readQueue(slot).entries.isEmpty())
+                }
+            }
+        }
 }

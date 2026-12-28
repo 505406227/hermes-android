@@ -5,6 +5,7 @@ import app.hermes.android.httpIssue
 import app.hermes.android.retryAfterMillis
 import app.hermes.android.transportIssue
 import okhttp3.Authenticator
+import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okio.Buffer
@@ -25,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One loopback endpoint per saved account. Hermes binds a session to this address and scoped grant.
@@ -55,6 +57,7 @@ internal class ModelRelay(
     private val expected = "Bearer $grant".toByteArray()
     private val expectedApiKey = grant.toByteArray()
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val permits = Semaphore(6)
     private val pool = Executors.newCachedThreadPool()
     private val client =
@@ -172,57 +175,127 @@ internal class ModelRelay(
             } else {
                 ProviderModels.request(provider)
             }
-        val response =
-            try {
-                client.newCall(request).execute()
-            } catch (failure: IOException) {
-                attempt?.failure(transportIssue(failure) ?: ServiceIssue.CONNECTION)
-                return sink.reject(502)
-            }
-        response.use {
-            if (!it.isSuccessful) {
-                val retry = if (it.code == 429 || it.code == 503) retryAfterMillis(it.header("Retry-After"), it.header("Date")) else null
-                attempt?.failure(httpIssue(it.code), retry)
-                return sink.reject(if (it.code in 400..599) it.code else 502)
-            }
-            val type =
-                if (it.header("Content-Type").orEmpty().startsWith("text/event-stream", true)) {
-                    "text/event-stream"
-                } else {
-                    "application/json"
-                }
-            val observed = attempt?.let { RelayReply(provider.apiMode, type == "text/event-stream") }
-            try {
-                sink.writeUtf8("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: $type\r\nTransfer-Encoding: chunked\r\n\r\n").flush()
-                val from = it.body.source()
-                val block = Buffer()
-                while (true) {
-                    val bytes =
-                        try {
-                            from.read(block, 16384)
-                        } catch (failure: IOException) {
-                            attempt?.failure(transportIssue(failure, opened = true) ?: ServiceIssue.INTERRUPTED)
-                            throw failure
+        val upstreamCall = client.newCall(request)
+        activeCalls.add(upstreamCall)
+        val downstreamAborted = AtomicBoolean(false)
+        val done = AtomicBoolean(false)
+        peer.soTimeout = 0
+        val watcher =
+            runCatching {
+                pool.submit {
+                    try {
+                        val input = peer.getInputStream()
+                        while (!done.get()) {
+                            if (input.read() == -1) {
+                                if (!done.get()) {
+                                    downstreamAborted.set(true)
+                                    upstreamCall.cancel()
+                                }
+                                break
+                            }
                         }
-                    if (bytes == -1L) break
-                    // A shallow immutable segment view lets us forward first.
-                    val view = if (observed != null) block.clone() else null
-                    sink.writeHexadecimalUnsignedLong(bytes).writeUtf8("\r\n")
-                    sink.write(block, bytes)
-                    sink.writeUtf8("\r\n").flush()
-                    if (view != null) observed?.read(view)
+                    } catch (_: IOException) {
+                        if (!done.get()) {
+                            downstreamAborted.set(true)
+                            upstreamCall.cancel()
+                        }
+                    }
                 }
-                if (observed?.confirmed() == true) attempt?.success()
-                sink.writeUtf8("0\r\n\r\n").flush()
-            } finally {
-                // Downstream cancellation and unsupported wire formats are inconclusive.
-                // A completed or failed attempt cannot be overwritten here.
-                attempt?.failure(ServiceIssue.INVALID_RESPONSE)
+            }.getOrNull()
+        try {
+            val response =
+                try {
+                    upstreamCall.execute()
+                } catch (failure: IOException) {
+                    if (!downstreamAborted.get()) {
+                        attempt?.failure(transportIssue(failure) ?: ServiceIssue.CONNECTION)
+                        sink.reject(502)
+                    }
+                    return
+                }
+            response.use {
+                if (!it.isSuccessful) {
+                    val retry =
+                        if (it.code == 429 || it.code == 503) {
+                            retryAfterMillis(it.header("Retry-After"), it.header("Date"))
+                        } else {
+                            null
+                        }
+                    attempt?.failure(httpIssue(it.code), retry)
+                    return sink.reject(if (it.code in 400..599) it.code else 502, retry)
+                }
+                val type =
+                    if (it.header("Content-Type").orEmpty().startsWith("text/event-stream", true)) {
+                        "text/event-stream"
+                    } else {
+                        "application/json"
+                    }
+                val observed = attempt?.let { RelayReply(provider.apiMode, type == "text/event-stream") }
+                try {
+                    try {
+                        sink
+                            .writeUtf8(
+                                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: $type\r\nTransfer-Encoding: chunked\r\n\r\n",
+                            ).flush()
+                    } catch (writeFailure: IOException) {
+                        downstreamAborted.set(true)
+                        upstreamCall.cancel()
+                        throw writeFailure
+                    }
+                    val from = it.body.source()
+                    val block = Buffer()
+                    while (true) {
+                        val bytes =
+                            try {
+                                from.read(block, 16384)
+                            } catch (failure: IOException) {
+                                if (!downstreamAborted.get()) {
+                                    attempt?.failure(transportIssue(failure, opened = true) ?: ServiceIssue.INTERRUPTED)
+                                }
+                                throw failure
+                            }
+                        if (bytes == -1L) break
+                        // A shallow immutable segment view lets us forward first.
+                        val view = if (observed != null) block.clone() else null
+                        try {
+                            sink.writeHexadecimalUnsignedLong(bytes).writeUtf8("\r\n")
+                            sink.write(block, bytes)
+                            sink.writeUtf8("\r\n").flush()
+                        } catch (writeFailure: IOException) {
+                            downstreamAborted.set(true)
+                            upstreamCall.cancel()
+                            throw writeFailure
+                        }
+                        if (view != null) observed?.read(view)
+                    }
+                    if (observed?.confirmed() == true) attempt?.success()
+                    try {
+                        sink.writeUtf8("0\r\n\r\n").flush()
+                    } catch (writeFailure: IOException) {
+                        downstreamAborted.set(true)
+                        upstreamCall.cancel()
+                        throw writeFailure
+                    }
+                } finally {
+                    // Downstream cancellation and unsupported wire formats are inconclusive.
+                    // A completed or failed attempt cannot be overwritten here.
+                    if (!downstreamAborted.get()) {
+                        attempt?.failure(ServiceIssue.INVALID_RESPONSE)
+                    }
+                }
             }
+        } finally {
+            done.set(true)
+            activeCalls.remove(upstreamCall)
+            runCatching { peer.close() }
+            watcher?.cancel(false)
         }
     }
 
-    private fun BufferedSink.reject(status: Int) {
+    private fun BufferedSink.reject(
+        status: Int,
+        retryAfterMs: Long? = null,
+    ) {
         val message =
             when (status) {
                 401, 403 -> "模型服务拒绝了密钥，请在本机设置中核对。"
@@ -232,8 +305,15 @@ internal class ModelRelay(
                 else -> "模型暂时不可用。"
             }
         val data = """{"error":{"message":"$message","type":"provider_error","code":$status}}""".toByteArray()
+        val retryHeader =
+            if (status in setOf(429, 503) && retryAfterMs != null && retryAfterMs > 0L) {
+                "Retry-After: ${(retryAfterMs + 999L) / 1_000L}\r\n"
+            } else {
+                ""
+            }
         writeUtf8(
-            "HTTP/1.1 $status Error\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: " + data.size + "\r\n\r\n",
+            "HTTP/1.1 $status Error\r\nConnection: close\r\n${retryHeader}Content-Type: application/json\r\n" +
+                "Content-Length: ${data.size}\r\n\r\n",
         )
         write(data).flush()
     }
@@ -241,8 +321,8 @@ internal class ModelRelay(
     override fun close() {
         listener.close()
         sockets.forEach { runCatching { it.close() } }
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
+        activeCalls.forEach { runCatching { it.cancel() } }
+        activeCalls.clear()
         pool.shutdownNow()
         expected.fill(0)
     }

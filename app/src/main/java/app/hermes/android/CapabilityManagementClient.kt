@@ -2,9 +2,6 @@ package app.hermes.android
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -627,81 +624,58 @@ internal class CapabilityManagementClient(
                 .build()
         guard.verify()
         val transport = if (isWrite) writeHttp else readHttp
-        return suspendCancellableCoroutine { continuation ->
-            val call = transport.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        if (e is CapabilityGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(ApiException("网络或服务器暂不可用，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)),
-                        )
+        return transport.newCall(request).awaitResponse(
+            onFailure = { e ->
+                if (e is CapabilityGuardAbortedException) {
+                    e.originalCause
+                } else {
+                    ApiException("网络或服务器暂不可用，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
+                }
+            },
+        ) { res ->
+            try {
+                val rawBytes = readBoundedResponseBytes(res, MAX_CAPABILITY_MGMT_BYTES)
+                val rawText =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(rawBytes))
+                        .toString()
+                if (!res.isSuccessful) {
+                    if (res.code != 401 && res.code != 403) {
+                        lease.verifyAfterRead()
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { res ->
-                                    val rawBytes = readBoundedResponseBytes(res, MAX_CAPABILITY_MGMT_BYTES)
-                                    val rawText =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(rawBytes))
-                                            .toString()
-                                    if (!res.isSuccessful) {
-                                        if (res.code != 401 && res.code != 403) {
-                                            lease.verifyAfterRead()
-                                        }
-                                        val detail = extractServerErrorDetail(rawText)
-                                        throw capabilityManagementHttpError(res.code, detail)
-                                    }
-                                    lease.verifyAfterRead()
-                                    val parsed =
-                                        if (rawText.isBlank()) {
-                                            JSONObject().put("ok", true)
-                                        } else {
-                                            StrictJsonReader(rawText).read()
-                                        }
-                                    if (profile != null &&
-                                        parsed is JSONObject &&
-                                        parsed.has("profile") &&
-                                        !parsed.isNull("profile") &&
-                                        parsed.opt("profile") != profile
-                                    ) {
-                                        throw ApiException("返回的能力数据与所选 Bot 不一致", 502)
-                                    }
-                                    parsed
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw invalidCapabilityPayload()
-                                    is IOException ->
-                                        throw ApiException("读取服务器响应失败，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
+                    val detail = extractServerErrorDetail(rawText)
+                    throw capabilityManagementHttpError(res.code, detail)
+                }
+                lease.verifyAfterRead()
+                val parsed =
+                    if (rawText.isBlank()) {
+                        JSONObject().put("ok", true)
+                    } else {
+                        StrictJsonReader(rawText).read()
                     }
-                },
-            )
+                if (profile != null &&
+                    parsed is JSONObject &&
+                    parsed.has("profile") &&
+                    !parsed.isNull("profile") &&
+                    parsed.opt("profile") != profile
+                ) {
+                    throw ApiException("返回的能力数据与所选 Bot 不一致", 502)
+                }
+                parsed
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: Exception) {
+                when (error) {
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw invalidCapabilityPayload()
+                    is IOException ->
+                        throw ApiException("读取服务器响应失败，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
+                    else -> throw error
+                }
+            }
         }
     }
 }

@@ -1,14 +1,9 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONObject
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 private val unavailableIds = setOf("default", "current", "all")
@@ -118,45 +113,23 @@ internal class DashboardBotCreator(
         request: Request,
         id: String,
     ): BotCreationReceipt =
-        suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(uncertain()))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val receipt =
-                            runCatching {
-                                response.use {
-                                    when (it.code) {
-                                        401 -> throw ApiException("请重新登录。", 401)
-                                        403 -> throw ApiException("当前账号不能创建 Bot。", 403)
-                                        404, 405 -> throw ApiException("此服务器不支持创建 Bot。", it.code)
-                                        400, 409, 422 -> throw ApiException("未创建，请核对 ID 是否保留或已被使用。", it.code)
-                                    }
-                                    if (!it.isSuccessful || owner != api.identity) throw uncertain()
-                                    val data =
-                                        try {
-                                            it.readCapabilityJson() as? JSONObject
-                                        } catch (_: Exception) {
-                                            null
-                                        } ?: throw uncertain()
-                                    if (data.opt("ok") != true || data.opt("name") != id) throw uncertain()
-                                    // The receipt may contain host paths and unrestricted warnings. Keep only their count.
-                                    BotCreationReceipt(data.optJSONArray("warnings")?.length() ?: 0)
-                                }
-                            }
-                        continuation.resumeWith(receipt)
-                    }
-                },
-            )
+        http.newCall(request).awaitResponse(onFailure = { uncertain() }) { response ->
+            when (response.code) {
+                401 -> throw ApiException("请重新登录。", 401)
+                403 -> throw ApiException("当前账号不能创建 Bot。", 403)
+                404, 405 -> throw ApiException("此服务器不支持创建 Bot。", response.code)
+                400, 409, 422 -> throw ApiException("未创建，请核对 ID 是否保留或已被使用。", response.code)
+            }
+            if (!response.isSuccessful || owner != api.identity) throw uncertain()
+            val data =
+                try {
+                    response.readCapabilityJson() as? JSONObject
+                } catch (_: Exception) {
+                    null
+                } ?: throw uncertain()
+            if (data.opt("ok") != true || data.opt("name") != id) throw uncertain()
+            // The receipt may contain host paths and unrestricted warnings. Keep only their count.
+            BotCreationReceipt(data.optJSONArray("warnings")?.length() ?: 0)
         }
 
     private fun uncertain() = ApiException("没有收到可核对的创建回执。", maybeAccepted = true)

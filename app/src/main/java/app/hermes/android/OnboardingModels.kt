@@ -1,16 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /** Upstream RPC parameters. They never select a local page or change Android preferences. */
 internal enum class OnboardingStep(
@@ -134,8 +125,6 @@ internal data class RemoteOnboardingState(
 
 private fun JSONObject.optNonBlankString(key: String): String? = (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
-private const val ONBOARDING_HTTP_MAX_BYTES = 1024 * 1024
-
 /**
  * Transport abstraction for upstream Gateway WS JSON-RPC `onboarding.{state,start,set_run,skip}`
  * (`tui_gateway/methods_onboarding.py`), matching `NativeGatewayConnection.call(method, params)`.
@@ -151,8 +140,7 @@ internal fun NativeGatewayConnection.asOnboardingTransport(): OnboardingGatewayT
     OnboardingGatewayTransport { method, params -> call(method, params) }
 
 /**
- * Gateway WS JSON-RPC client for upstream `onboarding.{state,start,set_run,skip}` methods,
- * with an optional hardened HTTP JSON-RPC fallback factory for test/proxy harnesses.
+ * Gateway WS JSON-RPC client for upstream `onboarding.{state,start,set_run,skip}` methods.
  */
 internal class OnboardingRpcClient(
     private val transport: OnboardingGatewayTransport,
@@ -212,68 +200,6 @@ internal class OnboardingRpcClient(
     suspend fun markSkippedSessionless(): RemoteOnboardingState = setRun(run = false, sessionless = true)
 
     companion object {
-        private val sharedHttpClient: OkHttpClient by lazy {
-            OkHttpClient
-                .Builder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
-                .build()
-        }
-
-        /** Optional hardened HTTP JSON-RPC transport (no redirects, bounded read, sanitized error). */
-        fun forHttp(
-            endpoint: HttpUrl,
-            http: OkHttpClient = sharedHttpClient,
-            authHeader: (() -> String?)? = null,
-        ): OnboardingRpcClient {
-            val safeHttp =
-                http
-                    .newBuilder()
-                    .followRedirects(false)
-                    .followSslRedirects(false)
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(30, TimeUnit.SECONDS)
-                    .writeTimeout(15, TimeUnit.SECONDS)
-                    .build()
-            return OnboardingRpcClient(
-                transport =
-                    OnboardingGatewayTransport { method, params ->
-                        withContext(Dispatchers.IO) {
-                            val envelope =
-                                JSONObject()
-                                    .put("jsonrpc", "2.0")
-                                    .put("id", method)
-                                    .put("method", method)
-                                    .put("params", params)
-                            val builder =
-                                Request
-                                    .Builder()
-                                    .url(endpoint)
-                                    .post(envelope.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                            authHeader?.invoke()?.takeIf { it.isNotBlank() }?.let { builder.header("Authorization", it) }
-                            safeHttp.newCall(builder.build()).execute().use { response ->
-                                if (response.isRedirect) throw IOException("Onboarding RPC $method 拒绝重定向（HTTP ${response.code}）")
-                                if (!response.isSuccessful) throw IOException("Onboarding RPC $method 失败（HTTP ${response.code}）")
-                                val raw =
-                                    response.body
-                                        .byteStream()
-                                        .boundedBytes(ONBOARDING_HTTP_MAX_BYTES)
-                                        .decodeToString()
-                                val root = JSONObject(raw)
-                                root.optJSONObject("error")?.let { err ->
-                                    val code = err.optInt("code", -1)
-                                    throw IOException("Onboarding RPC $method 拒绝（code=$code）")
-                                }
-                                root.optJSONObject("result") ?: JSONObject()
-                            }
-                        }
-                    },
-            )
-        }
-
         internal fun parseRemoteState(result: JSONObject): RemoteOnboardingState {
             val sessionId =
                 result.optNonBlankString("session_id")

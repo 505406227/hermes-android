@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -26,8 +25,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Authenticator
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.CookieJar
 import okhttp3.EventListener
 import okhttp3.HttpUrl
@@ -1086,13 +1083,14 @@ internal class NativeGateway private constructor(
                 profile = profile,
                 accountIdentity = account,
                 services = family.services?.invoke(),
+                isProbe = true,
             )
         synchronized(poolLock) {
             route.requireAuthentication(expectedAuthentication)
             route.requestLookups.add(socket)
         }
         try {
-            route.dial(socket)
+            route.dial(socket, isProbe = true)
             guard()
             val handle = socket.acquire(receivePrompts = false, workspace = access)
             try {
@@ -1466,9 +1464,17 @@ internal class NativeGateway private constructor(
         }
     }
 
-    private suspend fun dial(connection: NativeGatewaySocket) {
+    private suspend fun dial(
+        connection: NativeGatewaySocket,
+        isProbe: Boolean = false,
+    ) {
         var socket: WebSocket? = null
         try {
+            if (!isProbe) {
+                routeProfile?.let { bot ->
+                    family.services?.invoke()?.let { it.requireRead(it.socket(bot), manual = true) }
+                }
+            }
             val request = ticketedRequest(socketUrl)
             connection.connecting()
             socket = family.upgradeClient.newWebSocket(request, connection)
@@ -1488,46 +1494,22 @@ internal class NativeGateway private constructor(
         request: Request,
         limit: Long,
     ): JSONObject {
-        val result = CompletableDeferred<JSONObject>()
         val call = (if (request.method == "GET") directoryHttp else http).newCall(request)
-        call.enqueue(
-            object : Callback {
-                override fun onFailure(
-                    call: Call,
-                    e: IOException,
-                ) {
-                    result.completeExceptionally(ApiException("暂时连不上服务", retryable = true))
+        return withTimeoutOrNull(openTimeoutMillis) {
+            call.awaitResponse(
+                onFailure = { ApiException("暂时连不上服务", retryable = true) },
+            ) { response ->
+                try {
+                    readJson(response, limit)
+                } catch (failure: ApiException) {
+                    throw failure
+                } catch (_: IOException) {
+                    throw ApiException("暂时连不上服务", retryable = true)
+                } catch (_: JSONException) {
+                    throw ApiException("暂时连不上服务")
                 }
-
-                override fun onResponse(
-                    call: Call,
-                    response: Response,
-                ) {
-                    try {
-                        result.complete(
-                            response.use {
-                                readJson(it, limit)
-                            },
-                        )
-                    } catch (failure: ApiException) {
-                        result.completeExceptionally(failure)
-                    } catch (_: IOException) {
-                        result.completeExceptionally(ApiException("暂时连不上服务", retryable = true))
-                    } catch (_: JSONException) {
-                        result.completeExceptionally(ApiException("暂时连不上服务"))
-                    }
-                }
-            },
-        )
-        return try {
-            withTimeoutOrNull(openTimeoutMillis) { result.await() }
-                ?: throw ApiException("暂时连不上服务", retryable = true)
-        } finally {
-            if (!result.isCompleted) {
-                call.cancel()
-                result.cancel()
             }
-        }
+        } ?: throw ApiException("暂时连不上服务", retryable = true)
     }
 
     private fun readJson(
@@ -1556,7 +1538,7 @@ internal fun gatewayHttpError(
     if (code == 401) "请重新登录" else "暂时连不上服务",
     httpCode = code,
     retryable = code >= 500 || code in setOf(408, 429) || (upgrading && code == 403),
-    retryAfterHeader = retryAfterHeader?.trim()?.takeIf { code == 429 && it.length in 1..64 },
+    retryAfterHeader = retryAfterHeader?.trim()?.takeIf { (code == 429 || code == 503) && it.length in 1..64 },
 )
 
 internal fun nativeAuthenticationChanged() = ApiException("请重新登录")

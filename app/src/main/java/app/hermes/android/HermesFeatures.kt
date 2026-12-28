@@ -1,13 +1,9 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -439,51 +435,36 @@ internal class ServerCapabilitiesClient(
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
                 .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = readHttp.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWith(Result.failure(ApiException("暂时无法读取服务端能力声明", 503, retryable = true)))
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    when (it.code) {
-                                        200 -> {
-                                            val parsed = it.readCapabilityJson() as? JSONObject ?: throw ApiException("能力声明格式无效", 502)
-                                            if (identity() != owner) throw ApiException("登录状态已更改", 401)
-                                            ServerCapabilitiesSnapshot.fromApiServerCapabilities(parsed)
-                                        }
-                                        404, 405, 501 -> null
-                                        401 -> throw ApiException("登录已过期，请重新登录", 401)
-                                        403 -> throw ApiException("当前账号无权读取服务能力", 403)
-                                        else -> throw ApiException("读取服务端能力失败", it.code, retryable = true)
-                                    }
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("能力声明格式无效", 502)
-                                    is IOException -> throw ApiException("暂时无法读取服务端能力声明", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
+        return readHttp
+            .newCall(request)
+            .awaitResponse(
+                onFailure = { ApiException("暂时无法读取服务端能力声明", 503, retryable = true) },
+            ) { response ->
+                try {
+                    when (response.code) {
+                        200 -> {
+                            val parsed = response.readCapabilityJson() as? JSONObject ?: throw ApiException("能力声明格式无效", 502)
+                            if (identity() != owner) throw ApiException("登录状态已更改", 401)
+                            ServerCapabilitiesSnapshot.fromApiServerCapabilities(parsed)
+                        }
+                        404, 405, 501 -> null
+                        401 -> throw ApiException("登录已过期，请重新登录", 401)
+                        403 -> throw ApiException("当前账号无权读取服务能力", 403)
+                        else -> throw ApiException("读取服务端能力失败", response.code, retryable = true)
                     }
-                },
-            )
-        }
+                } catch (error: ApiException) {
+                    throw error
+                } catch (error: Exception) {
+                    when (error) {
+                        is JSONException,
+                        is IllegalArgumentException,
+                        is CharacterCodingException,
+                        -> throw ApiException("能力声明格式无效", 502)
+                        is IOException -> throw ApiException("暂时无法读取服务端能力声明", 503, retryable = true)
+                        else -> throw error
+                    }
+                }
+            }
     }
 }
 

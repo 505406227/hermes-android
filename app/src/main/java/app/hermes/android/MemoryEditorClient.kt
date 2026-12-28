@@ -4,15 +4,11 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -795,87 +791,63 @@ internal class MemoryEditorClient(
                 .build()
         if (isWrite) guard.verify()
         val transport = if (isWrite) writeHttp else readHttp
-        return suspendCancellableCoroutine { continuation ->
-            val call = transport.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(ApiException("网络或服务器暂不可用，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)),
-                        )
+        return transport.newCall(request).awaitResponse(
+            onFailure = {
+                ApiException("网络或服务器暂不可用，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
+            },
+        ) { res ->
+            try {
+                val rawBytes = readBoundedResponseBytes(res, MAX_MEMORY_HTTP_BYTES)
+                val rawText =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(rawBytes))
+                        .toString()
+                if (!res.isSuccessful) {
+                    val detail = extractServerErrorDetail(rawText)
+                    throw capabilityManagementHttpError(res.code, detail)
+                }
+                if (identity() != owner) throw ApiException("登录状态已更改", 401)
+                if (nodeWrite && (res.code == 202 || res.code != 204 && rawText.isBlank())) {
+                    throw ApiException("未能确认操作结果，请刷新后核对。", 502, retryable = false, maybeAccepted = true)
+                }
+                val parsed =
+                    if (rawText.isBlank()) {
+                        JSONObject().put("ok", true)
+                    } else {
+                        StrictJsonReader(rawText).read()
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { res ->
-                                    val rawBytes = readBoundedResponseBytes(res, MAX_MEMORY_HTTP_BYTES)
-                                    val rawText =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(rawBytes))
-                                            .toString()
-                                    if (!res.isSuccessful) {
-                                        val detail = extractServerErrorDetail(rawText)
-                                        throw capabilityManagementHttpError(res.code, detail)
-                                    }
-                                    if (identity() != owner) throw ApiException("登录状态已更改", 401)
-                                    if (nodeWrite && (res.code == 202 || res.code != 204 && rawText.isBlank())) {
-                                        throw ApiException("未能确认操作结果，请刷新后核对。", 502, retryable = false, maybeAccepted = true)
-                                    }
-                                    val parsed =
-                                        if (rawText.isBlank()) {
-                                            JSONObject().put("ok", true)
-                                        } else {
-                                            StrictJsonReader(rawText).read()
-                                        }
-                                    if (parsed is JSONObject &&
-                                        parsed.has("profile") &&
-                                        !parsed.isNull("profile") &&
-                                        parsed.opt("profile") != profile
-                                    ) {
-                                        throw ApiException(
-                                            "返回的记忆数据与所选 Bot 不一致",
-                                            502,
-                                            retryable = !nodeWrite,
-                                            maybeAccepted = isWrite,
-                                        )
-                                    }
-                                    parsed
-                                }
-                            }.recoverCatching { error ->
-                                // A failed body read cannot turn a confirmed access denial into a transient error.
-                                if ((response.code == 401 || response.code == 403) &&
-                                    (error is IOException || error is ApiException && error.httpCode != response.code)
-                                ) {
-                                    throw capabilityManagementHttpError(response.code, null)
-                                }
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw invalidCapabilityPayload()
-                                    is IOException ->
-                                        throw ApiException("读取服务器响应失败，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                if (parsed is JSONObject &&
+                    parsed.has("profile") &&
+                    !parsed.isNull("profile") &&
+                    parsed.opt("profile") != profile
+                ) {
+                    throw ApiException(
+                        "返回的记忆数据与所选 Bot 不一致",
+                        502,
+                        retryable = !nodeWrite,
+                        maybeAccepted = isWrite,
+                    )
+                }
+                parsed
+            } catch (error: Exception) {
+                // A failed body read cannot turn a confirmed access denial into a transient error.
+                if ((res.code == 401 || res.code == 403) &&
+                    (error is IOException || error is ApiException && error.httpCode != res.code)
+                ) {
+                    throw capabilityManagementHttpError(res.code, null)
+                }
+                when (error) {
+                    is ApiException -> throw error
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw invalidCapabilityPayload()
+                    is IOException ->
+                        throw ApiException("读取服务器响应失败，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
+                    else -> throw error
+                }
+            }
         }
     }
 }

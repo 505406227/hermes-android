@@ -1662,4 +1662,10 @@ private fun Exception.isCompactedRejection(): Boolean = this is NativeGatewayRpc
 
 private fun Exception.isUnknownOutcome(): Boolean =
     (this is ApiException && (maybeAccepted || retryable || httpCode == 0 || httpCode >= 500 || httpCode == 408)) ||
-        (this is NativeGatewayRpcException && code == 5001)
+        (
+            this is NativeGatewayRpcException &&
+                (
+                    code in setOf(5001, -32603) ||
+                        reason.trim().lowercase() in setOf("internal_error", "timeout", "gateway_timeout", "unknown_execution")
+                )
+        )

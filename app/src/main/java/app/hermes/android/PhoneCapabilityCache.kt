@@ -9,12 +9,13 @@ internal class PhoneCapabilityCache(
     private val elapsedMillis: () -> Long,
 ) {
     private val owner = requireNotNull(api.phone?.identity)
+
     @Volatile private var active = true
     private var skillsAt: Long? = null
     var skills: List<ImportedSkill>? = null
         private set
     val store = PhoneSkillStore(context.noBackupFilesDir)
-    val manager = PhoneMcp(context.applicationContext, api)
+    val manager = PhoneMcp(context.applicationContext, api, ::permitted)
     val servers = PhoneMcpDirectory(::permitted, elapsedMillis, manager::list)
 
     fun permitted(): Boolean = active && api.phone?.identity == owner
@@ -35,6 +36,7 @@ internal class PhoneCapabilityCache(
         active = false
         skillsAt = null
         skills = null
+        manager.cancelAll()
         servers.clear()
     }
 }

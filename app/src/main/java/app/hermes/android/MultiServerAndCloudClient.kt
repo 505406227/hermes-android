@@ -12,17 +12,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Authenticator
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.CookieJar
 import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -414,53 +410,34 @@ internal suspend fun probeServerHealth(
             .build()
     val startedNs = System.nanoTime()
     val statusJson =
-        suspendCancellableCoroutine<JSONObject> { continuation ->
-            val call = probeClient.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (continuation.isActive) observation?.failure(transportIssue(e) ?: ServiceIssue.CONNECTION)
-                        continuation.resumeWith(Result.failure(e))
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val parsed =
-                            runCatching {
-                                response.use {
-                                    if (it.code != 200) throw ApiException("暂时无法检查连接", it.code)
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_STATUS_HTTP_BYTES || source.request(MAX_STATUS_HTTP_BYTES + 1)) {
-                                        throw ApiException("暂时无法检查连接", 502)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    StrictJsonReader(raw, skipKeys = statusSkippedResponseKeys).read() as? JSONObject
-                                        ?: throw ApiException("暂时无法检查连接", 502)
-                                }
-                            }
-                        if (continuation.isActive && parsed.isFailure) {
-                            if (response.code != 200) {
-                                observation?.httpFailure(response)
-                            } else {
-                                val error = parsed.exceptionOrNull()
-                                val issue = if (error is IOException) transportIssue(error, opened = true) else null
-                                observation?.failure(issue ?: ServiceIssue.INVALID_RESPONSE)
-                            }
-                        }
-                        continuation.resumeWith(parsed)
-                    }
-                },
-            )
+        probeClient.newCall(request).awaitResponse(
+            onFailure = { e ->
+                observation?.failure(transportIssue(e) ?: ServiceIssue.CONNECTION)
+                e
+            },
+        ) { response ->
+            try {
+                if (response.code != 200) throw ApiException("暂时无法检查连接", response.code)
+                val source = response.body.source()
+                if (response.body.contentLength() > MAX_STATUS_HTTP_BYTES || source.request(MAX_STATUS_HTTP_BYTES + 1)) {
+                    throw ApiException("暂时无法检查连接", 502)
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                StrictJsonReader(raw, skipKeys = statusSkippedResponseKeys).read() as? JSONObject
+                    ?: throw ApiException("暂时无法检查连接", 502)
+            } catch (error: Exception) {
+                if (response.code != 200) {
+                    observation?.httpFailure(response)
+                } else {
+                    val issue = if (error is IOException) transportIssue(error, opened = true) else null
+                    observation?.failure(issue ?: ServiceIssue.INVALID_RESPONSE)
+                }
+                throw error
+            }
         }
     val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
     val sample = projectServerHealth(server.originKey, statusJson, latencyMs)
@@ -686,62 +663,39 @@ internal class MultiServerAndCloudClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(Result.failure(ApiException("无法连接云端发现服务", retryable = true)))
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        throw ApiException(
-                                            httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                        )
-                                    }
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_CLOUD_HTTP_BYTES || source.request(MAX_CLOUD_HTTP_BYTES + 1)) {
-                                        throw ApiException("云端机器列表超过 1 MiB 上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    StrictJsonReader(raw, skipKeys = skipKeys).read()
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("云端机器数据格式无效", 502)
-                                    is IOException -> throw ApiException("读取云端机器响应失败", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+        return http.newCall(request).awaitResponse(
+            onFailure = { ApiException("无法连接云端发现服务", retryable = true) },
+        ) { response ->
+            try {
+                if (!response.isSuccessful) {
+                    throw ApiException(
+                        httpMessage(response.code),
+                        httpCode = response.code,
+                        retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                    )
+                }
+                val source = response.body.source()
+                if (response.body.contentLength() > MAX_CLOUD_HTTP_BYTES || source.request(MAX_CLOUD_HTTP_BYTES + 1)) {
+                    throw ApiException("云端机器列表超过 1 MiB 上限", 503, retryable = true)
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                StrictJsonReader(raw, skipKeys = skipKeys).read()
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: Exception) {
+                when (error) {
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw ApiException("云端机器数据格式无效", 502)
+                    is IOException -> throw ApiException("读取云端机器响应失败", 503, retryable = true)
+                    else -> throw error
+                }
+            }
         }
     }
 

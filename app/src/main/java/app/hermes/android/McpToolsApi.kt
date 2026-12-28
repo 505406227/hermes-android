@@ -91,6 +91,7 @@ internal data class McpToolDescriptor(
 internal data class McpServerTestResult(
     val ok: Boolean,
     val error: String? = null,
+    val discoveryError: String? = null,
     val tools: List<McpToolDescriptor> = emptyList(),
     val promptsCount: Int? = null,
     val resourcesCount: Int? = null,
@@ -103,6 +104,7 @@ internal data class McpOAuthFlowState(
     val status: String,
     val authorizationUrl: String? = null,
     val error: String? = null,
+    val discoveryError: String? = null,
     val tools: List<McpToolDescriptor> = emptyList(),
 )
 
@@ -317,6 +319,7 @@ internal suspend fun CapabilityManagementClient.testMcpServer(
     return McpServerTestResult(
         ok = json.opt("ok") as? Boolean ?: false,
         error = json.optNullableString("error")?.let(::sanitizeFreeTextHostPaths),
+        discoveryError = json.optNullableString("discovery_error")?.let(::sanitizeFreeTextHostPaths),
         tools = parseMcpTools(json.optJSONArray("tools")),
         promptsCount = json.optJSONArray("prompts")?.length(),
         resourcesCount = json.optJSONArray("resources")?.length(),
@@ -366,6 +369,7 @@ internal suspend fun CapabilityManagementClient.cancelMcpOAuthFlow(
             path = "/api/mcp/oauth/flows/$cleanId",
             profile = profile,
         ) as? JSONObject ?: throw invalidCapabilityPayload()
+    if (json.opt("ok") == false) throw ApiException("取消授权请求未被受理", 502)
     return json.optStringTrim("status").ifBlank { "cancelled" }
 }
 
@@ -717,6 +721,7 @@ private fun parseMcpOAuthFlow(
         status = json.optStringTrim("status").ifBlank { "starting" },
         authorizationUrl = json.optNullableString("authorization_url"),
         error = json.optNullableString("error")?.let(::sanitizeFreeTextHostPaths),
+        discoveryError = json.optNullableString("discovery_error")?.let(::sanitizeFreeTextHostPaths),
         tools = parseMcpTools(json.optJSONArray("tools")),
     )
 

@@ -1,10 +1,8 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -505,69 +503,54 @@ internal class ServerDeliveryClient(
                 .Builder()
                 .url(url)
                 .header("Cache-Control", "no-store")
-                .tag(NativeWriteGuard::class.java, NativeWriteGuard(lease::verify))
-                .apply { if (body != null) post(body) }
+                .tag(
+                    NativeWriteGuard::class.java,
+                    NativeWriteGuard {
+                        try {
+                            lease.verify()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            throw ApiException(DENIED, 403).initCause(error)
+                        }
+                    },
+                ).apply { if (body != null) post(body) }
                 .build()
         services?.invoke()?.let { it.requireRead(it.requestTarget(request), manual = true) }
         lease.verify()
+        val client =
+            if (writing) {
+                http
+                    .newBuilder()
+                    .readTimeout(
+                        310L,
+                        TimeUnit.SECONDS,
+                    ).callTimeout(310L, TimeUnit.SECONDS)
+                    .build()
+            } else if (streaming) {
+                // Overall duration depends on file size. A stalled socket
+                // still times out and cancellation closes the actual call.
+                http
+                    .newBuilder()
+                    .callTimeout(0L, TimeUnit.SECONDS)
+                    .readTimeout(60L, TimeUnit.SECONDS)
+                    .build()
+            } else {
+                http
+            }
         val result =
-            suspendCancellableCoroutine<T> { continuation ->
-                val client =
-                    if (writing) {
-                        http
-                            .newBuilder()
-                            .readTimeout(
-                                310L,
-                                TimeUnit.SECONDS,
-                            ).callTimeout(310L, TimeUnit.SECONDS)
-                            .build()
-                    } else if (streaming) {
-                        // Overall duration depends on file size. A stalled socket
-                        // still times out and cancellation closes the actual call.
-                        http
-                            .newBuilder()
-                            .callTimeout(0L, TimeUnit.SECONDS)
-                            .readTimeout(60L, TimeUnit.SECONDS)
-                            .build()
-                    } else {
-                        http
-                    }
-                val call = client.newCall(request)
-                continuation.invokeOnCancellation { call.cancel() }
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) {
-                            val error =
-                                if (e is NativeWriteGuardAbortedException) {
-                                    ApiException(
-                                        DENIED,
-                                        403,
-                                    )
-                                } else {
-                                    readFailure(writing, e)
-                                }
-                            continuation.resumeWith(Result.failure(error))
-                        }
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            val decoded =
-                                runCatching {
-                                    response.use {
-                                        if (it.code != 200) throw responseError(it.code, writing)
-                                        verifyResponse()
-                                        decode(it)
-                                    }
-                                }.recoverCatching { throw (it as? ApiException ?: readFailure(writing)) }
-                            continuation.resumeWith(decoded)
-                        }
-                    },
-                )
+            client.newCall(request).awaitResponse(onFailure = { e -> readFailure(writing, e) }) { response ->
+                try {
+                    if (response.code != 200) throw responseError(response.code, writing)
+                    verifyResponse()
+                    decode(response)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: ApiException) {
+                    throw error
+                } catch (_: Exception) {
+                    throw readFailure(writing)
+                }
             }
         verifyResponse()
         return result

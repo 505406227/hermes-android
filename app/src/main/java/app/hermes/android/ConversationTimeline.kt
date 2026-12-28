@@ -6,13 +6,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -873,59 +869,44 @@ internal class ConversationTimelineClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(guard))
                 .build()
 
+        guard()
         val page =
-            suspendCancellableCoroutine { continuation ->
-                guard()
-                val call = readHttp.newCall(request)
-                continuation.invokeOnCancellation { call.cancel() }
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) = continuation.resumeWith(Result.failure(ApiException("暂时无法读取提问时间轴", 503, retryable = true)))
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            val result =
-                                runCatching {
-                                    response.use {
-                                        if (it.code != 200) {
-                                            throw when (it.code) {
-                                                401 -> ApiException("登录已过期，请重新登录", 401)
-                                                403 -> ApiException("当前账号无权查看此会话时间轴", 403)
-                                                404, 405 -> ApiException("当前服务不支持提问时间轴接口", it.code)
-                                                else -> ApiException("暂时无法读取提问时间轴", it.code, retryable = true)
-                                            }
-                                        }
-                                        val parsed = it.readCapabilityJson() as? JSONObject ?: throw ApiException("时间轴数据格式无效", 502)
-                                        if (identity() != owner) throw ApiException("登录状态已更改", 401)
-                                        val pagination = parsed.optJSONObject("pagination")
-                                        if (pagination?.has("after_row_id") == true &&
-                                            pagination.nativeInteger("after_row_id") != (cursor ?: 0L)
-                                        ) {
-                                            throw ApiException("时间轴位置已变化。请重新打开。", 502)
-                                        }
-                                        parseRemoteTimelinePage(parsed, cleanSid, cleanProfile)
-                                    }
-                                }.recoverCatching { error ->
-                                    when (error) {
-                                        is ApiException -> throw error
-                                        is JSONException,
-                                        is IllegalArgumentException,
-                                        is CharacterCodingException,
-                                        -> throw ApiException("时间轴数据格式无效", 502)
-                                        is IOException -> throw ApiException("暂时无法读取提问时间轴", 503, retryable = true)
-                                        else -> throw error
-                                    }
-                                }
-                            continuation.resumeWith(result)
+            readHttp
+                .newCall(request)
+                .awaitResponse(
+                    onFailure = { ApiException("暂时无法读取提问时间轴", 503, retryable = true) },
+                ) { response ->
+                    try {
+                        if (response.code != 200) {
+                            throw when (response.code) {
+                                401 -> ApiException("登录已过期，请重新登录", 401)
+                                403 -> ApiException("当前账号无权查看此会话时间轴", 403)
+                                404, 405 -> ApiException("当前服务不支持提问时间轴接口", response.code)
+                                else -> ApiException("暂时无法读取提问时间轴", response.code, retryable = true)
+                            }
                         }
-                    },
-                )
-            }
+                        val parsed = response.readCapabilityJson() as? JSONObject ?: throw ApiException("时间轴数据格式无效", 502)
+                        if (identity() != owner) throw ApiException("登录状态已更改", 401)
+                        val pagination = parsed.optJSONObject("pagination")
+                        if (pagination?.has("after_row_id") == true &&
+                            pagination.nativeInteger("after_row_id") != (cursor ?: 0L)
+                        ) {
+                            throw ApiException("时间轴位置已变化。请重新打开。", 502)
+                        }
+                        parseRemoteTimelinePage(parsed, cleanSid, cleanProfile)
+                    } catch (error: ApiException) {
+                        throw error
+                    } catch (error: Exception) {
+                        when (error) {
+                            is JSONException,
+                            is IllegalArgumentException,
+                            is CharacterCodingException,
+                            -> throw ApiException("时间轴数据格式无效", 502)
+                            is IOException -> throw ApiException("暂时无法读取提问时间轴", 503, retryable = true)
+                            else -> throw error
+                        }
+                    }
+                }
 
         guard()
         if (identity() != owner) throw ApiException("登录状态已更改", 401)
