@@ -2146,7 +2146,7 @@ internal fun ParityRouteHost(
                         isCurrentPage() && grant != null && profiles.directoryVerified && profiles.avatarGrant(activeProfile) == grant
                     val destination = requireNotNull(guideDestination)
                     val bots = authorizedBots.filter { profiles.canStartChat(it.first) }
-                    val botGrants = bots.associate { it.first to profiles.profileGrant(it.first) }
+                    val botGrants = bots.mapNotNull { (id, _) -> profiles.avatarGrant(id)?.let { id to it } }.toMap()
                     val readProgress: (suspend () -> AppStringKey)? =
                         if (activeProfile == "default" && allowed) {
                             {

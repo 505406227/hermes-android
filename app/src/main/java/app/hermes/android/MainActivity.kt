@@ -1524,7 +1524,19 @@ class ChatState internal constructor(
     /** Only called with an authoritative roster or an explicit account logout, never a refresh timeout. */
     internal fun holdUnauthorizedQueues(allowed: Set<String>) {
         for (session in sessions.values.toList() + composer) {
-            if (allowed.isEmpty() || session.botProfile?.let { it !in allowed } == true) session.holdForAccessLoss()
+            if (allowed.isEmpty() || session.botProfile?.let { it !in allowed } == true) {
+                session.holdForAccessLoss()
+                session.historyEpoch++
+                session.subagentWatchJob?.cancel()
+                session.subagentWatchJob = null
+                session.cachedPreview = emptyList()
+                session.readingPosition = null
+                session.messages = emptyList()
+                session.forkPreview = emptyList()
+                session.appliedHistory = null
+                session.awaitingEarlierReply = false
+                session.resetHistoryPaginationState()
+            }
         }
         if (drafts?.pauseUnauthorizedQueues(allowed) == false) {
             hint = "待发已在本机暂停，但未能完整保存。请检查手机存储，重开后核对队列。"
@@ -3034,10 +3046,30 @@ internal fun Root(
         remember(api, accountKey, state.authGeneration, api.nativeGateway.authenticationGeneration) {
             TaskTemplateStore(ctx.applicationContext, accountKey)
         }
+    val localSearch = remember(ctx, searchDatabaseName, state.logged, state.authGeneration) { LocalSessionSearch(ctx, searchDatabaseName) }
+    val revokedHistoryRef = remember(api, state.logged, state.authGeneration) { arrayOfNulls<SessionHistoryLoader>(1) }
     val profiles =
-        remember(api, state.logged, state.authGeneration, api.nativeGateway.authenticationGeneration, inputHistories, templates) {
+        remember(
+            api,
+            state.logged,
+            state.authGeneration,
+            api.nativeGateway.authenticationGeneration,
+            inputHistories,
+            templates,
+            localSearch,
+        ) {
             BotProfileStore(ctx.applicationContext, accountKey, api.nativeGateway, botPreferences) { allowed ->
                 state.holdUnauthorizedQueues(allowed)
+                localSearch.revokeProfilesSynchronously(state.appScope, allowed)
+                revokedHistoryRef[0]?.let { loader ->
+                    val revokedKeys =
+                        state.sessions.values
+                            .filter { it.botProfile?.let { p -> p !in allowed } == true }
+                            .flatMap { it.knownSessionKeys() }
+                            .toSet()
+                    if (revokedKeys.isNotEmpty()) loader.invalidateSessionReads(revokedKeys)
+                    loader.transcripts.evictWhere { it.sessionProfile()?.let { p -> p !in allowed } == true }
+                }
                 inputHistories.retain(allowed)
                 groupPresets.retainProfiles(allowed)
                 templates.retainProfiles(allowed)
@@ -3341,7 +3373,6 @@ internal fun Root(
         if (s.readingPosition == null && s.readingPositionRevision == 0) return
         readingPositions.save(s.botProfile, sid, s.readingPosition)
     }
-    val localSearch = remember(ctx, searchDatabaseName, state.logged, state.authGeneration) { LocalSessionSearch(ctx, searchDatabaseName) }
     val network = rememberDeviceNetwork(ctx, activity.lifecycle)
     val instanceUsesRoute = api.services.instancePath != ServicePath.LOOPBACK
     val networkOnline = !instanceUsesRoute || !network.disconnected
@@ -4105,6 +4136,7 @@ internal fun Root(
             )
         }
     historyRef[0] = historyLoader
+    revokedHistoryRef[0] = historyLoader
     historyLoader.update(historySearch, ::canDisplayProfile, ::handle401)
 
     fun evictUnavailablePhysicalSession(sid: String) {
@@ -4146,12 +4178,20 @@ internal fun Root(
             val byProfile = previous.groupBy { it.sessionId.sessionProfile() }
             val pages = mutableMapOf<String, DirectoryResponse>()
             val deleted = mutableMapOf<String, MutableSet<String>>()
-            val grants = roster.profiles.associateWith(profiles::profileGrant)
+            val grants =
+                buildMap(roster.profiles.size) {
+                    for (profile in roster.profiles) {
+                        val grant = profiles.avatarGrant(profile) ?: return false
+                        put(profile, grant)
+                    }
+                }
 
             fun validRead() =
                 auth == state.authGeneration &&
                     state.logged &&
                     profiles.directoryVerified &&
+                    !profiles.directoryDenied &&
+                    !profiles.loginExpired &&
                     profiles.directory?.profiles == roster.profiles &&
                     includeExternalChannels == includeExternal
 
@@ -4162,7 +4202,8 @@ internal fun Root(
                 if (window.isEmpty() ||
                     !validRead() ||
                     !request.current(owner) ||
-                    profiles.profileGrant(owner) != grants[owner] ||
+                    !profiles.directoryVerified ||
+                    profiles.avatarGrant(owner) != grants[owner] ||
                     sprint.isDirectoryDenied(owner)
                 ) {
                     return
@@ -4195,7 +4236,7 @@ internal fun Root(
                     aggregate?.get(profile)
                         ?: api.refreshHistoryDirectory(profile, read, prior, includeExternal, { preview(profile, it) }, forkChildKeys)
                 currentCoroutineContext().ensureActive()
-                if (!validRead() || profiles.profileGrant(profile) != grants[profile]) return false
+                if (!validRead() || !profiles.directoryVerified || profiles.avatarGrant(profile) != grants[profile]) return false
                 if (aggregate == null && page.error() == null) preview(profile, page.page.getOrThrow())
                 val error = page.error()
                 if (error is ApiException && error.httpCode == 401) throw error
@@ -4220,7 +4261,10 @@ internal fun Root(
             val failures = directory.failedProfiles.intersect(roster.profiles.toSet()).toMutableSet()
             var applied = false
             for (profile in roster.profiles) {
-                val page = pages[profile]?.takeIf { request.current(profile) && profiles.profileGrant(profile) == grants[profile] }
+                val page =
+                    pages[profile]?.takeIf {
+                        request.current(profile) && profiles.directoryVerified && profiles.avatarGrant(profile) == grants[profile]
+                    }
                 val error = page?.error()
                 val absent = page?.missingStore == true && (!byProfile[profile].isNullOrEmpty() || sprint.isDirectoryDenied(profile))
                 if (page == null || error != null || absent) {
@@ -4974,7 +5018,15 @@ internal fun Root(
             reportOutcome(Result.failure(ApiException("当前会话已分叉，请从列表重新选择原会话，草稿已保留", maybeAccepted = false)))
             return
         }
-        val grant = profiles.profileGrant(target)
+        val grant =
+            if (profiles.directoryVerified) {
+                profiles.avatarGrant(target)
+            } else {
+                null
+            } ?: run {
+                reportOutcome(Result.failure(ApiException("当前不可对话，草稿已保留", maybeAccepted = false)))
+                return
+            }
         val requiredSessionEpoch = expectedSessionEpoch ?: sprint.captureSessionEpoch(s.key)
         val gateway = api.nativeGateway.withProfile(target)
         val gatewayAuth = gateway.authenticationGeneration
@@ -6661,7 +6713,22 @@ internal fun Root(
         val auth = state.authGeneration
         val access = s.accessRevision
         val sessionEpoch = sprint.captureSessionEpoch(s.key)
-        val grant = profiles.profileGrant(record.profile)
+        val grant =
+            if (profiles.directoryVerified) {
+                profiles.avatarGrant(record.profile)
+            } else {
+                null
+            }
+        if (grant == null) {
+            when {
+                !desktop -> native.checkStopReceipt()
+                s.runJob?.isActive == true -> NativeReconnectWake.fire()
+                s.observedNative != null -> inspectInterrupted(s, turn, manual = true)
+                s.nativePending?.hasSubmissionRisk == true -> inspectInterrupted(s, turn, manual = true)
+                else -> s.feedback.report(SessionIssue.Stop, "本机待发已暂停，请查阅原会话确认任务状态", key)
+            }
+            return
+        }
         val stopIssue = s.feedback.pendingStop()
         native.stopping = true
         native.notice = null
@@ -8258,38 +8325,24 @@ internal fun Root(
         if (state.logged && session.messages.isEmpty() && session.appliedHistory == null && session.historyError == null) {
             historyLoader.requestSessionHistory(session)
         }
-        if (!state.logged || !session.canShowCachedPreview()) return@LaunchedEffect
-        val auth = state.authGeneration
-        val epoch = session.historyEpoch
-        val requestToken = session.historyRequestToken
-        val profile = session.botProfile
-        val startGrant = profile?.let(profiles::profileGrant)
-        val previewKey = profileSessionKey(profile, sid)
-        val capturedOwner = historyLoader.sourceAt(profile)
-        val invalidationEpoch = localSearch.sessionInvalidationEpoch(previewKey)
-        val page = localSearch.historyPreview(previewKey) ?: return@LaunchedEffect
-        val stillCurrent =
-            state.logged &&
-                state.authGeneration == auth &&
-                (state.sessions[session.key] === session || state.composer === session) &&
-                session.botProfile == profile &&
-                session.historySessionId == sid &&
-                session.historyEpoch == epoch &&
-                session.historyRequestToken == requestToken &&
-                profile?.let(profiles::profileGrant) == startGrant &&
-                historyLoader.sourceAt(profile) == capturedOwner &&
-                localSearch.sessionInvalidationEpoch(previewKey) == invalidationEpoch &&
-                !isSessionDenied(session) &&
-                !historyLoader.crossesForkBoundary(session) &&
-                canDisplayProfile(profile) &&
-                session.canShowCachedPreview() &&
-                historyLoader.matchesCurrentOwnerForPreview(profile, previewKey, page)
-        if (!stillCurrent) return@LaunchedEffect
-        val cached = mapHistory(page.messages)
-        if (session.awaitingHistory || (session.awaitingEarlierReply && cached.any { it.replyBodyForActions() != null })) {
-            session.cachedPreview = cached
-        }
     }
+    CachedSessionPreviewEffect(
+        session = session,
+        profiles = profiles,
+        searchKey = localSearch,
+        showSessionHistory = showSessionHistory,
+        mixedForkHistory = mixedForkHistory,
+        isLogged = { state.logged },
+        authGeneration = { state.authGeneration },
+        isSessionActive = { state.sessions[session.key] === session || state.composer === session },
+        canDisplayProfile = ::canDisplayProfile,
+        isSessionDenied = ::isSessionDenied,
+        crossesForkBoundary = historyLoader::crossesForkBoundary,
+        sourceOwner = historyLoader::sourceAt,
+        sessionInvalidationEpoch = localSearch::sessionInvalidationEpoch,
+        loadPreview = localSearch::historyPreview,
+        matchesCurrentOwner = historyLoader::matchesCurrentOwnerForPreview,
+    )
     val currentRoomSlot = roomSlot(session)
     val currentRoom = currentRoomSlot?.let(groups::roomForDraft)
     // A setup question has no implicit recipient. Only an empty, authorized private composer
@@ -11794,7 +11847,7 @@ internal fun Root(
                             send(session, text, fromEditor = true, rememberInput = true)
                         }
 
-                        fun currentVoiceGrant() = activeChatProfile?.takeIf(::canChat)?.let { profiles.profileGrant(it) }
+                        fun currentVoiceGrant() = activeChatProfile?.takeIf(::canChat)?.let(profiles::avatarGrant)
                         val voiceGrant = currentVoiceGrant()
                         BindForegroundVoiceReplies(foregroundReplies, activity.lifecycle, session, activeChatProfile, voiceGrant) {
                             state.logged &&
@@ -16252,7 +16305,7 @@ internal fun Root(
                 }
                 val current = state.current
                 val profile = current.botProfile ?: profiles.directory?.defaultProfile
-                val grant = profile?.takeIf(profiles::canStartChat)?.let { profiles.profileGrant(it) }
+                val grant = profile?.takeIf(profiles::canStartChat)?.let(profiles::avatarGrant)
                 val editable = canEditTarget(current) && !crossesForkBoundary(current)
                 destination.rejection(current, state.authGeneration, profile.orEmpty(), grant, editable)?.let { return@use it }
                 if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {

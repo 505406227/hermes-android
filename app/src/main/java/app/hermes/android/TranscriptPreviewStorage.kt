@@ -167,17 +167,25 @@ private fun SessionMessage.noticeOrInvisible(): Boolean = delegationNotice != nu
 
 private fun SessionMessage.inToolBatch() = role == "tool" || (role == "user" && displayKind == "steer")
 
-private fun List<SessionMessage>.toolCursor(offset: Int, hasMore: Boolean): TranscriptPreviewCursor? {
+private fun List<SessionMessage>.toolCursor(
+    offset: Int,
+    hasMore: Boolean,
+): TranscriptPreviewCursor? {
     if (!hasMore) return null
     val first = firstOrNull()?.serverId ?: return null
-    val unresolved = asSequence().takeWhile(SessionMessage::inToolBatch).any {
-        it.role == "tool" && !it.toolCallId.isNullOrBlank() && it.toolDevice == null
-    }
+    val unresolved =
+        asSequence().takeWhile(SessionMessage::inToolBatch).any {
+            it.role == "tool" && !it.toolCallId.isNullOrBlank() && it.toolDevice == null
+        }
     return if (unresolved) TranscriptPreviewCursor(offset, first, 0, toolBoundary = true) else null
 }
 
 /** On an adjacent read, resolve the leading results in place. Never include the older page in the preview. */
-private fun SessionSearchDb.completePreviewTools(id: String, boundary: Long, older: List<SessionMessage>) {
+private fun SessionSearchDb.completePreviewTools(
+    id: String,
+    boundary: Long,
+    older: List<SessionMessage>,
+) {
     val routes = HistoryToolRoutes()
     older.forEach { routes.accept(it) }
     if (!routes.hasPending) return
@@ -200,6 +208,7 @@ internal fun SessionSearchDb.recordTranscriptPage(
     read: TranscriptPreviewRead,
     rows: List<SessionMessage>,
     hasMore: Boolean,
+    reuseExistingPreview: Boolean = true,
 ): TranscriptPreviewCursor? {
     val cursor = read.pass.next
     if (!read.follows || (read.offset != 0 && cursor?.offset != read.offset)) return cursor
@@ -219,7 +228,7 @@ internal fun SessionSearchDb.recordTranscriptPage(
         return fresh.toolCursor(rows.size, hasMore)
     }
 
-    val old = readTranscriptPreview(read.storedId)?.messages.orEmpty()
+    val old = if (read.offset == 0 && !reuseExistingPreview) emptyList() else readTranscriptPreview(read.storedId)?.messages.orEmpty()
     val recentNotices = if (read.offset == 0) emptyList() else old.takeLastWhile { it.delegationNotice != null }
     val visible = if (onlyNotices) fresh.filter { it.delegationNotice != null } else fresh
     val head = fresh.firstNotNullOfOrNull { it.serverId }

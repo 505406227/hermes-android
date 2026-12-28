@@ -3,11 +3,14 @@ package app.hermes.android
 import android.content.Context
 import android.database.sqlite.SQLiteException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.UUID
 
@@ -41,21 +44,55 @@ internal class SessionSearchInvalidationEpochs {
     private val lock = Any()
     private var nextInvalidationSeq: Long = 0L
     private var globalInvalidationSeq: Long = 0L
+    private var clearAllSeq: Long = 0L
     private var nextLocalSupersedeSeq: Long = 0L
     private val sessionInvalidationSeq = HashMap<String, Long>()
     private val sessionLocalSupersedeSeq = HashMap<String, Long>()
     private val profileRetainEvents = ArrayList<Pair<Long, Set<String>>>()
+    private val previewWrittenSeq = HashMap<String, Long>()
+
+    private fun profileRevocationEpochLocked(storedId: String): Long {
+        val profile = storedId.sessionProfile() ?: return 0L
+        return profileRetainEvents.lastOrNull { (_, allowed) -> profile !in allowed }?.first ?: 0L
+    }
 
     fun epoch(storedId: String): Long =
         synchronized(lock) {
-            val profile = storedId.sessionProfile()
-            val profileRevocationSeq =
-                if (profile == null) {
-                    0L
-                } else {
-                    profileRetainEvents.lastOrNull { (_, allowed) -> profile !in allowed }?.first ?: 0L
-                }
-            maxOf(globalInvalidationSeq, profileRevocationSeq, sessionInvalidationSeq[storedId] ?: 0L)
+            maxOf(globalInvalidationSeq, profileRevocationEpochLocked(storedId), sessionInvalidationSeq[storedId] ?: 0L)
+        }
+
+    fun revocationEpoch(storedId: String): Long = synchronized(lock) { maxOf(clearAllSeq, profileRevocationEpochLocked(storedId)) }
+
+    fun markPreviewWritten(storedId: String): Long {
+        if (storedId.isBlank()) return 0L
+        return synchronized(lock) {
+            val seq = ++nextInvalidationSeq
+            previewWrittenSeq[storedId] = seq
+            seq
+        }
+    }
+
+    fun markPreviewWrittenIfUnrevoked(
+        storedId: String,
+        expectedRevocationEpoch: Long,
+    ): Boolean {
+        if (storedId.isBlank()) return false
+        return synchronized(lock) {
+            val currentRevocation = maxOf(clearAllSeq, profileRevocationEpochLocked(storedId))
+            if (currentRevocation != expectedRevocationEpoch) return false
+            val seq = ++nextInvalidationSeq
+            previewWrittenSeq[storedId] = seq
+            true
+        }
+    }
+
+    fun previewWrittenEpoch(storedId: String): Long = synchronized(lock) { previewWrittenSeq[storedId] ?: 0L }
+
+    fun isPreviewEligible(storedId: String): Boolean =
+        synchronized(lock) {
+            val revocationSeq = maxOf(clearAllSeq, profileRevocationEpochLocked(storedId))
+            if (revocationSeq == 0L) return true
+            (previewWrittenSeq[storedId] ?: 0L) > revocationSeq
         }
 
     fun invalidateSession(storedId: String): Long {
@@ -100,7 +137,18 @@ internal class SessionSearchInvalidationEpochs {
             globalInvalidationSeq = seq
             sessionInvalidationSeq.clear()
             sessionLocalSupersedeSeq.clear()
+            seq
+        }
+
+    fun markCleared(): Long =
+        synchronized(lock) {
+            val seq = ++nextInvalidationSeq
+            globalInvalidationSeq = seq
+            clearAllSeq = seq
+            sessionInvalidationSeq.clear()
+            sessionLocalSupersedeSeq.clear()
             profileRetainEvents.clear()
+            previewWrittenSeq.clear()
             seq
         }
 
@@ -180,6 +228,9 @@ internal class LocalSessionSearch private constructor(
         revisionState = storage.revision,
     )
 
+    internal val databaseOwner: String
+        get() = ownerId
+
     internal fun sessionInvalidationEpoch(storedSessionId: String): Long = invalidations.epoch(storedSessionId)
 
     internal fun sessionLocalSupersedeEpoch(storedSessionId: String): Long = invalidations.localSupersedeEpoch(storedSessionId)
@@ -197,17 +248,41 @@ internal class LocalSessionSearch private constructor(
 
     suspend fun directoryPreview(): List<DirectorySession> = preview(emptyList()) { it.readDirectoryPreview() }
 
-    suspend fun historyPreview(storedId: String): HistoryPage? = preview(null) { it.readTranscriptPreview(storedId) }
+    suspend fun historyPreview(storedId: String): HistoryPage? {
+        if (!invalidations.isPreviewEligible(storedId)) return null
+        val startEpoch = invalidations.epoch(storedId)
+        val page = preview(null) { it.readTranscriptPreview(storedId) } ?: return null
+        if (!invalidations.isPreviewEligible(storedId) || invalidations.epoch(storedId) != startEpoch) return null
+        return page
+    }
 
     fun beginHistoryRead(
         storedId: String,
         offset: Int,
     ): TranscriptPreviewRead = previewReads.begin(storedId, offset)
 
-    suspend fun retainProfiles(allowed: Set<String>): Boolean {
+    internal fun revokeProfilesSynchronously(
+        scope: CoroutineScope,
+        allowed: Set<String>,
+    ) {
+        val revocationSeq = invalidations.invalidateProfilesNotIn(allowed)
         previewReads.invalidate { id -> id.sessionProfile()?.let { it !in allowed } == true }
-        invalidations.invalidateProfilesNotIn(allowed)
-        return update(alwaysBumpRevision = { true }) { db ->
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            purgeProfilesNotIn(allowed, revocationSeq)
+        }
+    }
+
+    suspend fun retainProfiles(allowed: Set<String>): Boolean {
+        val revocationSeq = invalidations.invalidateProfilesNotIn(allowed)
+        previewReads.invalidate { id -> id.sessionProfile()?.let { it !in allowed } == true }
+        return purgeProfilesNotIn(allowed, revocationSeq)
+    }
+
+    private suspend fun purgeProfilesNotIn(
+        allowed: Set<String>,
+        revocationSeq: Long,
+    ): Boolean =
+        update(alwaysBumpRevision = { true }) { db ->
             val removed =
                 db
                     .rawQuery(
@@ -219,7 +294,11 @@ internal class LocalSessionSearch private constructor(
                         buildList {
                             while (ids.moveToNext()) {
                                 val id = ids.getString(0)
-                                if (id.sessionProfile() !in allowed) add(id)
+                                if (id.sessionProfile()?.let { it !in allowed } == true &&
+                                    invalidations.previewWrittenEpoch(id) <= revocationSeq
+                                ) {
+                                    add(id)
+                                }
                             }
                         }
                     }
@@ -229,7 +308,6 @@ internal class LocalSessionSearch private constructor(
             }
             removed.isNotEmpty()
         }
-    }
 
     private suspend fun <T> preview(
         fallback: T,
@@ -248,6 +326,7 @@ internal class LocalSessionSearch private constructor(
         rows: List<SessionMessage>,
     ): List<SessionMessage> {
         if (storedId.isBlank() || rows.none(SessionMessage::mayHaveDelegationReceipt)) return rows
+        if (!invalidations.isPreviewEligible(storedId)) return rows
         val backing = backend ?: return rows
         return try {
             backing.use(rows) { db ->
@@ -327,6 +406,7 @@ internal class LocalSessionSearch private constructor(
             }
             invalidations.invalidateSession(storedSessionId)
         }
+        val expectedRevocationEpoch = invalidations.revocationEpoch(storedSessionId)
         var advancePreview: (() -> Unit)? = null
         var forceBumpRevision = false
         return update(
@@ -348,8 +428,25 @@ internal class LocalSessionSearch private constructor(
                     return@update db.clearConfirmedSessionBodies(storedSessionId)
                 }
                 if (latestPageHasMore != null) {
-                    val next = db.recordTranscriptPage(request, messages, latestPageHasMore)
-                    advancePreview = { request.pass.next = next }
+                    val reuseExisting = invalidations.isPreviewEligible(storedSessionId)
+                    if (isLatestAuthoritativePage && !reuseExisting) {
+                        db.clearConfirmedSessionBodies(storedSessionId)
+                    }
+                    val next =
+                        db.recordTranscriptPage(
+                            request,
+                            messages,
+                            latestPageHasMore,
+                            reuseExistingPreview = reuseExisting,
+                        )
+                    advancePreview = {
+                        if (previewReads.current(request)) {
+                            request.pass.next = next
+                            if (isLatestAuthoritativePage) {
+                                invalidations.markPreviewWrittenIfUnrevoked(storedSessionId, expectedRevocationEpoch)
+                            }
+                        }
+                    }
                 }
             } else if (authoritativeEmpty) {
                 forceBumpRevision = true
@@ -580,7 +677,7 @@ internal class LocalSessionSearch private constructor(
 
     fun clear() {
         previewReads.invalidate { true }
-        invalidations.invalidateAll()
+        invalidations.markCleared()
         val backing = backend
         if (backing != null) {
             backing.clear()

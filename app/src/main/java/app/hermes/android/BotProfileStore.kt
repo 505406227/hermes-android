@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,6 +54,7 @@ internal class BotProfileStore(
     private val cache: BotProfileCache? = null,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    onRosterChanged: (Set<String>) -> Unit = {},
 ) {
     constructor(
         context: Context,
@@ -113,7 +115,7 @@ internal class BotProfileStore(
     private var mayRefresh: (String, String) -> Boolean = { _, _ -> true }
     private var accountPreferences: BotProfilePreferences? = null
     private var artifacts: ProfileArtifacts? = null
-    private var onAuthorizedProfiles: (Set<String>) -> Unit = {}
+    private var onAuthorizedProfiles: (Set<String>) -> Unit = onRosterChanged
     var onProfileDenied: (String) -> Unit = {}
     private var stopObserving: (() -> Unit)? = null
     private var currentRoster: (() -> NativeProfileDirectory?)? = null
@@ -174,6 +176,9 @@ internal class BotProfileStore(
     private val approvalReaders = Semaphore(4)
     private val locks = mutableMapOf<String, Mutex>()
     private val grants = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val grantRevisionState = mutableLongStateOf(0L)
+    internal val grantRevision: Long
+        get() = grantRevisionState.longValue
     private val avatarVersions = mutableMapOf<String, Long>()
     private val readers = Semaphore(4)
     private var lastRefresh: Long? = null
@@ -251,7 +256,10 @@ internal class BotProfileStore(
             draftWrites.remove(name to field)?.cancel()
             drafts.remove(name to field)
         }
-        grants[name] = (grants[name] ?: 0) + 1
+        synchronized(grants) {
+            grants[name] = (grants[name] ?: 0L) + 1L
+            grantRevisionState.longValue = grantRevisionState.longValue + 1L
+        }
         avatarVersions[name] = (avatarVersions[name] ?: 0) + 1
         summariesByName.remove(name)
         detailsByName.remove(name)

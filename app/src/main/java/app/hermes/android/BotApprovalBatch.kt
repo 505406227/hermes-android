@@ -16,13 +16,15 @@ internal class BotApprovalBatch(
 ) {
     private val lock = Mutex()
 
-    fun targets(includeIndependent: Boolean): Map<String, Long> =
-        store.directory
-            ?.takeIf { store.directoryVerified }
+    fun targets(includeIndependent: Boolean): Map<String, Long> {
+        if (!store.directoryVerified) return emptyMap()
+        return store.directory
             ?.profiles
             .orEmpty()
             .filter { includeIndependent || prefs.followsApproval(it) }
-            .associateWith(store::profileGrant)
+            .mapNotNull { id -> store.avatarGrant(id)?.let { id to it } }
+            .toMap()
+    }
 
     suspend fun apply(
         targets: Map<String, Long>,

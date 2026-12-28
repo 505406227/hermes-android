@@ -1330,7 +1330,11 @@ private fun GlobalBotApprovalScreen(
                     enabled = !busy && !refreshing && store.directoryVerified,
                     trailingContent = { if (mode == defaults.mode) AppIcon(AppIconName.Check, size = 18.dp) },
                     onClick = {
-                        if (defaults.mode != mode) review = ApprovalChange(mode, batch.targets(false), true)
+                        if (!store.directoryVerified) {
+                            failure = "Bot 名单已变化，请重新选择"
+                        } else if (defaults.mode != mode) {
+                            review = ApprovalChange(mode, batch.targets(false), true)
+                        }
                     },
                 )
             }
@@ -1354,7 +1358,14 @@ private fun GlobalBotApprovalScreen(
         )
         HermesButton(
             "应用到所有现有 Bot",
-            onClick = { review = ApprovalChange(defaults.mode, batch.targets(true)) },
+            onClick = {
+                val targets = batch.targets(true)
+                if (!store.directoryVerified || targets.isEmpty()) {
+                    failure = "Bot 名单已变化，请重新选择"
+                } else {
+                    review = ApprovalChange(defaults.mode, targets)
+                }
+            },
             enabled = !busy && !refreshing && store.directoryVerified && profiles.isNotEmpty(),
             style = HermesButtonStyle.Tonal,
         )
@@ -1393,10 +1404,13 @@ private fun GlobalBotApprovalScreen(
                     modifier = Modifier.hermesSegmentedCard(index, profiles.size),
                     enabled = store.directoryVerified && !busy && !refreshing,
                     onClick = {
-                        if (following) {
-                            independent = id to store.profileGrant(id)
+                        val grant = if (store.directoryVerified) store.avatarGrant(id) else null
+                        if (grant == null) {
+                            failure = "Bot 名单已变化，请重新选择"
+                        } else if (following) {
+                            independent = id to grant
                         } else {
-                            review = ApprovalChange(defaults.mode, mapOf(id to store.profileGrant(id)))
+                            review = ApprovalChange(defaults.mode, mapOf(id to grant))
                         }
                     },
                 )

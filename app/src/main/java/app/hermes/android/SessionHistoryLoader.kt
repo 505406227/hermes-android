@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +40,113 @@ internal fun canDisplayBotProfile(
                     else -> true
                 }
         )
+
+/**
+ * 纯只读本地缓存预览加载。
+ * 非空 Bot 档案在读取前必须取得非空本地读凭据（允许离线缓存目录），绝不调用抛异常的写授权；
+ * 异步读取完成后复核登录代际、会话身份、读凭据（含同名撤销重授）、归属与分叉边界。
+ */
+internal suspend fun loadCachedSessionPreview(
+    session: SessionState,
+    isLogged: () -> Boolean,
+    authGeneration: () -> Int,
+    isSessionActive: () -> Boolean,
+    canDisplayProfile: (String?) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+    crossesForkBoundary: (SessionState) -> Boolean,
+    readGrant: (String) -> Long?,
+    sourceOwner: (String?) -> String?,
+    sessionInvalidationEpoch: (String) -> Long,
+    loadPreview: suspend (String) -> HistoryPage?,
+    matchesCurrentOwner: (String?, String, HistoryPage) -> Boolean,
+): Boolean {
+    val sid = session.historySessionId ?: return false
+    if (!isLogged() || !isSessionActive() || !session.canShowCachedPreview()) return false
+    val auth = authGeneration()
+    val epoch = session.historyEpoch
+    val requestToken = session.historyRequestToken
+    val profile = session.botProfile
+    if (isSessionDenied(session) || crossesForkBoundary(session) || !canDisplayProfile(profile)) return false
+    val startGrant = if (profile == null) null else readGrant(profile) ?: return false
+    val previewKey = profileSessionKey(profile, sid)
+    val capturedOwner = sourceOwner(profile)
+    val invalidationEpoch = sessionInvalidationEpoch(previewKey)
+    val page = loadPreview(previewKey) ?: return false
+    val stillCurrent =
+        isLogged() &&
+            authGeneration() == auth &&
+            isSessionActive() &&
+            session.botProfile == profile &&
+            session.historySessionId == sid &&
+            session.historyEpoch == epoch &&
+            session.historyRequestToken == requestToken &&
+            (profile == null || (startGrant != null && readGrant(profile) == startGrant)) &&
+            sourceOwner(profile) == capturedOwner &&
+            sessionInvalidationEpoch(previewKey) == invalidationEpoch &&
+            !isSessionDenied(session) &&
+            !crossesForkBoundary(session) &&
+            canDisplayProfile(profile) &&
+            session.canShowCachedPreview() &&
+            matchesCurrentOwner(profile, previewKey, page)
+    if (!stillCurrent) return false
+    val cached = mapHistory(page.messages)
+    if (session.awaitingHistory || (session.awaitingEarlierReply && cached.any { it.replyBodyForActions() != null })) {
+        session.cachedPreview = cached
+        return true
+    }
+    return false
+}
+
+/**
+ * Root 与设备测试共用的纯只读缓存预览副作用。
+ * 显式观察 [BotProfileStore.grantRevision] 与当前档案的本地读凭据，避免重跑 restorePending 或触发重发。
+ */
+@Composable
+internal fun CachedSessionPreviewEffect(
+    session: SessionState,
+    profiles: BotProfileStore,
+    searchKey: Any,
+    showSessionHistory: Boolean,
+    mixedForkHistory: Boolean,
+    isLogged: () -> Boolean,
+    authGeneration: () -> Int,
+    isSessionActive: () -> Boolean,
+    canDisplayProfile: (String?) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+    crossesForkBoundary: (SessionState) -> Boolean,
+    sourceOwner: (String?) -> String?,
+    sessionInvalidationEpoch: (String) -> Long,
+    loadPreview: suspend (String) -> HistoryPage?,
+    matchesCurrentOwner: (String?, String, HistoryPage) -> Boolean,
+) {
+    val grantRevision = profiles.grantRevision
+    val previewReadGrant = session.botProfile?.let(profiles::avatarGrant)
+    LaunchedEffect(
+        searchKey,
+        session,
+        session.historySessionId,
+        showSessionHistory,
+        mixedForkHistory,
+        grantRevision,
+        previewReadGrant,
+    ) {
+        if (!showSessionHistory || mixedForkHistory) return@LaunchedEffect
+        loadCachedSessionPreview(
+            session = session,
+            isLogged = isLogged,
+            authGeneration = authGeneration,
+            isSessionActive = isSessionActive,
+            canDisplayProfile = canDisplayProfile,
+            isSessionDenied = isSessionDenied,
+            crossesForkBoundary = crossesForkBoundary,
+            readGrant = profiles::avatarGrant,
+            sourceOwner = sourceOwner,
+            sessionInvalidationEpoch = sessionInvalidationEpoch,
+            loadPreview = loadPreview,
+            matchesCurrentOwner = matchesCurrentOwner,
+        )
+    }
+}
 
 /**
  * 当次级 Bot 权限被目录撤销（或暂时从名单缺席）时，立刻清空内存中已加载的正文、预览与分页游标；
