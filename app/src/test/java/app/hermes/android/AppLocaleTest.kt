@@ -270,7 +270,8 @@ class AppLocaleTest {
 
         assertTrue(AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.CHAT_AUTO_ARCHIVE_DAYS, 14).contains("14"))
         assertTrue(AppStrings.resolve(HermesLocale.EN, AppStringKey.CHAT_AUTO_ARCHIVE_DAYS, 14).contains("14"))
-        assertTrue(AppStrings.resolve(HermesLocale.AR, AppStringKey.CHAT_AUTO_ARCHIVE_DAYS, 14).contains("14"))
+        val arArchiveDays = AppStrings.resolve(HermesLocale.AR, AppStringKey.CHAT_AUTO_ARCHIVE_DAYS, 14)
+        assertTrue(arArchiveDays.contains("14") || arArchiveDays.contains("١٤"))
         assertTrue(
             AppStrings
                 .resolve(HermesLocale.EN, AppStringKey.ERROR_RETRY_COUNTDOWN, "3m 10s", "14:20")

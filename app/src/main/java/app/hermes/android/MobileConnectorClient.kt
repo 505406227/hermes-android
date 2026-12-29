@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.ConnectionPool
@@ -388,6 +389,28 @@ internal class MobileConnectorClient(
         receipt.checkRecord(binding, profile, send("requests/${receipt.id}"))
     }
 
+    suspend fun inspectReceipt(
+        binding: MobileBinding,
+        receipt: MobileReceipt,
+    ): MobileReceiptVerificationStatus {
+        require(mobileId.matches(receipt.id))
+        val row =
+            try {
+                send("requests/${receipt.id}")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiException) {
+                return when (error.httpCode) {
+                    404 -> MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE
+                    401, 403 -> throw error
+                    else -> MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED
+                }
+            } catch (_: Exception) {
+                return MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED
+            }
+        return classifyServerReceiptRecord(binding, profile, receipt, row)
+    }
+
     private suspend fun send(
         path: String,
         body: JSONObject? = null,
@@ -418,6 +441,58 @@ internal class MobileConnectorClient(
             check.verify()
             response.readCapabilityJson() as JSONObject
         }
+    }
+}
+
+internal enum class MobileReceiptVerificationStatus {
+    VERIFIED_SETTLED,
+    CONFIRMED_UNVERIFIABLE,
+    TRANSIENT_OR_BLOCKED,
+}
+
+internal data class MobileReceiptVerificationItem(
+    val receiptId: String,
+    val deviceId: String,
+    val status: MobileReceiptVerificationStatus,
+    val detail: String,
+)
+
+internal data class MobileReceiptVerificationReport(
+    val deviceId: String,
+    val items: List<MobileReceiptVerificationItem>,
+) {
+    val settledIds: List<String>
+        get() = items.filter { it.status == MobileReceiptVerificationStatus.VERIFIED_SETTLED }.map { it.receiptId }
+    val unverifiableIds: Set<String>
+        get() =
+            items
+                .filter { it.status == MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE }
+                .mapTo(linkedSetOf()) { it.receiptId }
+    val retryableIds: Set<String>
+        get() =
+            items
+                .filter { it.status == MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED }
+                .mapTo(linkedSetOf()) { it.receiptId }
+}
+
+internal fun classifyServerReceiptRecord(
+    binding: MobileBinding,
+    profile: String,
+    receipt: MobileReceipt,
+    row: JSONObject,
+): MobileReceiptVerificationStatus {
+    if (runCatching { receipt.checkRecord(binding, profile, row) }.isSuccess) {
+        return MobileReceiptVerificationStatus.VERIFIED_SETTLED
+    }
+    val matchesDevice = !row.has("device_id") || row.isNull("device_id") || row.opt("device_id") == binding.id
+    val matchesIdentity = row.opt("id") == receipt.id && row.opt("profile") == profile && matchesDevice
+    val rowStatus = (row.opt("status") as? String)?.trim()?.lowercase()
+    val validStatus = rowStatus in setOf("cancelled", "expired", "succeeded", "failed", "unavailable")
+    val validResultShape = row.has("result") && (row.isNull("result") || row.optJSONObject("result") != null)
+    return if (matchesIdentity && validStatus && validResultShape) {
+        MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE
+    } else {
+        MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED
     }
 }
 

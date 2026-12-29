@@ -69,6 +69,7 @@ internal fun NativeCheckpoint.bindPhoneInput(
     created: Boolean,
     previous: FirstPhoneInput?,
     ordinary: PhonePromptPreview?,
+    ordinaryPromptFingerprint: String? = null,
 ): BoundPhoneInput {
     // A potentially submitted turn can only use its original body and submission identity for reconciliation.
     if (hasSubmissionRisk) return BoundPhoneInput(previous?.afterCheckpoint(submission, this), this)
@@ -84,7 +85,12 @@ internal fun NativeCheckpoint.bindPhoneInput(
         if (ordinary == null) throw FirstPhoneInputChanged()
         return BoundPhoneInput(
             null,
-            copy(phonePrompt = ordinary.forMessage(attachments.any { it.isImage }), locationUse = ordinary.locationUse),
+            copy(
+                phonePrompt = ordinary.forMessage(attachments.any { it.isImage }),
+                phonePromptFingerprint = ordinaryPromptFingerprint,
+                phonePromptFirst = false,
+                locationUse = ordinary.locationUse,
+            ),
         )
     }
     if (snapshot.opt("running") != false ||

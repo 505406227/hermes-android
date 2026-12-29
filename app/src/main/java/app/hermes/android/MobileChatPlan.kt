@@ -43,6 +43,50 @@ internal fun SessionState.mobileDraftEligible(): Boolean =
         (queue.entries.isEmpty() || onlySavedFirstDrafts) &&
         queue.steering == null
 
+internal sealed interface MobileActionHost {
+    fun matches(navigation: MobileNavigation): Boolean
+
+    class SettingsSheet(
+        val settings: HermesWorkspace.Settings,
+        val managementPage: String,
+    ) : MobileActionHost {
+        override fun matches(navigation: MobileNavigation): Boolean =
+            navigation.overlay == null &&
+                navigation.workspace === settings &&
+                navigation.managementPage.value == managementPage
+    }
+
+    class GrantsPage(
+        val page: NavigationOverlay.Page,
+        val underlyingWorkspace: HermesWorkspace?,
+    ) : MobileActionHost {
+        init {
+            require(page.route == ParityRoute.MobileGrants)
+        }
+
+        override fun matches(navigation: MobileNavigation): Boolean =
+            navigation.overlay === page &&
+                navigation.workspace === underlyingWorkspace
+    }
+
+    companion object {
+        fun capture(
+            navigation: MobileNavigation,
+            profile: String,
+        ): MobileActionHost? {
+            val overlayPage = navigation.overlay as? NavigationOverlay.Page
+            if (overlayPage != null) {
+                if (overlayPage.route != ParityRoute.MobileGrants) return null
+                if (overlayPage.profile != null && overlayPage.profile != profile) return null
+                return GrantsPage(overlayPage, navigation.workspace)
+            }
+            if (navigation.overlay != null) return null
+            val settings = navigation.workspace as? HermesWorkspace.Settings ?: return null
+            return SettingsSheet(settings, navigation.managementPage.value)
+        }
+    }
+}
+
 internal fun planMobileChat(
     account: DashboardAccount,
     profile: String,
@@ -50,7 +94,7 @@ internal fun planMobileChat(
     state: ChatState,
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
-    inSettings: () -> Boolean,
+    inHost: () -> Boolean,
     inChat: () -> Boolean,
     privateSession: (SessionState) -> Boolean,
     privateDraft: () -> Boolean,
@@ -76,7 +120,7 @@ internal fun planMobileChat(
             !session.previewUnavailable &&
             privateSession(session)
 
-    if (!authorized() || !inSettings()) return null
+    if (!authorized() || !inHost()) return null
     val existing =
         if (newChat) {
             null
@@ -109,7 +153,7 @@ internal fun planMobileChat(
 
     fun available() =
         authorized() &&
-            inSettings() &&
+            inHost() &&
             state.current === original &&
             (
                 existing?.let(::permitted)

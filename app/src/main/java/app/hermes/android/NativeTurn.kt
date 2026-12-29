@@ -24,6 +24,8 @@ internal data class NativeCheckpoint(
     val attachments: List<ComposerAttachment> = emptyList(),
     val uploads: NativeUploadState = NativeUploadState(),
     val phonePrompt: String = "",
+    val phonePromptFingerprint: String? = null,
+    val phonePromptFirst: Boolean = false,
     val plainDesktop: Boolean = false,
     val locationUse: PhoneLocationPrecision? = null,
     val references: ReferenceSelection? = null,
@@ -53,7 +55,7 @@ internal data class NativeCheckpoint(
                     put("attachmentCount", attachments.size)
                 }
                 if (uploads != NativeUploadState()) put("uploads", uploads.encode())
-                writePhoneSnapshot(phonePrompt, locationUse)
+                writePhoneSnapshot(phonePrompt, locationUse, phonePromptFingerprint, phonePromptFirst)
                 if (hasGeneratedInput && !legacyInputFormat) put("inputFormat", 2)
                 writeReferences(references)
                 writeReply(reply)
@@ -98,6 +100,8 @@ internal data class NativeCheckpoint(
                     attachments = attachments,
                     uploads = uploads,
                     phonePrompt = value.optString("phonePrompt", ""),
+                    phonePromptFingerprint = value.readPhonePromptFingerprint(),
+                    phonePromptFirst = value.readPhonePromptFirst(),
                     locationUse = value.readPhoneLocationUse(),
                     references = value.readReferences(),
                     reply = value.readReply(),
@@ -422,6 +426,7 @@ internal class NativeTurnStream(
 ) {
     // Only until admission. Both variants use the same sensor readings and prompt settings.
     var ordinaryPhonePreview: PhonePromptPreview? = null
+    var ordinaryPhonePromptFingerprint: String? = null
     var userMessage by mutableStateOf<ChatMsg?>(null)
     var submittedRowId by mutableStateOf<Long?>(null)
         private set
@@ -765,6 +770,7 @@ internal class NativeTurnStream(
         }
         save(submitCheckpoint.copy(admissionId = admissionId, maybeAccepted = true, inputQueued = inputQueued))
         ordinaryPhonePreview = null
+        ordinaryPhonePromptFingerprint = null
         onSubmitAccepted()
         restorePrompts(turn, attached)
         if (held == null) restoreBatches(connection, attached.sessionId, turn, attached.snapshot)

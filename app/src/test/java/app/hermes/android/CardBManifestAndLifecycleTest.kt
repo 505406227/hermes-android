@@ -288,21 +288,11 @@ class CardBManifestAndLifecycleTest {
         assertFalse(shouldTeardownConnectorOnPause(bgPolicy.allowBackground, store, subject, nowWallMs = 2_000L))
         assertTrue(shouldTeardownConnectorOnScreenLock(bgPolicy.allowScreenLocked, store, subject, nowWallMs = 2_000L))
 
-        // No forced 30s hold when persistentRegistration is active
-        assertNull(
-            mobileFirstSendHold(
-                newChat = true,
-                registeredAt = 10_000L,
-                now = 10_500L,
-                persistentRegistration = true,
-            ),
-        )
+        // Honest persistent registration notice (no forced 30s hold helper remains)
         assertTrue(
             mobileDiscoveryNotice(
-                newChat = true,
-                registeredAt = 10_000L,
-                now = 10_500L,
                 persistentRegistration = true,
+                receiverReady = true,
             ).contains("持续登记"),
         )
 

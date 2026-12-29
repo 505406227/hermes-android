@@ -31,11 +31,11 @@ import java.util.concurrent.atomic.AtomicReference
 internal class MobileSharingReceiver {
     private val active = Mutex()
 
-    suspend fun use(block: suspend () -> Unit) {
+    suspend fun <T> use(block: suspend () -> T): T {
         check(active.tryLock()) { "已有共享任务正在处理" }
         try {
             currentCoroutineContext().ensureActive()
-            block()
+            return block()
         } finally {
             active.unlock()
         }
@@ -113,6 +113,7 @@ internal class MobileSharingSession(
     private val confirmAction: (suspend (MobileActionReview) -> Boolean)? = null,
     private val actionStatus: (String) -> Unit = {},
     private val onRegistered: (Long) -> Unit = {},
+    private val onReceiverReady: () -> Unit = {},
     private val actionWindow: MobileActionWindow? = null,
     private val phone: PhoneLock = AndroidPhoneLock(context),
     private val grantStore: MobileGrantStore? = null,
@@ -199,7 +200,7 @@ internal class MobileSharingSession(
     }
 
     /** No OS permissions, new grants, claim or report are needed to check a prior receipt. */
-    suspend fun verifyPending() =
+    suspend fun verifyPending(): MobileReceiptVerificationReport =
         receiver.use {
             require(!listening)
             val enrollment = MobileRegistration(context, account.storage, profile, false)
@@ -213,20 +214,27 @@ internal class MobileSharingSession(
             val client = account.api.mobileConnector(profile, ::checkAccess)
             client.setupV2()
             checkProfile()
+            val reportItems = mutableListOf<MobileReceiptVerificationItem>()
             // An unresolved claim must not mask another independently verifiable result.
             for (receipt in pending) {
                 checkAccess()
-                try {
-                    client.verifyReceipt(binding, receipt)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    continue
+                val outcome = client.inspectReceipt(binding, receipt)
+                if (outcome == MobileReceiptVerificationStatus.VERIFIED_SETTLED) {
+                    checkAccess()
+                    withContext(Dispatchers.IO) {
+                        receipts.settle(binding, receipt)
+                        MobileEffectLedger(context, account.storage, profile).settle(binding.effectKeyForRequestId(profile, receipt.id))
+                    }
                 }
-                checkAccess()
-                withContext(Dispatchers.IO) { receipts.settle(binding, receipt) }
+                val detail =
+                    when (outcome) {
+                        MobileReceiptVerificationStatus.VERIFIED_SETTLED -> "已确认"
+                        MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE -> "服务器未保留匹配结果"
+                        MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED -> "暂时无法核对"
+                    }
+                reportItems += MobileReceiptVerificationItem(receipt.id, binding.id, outcome, detail)
             }
-            check(!receipts.hasPending)
+            MobileReceiptVerificationReport(binding.id, reportItems)
         }
 
     /** Retries clearing a pending temporary registration without touching folders, grants, receipts, or effects. */
@@ -734,13 +742,16 @@ internal class MobileSharingSession(
                     }
                     checkAccess()
                     val registerStartedAt = clockWallMs()
-                    if (sessionWire != null && sessionWire.grants.isNotEmpty()) {
-                        client.register(binding, sessionWire)
-                        lastConfirmedSyncWallMs = registerStartedAt
-                    } else {
-                        client.register(binding, alias, write = actionScope.grant)
-                        lastConfirmedSyncWallMs = registerStartedAt
-                    }
+                    val registeredNonEmpty =
+                        if (sessionWire != null && sessionWire.grants.isNotEmpty()) {
+                            client.register(binding, sessionWire)
+                            lastConfirmedSyncWallMs = registerStartedAt
+                            true
+                        } else {
+                            client.register(binding, alias, write = actionScope.grant)
+                            lastConfirmedSyncWallMs = registerStartedAt
+                            true
+                        }
                     if (keepRegistration && !wasRegistered) {
                         withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = false) }
                     }
@@ -775,6 +786,7 @@ internal class MobileSharingSession(
                             temporaryWindow = !keepRegistration,
                             activeSessionCap = activeSessionCap,
                             onSyncConfirmed = { lastConfirmedSyncWallMs = it },
+                            onReceiverReady = { if (registeredNonEmpty) onReceiverReady() },
                         )
                     } else {
                         withTimeoutOrNull(window.remaining(clock())) {
@@ -795,6 +807,7 @@ internal class MobileSharingSession(
                                 temporaryWindow = !keepRegistration,
                                 activeSessionCap = activeSessionCap,
                                 onSyncConfirmed = { lastConfirmedSyncWallMs = it },
+                                onReceiverReady = { if (registeredNonEmpty) onReceiverReady() },
                             )
                         }
                     }
@@ -847,23 +860,54 @@ internal class MobileSharingSession(
                                 }
                             }
                         }
-                        val shouldKeepBg =
-                            !wasExplicitlyStopped() &&
+                        val restoreBackgroundAfterScopedSession =
+                            originalProfile.current &&
+                                wasRegistered &&
+                                !persistentActive &&
+                                activeSessionCap != null &&
                                 !enrollment.paused &&
                                 !enrollment.withdrawn &&
                                 !enrollment.withdrawalPending &&
                                 !enrollment.retired &&
                                 !shouldTeardownConnectorOnPause(
-                                    windowAllowBackground = allowBackground || window.policy.allowBackground,
+                                    windowAllowBackground = false,
                                     store = liveStore,
                                     subject = subject,
                                 )
+                        val shouldKeepBg =
+                            restoreBackgroundAfterScopedSession ||
+                                (
+                                    originalProfile.current &&
+                                        !wasExplicitlyStopped() &&
+                                        !enrollment.paused &&
+                                        !enrollment.withdrawn &&
+                                        !enrollment.withdrawalPending &&
+                                        !enrollment.retired &&
+                                        !shouldTeardownConnectorOnPause(
+                                            windowAllowBackground = allowBackground || window.policy.allowBackground,
+                                            store = liveStore,
+                                            subject = subject,
+                                        )
+                                )
                         if (shouldKeepBg) {
+                            if (!persistentActive) window.close()
                             activeSessionCap?.let { cap ->
                                 liveCoordinator?.clearSessionScopeCap(subject, cap.generation)
                                     ?: liveStore?.clearSessionScopeCap(subject, cap.generation)
                             }
                             runCatching { MobileConnectorBackgroundService.startIfEligible(context, subject) }
+                        } else if (wasRegistered &&
+                            !persistentActive &&
+                            activeSessionCap != null &&
+                            !enrollment.paused &&
+                            !enrollment.withdrawn &&
+                            !enrollment.withdrawalPending &&
+                            !enrollment.retired &&
+                            originalProfile.current &&
+                            hasAnyPermittingGrant(liveStore, subject)
+                        ) {
+                            // Foreground-only persistent grants on other capabilities remain active once outer finally clears cap.
+                            window.close()
                         } else {
                             window.close()
                             val clearMeta =
@@ -1129,6 +1173,7 @@ internal class MobileSharingSession(
         temporaryWindow: Boolean = false,
         activeSessionCap: MobileSessionScopeCap? = null,
         onSyncConfirmed: (Long?) -> Unit = {},
+        onReceiverReady: () -> Unit = {},
     ) {
         val effects = MobileEffectLedger(context, account.storage, profile)
         val policyDirty = AtomicBoolean(false)
@@ -1210,6 +1255,10 @@ internal class MobileSharingSession(
             fgWakeChannel.trySend(Unit)
         }
         try {
+            checkAccess()
+            if (syncedWire == null || syncedWire.grants.isNotEmpty()) {
+                onReceiverReady()
+            }
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val holderForCheck = if (temporaryWindow) activeTemporaryHolderToken else null

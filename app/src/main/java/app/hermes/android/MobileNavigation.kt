@@ -266,6 +266,13 @@ internal class MobileNavigation(
         overlay = null
     }
 
+    internal fun closeMatchingOverlay(expected: NavigationOverlay.Page): Boolean {
+        if (overlay !== expected) return false
+        guideSettings = null
+        overlay = null
+        return true
+    }
+
     /** Only direct guide-to-child navigation and the matching Back may share a visit. */
     fun navigateGuide(
         from: NavigationOverlay.Page,

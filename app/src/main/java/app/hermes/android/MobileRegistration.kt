@@ -202,18 +202,60 @@ internal class MobileRegistration internal constructor(
         }
 
     /** User-confirmed dismissal of unverified receipts after manual check on device; never replays requests. */
-    fun acknowledgeUnverifiedReceipts(): List<String> =
+    fun dismissUnverifiedReceipt(
+        receiptId: String,
+        expectedDeviceId: String? = null,
+    ): Boolean = acknowledgeUnverifiedReceipts(setOf(receiptId), expectedDeviceId).isNotEmpty()
+
+    fun acknowledgeUnverifiedReceipts(
+        targetIds: Set<String>? = null,
+        expectedDeviceId: String? = null,
+    ): List<String> =
         synchronized(prefs) {
             check(!previous)
-            val ids = pendingReceiptIds()
-            if (ids.isEmpty()) return@synchronized emptyList()
-            val updates = mutableMapOf<String, Any?>("$key:pending" to null)
-            if (prefs.getString("$key:state", null) == null) {
+            val currentDeviceId = prefs.getString(key, null)
+            if (expectedDeviceId != null && currentDeviceId != expectedDeviceId) return@synchronized emptyList()
+            val rawLines =
+                prefs
+                    .getString("$key:pending", null)
+                    ?.lines()
+                    .orEmpty()
+                    .filter(String::isNotBlank)
+            if (rawLines.isEmpty()) return@synchronized emptyList()
+            val dismissedIds = mutableListOf<String>()
+            val dedupEntries = mutableListOf<String>()
+            val keptLines = mutableListOf<String>()
+            for (line in rawLines) {
+                val id = line.substringBefore(':').trim()
+                if (id.isNotBlank() && (targetIds == null || id in targetIds)) {
+                    dismissedIds += id
+                    if (currentDeviceId != null) dedupEntries += "$currentDeviceId:$id"
+                } else {
+                    keptLines += line
+                }
+            }
+            if (dismissedIds.isEmpty()) return@synchronized emptyList()
+            val nextPending = keptLines.joinToString("\n").takeIf { it.isNotEmpty() }
+            val existingDismissed =
+                prefs
+                    .getString("$key:dismissed", null)
+                    ?.lines()
+                    .orEmpty()
+                    .filter(String::isNotBlank)
+            val nextDismissed =
+                (existingDismissed + dedupEntries)
+                    .distinct()
+                    .takeLast(256)
+                    .joinToString("\n")
+                    .takeIf { it.isNotEmpty() }
+            val updates = mutableMapOf<String, Any?>("$key:pending" to nextPending, "$key:dismissed" to nextDismissed)
+            if (nextPending == null && prefs.getString("$key:state", null) == null) {
                 updates[key] = null
             }
+            // Never touches $key:state, $key:paused, $key:stop_epoch, $key:recent, folders, or grants.
             check(prefs.commitOrRestore(updates))
             notifyChanged()
-            ids
+            dismissedIds
         }
 
     private fun persist(

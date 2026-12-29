@@ -53,16 +53,36 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal val LocalMobileActions = staticCompositionLocalOf<MobileActionChat?> { null }
 
+internal fun MobileCapabilityGrant.coversActionScope(scope: MobileActionScope): Boolean {
+    if (capability != scope.requiredCapability()) return false
+    val targetCal = scope.calendar
+    return if (targetCal != null) {
+        MobileOperationType.CREATE in allowedOperations &&
+            (dataScope.allCalendars || targetCal.id.toString() in dataScope.calendarIds)
+    } else {
+        MobileOperationType.READ in allowedOperations &&
+            MobileOperationType.CREATE in allowedOperations &&
+            MobileOperationType.DELETE in allowedOperations &&
+            dataScope.allReminders
+    }
+}
+
 /** Resolves effective [MobileWindowPolicy] from persisted V.2 grants, falling back to legacy 5-min foreground mode. */
 internal fun resolveActionWindowPolicy(
     store: MobileGrantStore?,
     subject: MobileGrantSubject?,
     nowWallMs: Long = System.currentTimeMillis(),
+    scope: MobileActionScope? = null,
 ): MobileWindowPolicy {
     if (store == null || subject == null) return MobileWindowPolicy.legacyForegroundFiveMinutes()
     val active = store.activeGrantsFor(subject, nowWallMs)
     val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
-    val permitting = active.filter { it.isPermittingAt(nowWallMs) && it.capability !in denied }
+    val permitting =
+        active.filter {
+            it.isPermittingAt(nowWallMs) &&
+                it.capability !in denied &&
+                (scope == null || it.coversActionScope(scope))
+        }
     if (permitting.isEmpty()) return MobileWindowPolicy.legacyForegroundFiveMinutes()
     val allowBg = permitting.any { it.allowBackground }
     val allowLocked = permitting.any { it.allowBackground && it.allowScreenLocked }
@@ -178,9 +198,10 @@ internal fun isChatGrantSessionAlive(
     subject: MobileGrantSubject?,
     nowWallMs: Long = System.currentTimeMillis(),
     screenUnlocked: Boolean? = null,
+    scope: MobileActionScope? = null,
 ): Boolean {
     if (store == null || subject == null || store.isRetired(subject)) return false
-    if (hasAnyPermittingGrant(store, subject, nowWallMs)) return true
+    if (hasAnyPermittingGrant(store, subject, scope = scope, nowWallMs = nowWallMs)) return true
     return coordinator?.hasValidActiveOrDeliveringForSubject(subject, nowWallMs, screenUnlocked) == true
 }
 
@@ -188,32 +209,23 @@ internal fun hasAnyPermittingGrant(
     store: MobileGrantStore?,
     subject: MobileGrantSubject?,
     nowWallMs: Long = System.currentTimeMillis(),
+    scope: MobileActionScope? = null,
 ): Boolean {
     if (store == null || subject == null || store.isRetired(subject)) return false
     val active = store.activeGrantsFor(subject, nowWallMs)
     val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
-    return active.any { grant -> grant.isPermittingAt(nowWallMs) && grant.capability !in denied }
+    return active.any { grant ->
+        grant.isPermittingAt(nowWallMs) &&
+            grant.capability !in denied &&
+            (scope == null || grant.coversActionScope(scope))
+    }
 }
 
 internal fun hasPersistentGrant(
     store: MobileGrantStore?,
     subject: MobileGrantSubject?,
     nowWallMs: Long = System.currentTimeMillis(),
-): Boolean {
-    if (store == null || subject == null) return false
-    val active = store.activeGrantsFor(subject, nowWallMs)
-    val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
-    return active.any { grant ->
-        grant.isPermittingAt(nowWallMs) &&
-            grant.capability !in denied &&
-            grant.duration == MobileGrantDuration.PERSISTENT_UNTIL_REVOKED
-    }
-}
-
-internal fun hasPersistentBackgroundGrant(
-    store: MobileGrantStore?,
-    subject: MobileGrantSubject?,
-    nowWallMs: Long = System.currentTimeMillis(),
+    scope: MobileActionScope? = null,
 ): Boolean {
     if (store == null || subject == null) return false
     val active = store.activeGrantsFor(subject, nowWallMs)
@@ -222,7 +234,25 @@ internal fun hasPersistentBackgroundGrant(
         grant.isPermittingAt(nowWallMs) &&
             grant.capability !in denied &&
             grant.duration == MobileGrantDuration.PERSISTENT_UNTIL_REVOKED &&
-            grant.allowBackground
+            (scope == null || grant.coversActionScope(scope))
+    }
+}
+
+internal fun hasPersistentBackgroundGrant(
+    store: MobileGrantStore?,
+    subject: MobileGrantSubject?,
+    nowWallMs: Long = System.currentTimeMillis(),
+    scope: MobileActionScope? = null,
+): Boolean {
+    if (store == null || subject == null) return false
+    val active = store.activeGrantsFor(subject, nowWallMs)
+    val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
+    return active.any { grant ->
+        grant.isPermittingAt(nowWallMs) &&
+            grant.capability !in denied &&
+            grant.duration == MobileGrantDuration.PERSISTENT_UNTIL_REVOKED &&
+            grant.allowBackground &&
+            (scope == null || grant.coversActionScope(scope))
     }
 }
 
@@ -373,6 +403,42 @@ internal class ChatResultDeliveryPrompt(
     val choice: CompletableDeferred<ResultDeliveryChoice> = CompletableDeferred(),
 )
 
+internal class MobileTemporarySendOwnership(
+    val controller: MobileActionChat,
+    val request: MobileActionChat.Request,
+    val session: SessionState,
+    val submitKey: String,
+    val plan: MobileChatPlan,
+    val owner: DashboardAccount,
+    val profile: String,
+) {
+    fun verifyBeforeSlotMove(activeAccount: DashboardAccount?): Boolean =
+        activeAccount === owner &&
+            controller.current === request &&
+            !request.explicitlyStopped &&
+            request.isReceiverReady &&
+            request.plan === plan &&
+            request.chat.session === session &&
+            plan.owner === owner &&
+            plan.profile == profile &&
+            session.botProfile == profile &&
+            plan.access.current &&
+            request.window.isActive(SystemClock.elapsedRealtime()) &&
+            request.chat.visible()
+
+    fun verifyForTurn(
+        currentSession: SessionState,
+        currentSubmitKey: String,
+        activeAccount: DashboardAccount?,
+    ): Boolean =
+        currentSession === session &&
+            currentSubmitKey == submitKey &&
+            session.lastCreateKey == submitKey &&
+            verifyBeforeSlotMove(activeAccount)
+}
+
+internal enum class TemporaryFirstSendWaitResult { NOT_APPLICABLE, READY, UNAVAILABLE }
+
 /** Owned by the signed-in activity; honors V.2 persistent/background/lockscreen grants when configured. */
 internal class MobileActionChat(
     private val account: DashboardAccount,
@@ -385,18 +451,29 @@ internal class MobileActionChat(
         val scope: MobileActionScope,
         val window: MobileActionWindow,
         val persistentRegistration: Boolean = false,
-        initialToolsVerified: Boolean = false,
     ) {
         val consent = MobileActionConsent()
         val finished = CompletableDeferred<Unit>()
+        val receiverReady = CompletableDeferred<Boolean>()
         val temporaryHolderToken = UUID.randomUUID().toString()
         var entered by mutableStateOf(false)
         var status by mutableStateOf<String?>(null)
         var registeredAt by mutableStateOf<Long?>(null)
-        var toolsVerified by mutableStateOf(initialToolsVerified)
+        var isReceiverReady by mutableStateOf(false)
+            private set
         var explicitlyStopped by mutableStateOf(false)
         var pendingAction by mutableStateOf<ChatForegroundActionConsent?>(null)
         var pendingDelivery by mutableStateOf<ChatResultDeliveryPrompt?>(null)
+
+        internal fun markReceiverReady(at: Long = SystemClock.elapsedRealtime()) {
+            if (registeredAt == null) registeredAt = at
+            isReceiverReady = true
+            receiverReady.complete(true)
+        }
+
+        internal fun cancelReceiverReady() {
+            receiverReady.complete(false)
+        }
     }
 
     var current by mutableStateOf<Request?>(null)
@@ -413,16 +490,33 @@ internal class MobileActionChat(
         }
     }
 
-    fun holdFirstSend(session: SessionState): String? {
-        val active = current ?: return null
-        if (active.chat.session !== session || session.sessionId != null) return null
-        return mobileFirstSendHold(
-            newChat = active.plan.newChat,
-            registeredAt = active.registeredAt,
-            now = SystemClock.elapsedRealtime(),
-            persistentRegistration = active.persistentRegistration,
-            toolsVerified = active.toolsVerified,
-        )
+    internal fun temporaryNewChatRequest(session: SessionState): Request? =
+        current?.takeIf {
+            !it.persistentRegistration &&
+                it.plan.newChat &&
+                it.chat.session === session &&
+                session.sessionId == null
+        }
+
+    internal suspend fun awaitTemporaryFirstSendReady(
+        request: Request,
+        session: SessionState,
+    ): TemporaryFirstSendWaitResult {
+        fun stillValid(): Boolean =
+            current === request &&
+                !request.explicitlyStopped &&
+                request.chat.session === session &&
+                request.plan.access.current &&
+                request.window.isActive(SystemClock.elapsedRealtime())
+
+        if (!stillValid()) return TemporaryFirstSendWaitResult.UNAVAILABLE
+        if (request.isReceiverReady) return TemporaryFirstSendWaitResult.READY
+        val becameReady = request.receiverReady.await()
+        return if (becameReady && request.isReceiverReady && stillValid()) {
+            TemporaryFirstSendWaitResult.READY
+        } else {
+            TemporaryFirstSendWaitResult.UNAVAILABLE
+        }
     }
 
     fun start(
@@ -432,10 +526,10 @@ internal class MobileActionChat(
         unlocked: () -> Boolean = { true },
         revocationCheck: () -> Boolean = { true },
         persistentRegistration: Boolean = windowPolicy.isIndefinite,
-        toolsVerified: Boolean = false,
     ): Boolean {
         val accepted = SystemClock.elapsedRealtime()
         if (current != null || !foreground()) return false
+        if (windowPolicy.duration == MobileGrantDuration.DENY || !unlocked() || !revocationCheck()) return false
         val chat = plan.open(account) ?: return false
         val window =
             MobileActionWindow(
@@ -447,7 +541,7 @@ internal class MobileActionChat(
                 revocationCheck = revocationCheck,
             )
         if (window.remaining(SystemClock.elapsedRealtime()) == 0L) return false
-        current = Request(plan, chat, scope, window, persistentRegistration, toolsVerified)
+        current = Request(plan, chat, scope, window, persistentRegistration)
         return true
     }
 
@@ -461,6 +555,7 @@ internal class MobileActionChat(
         MobileRegistration.releaseTemporaryOwnerByToken(request.temporaryHolderToken)
         // Close first. A concurrent response or positive button click cannot revive a revoked window.
         request.window.close()
+        request.cancelReceiverReady()
         request.consent.stop()
         request.pendingAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
         request.pendingAction = null
@@ -510,13 +605,21 @@ internal class MobileActionChat(
 
         fun stopExplicitly() {
             val reg = MobileRegistration(context, account.storage, request.plan.profile, false)
-            if (request.persistentRegistration || reg.registered) {
-                if (request.persistentRegistration) reg.setPaused(true)
-                stop(request, explicitUserStop = true)
-                context.stopMobileProfile(account, request.plan.profile, clearPersisted = false)
-            } else {
-                stop(request, explicitUserStop = true)
-                context.stopMobileProfile(account, request.plan.profile)
+            when {
+                request.persistentRegistration -> {
+                    reg.setPaused(true)
+                    stop(request, explicitUserStop = true)
+                    context.stopMobileProfile(account, request.plan.profile, clearPersisted = false)
+                }
+                reg.registered -> {
+                    // Scoped temporary action chat overlaid on an existing persistent Bot registration:
+                    // end ONLY this temporary chat session; never pause or stop unrelated daily receiving.
+                    stop(request, explicitUserStop = true)
+                }
+                else -> {
+                    stop(request, explicitUserStop = true)
+                    context.stopMobileProfile(account, request.plan.profile)
+                }
             }
         }
         val seconds = if (request.window.isIndefinite) 0L else secondsRemaining(request.window.expires)
@@ -525,7 +628,6 @@ internal class MobileActionChat(
             account.api.origin
                 .toString()
                 .removeSuffix("/")
-        var help by remember(request) { mutableStateOf(false) }
         if (!suppressBanner) {
             Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
                 Row(
@@ -547,11 +649,8 @@ internal class MobileActionChat(
                         Text(request.scope.label, style = MaterialTheme.typography.bodySmall)
                         Text(
                             mobileDiscoveryNotice(
-                                newChat = request.plan.newChat,
-                                registeredAt = request.registeredAt,
-                                now = SystemClock.elapsedRealtime(),
                                 persistentRegistration = request.persistentRegistration,
-                                toolsVerified = request.toolsVerified,
+                                receiverReady = request.isReceiverReady,
                             ),
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -580,34 +679,9 @@ internal class MobileActionChat(
                             onClick = ::stopExplicitly,
                             modifier = Modifier.semantics { contentDescription = stopActionDesc },
                         ) { Text(stopLabel) }
-                        TextButton(onClick = { help = true }) { Text("未找到工具？") }
                     }
                 }
             }
-        }
-        if (help) {
-            val message =
-                if (request.persistentRegistration) {
-                    "手机已按当前授权持续登记。" +
-                        "请确认 Bot 已启用手机工具集；若仍未看到工具，可在当前会话中请它查找手机工具或检查授权范围。"
-                } else {
-                    "登记只允许这个 Bot 向手机申请。原私聊可能沿用旧工具列表，可在此私聊中请它查找手机工具。\n\n" +
-                        "仍找不到时，先停止接收，再到设置重新授权并选「新私聊」。请自行发送，不会自动重发或修改工具配置。" +
-                        "若之前的操作结果未知，请先核对手机。"
-                }
-            SettingsConfirmDialog(
-                title = "为什么没有收到申请？",
-                confirmLabel = "返回私聊",
-                cancelLabel = "停止接收",
-                properties = secureProps,
-                body = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text(message)
-                    }
-                },
-                onConfirm = { help = false },
-                onDismiss = ::stopExplicitly,
-            )
         }
         request.consent.Dialog(host, request.plan.profile)
         request.pendingAction?.let { fg ->
@@ -703,7 +777,13 @@ internal fun rememberMobileActionChat(
         val holderToken = request.temporaryHolderToken.takeUnless { request.persistentRegistration }
         val revokedByGrants =
             request.persistentRegistration &&
-                !isChatGrantSessionAlive(grantStore, grantCoordinator, subject, screenUnlocked = phone.unlocked())
+                !isChatGrantSessionAlive(
+                    grantStore,
+                    grantCoordinator,
+                    subject,
+                    screenUnlocked = phone.unlocked(),
+                    scope = request.scope,
+                )
         val deniedCapability = isCapabilityExplicitlyDenied(grantStore, subject, request.scope.requiredCapability())
         val revokedByWindow = request.entered && !request.window.isActive(SystemClock.elapsedRealtime())
         if (registration.retired ||
@@ -730,7 +810,8 @@ internal fun rememberMobileActionChat(
                     request.pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
                     request.pendingDelivery = null
                 }
-                if (shouldTeardownConnectorOnScreenLock(
+                if (!request.persistentRegistration ||
+                    shouldTeardownConnectorOnScreenLock(
                         windowAllowScreenLocked = request.window.policy.allowScreenLocked,
                         store = grantStore,
                         subject = currentSubject(),
@@ -746,7 +827,8 @@ internal fun rememberMobileActionChat(
                     request.pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
                     request.pendingDelivery = null
                     val handoff =
-                        !registration.paused &&
+                        request.persistentRegistration &&
+                            !registration.paused &&
                             shouldHandoffToBackgroundService(
                                 explicitlyStopped = request.explicitlyStopped,
                                 windowActive = request.window.isActive(SystemClock.elapsedRealtime()),
@@ -769,7 +851,8 @@ internal fun rememberMobileActionChat(
             lock.close()
             detach()
             val handoff =
-                !registration.paused &&
+                request.persistentRegistration &&
+                    !registration.paused &&
                     shouldHandoffToBackgroundService(
                         explicitlyStopped = request.explicitlyStopped,
                         windowActive = request.window.isActive(SystemClock.elapsedRealtime()),
@@ -829,9 +912,9 @@ internal fun rememberMobileActionChat(
                     actionStatus = { request.status = it },
                     onRegistered = { registeredAt ->
                         request.registeredAt = registeredAt
-                        if (request.persistentRegistration) {
-                            request.toolsVerified = true
-                        }
+                    },
+                    onReceiverReady = {
+                        request.markReceiverReady()
                     },
                     actionWindow = request.window,
                     phone = phone,
@@ -909,6 +992,7 @@ internal fun rememberMobileActionChat(
                         }
                 }
         } finally {
+            request.cancelReceiverReady()
             MobileRegistration.releaseTemporaryOwnerByToken(request.temporaryHolderToken)
             controller.stop(request)
             request.finished.complete(Unit)
@@ -922,6 +1006,8 @@ internal fun rememberMobileActionChat(
                         registration.withdrawn -> "已停止接收并撤销临时登记。"
                         !request.persistentRegistration && !registration.registered && !registration.withdrawalPending ->
                             "已停止接收并撤销临时登记。"
+                        !request.persistentRegistration && registration.registered && !registration.paused ->
+                            "已停止本次临时操作接收，原持续授权设置已保留。"
                         request.persistentRegistration && registration.paused -> "已暂停接收，授权设置已保留，可随时恢复。"
                         request.persistentRegistration -> "已暂离前台，授权设置仍按配置生效。"
                         else -> "已停止接收。"

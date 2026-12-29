@@ -1166,9 +1166,7 @@ class MobileGrantPolicyTest {
 
     @Test
     fun persistentRegistrationLiftsFirstSendHoldAndViewFormattersRenderAccurately() {
-        assertNull(mobileFirstSendHold(newChat = true, registeredAt = 1_000L, now = 1_500L, persistentRegistration = true))
-        assertNull(mobileFirstSendHold(newChat = true, registeredAt = null, now = 1_500L, toolsVerified = true))
-        assertTrue(mobileDiscoveryNotice(true, 1_000L, 1_500L, persistentRegistration = true).contains("持续登记"))
+        assertTrue(mobileDiscoveryNotice(persistentRegistration = true, receiverReady = true).contains("持续登记"))
 
         val grant = fullCalendarGrant()
         assertEquals("持续至主动撤销", formatGrantDurationSummary(grant, baseWallMs))

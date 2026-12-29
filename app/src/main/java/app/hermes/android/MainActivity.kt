@@ -610,6 +610,8 @@ internal data class PendingDraft(
     val attachments: List<ComposerAttachment> = emptyList(),
     val botProfile: String? = null,
     val phonePrompt: String = "",
+    val phonePromptFingerprint: String? = null,
+    val phonePromptFirst: Boolean = false,
     val fromQueue: Boolean = false,
     val locationUse: PhoneLocationPrecision? = null,
     val firstTurn: FirstTurnModel? = null,
@@ -624,7 +626,7 @@ internal fun encodeDraft(d: PendingDraft): JSONObject =
         .apply {
             if (d.native) put("ws", true)
             d.botProfile?.let { put("botProfile", it) }
-            writePhoneSnapshot(d.phonePrompt, d.locationUse)
+            writePhoneSnapshot(d.phonePrompt, d.locationUse, d.phonePromptFingerprint, d.phonePromptFirst)
             writeFirstTurn(d.firstTurn)
             if (d.attachments.isNotEmpty()) put("attachments", d.attachments.toAttachmentJson())
             if (d.fromQueue) put("fromQueue", true)
@@ -644,6 +646,8 @@ internal fun decodeDraft(o: JSONObject?): PendingDraft? {
         native = o.optBoolean("ws", false),
         botProfile = o.clean("botProfile").ifBlank { null },
         phonePrompt = o.optString("phonePrompt", ""),
+        phonePromptFingerprint = o.readPhonePromptFingerprint(),
+        phonePromptFirst = o.readPhonePromptFirst(),
         locationUse = o.readPhoneLocationUse(),
         attachments = attachments,
         fromQueue = o.optBoolean("fromQueue", false),
@@ -3648,6 +3652,8 @@ internal fun Root(
         attachments: List<ComposerAttachment> = emptyList(),
         profile: String? = null,
         phonePrompt: String = "",
+        phonePromptFingerprint: String? = null,
+        phonePromptFirst: Boolean = false,
         fromQueue: Boolean = false,
         locationUse: PhoneLocationPrecision? = null,
         firstTurn: FirstTurnModel? = null,
@@ -3667,6 +3673,8 @@ internal fun Root(
                         attachments,
                         profile,
                         phonePrompt,
+                        phonePromptFingerprint,
+                        phonePromptFirst,
                         fromQueue,
                         locationUse,
                         firstTurn,
@@ -4988,6 +4996,7 @@ internal fun Root(
         queueRoute: Long? = null,
         allowTakeover: (() -> Boolean)? = null,
         allowRetry: () -> Boolean = { true },
+        mobileSendOwnership: MobileTemporarySendOwnership? = null,
     ) {
         val outcomeReported = AtomicBoolean(false)
         var offered = prepared
@@ -5178,6 +5187,9 @@ internal fun Root(
                         if (!readyToConnect(attached)) return@launch
                         if (!canChat(target)) throw NativeReconnectNeeded()
                         if (!checkpoint.maybeAccepted && checkpoint.admissionId.isBlank()) {
+                            if (mobileSendOwnership?.verifyForTurn(s, submissionId, dashboardAccount) == false) {
+                                throw FirstTurnMismatch("手机接收已停止或状态已变化，原稿已保留")
+                            }
                             checkpoint.firstTurn?.let { selected ->
                                 if (selected.profile != target) throw FirstTurnMismatch()
                                 selected.verify(attached)
@@ -5227,6 +5239,7 @@ internal fun Root(
                                 originalId.isNullOrBlank() || first != null,
                                 s.firstPhoneInput,
                                 native.ordinaryPhonePreview,
+                                ordinaryPromptFingerprint = native.ordinaryPhonePromptFingerprint,
                             )
                         s.firstPhoneInput = phone.pending
                         val anchored = phone.checkpoint.beforeSubmit(attached.snapshot)
@@ -5247,7 +5260,11 @@ internal fun Root(
                                 canChat(target) &&
                                 s.feedback.pendingStop() == null &&
                                 retryStillValid(attached) &&
-                                queueStillValid(attached)
+                                queueStillValid(attached) &&
+                                (
+                                    mobileSendOwnership == null ||
+                                        mobileSendOwnership.verifyForTurn(s, submissionId, dashboardAccount)
+                                )
 
                         if (!persist(sync = true)) throw ApiException("发送记录未能保存")
                         if (s.unmovedDraftSlot == null && state.sessions[s.receiptEditorKey]?.unmovedDraftSlot == null) {
@@ -5331,6 +5348,21 @@ internal fun Root(
                                         !activity.allowsPhoneLocation(botPreferences.prompts(target), saved.locationUse)
                                     ) {
                                         throw ApiException("位置授权已改变，请核对草稿后重新发送。", httpCode = 403, maybeAccepted = false)
+                                    }
+                                    if (saved.phonePrompt.isNotBlank() &&
+                                        !botPreferences
+                                            .prompts(target)
+                                            .matchesPromptSnapshot(
+                                                saved.phonePrompt,
+                                                saved.phonePromptFingerprint,
+                                                saved.phonePromptFirst,
+                                            )
+                                    ) {
+                                        throw ApiException(
+                                            "手机附加说明或自定义块设置已变更，原稿、附件与引用已保留，请核对后重新发送。",
+                                            httpCode = 403,
+                                            maybeAccepted = false,
+                                        )
                                     }
                                     canSubmit() &&
                                         s.hasVerifiedWritableSource(
@@ -5926,7 +5958,14 @@ internal fun Root(
     val mobileActions =
         rememberMobileActionChat(dashboardAccount, notice = { if (state.logged) state.hint = it }) { profile, newChat ->
             val owner = dashboardAccount ?: return@rememberMobileActionChat null
-            val settings = workspace as? HermesWorkspace.Settings ?: return@rememberMobileActionChat null
+            val host = MobileActionHost.capture(navigation, profile) ?: return@rememberMobileActionChat null
+
+            fun noBlockingModal(): Boolean =
+                !parity.commandPaletteController.visible &&
+                    parity.review == null &&
+                    parity.stopRequest == null &&
+                    !showResults &&
+                    openResult == null
             planMobileChat(
                 owner,
                 profile,
@@ -5934,15 +5973,27 @@ internal fun Root(
                 state,
                 profiles,
                 sprint,
-                inSettings = { workspace === settings },
-                inChat = { workspace == null && navigation.page == HomePage.Chat && !showResults && openResult == null },
+                inHost = { host.matches(navigation) && noBlockingModal() },
+                inChat = {
+                    workspace == null &&
+                        navigation.page == HomePage.Chat &&
+                        navigation.overlay == null &&
+                        noBlockingModal()
+                },
                 privateSession = { canEditTarget(it) && !isSessionDenied(it) && groups.roomForDraft(it.composerSlot) == null },
                 privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
             ) {
+                if (!host.matches(navigation)) return@planMobileChat
+                if (host is MobileActionHost.GrantsPage) {
+                    if (!navigation.closeMatchingOverlay(host.page)) return@planMobileChat
+                }
                 botPreferences.select(profile)
                 nextProfile = profile
                 persist()
                 wave2.closeSplit()
+                if (drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed) {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
+                }
                 revealDestinationChat()
             }
         }
@@ -5992,12 +6043,6 @@ internal fun Root(
         if (s.awaitingDraftCommit && !persist(sync = true)) {
             state.returnedDrafts.warn()
             return false
-        }
-        if (!restoring) {
-            mobileActions?.holdFirstSend(s)?.let { reason ->
-                state.hint = reason
-                return false
-            }
         }
         if ((text.isBlank() && attachments.isEmpty() && s.nativePending?.uploads?.damaged != true) ||
             key.isBlank() ||
@@ -6124,7 +6169,92 @@ internal fun Root(
         }
         val resumingPausedComposer = fromQueue && singleEntry == null && newSession && state.composer === s
         var locationUse = s.nativePending?.locationUse
+        var phonePromptFingerprint = s.nativePending?.phonePromptFingerprint
+        var phonePromptFirst = s.nativePending?.phonePromptFirst ?: false
         var ordinaryPhonePreview: PhonePromptPreview? = null
+        var ordinaryPhonePromptFingerprint: String? = null
+        val clearDraft = consumeDraft && !fromQueue && !restoring
+        val initialEditorText = s.composerEditor.text
+        val boundMobileRequest = if (!restoring) mobileActions?.temporaryNewChatRequest(s) else null
+        val initialMobileDraft: ComposerCommandDraft? =
+            if (boundMobileRequest != null && clearDraft) {
+                ComposerCommandDraft(s) {
+                    state.logged &&
+                        state.authGeneration == startAuth &&
+                        state.current === s &&
+                        (state.composer === s || state.sessions[s.key] === s) &&
+                        canEditTarget(s) &&
+                        !isSessionDenied(s)
+                }
+            } else {
+                null
+            }
+        val activeMobileActions = mobileActions
+        val startBotProfile = s.botProfile
+        val mobileSendOwnership: MobileTemporarySendOwnership? =
+            if (boundMobileRequest != null && activeMobileActions != null && dashboardAccount != null && startBotProfile != null) {
+                MobileTemporarySendOwnership(
+                    controller = activeMobileActions,
+                    request = boundMobileRequest,
+                    session = s,
+                    submitKey = key,
+                    plan = boundMobileRequest.plan,
+                    owner = dashboardAccount,
+                    profile = startBotProfile,
+                )
+            } else {
+                null
+            }
+        if (boundMobileRequest != null && activeMobileActions != null) {
+            val waitResult =
+                if (boundMobileRequest.isReceiverReady) {
+                    TemporaryFirstSendWaitResult.READY
+                } else {
+                    s.preparingPhonePrompt = true
+                    try {
+                        activeMobileActions.awaitTemporaryFirstSendReady(boundMobileRequest, s)
+                    } finally {
+                        s.preparingPhonePrompt = false
+                    }
+                }
+            if (waitResult != TemporaryFirstSendWaitResult.READY) {
+                if (state.logged && state.authGeneration == startAuth && state.current === s) {
+                    state.hint = "手机接收未就绪或已停止，草稿已保留。"
+                }
+                return false
+            }
+            val targetValidAfterWait =
+                state.logged &&
+                    state.authGeneration == startAuth &&
+                    s.accessRevision == startAccess &&
+                    s.botProfile == mobileSendOwnership?.profile &&
+                    (state.composer === s || state.sessions[s.key] === s) &&
+                    s.sessionId == startPhysicalSid &&
+                    s.storedSessionId == startStoredSid &&
+                    sprint.isSessionEpochCurrent(s.key, startSessionEpoch) &&
+                    canChat(s.botProfile) &&
+                    !isSessionDenied(s) &&
+                    !s.directoryViewOnly &&
+                    !s.placeholderSid &&
+                    !s.previewUnavailable &&
+                    s.live == null &&
+                    s.nativePending == null &&
+                    roomSlot(s)?.let(groups::roomForDraft) == null &&
+                    s.hasVerifiedWritableSource(
+                        state.directory,
+                        sprint.routinesSnapshots,
+                        sprint.archivedEntries.values.flatten(),
+                        state.knownForkLinks,
+                    ) &&
+                    (initialMobileDraft == null || initialMobileDraft.current()) &&
+                    mobileSendOwnership?.verifyBeforeSlotMove(dashboardAccount) == true
+            if (!targetValidAfterWait) {
+                if (state.logged && state.authGeneration == startAuth) {
+                    s.feedback.report(SessionIssue.Sending, "草稿或手机接收状态已变化，原稿已保留")
+                }
+                return false
+            }
+        }
         val phonePrompt =
             s.nativePending?.phonePrompt ?: run {
                 if (s.botProfile?.let(chatContracts::get) == NativeChatContract.PlainDesktop) return@run ""
@@ -6134,12 +6264,18 @@ internal fun Root(
                 try {
                     val profile = s.botProfile ?: return false
                     val settings = botPreferences.prompts(profile)
-                    val snapshot = preparePhonePrompt(activity, settings, first = needsFirstPhoneInput) { ordinaryPhonePreview = it }
+                    val snapshot =
+                        preparePhonePrompt(activity, settings, first = needsFirstPhoneInput) { preview ->
+                            ordinaryPhonePreview = preview
+                            ordinaryPhonePromptFingerprint = settings.snapshotFingerprint(first = false)
+                        }
                     if (s.botProfile != profile || settings != botPreferences.prompts(profile)) {
                         if (!restoring) s.feedback.report(SessionIssue.Sending, "目标或提示词设置已变更，请核对草稿")
                         return false
                     }
                     locationUse = snapshot.locationUse
+                    phonePromptFingerprint = settings.snapshotFingerprint(needsFirstPhoneInput)
+                    phonePromptFirst = needsFirstPhoneInput
                     if (!canDisplayProfile(s.botProfile) || !canChat(s.botProfile)) {
                         if (!restoring) s.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
                         return false
@@ -6321,8 +6457,17 @@ internal fun Root(
             } else {
                 remainingBase
             }
-        val clearDraft = consumeDraft && !fromQueue && !restoring
-        val nextText = if (clearDraft && s.input.trim() == text.trim()) "" else s.input
+        if (clearDraft && initialMobileDraft != null && !initialMobileDraft.current()) {
+            s.feedback.report(SessionIssue.Sending, "草稿或会话已变化，原稿已保留")
+            return false
+        }
+        if (mobileSendOwnership != null && !mobileSendOwnership.verifyBeforeSlotMove(dashboardAccount)) {
+            if (state.logged && state.authGeneration == startAuth) {
+                state.hint = "手机接收已停止或状态已变化，草稿已保留。"
+            }
+            return false
+        }
+        val nextText = if (clearDraft && s.composerEditor.text === initialEditorText && s.input.trim() == text.trim()) "" else s.input
         val nextFiles = if (clearDraft) s.draftAttachments - attachments.toSet() else s.draftAttachments
         val writeEditor: (SharedPreferences.Editor) -> Unit = { s.writeComposerCheckpoint(it, remaining, nextText, nextFiles) }
         if (newSession && ready == null && !restoring) {
@@ -6335,6 +6480,8 @@ internal fun Root(
                     attachments = attachments,
                     profile = s.botProfile,
                     phonePrompt = phonePrompt,
+                    phonePromptFingerprint = phonePromptFingerprint,
+                    phonePromptFirst = phonePromptFirst,
                     locationUse = locationUse,
                     fromQueue = fromQueue,
                     firstTurn=firstTurn,
@@ -6376,6 +6523,8 @@ internal fun Root(
                 separateDraft = !consumeDraft,
                 attachments = attachments,
                 phonePrompt = phonePrompt,
+                phonePromptFingerprint = phonePromptFingerprint,
+                phonePromptFirst = phonePromptFirst,
                 locationUse = locationUse,
                 references = sources,
                 reply = reply,
@@ -6424,6 +6573,7 @@ internal fun Root(
         turn.native =
             NativeTurnStream(checkpoint).also { stream ->
                 stream.ordinaryPhonePreview = ordinaryPhonePreview
+                stream.ordinaryPhonePromptFingerprint = ordinaryPhonePromptFingerprint
                 stream.userMessage = user
                 stream.onInputEvidence = { if (s.live === turn) s.reconcileLiveInput() }
             }
@@ -6446,6 +6596,7 @@ internal fun Root(
             singleEntry = singleEntry,
             queueRoute = queueRoute,
             reviewDelivery = reviewDelivery,
+            mobileSendOwnership = mobileSendOwnership,
         )
         return true
     }
@@ -6589,10 +6740,6 @@ internal fun Root(
         fromEditor: Boolean = false,
         rememberInput: Boolean = false,
     ) {
-        mobileActions?.holdFirstSend(s)?.let { reason ->
-            state.hint = reason
-            return
-        }
         if (s.queue.hasSources && (!fromEditor || roomSlot(s)?.let(groups::roomForDraft) != null)) {
             s.feedback.report(SessionIssue.Sources, "请先处理输入框中的会话引用")
             return
@@ -6802,6 +6949,29 @@ internal fun Root(
         if (turn.native?.reviewHeldTurn() == true) return
         if (action == NativeRecoveryAction.BeforeAdmission) {
             val ticket = parity.errorRecoveryController.recoveries.ticket(s, taskAccess)
+            val savedPrompt = s.nativePending
+            val targetProfile = s.botProfile
+            if (savedPrompt != null &&
+                !savedPrompt.hasSubmissionRisk &&
+                savedPrompt.phonePrompt.isNotBlank() &&
+                targetProfile != null &&
+                !botPreferences
+                    .prompts(targetProfile)
+                    .matchesPromptSnapshot(
+                        savedPrompt.phonePrompt,
+                        savedPrompt.phonePromptFingerprint,
+                        savedPrompt.phonePromptFirst,
+                    )
+            ) {
+                if (ticket != null) {
+                    parity.errorRecoveryController.scheduler.tasks.value
+                        .filter { it.isActive && ticket.sameOperation(it) }
+                        .forEach { parity.errorRecoveryController.cancelArmedRetry(it.taskId) }
+                    parity.errorRecoveryController.recoveries.dismiss(ticket)
+                }
+                s.queueNotice = "手机附加说明或自定义块设置已变更，原稿、附件与引用已保留，请核对后重新发送。"
+                return
+            }
             if (!taskAccess.maySubmit(location) ||
                 !s.stillBeforeSubmission(turn) ||
                 ticket != null &&
@@ -7494,6 +7664,8 @@ internal fun Root(
                             separateDraft = draft.separateDraft,
                             attachments = draft.attachments,
                             phonePrompt = draft.phonePrompt,
+                            phonePromptFingerprint = draft.phonePromptFingerprint,
+                            phonePromptFirst = draft.phonePromptFirst,
                             locationUse = draft.locationUse,
                             firstTurn = draft.firstTurn,
                         )
@@ -7644,6 +7816,8 @@ internal fun Root(
                             separateDraft = draft.separateDraft,
                             attachments = draft.attachments,
                             phonePrompt = draft.phonePrompt,
+                            phonePromptFingerprint = draft.phonePromptFingerprint,
+                            phonePromptFirst = draft.phonePromptFirst,
                             locationUse = draft.locationUse,
                             firstTurn = draft.firstTurn,
                         )
@@ -16449,6 +16623,24 @@ internal fun Root(
                     !ticket.eligible(taskAccess)
                 ) {
                     return@scheduled Result.failure(ApiException("原任务已变化。请先核对记录。"))
+                }
+                val savedPrompt = target.nativePending
+                val targetProfile = target.botProfile
+                if (savedPrompt != null &&
+                    !savedPrompt.hasSubmissionRisk &&
+                    savedPrompt.phonePrompt.isNotBlank() &&
+                    targetProfile != null &&
+                    !botPreferences
+                        .prompts(targetProfile)
+                        .matchesPromptSnapshot(
+                            savedPrompt.phonePrompt,
+                            savedPrompt.phonePromptFingerprint,
+                            savedPrompt.phonePromptFirst,
+                        )
+                ) {
+                    return@scheduled Result.failure(
+                        ApiException("手机附加说明或自定义块设置已变更，已取消旧预约并保留原稿。", httpCode = 403, maybeAccepted = false),
+                    )
                 }
                 val receipt = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
                 connectNative(

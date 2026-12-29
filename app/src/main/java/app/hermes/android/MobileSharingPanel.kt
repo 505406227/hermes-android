@@ -151,6 +151,15 @@ internal suspend fun probeMobileSharingV2(read: suspend () -> MobileSetupInfo): 
     return state
 }
 
+private data class PendingReceiptDismissTarget(
+    val receiptId: String,
+    val deviceId: String,
+    val accountIdentity: String,
+    val serverOrigin: String,
+    val profile: String,
+    val reason: String?,
+)
+
 private class MobileConsent(
     val review: MobileCalendarReview,
     val calendar: String,
@@ -229,7 +238,8 @@ internal fun MobileSharingControls(
     val legacy = remember(account, profile) { MobileRegistration(context, account.storage, profile, true) }
     var showPrevious by remember { mutableStateOf(false) }
     var confirmWithdraw by remember(account, profile) { mutableStateOf(false) }
-    var confirmDismissReceipts by remember(account, profile) { mutableStateOf(false) }
+    var dismissReceiptTarget by remember(account, profile) { mutableStateOf<PendingReceiptDismissTarget?>(null) }
+    var unverifiableReceipts by remember(account, profile) { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
     val unconfirmed = "有共享结果尚未收到服务器回执。手机未保留结果内容，可先核对回执，绝不会代你重做操作。"
 
@@ -283,6 +293,18 @@ internal fun MobileSharingControls(
         )
     }
 
+    val pendingReceiptIds = remember(account, profile, regRevision, pairRevision, job) { registration.pendingReceiptIds() }
+    LaunchedEffect(regRevision, pendingReceiptIds, registration.deviceId) {
+        val liveIds = pendingReceiptIds.toSet()
+        val liveDev = registration.deviceId
+        unverifiableReceipts =
+            unverifiableReceipts.filter { (id, info) -> id in liveIds && info.first == liveDev }
+        val activeTarget = dismissReceiptTarget
+        if (activeTarget != null && (activeTarget.receiptId !in liveIds || activeTarget.deviceId != liveDev)) {
+            dismissReceiptTarget = null
+        }
+    }
+
     fun closeDelivery() {
         deliveryWindow.incrementAndGet()
         pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
@@ -316,6 +338,7 @@ internal fun MobileSharingControls(
         replacing = null
         showPrevious = false
         confirmWithdraw = false
+        dismissReceiptTarget = null
         if (hadJob) includeLocation = false
         calendars = emptyList()
         if (hadJob) status = idleStatus()
@@ -659,8 +682,29 @@ internal fun MobileSharingControls(
                         return@launch
                     }
                     if (action == SharingOperation.Verify) {
-                        session.verifyPending()
-                        status = idleStatus()
+                        unverifiableReceipts = emptyMap()
+                        dismissReceiptTarget = null
+                        val report = session.verifyPending()
+                        unverifiableReceipts =
+                            report.items
+                                .filter { it.status == MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE }
+                                .associate { it.receiptId to (report.deviceId to it.detail) }
+                        val settledCount = report.settledIds.size
+                        val unvCount = report.unverifiableIds.size
+                        val retryCount = report.retryableIds.size
+                        status =
+                            when {
+                                !receipts.hasPending -> idleStatus()
+                                unvCount > 0 && retryCount > 0 ->
+                                    "已核对 $settledCount 条；$unvCount 条服务器未保留匹配结果（可自行核对后单独关闭提示）；" +
+                                        "另有 $retryCount 条暂时无法核对，请稍后重试。"
+                                unvCount > 0 ->
+                                    "服务器未保留 $unvCount 条回执的匹配结果。请自行检查手机日历或应用提醒后，再逐条关闭对应提示。"
+                                retryCount > 0 ->
+                                    "暂时无法核对 $retryCount 条上次结果，请检查网络后重试。"
+                                else -> idleStatus()
+                            }
+                        if (!registration.hasPendingReceipts) attempt++
                         return@launch
                     }
                     if (action == SharingOperation.CleanupTemporary) {
@@ -704,7 +748,12 @@ internal fun MobileSharingControls(
                 } catch (error: Exception) {
                     status =
                         when {
-                            action == SharingOperation.Verify -> "暂时无法核对上次结果，请检查网络后重试，或核对手机后关闭提示。"
+                            action == SharingOperation.Verify ->
+                                when (sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.LoginRequired -> "登录已失效，请重新登录后再核对上次结果。"
+                                    SharingAvailability.Denied -> "当前账号无权核对服务器回执，请检查权限后重试。"
+                                    else -> "暂时无法核对上次结果，请检查网络后重试。"
+                                }
                             action == SharingOperation.CleanupTemporary ->
                                 when (sharingAvailabilityFailure(error)) {
                                     SharingAvailability.LoginRequired -> "登录已失效，请重新登录后重试确认临时登记撤销；原有共享文件夹未受影响。"
@@ -849,7 +898,20 @@ internal fun MobileSharingControls(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
-    unconfirmedAction?.let { expected ->
+    val unconfirmedCoveredByPendingReceipt =
+        remember(account, profile, unconfirmedAction, pendingReceiptIds, registration.deviceId, regRevision) {
+            val expected = unconfirmedAction
+            val liveDev = registration.deviceId
+            if (expected == null || liveDev == null || pendingReceiptIds.isEmpty()) {
+                false
+            } else {
+                runCatching { existingMobileBinding(account.storage, profile, previous = false) }
+                    .getOrNull()
+                    ?.takeIf { it.id == liveDev }
+                    ?.let { b -> pendingReceiptIds.any { id -> b.effectKeyForRequestId(profile, id) == expected } } == true
+            }
+        }
+    unconfirmedAction?.takeUnless { unconfirmedCoveredByPendingReceipt }?.let { expected ->
         Text("上次操作或回执未确认。请核对本机日历或应用提醒，手机不会自动重做。")
         TextButton(enabled = job == null, onClick = {
             if (ledger.settle(expected)) {
@@ -860,16 +922,52 @@ internal fun MobileSharingControls(
     }
     activeScope?.let { Text(it.description) }
     if (job == null) {
-        if (receipts.hasPending) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        if (pendingReceiptIds.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!registration.withdrawalPending) {
                     OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
                 }
-                if (registration.withdrawn || registration.withdrawalPending) {
-                    TextButton(onClick = { confirmDismissReceipts = true }) { Text("已自行核对，关闭回执提示") }
+                pendingReceiptIds.forEach { receiptId ->
+                    val liveDevice = registration.deviceId
+                    val verifiedUnverifiable =
+                        unverifiableReceipts[receiptId]?.takeIf { it.first == liveDevice }
+                    val canDismissThisItem =
+                        liveDevice != null &&
+                            (verifiedUnverifiable != null || registration.withdrawn || registration.withdrawalPending)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val label =
+                            if (verifiedUnverifiable != null) {
+                                "待核回执 $receiptId · ${verifiedUnverifiable.second}"
+                            } else {
+                                "待核回执 $receiptId"
+                            }
+                        Text(label, style = MaterialTheme.typography.bodySmall)
+                        if (canDismissThisItem && liveDevice != null) {
+                            TextButton(
+                                onClick = {
+                                    dismissReceiptTarget =
+                                        PendingReceiptDismissTarget(
+                                            receiptId = receiptId,
+                                            deviceId = liveDevice,
+                                            accountIdentity = account.storage.identity,
+                                            serverOrigin =
+                                                account.api.origin
+                                                    .toString()
+                                                    .removeSuffix("/"),
+                                            profile = profile,
+                                            reason = verifiedUnverifiable?.second,
+                                        )
+                                },
+                                modifier =
+                                    Modifier.semantics {
+                                        contentDescription = "已自行核对，关闭回执 $receiptId 的提示"
+                                    },
+                            ) { Text("已自行核对，关闭此条提示") }
+                        }
+                    }
                 }
             }
         }
@@ -1125,9 +1223,13 @@ internal fun MobileSharingControls(
                 actionStatus = "Bot 权限已变化，请重新选择。"
             }
         }
+        val choiceHasPersistentGrant =
+            hasPersistentGrant(grantStore, pairedSubject, scope = choice.scope)
+        val choiceHasPersistentBgGrant =
+            hasPersistentBackgroundGrant(grantStore, pairedSubject, scope = choice.scope)
         SettingsConfirmDialog(
             title = "选择 $profile 的私聊",
-            confirmLabel = if (hasPersistentGrant) "前往私聊并持续接收" else "前往私聊",
+            confirmLabel = if (choiceHasPersistentGrant) "前往私聊并持续接收" else "前往私聊",
             cancelLabel = "取消",
             confirmEnabled = chat != null && plan?.available() == true && availability == SharingAvailability.Ready,
             properties = secureProps,
@@ -1146,12 +1248,12 @@ internal fun MobileSharingControls(
                     }
                     Text(
                         when {
-                            hasPersistentBgGrant ->
+                            choiceHasPersistentBgGrant ->
                                 "已启用持续后台授权登记。离开当前私聊后仍按已配置范围在后台接收申请，可随时暂停接收或永久撤销。"
-                            hasPersistentGrant ->
+                            choiceHasPersistentGrant ->
                                 "已启用持续前台授权登记。当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可恢复或永久撤销。"
                             else ->
-                                "原私聊可能沿用旧工具列表。新私聊会保留原稿，先打开此 Bot 的新私聊草稿。\n\n" +
+                                "新私聊会保留原稿，先打开此 Bot 的新私聊草稿。\n\n" +
                                     "当前仅在所选私聊前台接收申请，每次操作都会单独确认。结果将返回发起申请的会话。\n\n" +
                                     "离开私聊、锁屏或停止后尝试撤销临时登记；已设置的日程和提醒会保留。"
                         },
@@ -1172,8 +1274,9 @@ internal fun MobileSharingControls(
                     actionStatus = "当前已暂停此 Bot 的接收；请先点击「恢复接收」后再进入私聊。"
                     return@SettingsConfirmDialog
                 }
-                val resolvedPolicy = resolveActionWindowPolicy(grantStore, subjectNow)
-                val persistentMode = hasPersistentGrant || resolvedPolicy.isIndefinite
+                val resolvedPolicy = resolveActionWindowPolicy(grantStore, subjectNow, scope = choice.scope)
+                val persistentMode =
+                    hasPersistentGrant(grantStore, subjectNow, scope = choice.scope) || resolvedPolicy.isIndefinite
                 if (plan == null ||
                     availability != SharingAvailability.Ready ||
                     needsExplicitRepair ||
@@ -1192,6 +1295,7 @@ internal fun MobileSharingControls(
                                     grantCoordinator,
                                     currentSubject(),
                                     screenUnlocked = phoneLock.unlocked(),
+                                    scope = choice.scope,
                                 )
                         },
                         persistentRegistration = persistentMode,
@@ -1303,35 +1407,68 @@ internal fun MobileSharingControls(
             onDismiss = { confirmWithdraw = false },
         )
     }
-    if (confirmDismissReceipts) {
+    dismissReceiptTarget?.let { target ->
         SettingsConfirmDialog(
-            title = "关闭未确认回执提示？",
-            impact = "仅在你已自行检查手机日历或应用提醒后关闭。关闭后不会重做或重发旧操作。",
+            title = "关闭此条未确认回执提示？",
+            impact =
+                "回执编号：${target.receiptId}" +
+                    (target.reason?.let { "\n原因：$it" } ?: "") +
+                    "\n\n仅在你已自行检查手机日历或应用提醒后关闭。" +
+                    "此操作不会把该条视为已确认成功，不会重做或重发旧操作，也不影响其他待核回执、暂停状态、目录或授权。",
             confirmLabel = "确认关闭",
             cancelLabel = "取消",
             properties = secureProps,
             onConfirm = {
-                confirmDismissReceipts = false
-                val ids = registration.pendingReceiptIds()
-                val devId = registration.deviceId
-                if (devId != null && ids.isNotEmpty()) {
-                    val subject =
-                        MobileGrantSubject(
-                            serverOrigin =
-                                account.api.origin
-                                    .toString()
-                                    .removeSuffix("/"),
-                            accountIdentity = account.storage.identity,
-                            deviceId = devId,
-                            botProfile = profile,
-                        )
-                    grantStore.recordRevokedRequests(subject, ids)
+                dismissReceiptTarget = null
+                val currentOrigin =
+                    account.api.origin
+                        .toString()
+                        .removeSuffix("/")
+                if (account.storage.identity != target.accountIdentity ||
+                    currentOrigin != target.serverOrigin ||
+                    profile != target.profile ||
+                    registration.deviceId != target.deviceId
+                ) {
+                    status = "账号、服务器或设备已变化，未关闭该回执提示。"
+                    return@SettingsConfirmDialog
                 }
-                registration.acknowledgeUnverifiedReceipts()
-                status = idleStatus()
-                attempt++
+                val subject =
+                    MobileGrantSubject(
+                        serverOrigin = target.serverOrigin,
+                        accountIdentity = target.accountIdentity,
+                        deviceId = target.deviceId,
+                        botProfile = target.profile,
+                    )
+                val dismissed =
+                    registration.dismissUnverifiedReceipt(
+                        receiptId = target.receiptId,
+                        expectedDeviceId = target.deviceId,
+                    )
+                if (dismissed) {
+                    grantStore.recordRevokedRequests(subject, listOf(target.receiptId))
+                    val matchingBinding =
+                        runCatching { existingMobileBinding(account.storage, profile, previous = false) }
+                            .getOrNull()
+                            ?.takeIf { it.id == target.deviceId }
+                    val matchingEffectKey = matchingBinding?.effectKeyForRequestId(profile, target.receiptId)
+                    if (matchingEffectKey != null && ledger.settle(matchingEffectKey)) {
+                        unconfirmedAction = ledger.unconfirmed
+                        actionStatus = null
+                    }
+                }
+                unverifiableReceipts = unverifiableReceipts - target.receiptId
+                if (dismissed) {
+                    val remaining = registration.pendingReceiptIds()
+                    status =
+                        if (remaining.isNotEmpty()) {
+                            "已关闭回执 ${target.receiptId} 的提示（未视为成功，不会重做或重发）；另有 ${remaining.size} 条待核回执已保留。"
+                        } else {
+                            "已关闭回执 ${target.receiptId} 的提示（未视为成功，不会重做或重发）。"
+                        }
+                    if (remaining.isEmpty()) attempt++
+                }
             },
-            onDismiss = { confirmDismissReceipts = false },
+            onDismiss = { dismissReceiptTarget = null },
         )
     }
     pendingForegroundAction?.let { fg ->

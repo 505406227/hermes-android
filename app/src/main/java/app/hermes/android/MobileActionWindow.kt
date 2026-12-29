@@ -1,44 +1,68 @@
 package app.hermes.android
 
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-/** Hermes 1.0.8 can cache a negative check for 30 seconds. Expiry is not a discovery receipt. */
-internal const val MOBILE_TOOL_CHECK_WAIT = 30_000L
 internal const val LEGACY_FOREGROUND_WINDOW_MILLIS = 5 * 60_000L
 
-internal fun mobileFirstSendHold(
-    newChat: Boolean,
-    registeredAt: Long?,
-    now: Long,
-    persistentRegistration: Boolean = false,
-    toolsVerified: Boolean = false,
-): String? {
-    if (persistentRegistration || toolsVerified) return null
-    if (!newChat) return null
-    if (registeredAt == null) return "正在登记手机，草稿已保留。"
-    val left = registeredAt + MOBILE_TOOL_CHECK_WAIT - now
-    if (left <= 0) return null
-    return "等待服务更新工具列表。请在 ${(left + 999) / 1_000} 秒后手动发送，草稿已保留。"
-}
-
 internal fun mobileDiscoveryNotice(
-    newChat: Boolean,
-    registeredAt: Long?,
-    now: Long,
     persistentRegistration: Boolean = false,
-    toolsVerified: Boolean = false,
-): String {
-    if (toolsVerified) return "手机正在接收申请，已按当前授权范围生效。"
-    if (persistentRegistration && registeredAt != null) {
-        return "手机已持续登记并接收申请，离开当前页面后仍按授权范围生效。"
+    receiverReady: Boolean = false,
+): String =
+    when {
+        !receiverReady -> "正在连接手机接收通道…"
+        persistentRegistration -> "手机已持续登记并接收申请，按当前授权范围生效。"
+        else -> "手机已登记，正在接收本次私聊的操作申请。"
     }
-    if (registeredAt == null) return "正在登记手机，尚未确认工具可用。"
-    val hold = mobileFirstSendHold(newChat, registeredAt, now)
-    return when {
-        hold != null -> "手机正在接收申请。$hold"
-        newChat -> "手机正在接收申请。可手动发送，能否使用工具取决于本次私聊。"
-        else -> "手机正在接收申请。原私聊可能仍看不到工具。"
+
+internal enum class MobileSessionToolCheck { PRESENT, ABSENT, UNKNOWN }
+
+internal fun canInspectSessionMobileTools(
+    contract: NativeChatContract?,
+    sessionId: String?,
+    placeholderSid: Boolean,
+    sameLogicalSession: Boolean,
+): Boolean =
+    contract == NativeChatContract.SessionAuthority &&
+        !sessionId.isNullOrBlank() &&
+        !placeholderSid &&
+        sameLogicalSession
+
+internal fun parseSessionMobileToolAvailability(
+    info: JSONObject,
+    expectedProfile: String,
+    expectedSessionId: String,
+    expectedToolNames: Set<String> = emptySet(),
+): MobileSessionToolCheck {
+    val profile = info.clean("profile_name").ifBlank { info.clean("bot_profile") }
+    if (profile.isNotBlank() && profile != expectedProfile) return MobileSessionToolCheck.UNKNOWN
+    val sid = info.clean("session_id").ifBlank { info.clean("stored_session_id") }
+    if (sid.isNotBlank() && sid != expectedSessionId) return MobileSessionToolCheck.UNKNOWN
+    val tools = info.optJSONObject("tools") ?: return MobileSessionToolCheck.UNKNOWN
+    if (expectedToolNames.isEmpty()) return MobileSessionToolCheck.UNKNOWN
+    val catalog =
+        buildSet {
+            val loaded = tools.optJSONArray("loaded")
+            if (loaded != null) {
+                for (i in 0 until loaded.length()) {
+                    loaded.optString(i).takeIf(String::isNotBlank)?.let(::add)
+                }
+            }
+            val names = tools.optJSONArray("names")
+            if (names != null) {
+                for (i in 0 until names.length()) {
+                    names.optString(i).takeIf(String::isNotBlank)?.let(::add)
+                }
+            }
+        }
+    if (catalog.isEmpty()) return MobileSessionToolCheck.UNKNOWN
+    return if (expectedToolNames.any { it in catalog }) {
+        MobileSessionToolCheck.PRESENT
+    } else if (tools.optBoolean("lazy", false)) {
+        MobileSessionToolCheck.UNKNOWN
+    } else {
+        MobileSessionToolCheck.ABSENT
     }
 }
 

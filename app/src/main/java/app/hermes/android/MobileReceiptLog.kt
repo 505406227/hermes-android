@@ -48,10 +48,15 @@ private fun MobileBinding.mac(vararg parts: String): String =
         .hex()
 
 /** Separate from result receipts, which withdrawal deliberately clears. No body, label or calendar id is kept. */
+internal fun MobileBinding.effectKeyForRequestId(
+    profile: String,
+    requestId: String,
+): String = mac("effect", profile, id, requestId)
+
 internal fun MobileBinding.effectKey(
     profile: String,
     task: MobileTask,
-): String = mac("effect", profile, id, task.id)
+): String = effectKeyForRequestId(profile, task.id)
 
 private fun MobileBinding.requestMac(
     taskId: String,
@@ -76,8 +81,14 @@ internal class MobileReceiptLog(
 
     private val open = "current:$profile:pending"
     private val history = "current:$profile:recent"
+    private val dismissed = "current:$profile:dismissed"
     private val epochKey = "current:$profile:receipt_epoch"
     private val epoch = prefs.getString(epochKey, null)
+
+    private fun isDismissed(
+        binding: MobileBinding,
+        taskId: String,
+    ): Boolean = "${binding.id}:$taskId" in prefs.getString(dismissed, null)?.lines().orEmpty()
 
     private fun current() =
         prefs.getString(epochKey, null) == epoch &&
@@ -102,7 +113,13 @@ internal class MobileReceiptLog(
         task: MobileTask,
     ): String? =
         synchronized(prefs) {
-            if (!current() || outstanding(binding).any { it.id == task.id } || previous(binding, task) != null) return null
+            if (!current() ||
+                outstanding(binding).any { it.id == task.id } ||
+                previous(binding, task) != null ||
+                isDismissed(binding, task.id)
+            ) {
+                return null
+            }
             binding.effectKey(profile, task).takeIf { executing.add(it) }
         }
 
@@ -134,7 +151,12 @@ internal class MobileReceiptLog(
         synchronized(prefs) {
             check(current())
             val pending = outstanding(binding)
-            check((parallel || pending.isEmpty()) && pending.none { it.id == task.id } && previous(binding, task) == null)
+            check(
+                (parallel || pending.isEmpty()) &&
+                    pending.none { it.id == task.id } &&
+                    previous(binding, task) == null &&
+                    !isDismissed(binding, task.id),
+            )
             check(answer.get("status") in setOf("succeeded", "failed", "unavailable"))
             val receipt =
                 MobileReceipt(task.id, binding.requestMac(task.id, task.operation, task.arguments), binding.mac("answer", ordered(answer)))
@@ -153,7 +175,12 @@ internal class MobileReceiptLog(
         val remaining = (pending - receipt).joinToString("\n") { encode(binding, it, it.id) }
         val item = encode(binding, receipt, binding.mac("seen", binding.id, receipt.id))
         val entries = (recent() + item).takeLast(RECENT_RECEIPTS).joinToString("\n")
-        check(prefs.commitOrRestore(mapOf(open to remaining.takeIf { it.isNotEmpty() }, history to entries)))
+        val nextOpen = remaining.takeIf { it.isNotEmpty() }
+        val updates = mutableMapOf<String, Any?>(open to nextOpen, history to entries)
+        val clearOrphan = nextOpen == null && prefs.getString("current:$profile:state", null) == null
+        if (clearOrphan) updates["current:$profile"] = null
+        check(prefs.commitOrRestore(updates))
+        if (clearOrphan) MobileRegistration.notifyChanged()
     }
 
     private fun encode(
