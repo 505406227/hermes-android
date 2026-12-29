@@ -51,6 +51,7 @@ class LocalCalendarBridgeTest {
         callId: String = "call-1",
         idempotencyKey: String = "idem-1",
         channel: String = LocalCalendarBridgeProtocol.CHANNEL,
+        inForeground: Boolean = true,
     ) = LocalCalendarOwnership(
         subject = subject.copy(botProfile = bot),
         sessionId = sessionId,
@@ -58,6 +59,7 @@ class LocalCalendarBridgeTest {
         callId = callId,
         idempotencyKey = idempotencyKey,
         channel = channel,
+        inForeground = inForeground,
     )
 
     private class FakeCalendarBackend(
@@ -201,6 +203,7 @@ class LocalCalendarBridgeTest {
         duration: MobileGrantDuration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
         boundTaskId: String? = null,
         boundSessionId: String? = null,
+        allowBackground: Boolean = false,
     ): MobileGrantStore {
         val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
         store.upsert(
@@ -214,6 +217,7 @@ class LocalCalendarBridgeTest {
                 duration = duration,
                 boundTaskId = boundTaskId,
                 boundSessionId = boundSessionId,
+                allowBackground = allowBackground,
                 createdAtWallMs = nowMs - 1_000L,
             ),
         )
@@ -571,6 +575,132 @@ class LocalCalendarBridgeTest {
         val lateUnsupported = errHandler.handle(ownership(callId = "unsup-1", idempotencyKey = "idem-unsup-1"), createJson)
         assertEquals(409, lateUnsupported.status)
         assertEquals("outcome_unknown", lateUnsupported.body.getString("code"))
+    }
+
+    @Test
+    fun durableLedgerSurvivesRestartMultiClientBackgroundingAndPruningWithoutPii() {
+        val storage = InMemoryLocalCalendarReceiptStorage()
+        val backend = FakeCalendarBackend()
+        val store = grantStoreWith(allowBackground = false)
+        val createJson =
+            JSONObject()
+                .put("action", "create")
+                .put("title", "Restart Event")
+                .put("notes", "secret notes")
+                .put("location", "room 42")
+                .put("start", "2026-12-30T09:00:00+08:00")
+                .put("end", "2026-12-30T10:00:00+08:00")
+
+        val handler1 =
+            PhoneCalendarTaskHandler(
+                backend = backend,
+                grantStore = store,
+                policyEngine = MobileGrantPolicyEngine(store),
+                ledger = DurableLocalCalendarIdempotencyLedger(storage),
+                wallClock = { nowMs },
+            )
+        val first = handler1.handle(ownership(callId = "r-1", idempotencyKey = "idem-r-1"), createJson)
+        assertEquals(200, first.status)
+        assertEquals(1, backend.events.size)
+
+        val persistedText = storage.readAll().values.joinToString("\n")
+        assertFalse(persistedText.contains("Restart Event"))
+        assertFalse(persistedText.contains("secret notes"))
+        assertFalse(persistedText.contains("room 42"))
+
+        // Simulate process restart / second client reconciling over the same durable storage.
+        val handler2 =
+            PhoneCalendarTaskHandler(
+                backend = backend,
+                grantStore = store,
+                policyEngine = MobileGrantPolicyEngine(store),
+                ledger = DurableLocalCalendarIdempotencyLedger(storage),
+                wallClock = { nowMs + 5_000L },
+            )
+        val replay = handler2.handle(ownership(callId = "r-1", idempotencyKey = "idem-r-1"), createJson)
+        assertEquals(200, replay.status)
+        assertTrue(replay.body.getBoolean("replayed"))
+        assertEquals(LocalCalendarBridgeProtocol.CHANNEL, replay.body.getString("channel"))
+        assertEquals(LocalCalendarBridgeProtocol.REMINDER_OWNER, replay.body.getString("reminder_owner"))
+        assertEquals(first.body.getJSONObject("event").getString("id"), replay.body.getString("event_id"))
+        assertEquals(1, backend.events.size)
+
+        // Pre-existing in_flight row left across restart fails closed as outcome_unknown.
+        val inFlightLedger = DurableLocalCalendarIdempotencyLedger(storage)
+        val crashOwner = ownership(callId = "r-crash", idempotencyKey = "idem-crash")
+        assertEquals(LocalCalendarClaimResult.Claimed, inFlightLedger.claimOrGet(crashOwner.scopedIdempotencyKey(), nowMs))
+        val afterCrash = handler2.handle(crashOwner, createJson)
+        assertEquals(409, afterCrash.status)
+        assertEquals("outcome_unknown", afterCrash.body.getString("code"))
+        assertTrue(afterCrash.body.getBoolean("outcome_unknown"))
+        assertFalse(afterCrash.body.getBoolean("retry_safe"))
+        assertEquals(1, backend.events.size)
+
+        // Corrupt JSON row fails closed as outcome_unknown.
+        val corruptOwner = ownership(callId = "r-bad", idempotencyKey = "idem-bad")
+        val corruptLedger = DurableLocalCalendarIdempotencyLedger(storage)
+        val keysBeforeCorrupt = storage.readAll().keys
+        assertEquals(LocalCalendarClaimResult.Claimed, corruptLedger.claimOrGet(corruptOwner.scopedIdempotencyKey(), nowMs))
+        val corruptKey = (storage.readAll().keys - keysBeforeCorrupt).single()
+        storage.writeEntry(corruptKey, "{not-json")
+        val corruptRes = handler2.handle(corruptOwner, createJson)
+        assertEquals(409, corruptRes.status)
+        assertEquals("outcome_unknown", corruptRes.body.getString("code"))
+
+        // Backgrounded execution denied when allowBackground = false, allowed when allowBackground = true.
+        val bgDenied = handler2.handle(ownership(callId = "r-bg1", idempotencyKey = "idem-bg1", inForeground = false), createJson)
+        assertEquals(403, bgDenied.status)
+        assertEquals("authorization_required", bgDenied.body.getString("code"))
+        assertEquals(1, backend.events.size)
+
+        val bgStore = grantStoreWith(allowBackground = true)
+        val bgHandler =
+            PhoneCalendarTaskHandler(
+                backend = backend,
+                grantStore = bgStore,
+                policyEngine = MobileGrantPolicyEngine(bgStore),
+                ledger = DurableLocalCalendarIdempotencyLedger(storage),
+                wallClock = { nowMs },
+            )
+        val bgAllowed = bgHandler.handle(ownership(callId = "r-bg2", idempotencyKey = "idem-bg2", inForeground = false), createJson)
+        assertEquals(200, bgAllowed.status)
+        assertEquals(2, backend.events.size)
+
+        // Storage write failure refuses mutation before dispatch.
+        val failStorage =
+            object : LocalCalendarReceiptStorage {
+                override fun readAll(): Map<String, String> = emptyMap()
+
+                override fun writeEntry(
+                    key: String,
+                    value: String?,
+                ): Boolean = false
+            }
+        val failHandler =
+            PhoneCalendarTaskHandler(
+                backend = backend,
+                grantStore = bgStore,
+                policyEngine = MobileGrantPolicyEngine(bgStore),
+                ledger = DurableLocalCalendarIdempotencyLedger(failStorage),
+                wallClock = { nowMs },
+            )
+        val failRes = failHandler.handle(ownership(callId = "r-fail", idempotencyKey = "idem-fail"), createJson)
+        assertEquals(500, failRes.status)
+        assertEquals("bridge_error", failRes.body.getString("code"))
+        assertEquals(2, backend.events.size)
+
+        // Pruning evicts oldest completed entries while keeping in_flight/unknown rows.
+        val pruneStorage = InMemoryLocalCalendarReceiptStorage()
+        val pruneLedger = DurableLocalCalendarIdempotencyLedger(pruneStorage, maxEntries = 2)
+        assertEquals(LocalCalendarClaimResult.Claimed, pruneLedger.claimOrGet("k-unknown", 1L))
+        pruneLedger.recordUnknown("k-unknown", "outcome_unknown", "uncertain", 1L)
+        assertEquals(LocalCalendarClaimResult.Claimed, pruneLedger.claimOrGet("k-done-old", 2L))
+        pruneLedger.complete("k-done-old", LocalCalendarResponse(200, JSONObject().put("created", true)), 2L)
+        assertEquals(LocalCalendarClaimResult.Claimed, pruneLedger.claimOrGet("k-done-new", 3L))
+        pruneLedger.complete("k-done-new", LocalCalendarResponse(200, JSONObject().put("created", true)), 3L)
+        assertEquals(2, pruneStorage.readAll().size)
+        assertTrue(pruneLedger.claimOrGet("k-unknown", 4L) is LocalCalendarClaimResult.PreviousUnknown)
+        assertEquals(LocalCalendarClaimResult.Claimed, pruneLedger.claimOrGet("k-done-old", 4L))
     }
 
     private fun JSONArray.toList(): List<String> = List(length()) { getString(it) }

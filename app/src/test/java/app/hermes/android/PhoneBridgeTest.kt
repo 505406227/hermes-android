@@ -496,8 +496,13 @@ class PhoneBridgeTest {
             val outputs = Channel<JSONObject>(32)
             var calendarOn = true
             var folderOn = false
+            var inForeground = true
+            val seenForeground = mutableListOf<Boolean>()
+            var throwUnexpected = false
             val calendarHandler: (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse =
                 { ownership, req, _ ->
+                    if (throwUnexpected) throw IllegalStateException("simulated provider crash")
+                    seenForeground.add(ownership.inForeground)
                     assertEquals(subject, ownership.subject)
                     assertEquals("A", ownership.taskId)
                     assertEquals("c", ownership.sessionId)
@@ -532,6 +537,7 @@ class PhoneBridgeTest {
             fun makeBridge(
                 hasFolder: Boolean,
                 hasCalendar: Boolean,
+                unlocked: Boolean = true,
             ): PhoneBridge =
                 PhoneBridge(
                     device = "cal-dev-1",
@@ -540,7 +546,7 @@ class PhoneBridgeTest {
                     parent = this,
                     phoneLock =
                         object : PhoneLock {
-                            override fun unlocked() = true
+                            override fun unlocked() = unlocked
 
                             override fun observe(onLock: () -> Unit) = AutoCloseable {}
                         },
@@ -566,8 +572,9 @@ class PhoneBridgeTest {
                     send = { outputs.trySend(it) },
                     deviceBridgeEnabled = hasFolder,
                     calendarEnabled = hasCalendar,
-                    calendarHandler = calendarHandler,
+                    calendarHandler = if (hasCalendar) calendarHandler else null,
                     calendarSubject = { if (calendarOn) subject else null },
+                    inForegroundProvider = { inForeground },
                 )
 
             fun pluginFrame(
@@ -597,16 +604,39 @@ class PhoneBridgeTest {
                     )
 
             // (a) Calendar-only: plugin.request succeeds (with omitted profile, matching session_plugin_rpc.py:95),
-            // mismatched profile is rejected, and device.authorize is refused (no file/screen access).
+            // live inForeground is forwarded, mismatched profile / missing subject return explicit auth denials
+            // (not JSON-RPC errors that collapse into reason="failed"), and device.authorize / device.calendar are refused.
             val calOnly = makeBridge(hasFolder = false, hasCalendar = true)
             try {
                 calOnly.receivePluginRequest(pluginFrame("srq-cal-1", "create"))
                 val created = withTimeout(4000) { outputs.receive() }
                 assertTrue(created.getJSONObject("result").getBoolean("ok"))
                 assertEquals("Meet", events["e-1"])
+                assertEquals(listOf(true), seenForeground)
+
+                inForeground = false
+                calOnly.receivePluginRequest(pluginFrame("srq-cal-bg", "create"))
+                val bgCreated = withTimeout(4000) { outputs.receive() }
+                assertTrue(bgCreated.getJSONObject("result").getBoolean("ok"))
+                assertEquals(listOf(true, false), seenForeground)
+                inForeground = true
 
                 calOnly.receivePluginRequest(pluginFrame("srq-cal-bad", "create", profile = "lily"))
-                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+                val badProfile = withTimeout(4000) { outputs.receive() }.getJSONObject("result")
+                assertTrue(badProfile.getBoolean("ok"))
+                assertEquals("authorization_revoked", badProfile.getJSONObject("value").getString("code"))
+
+                calendarOn = false
+                calOnly.receivePluginRequest(pluginFrame("srq-cal-nosub", "create"))
+                val noSubject = withTimeout(4000) { outputs.receive() }.getJSONObject("result")
+                assertTrue(noSubject.getBoolean("ok"))
+                assertEquals("authorization_revoked", noSubject.getJSONObject("value").getString("code"))
+                calendarOn = true
+
+                throwUnexpected = true
+                calOnly.receivePluginRequest(pluginFrame("srq-cal-boom", "create"))
+                assertEquals(4500, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+                throwUnexpected = false
 
                 calOnly.receive(
                     JSONObject()
@@ -628,6 +658,17 @@ class PhoneBridgeTest {
                 calOnly.close()
             }
 
+            // Locked phone returns explicit authorization_required (not 4403/4500).
+            val lockedCal = makeBridge(hasFolder = false, hasCalendar = true, unlocked = false)
+            try {
+                lockedCal.receivePluginRequest(pluginFrame("srq-cal-lock", "create"))
+                val lockedRes = withTimeout(4000) { outputs.receive() }.getJSONObject("result")
+                assertTrue(lockedRes.getBoolean("ok"))
+                assertEquals("authorization_required", lockedRes.getJSONObject("value").getString("code"))
+            } finally {
+                lockedCal.close()
+            }
+
             // (b) Enable folder then revoke folder: calendar and existing event stay intact.
             folderOn = true
             val both = makeBridge(hasFolder = folderOn, hasCalendar = calendarOn)
@@ -644,8 +685,8 @@ class PhoneBridgeTest {
                 afterFolderRevoked.close()
             }
 
-            // (c) Folder + calendar -> revoke calendar only: calendar declines (-32601), existing event remains intact,
-            // device.calendar is refused (4403), and folder access remains operational.
+            // (c) Folder + calendar -> revoke calendar only: calendar declines (-32601) for multi-client fallback,
+            // existing event remains intact, legacy device.calendar returns -32601 (removed), and folder access works.
             events["e-keep"] = "Keep Me"
             calendarOn = false
             val folderOnly = makeBridge(hasFolder = true, hasCalendar = false)
@@ -656,7 +697,7 @@ class PhoneBridgeTest {
                     JSONObject()
                         .put("jsonrpc", "2.0")
                         .put("id", "srq-devcal-off")
-                        .put("method", LocalCalendarBridgeProtocol.RPC_METHOD)
+                        .put("method", "device.calendar")
                         .put(
                             "params",
                             JSONObject()
@@ -665,7 +706,7 @@ class PhoneBridgeTest {
                                 .put("profile", "rose"),
                         ),
                 )
-                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+                assertEquals(-32601, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
                 folderOnly.receive(
                     JSONObject()
                         .put("jsonrpc", "2.0")

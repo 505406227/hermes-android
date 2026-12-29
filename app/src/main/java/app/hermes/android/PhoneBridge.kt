@@ -180,6 +180,7 @@ internal class PhoneEndpoint(
         resolveActiveCalendarSubject(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
     },
     private val calendarHandler: ((LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
+    private val inForegroundProvider: () -> Boolean = { AndroidUpdates.isAppProcessForeground(context) },
 ) {
     val folders = PhoneFolders(context)
 
@@ -188,7 +189,8 @@ internal class PhoneEndpoint(
         if (!selected() || !period.current) return null
         val binding = folders.resolveBridgeBinding(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
         val computer = PhoneComputerAccess.lookup(owner, profile)
-        val calendarDeviceId = calendarSubjectProvider()?.let(::calendarDeviceIdForSubject)
+        val calendarDeviceId =
+            if (calendarHandler != null) calendarSubjectProvider()?.let(::calendarDeviceIdForSubject) else null
         if (!period.current || !selected() || (binding == null && computer == null && calendarDeviceId == null)) return null
         return PhoneBridgeAccess(
             folder = binding?.primary,
@@ -404,6 +406,7 @@ internal class PhoneEndpoint(
             calendarEnabled = access.hasCalendar,
             calendarHandler = calendarHandler,
             calendarSubject = calendarSubjectProvider,
+            inForegroundProvider = inForegroundProvider,
         )
 }
 
@@ -432,6 +435,7 @@ internal class PhoneBridge(
     private val calendarEnabled: Boolean = false,
     private val calendarHandler: ((LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
     private val calendarSubject: (() -> MobileGrantSubject?)? = null,
+    private val inForegroundProvider: () -> Boolean = { false },
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
@@ -586,9 +590,7 @@ internal class PhoneBridge(
         if (params == null || params.opt("device_id") != device) return error(id, 4404)
         val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
         if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
-        val isCalendarMethod = method == LocalCalendarBridgeProtocol.RPC_METHOD
-        if (isCalendarMethod && (!calendarEnabled || calendarHandler == null)) return error(id, 4403)
-        if (!isCalendarMethod && !deviceBridgeEnabled) return error(id, 4403)
+        if (!deviceBridgeEnabled) return error(id, 4403)
         if (pending.size >= 24 && method !in setOf("device.cancel", "device.release")) return error(id, 4403)
         val ticket = generation.get()
         if (!phoneLock.unlocked()) {
@@ -599,7 +601,7 @@ internal class PhoneBridge(
         // join a replacement turn merely because the session id stayed the same.
         val owner = scope(sid) ?: return error(id, 4403)
         if (!protocol.addressedTo(profile, params.opt("profile"))) return error(id, 4403)
-        val control = if (!isCalendarMethod) control(method, owner, params) else null
+        val control = control(method, owner, params)
         val execution =
             if (method == "device.exec") {
                 val grant =
@@ -622,7 +624,6 @@ internal class PhoneBridge(
                     }
                     val result =
                         when {
-                            isCalendarMethod -> executeCalendar(owner, params, ticket)
                             control != null -> control
                             execution != null -> execute(execution, params)
                             method == "device.authorize" -> authorize(id, owner, params, ticket)
@@ -630,7 +631,7 @@ internal class PhoneBridge(
                         }
                     currentCoroutineContext().ensureActive()
                     if (!live(ticket)) throw SecurityException()
-                    val token = execution?.grant?.key ?: if (!isCalendarMethod) result.opt("grant") as? String else null
+                    val token = execution?.grant?.key ?: result.opt("grant") as? String
                     // Use the same lock as stop, detach and incoming control frames.
                     // Never hand bytes from a retired execution to a replacement turn.
                     synchronized(replyLock) {
@@ -662,10 +663,19 @@ internal class PhoneBridge(
         job.start()
     }
 
+    private class CalendarPreDispatchAuthException(
+        val code: String,
+        override val message: String,
+    ) : RuntimeException(message)
+
     /**
      * Handles upstream v1.1.2 `plugin.request` calls (`phone_calendar` / `calendar.execute`)
      * without requiring a `UserDeviceDescriptor`, so calendar-only users never receive
      * unsolicited `DEVICE_TOOL_NAMES` file tools (`tools/user_device/descriptor.py:38-43`).
+     *
+     * Explicit pre-dispatch authorization refusals return `{"ok": true, "value": {error, code}}`
+     * so `session_plugin_rpc.py` stops fallback and preserves the exact refusal instead of
+     * collapsing into `reason="failed"` (which mutating calls treat as `outcome_unknown`).
      */
     fun receivePluginRequest(frame: JSONObject) {
         val id = deviceRequestId(frame) ?: return
@@ -683,10 +693,14 @@ internal class PhoneBridge(
         val ticket = generation.get()
         if (!phoneLock.unlocked()) {
             locked()
-            return error(id, 4403)
+            return sendCalendarAuthError(id, "authorization_required", "Phone is locked.")
         }
-        val owner = scope(sid) ?: return error(id, 4403)
-        if (!protocol.acceptsCalendarRequest(profile, params.opt("profile"))) return error(id, 4403)
+        val owner =
+            scope(sid)
+                ?: return sendCalendarAuthError(id, "authorization_revoked", "Session or task scope is no longer active.")
+        if (!protocol.acceptsCalendarRequest(profile, params.opt("profile"))) {
+            return sendCalendarAuthError(id, "authorization_revoked", "Calendar request does not match this Bot.")
+        }
         val payload = params.optJSONObject("payload") ?: return error(id, 4403)
         if (payload.has("device_id") && payload.opt("device_id") != device) return error(id, 4404)
         val entered = AtomicBoolean()
@@ -698,7 +712,7 @@ internal class PhoneBridge(
                         !protocol.acceptsCalendarRequest(profile, params.opt("profile")) ||
                         !live(ticket)
                     ) {
-                        error(id, 4403)
+                        sendCalendarAuthError(id, "authorization_revoked", "Calendar authorization is no longer active.")
                         return@launch
                     }
                     val body = executeCalendar(owner, payload, ticket)
@@ -715,6 +729,8 @@ internal class PhoneBridge(
                         if (!valid) throw SecurityException()
                         send(envelope(id).put("result", reply))
                     }
+                } catch (authError: CalendarPreDispatchAuthException) {
+                    sendCalendarAuthError(id, authError.code, authError.message)
                 } catch (_: CancellationException) {
                     if (supervisor.isActive) error(id, 4403)
                 } catch (_: SecurityException) {
@@ -726,7 +742,9 @@ internal class PhoneBridge(
         pending[id] = Pending(sid, job, ticket, null)
         job.invokeOnCompletion {
             pending.remove(id)
-            if (!entered.get() && supervisor.isActive) error(id, 4403)
+            if (!entered.get() && supervisor.isActive) {
+                sendCalendarAuthError(id, "cancelled", "Calendar request was cancelled before execution.")
+            }
         }
         job.start()
     }
@@ -736,9 +754,15 @@ internal class PhoneBridge(
         envelope: JSONObject,
         ticket: Long,
     ): JSONObject {
-        val handler = calendarHandler ?: throw SecurityException()
-        val subject = calendarSubject?.invoke() ?: throw SecurityException()
-        if (subject.botProfile != profile) throw SecurityException()
+        val handler =
+            calendarHandler
+                ?: throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization is unavailable.")
+        val subject =
+            calendarSubject?.invoke()
+                ?: throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization is unavailable.")
+        if (subject.botProfile != profile) {
+            throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization does not match this Bot.")
+        }
         val callId = (envelope.opt("call_id") as? String).orEmpty()
         val idempotencyKey = (envelope.opt("idempotency_key") as? String).orEmpty()
         val channel = (envelope.opt("channel") as? String).orEmpty()
@@ -751,13 +775,22 @@ internal class PhoneBridge(
                 callId = callId,
                 idempotencyKey = idempotencyKey,
                 channel = channel,
-                inForeground = true,
+                inForeground = inForegroundProvider(),
                 screenUnlocked = phoneLock.unlocked(),
                 turnEpoch = owner.epoch,
             )
         return handler(ownership, requestJson) {
             !live(ticket) || scope(owner.session) != owner
         }.body
+    }
+
+    private fun sendCalendarAuthError(
+        id: String,
+        code: String,
+        message: String,
+    ) {
+        val body = JSONObject().put("error", message).put("code", code)
+        send(envelope(id).put("result", JSONObject().put("ok", true).put("value", body)))
     }
 
     private suspend fun authorize(

@@ -10,7 +10,6 @@ from . import events
 CHANNEL = events.CHANNEL
 PLUGIN_ID = events.PLUGIN_ID
 CLIENT_REQUEST_NAME = events.CLIENT_REQUEST_NAME
-RPC_METHOD = events.RPC_METHOD
 SCHEMA = events.SCHEMA
 handle = events.handle
 

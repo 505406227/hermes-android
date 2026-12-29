@@ -26,7 +26,6 @@ PLUGIN_ID = "phone_calendar"
 CLIENT_REQUEST_NAME = "calendar.execute"
 CHANNEL = "LOCAL_CALENDAR_BRIDGE"
 REMINDER_OWNER = "system_calendar"
-RPC_METHOD = "device.calendar"
 RPC_TIMEOUT_S = 20.0
 
 ACTIONS = frozenset(("list_calendars", "list", "find", "create", "reschedule", "update", "delete"))
@@ -629,10 +628,13 @@ def _run_client(args, request_client, cancelled, task_id, session_id, call_id) -
             return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
         return _error_dict("timeout", "Calendar read timed out.")
     except Exception as exc:
-        if getattr(exc, "reason", None) == "failed":
-            return _error_dict("authorization_required", "Calendar request was refused.")
+        # Per upstream hermes_cli/plugin_rpc.py:25-32,73-79, reason="failed" means
+        # the client handler raised an error and does NOT prove authorization denial.
+        # Mutating calls with uncertain replies must report outcome_unknown.
         if is_mutating:
             return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
+        if getattr(exc, "reason", None) == "failed":
+            return _error_dict("bridge_error", "Calendar request failed.")
         return _error_dict("bridge_unavailable", "Phone calendar is unavailable.")
     return _sanitize_public_response(result)
 

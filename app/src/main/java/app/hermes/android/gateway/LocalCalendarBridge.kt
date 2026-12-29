@@ -1,5 +1,6 @@
 package app.hermes.android.gateway
 
+import android.content.Context
 import app.hermes.android.CalendarDetailLevel
 import app.hermes.android.CalendarProviderBackend
 import app.hermes.android.CalendarRecurrenceScope
@@ -18,9 +19,11 @@ import app.hermes.android.MobileGrantPolicyEngine
 import app.hermes.android.MobileGrantStore
 import app.hermes.android.MobileGrantSubject
 import app.hermes.android.MobileOperationType
+import app.hermes.android.accountPreferences
+import app.hermes.android.commitOrRestore
+import app.hermes.android.phoneTextDigest
 import app.hermes.android.reliableSinglePrimaryCalendar
 import org.json.JSONArray
-import org.json.JSONException
 import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
@@ -32,12 +35,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Protocol constants for the task-bound `phone_calendar` seam over `PhoneBridge`.
+ * Protocol constants for the task-bound `phone_calendar` seam over official `plugin.request`.
  *
- * Channel isolation & reuse invariants (#1263):
- * - Dispatched strictly through `PhoneBridge` (`device.calendar`) with authenticated
- *   `(serverOrigin, accountIdentity, deviceId, botProfile, sessionId, taskId, callId,
- *   idempotencyKey)` ownership — zero standalone HTTP listener or env-bearer bypass.
+ * Channel isolation & reuse invariants (#1263, #1273, #1280):
+ * - Dispatched strictly through upstream v1.1.2 `ctx.request_client` (`plugin.request`) with
+ *   authenticated `(serverOrigin, accountIdentity, deviceId, botProfile, sessionId, taskId,
+ *   callId, idempotencyKey)` ownership — zero standalone HTTP listener, zero `device.calendar`
+ *   fallback, and zero `UserDeviceDescriptor` requirement for calendar-only users.
  * - Strictly isolated from `CONNECTOR_V2`.
  * - Reuses `MobileCalendarExecutor`, `CalendarProviderBackend`, `MobileGrantPolicyEngine`,
  *   and `MobileGrantStore` directly; system Calendar is the sole owner of events and
@@ -48,7 +52,7 @@ internal object LocalCalendarBridgeProtocol {
     const val CLIENT_REQUEST_NAME = "calendar.execute"
     const val CHANNEL = "LOCAL_CALENDAR_BRIDGE"
     const val REMINDER_OWNER = "system_calendar"
-    const val RPC_METHOD = "device.calendar"
+    const val MAX_RECEIPT_ENTRIES = 512
     const val MAX_REQUEST_BYTES = 65_536
     const val MAX_TITLE_LEN = 1_000
     const val MAX_NOTES_LEN = 4_000
@@ -313,6 +317,187 @@ internal class InMemoryLocalCalendarIdempotencyLedger : LocalCalendarIdempotency
     }
 }
 
+internal interface LocalCalendarReceiptStorage {
+    val syncLock: Any
+        get() = this
+
+    fun readAll(): Map<String, String>
+
+    fun writeEntry(
+        key: String,
+        value: String?,
+    ): Boolean
+}
+
+internal class InMemoryLocalCalendarReceiptStorage : LocalCalendarReceiptStorage {
+    private val map = ConcurrentHashMap<String, String>()
+
+    override fun readAll(): Map<String, String> = map.toMap()
+
+    override fun writeEntry(
+        key: String,
+        value: String?,
+    ): Boolean {
+        if (value == null) map.remove(key) else map[key] = value
+        return true
+    }
+}
+
+internal class SharedPrefsLocalCalendarReceiptStorage(
+    context: Context,
+    accountKey: String,
+) : LocalCalendarReceiptStorage {
+    override val syncLock: Any = sharedLocks.computeIfAbsent(accountKey) { Any() }
+    private val prefs = context.applicationContext.accountPreferences("phone_calendar_receipts", accountKey)
+
+    override fun readAll(): Map<String, String> =
+        prefs.all.mapNotNull { (k, v) -> if (v is String) k to v else null }.toMap()
+
+    override fun writeEntry(
+        key: String,
+        value: String?,
+    ): Boolean = prefs.commitOrRestore(mapOf(key to value))
+
+    private companion object {
+        val sharedLocks = ConcurrentHashMap<String, Any>()
+    }
+}
+
+/**
+ * Durable receipt ledger surviving app backgrounding and process restarts (#1280).
+ *
+ * Persists only keyed digests and non-sensitive structural receipt fields (never event titles,
+ * notes, or locations). Corrupt entries or pre-restart `in_flight` rows fail closed as
+ * `outcome_unknown` so restarts never silently duplicate calendar writes.
+ */
+internal class DurableLocalCalendarIdempotencyLedger(
+    private val storage: LocalCalendarReceiptStorage,
+    private val maxEntries: Int = LocalCalendarBridgeProtocol.MAX_RECEIPT_ENTRIES,
+) : LocalCalendarIdempotencyLedger {
+
+    private fun entryKey(scopedKey: String): String = "r:${phoneTextDigest(scopedKey)}"
+
+    private fun minimalReceiptJson(response: LocalCalendarResponse): JSONObject {
+        val src = response.body
+        val out = JSONObject()
+        for (field in listOf("channel", "reminder_owner", "created", "updated", "deleted", "silent", "applied_scope", "event_id")) {
+            if (src.has(field) && !src.isNull(field)) out.put(field, src.get(field))
+        }
+        src.optJSONObject("event")?.let { ev ->
+            if (!out.has("event_id") && ev.has("id")) out.put("event_id", ev.get("id"))
+            if (ev.has("calendar_id")) out.put("calendar_id", ev.get("calendar_id"))
+        }
+        if (src.has("calendar_id") && !out.has("calendar_id")) out.put("calendar_id", src.get("calendar_id"))
+        for (listField in listOf("active_alert_times", "silenced_alert_times")) {
+            src.optJSONArray(listField)?.let { out.put(listField, JSONArray(it.toString())) }
+        }
+        return out
+    }
+
+    private fun pruneCompletedIfNeeded(keepKey: String) {
+        val all = storage.readAll()
+        if (all.size < maxEntries) return
+        val completed =
+            all.entries
+                .filter { it.key != keepKey }
+                .mapNotNull { (k, raw) ->
+                    runCatching {
+                        val obj = JSONObject(raw)
+                        if (obj.optString("state") == "completed") k to obj.optLong("ts", 0L) else null
+                    }.getOrNull()
+                }.sortedBy { it.second }
+        val excess = all.size - maxEntries + 1
+        completed.take(maxOf(0, excess)).forEach { (k, _) -> storage.writeEntry(k, null) }
+    }
+
+    override fun claimOrGet(
+        scopedKey: String,
+        nowWallMs: Long,
+    ): LocalCalendarClaimResult =
+        synchronized(storage.syncLock) {
+            val key = entryKey(scopedKey)
+            val raw = storage.readAll()[key]
+            if (raw != null) {
+                val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                return@synchronized when (parsed?.optString("state")) {
+                    "completed" -> {
+                        val status = parsed.optInt("status", 200)
+                        val body = parsed.optJSONObject("body")
+                        if (body != null) {
+                            LocalCalendarClaimResult.Replay(LocalCalendarResponse(status, body))
+                        } else {
+                            LocalCalendarClaimResult.PreviousUnknown(
+                                "outcome_unknown",
+                                "The write outcome could not be confirmed.",
+                            )
+                        }
+                    }
+                    "in_flight" -> LocalCalendarClaimResult.AlreadyInFlight
+                    "unknown" ->
+                        LocalCalendarClaimResult.PreviousUnknown(
+                            parsed.optString("code", "outcome_unknown"),
+                            parsed.optString("message", "The write outcome could not be confirmed."),
+                        )
+                    else ->
+                        LocalCalendarClaimResult.PreviousUnknown(
+                            "outcome_unknown",
+                            "The write outcome could not be confirmed.",
+                        )
+                }
+            }
+            pruneCompletedIfNeeded(key)
+            val row = JSONObject().put("state", "in_flight").put("ts", nowWallMs).toString()
+            check(storage.writeEntry(key, row)) { "Failed to persist calendar receipt" }
+            LocalCalendarClaimResult.Claimed
+        }
+
+    override fun complete(
+        scopedKey: String,
+        response: LocalCalendarResponse,
+        nowWallMs: Long,
+    ) {
+        synchronized(storage.syncLock) {
+            val row =
+                JSONObject()
+                    .put("state", "completed")
+                    .put("status", response.status)
+                    .put("body", minimalReceiptJson(response))
+                    .put("ts", nowWallMs)
+                    .toString()
+            storage.writeEntry(entryKey(scopedKey), row)
+        }
+    }
+
+    override fun recordUnknown(
+        scopedKey: String,
+        code: String,
+        message: String,
+        nowWallMs: Long,
+    ) {
+        synchronized(storage.syncLock) {
+            val row =
+                JSONObject()
+                    .put("state", "unknown")
+                    .put("code", code)
+                    .put("message", message)
+                    .put("ts", nowWallMs)
+                    .toString()
+            storage.writeEntry(entryKey(scopedKey), row)
+        }
+    }
+
+    override fun abortBeforeCommit(scopedKey: String) {
+        synchronized(storage.syncLock) {
+            val key = entryKey(scopedKey)
+            val raw = storage.readAll()[key] ?: return@synchronized
+            val state = runCatching { JSONObject(raw).optString("state") }.getOrNull()
+            if (state == "in_flight") {
+                storage.writeEntry(key, null)
+            }
+        }
+    }
+}
+
 /**
  * Policy seam backed by [MobileGrantPolicyEngine] and [MobileGrantStore] so Stage 4 shares one
  * grant system across connector and `LOCAL_CALENDAR_BRIDGE` without duplicating grant storage.
@@ -388,7 +573,7 @@ internal class LocalCalendarTaskException(
 ) : RuntimeException(message)
 
 /**
- * Task-bound `phone_calendar` handler for Stage 4 integration into `PhoneBridge` (`device.calendar`).
+ * Task-bound `phone_calendar` handler for `PhoneBridge` (`plugin.request`).
  *
  * Delegates storage/reminders directly to [CalendarProviderBackend] / [MobileCalendarExecutor]
  * (where `b4cdd815`'s `AndroidCalendarProviderBackend` modifies only `Reminders.METHOD_ALERT`
@@ -466,7 +651,13 @@ internal class PhoneCalendarTaskHandler(
         val scopedKey = ownership.scopedIdempotencyKey()
         val nowWallMs = wallClock()
         if (isMutating) {
-            when (val claim = ledger.claimOrGet(scopedKey, nowWallMs)) {
+            val claim =
+                try {
+                    ledger.claimOrGet(scopedKey, nowWallMs)
+                } catch (_: Exception) {
+                    return errorResponse(500, "bridge_error", "Calendar receipt storage unavailable.", ownership)
+                }
+            when (claim) {
                 LocalCalendarClaimResult.Claimed -> Unit
                 is LocalCalendarClaimResult.Replay -> {
                     val replayedBody = JSONObject(claim.response.body.toString()).put("replayed", true)
@@ -1779,18 +1970,5 @@ internal class PhoneCalendarTaskHandler(
             body.put("candidates", JSONArray(candidates.map(::candidateJson)))
         }
         return LocalCalendarResponse(status, body)
-    }
-
-    companion object {
-        /**
-         * Helper for Stage 4 `PhoneBridge` dispatch: extracts strictly validated `request` object
-         * from a `device.calendar` JSON-RPC frame while refusing any missing/spoofed ownership.
-         */
-        fun parseRpcPayload(params: JSONObject): JSONObject =
-            try {
-                params.getJSONObject("request")
-            } catch (_: JSONException) {
-                throw LocalCalendarTaskException(400, "invalid_request", "request object is required.")
-            }
     }
 }

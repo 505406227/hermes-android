@@ -101,6 +101,8 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
         self.assertEqual(tool["toolset"], "phone_calendar")
         source = Path(events.__file__).read_text(encoding="utf-8")
         self.assertNotIn("route_for_task", source)
+        self.assertNotIn("device.calendar", source)
+        self.assertNotIn("RPC_METHOD", source)
         self.assertNotIn("import uuid", source)
         self.assertNotIn('kwargs.get("tool_call_id")', source)
         self.assertNotIn("http.client", source)
@@ -210,10 +212,14 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
             raise _StubClientError("no viewer answered", reason="unanswered")
 
         def raise_failed(sid, name, payload, *, timeout):
-            raise _StubClientError("refused", reason="failed")
+            raise _StubClientError("handler threw", reason="failed")
+
+        def return_auth_denied(sid, name, payload, *, timeout):
+            return {"error": "Calendar authorization has been revoked.", "code": "authorization_revoked"}
 
         tool_unanswered = self._register(raise_unanswered)
         tool_failed = self._register(raise_failed)
+        tool_denied = self._register(return_auth_denied)
         kw = {"task_id": "task-7", "session_id": "sess-7"}
         with self._mock_runtime():
             with _bind_upstream_call("call-u"):
@@ -223,7 +229,13 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
                 }, **kw))
                 rd = json.loads(tool_unanswered["handler"]({"action": "list_calendars"}, **kw))
             with _bind_upstream_call("call-f"):
-                refused = json.loads(tool_failed["handler"]({
+                mut_failed = json.loads(tool_failed["handler"]({
+                    "action": "create", "title": "Dentist",
+                    "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
+                }, **kw))
+                rd_failed = json.loads(tool_failed["handler"]({"action": "list_calendars"}, **kw))
+            with _bind_upstream_call("call-d"):
+                denied = json.loads(tool_denied["handler"]({
                     "action": "create", "title": "Dentist",
                     "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
                 }, **kw))
@@ -234,8 +246,19 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
             "outcome_unknown": True,
         })
         self.assertEqual(rd, {"error": "Phone calendar is unavailable.", "code": "bridge_unavailable"})
-        self.assertEqual(refused, {"error": "Calendar request was refused.", "code": "authorization_required"})
-        for payload in (mut, rd, refused):
+        # Upstream reason="failed" is NOT proof of authorization denial.
+        self.assertEqual(mut_failed, {
+            "error": "The write outcome could not be confirmed.",
+            "code": "outcome_unknown",
+            "outcome_unknown": True,
+        })
+        self.assertEqual(rd_failed, {"error": "Calendar request failed.", "code": "bridge_error"})
+        # Explicit authorization denial from the handler remains distinct.
+        self.assertEqual(denied, {
+            "error": "Calendar authorization has been revoked.",
+            "code": "authorization_revoked",
+        })
+        for payload in (mut, rd, mut_failed, rd_failed, denied):
             for token in forbidden:
                 self.assertNotIn(token.lower(), json.dumps(payload).lower())
 

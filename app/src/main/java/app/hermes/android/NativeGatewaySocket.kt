@@ -1300,7 +1300,7 @@ internal class NativeGatewaySocket(
                             }
                         }
                     }
-                    "device.authorize", "device.exec", "device.release", "device.cancel", "device.calendar" -> {
+                    "device.authorize", "device.exec", "device.release", "device.cancel" -> {
                         val id = deviceRequestId(frame)
                         if (id == null) {
                             extractJsonRpcRequestId(frame)?.let { rawId ->
