@@ -4,12 +4,16 @@ import android.content.Context
 import app.hermes.android.CalendarDetailLevel
 import app.hermes.android.CalendarProviderBackend
 import app.hermes.android.CalendarRecurrenceScope
+import app.hermes.android.ConfirmationReason
+import app.hermes.android.DEFAULT_PHONE_PROMPT_TIMEOUT_MILLIS
 import app.hermes.android.DenialReason
 import app.hermes.android.MobileActionAccessRequest
+import app.hermes.android.MobileActionReview
 import app.hermes.android.MobileCalendarCreateInput
 import app.hermes.android.MobileCalendarEventRecord
 import app.hermes.android.MobileCalendarExecutor
 import app.hermes.android.MobileCalendarInfo
+import app.hermes.android.MobileCalendarTargetOption
 import app.hermes.android.MobileCalendarUpdateInput
 import app.hermes.android.MobileCapability
 import app.hermes.android.MobileCapabilityGrant
@@ -21,8 +25,15 @@ import app.hermes.android.MobileGrantSubject
 import app.hermes.android.MobileOperationType
 import app.hermes.android.accountPreferences
 import app.hermes.android.commitOrRestore
+import app.hermes.android.formatCalendarSyncConsequenceZh
+import app.hermes.android.formatCalendarTargetDisplayLabelZh
+import app.hermes.android.mobileCalendarIdentityFingerprint
 import app.hermes.android.phoneTextDigest
 import app.hermes.android.reliableSinglePrimaryCalendar
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Duration
@@ -32,6 +43,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -573,6 +585,77 @@ internal interface LocalCalendarRecurringBackend {
     ): Boolean
 }
 
+internal data class LocalCalendarConfirmationRequest(
+    val id: String,
+    val ownership: LocalCalendarOwnership,
+    val operation: MobileOperationType,
+    val action: String,
+    val review: MobileActionReview,
+    val requireConfirmation: MobileGrantDecision.RequireConfirmation,
+)
+
+internal data class LocalCalendarConfirmationResult(
+    val approved: Boolean,
+    val selectedCalendarId: String? = null,
+    val reasonCode: String? = null,
+)
+
+internal interface LocalCalendarConfirmer {
+    suspend fun confirm(
+        request: LocalCalendarConfirmationRequest,
+        isCancelled: () -> Boolean,
+    ): LocalCalendarConfirmationResult
+}
+
+/**
+ * Process-local rendezvous connecting [PhoneCalendarTaskHandler] to the active foreground
+ * [MobileForegroundActionConfirmDialog] host (even for calendar-only users with no CONNECTOR_V2
+ * pairing). Serializes concurrent prompts so dialogs never overwrite each other.
+ */
+internal object LocalCalendarConfirmationHub : LocalCalendarConfirmer {
+    private class HostEntry(
+        val accountIdentity: String,
+        val profile: String,
+        val isActive: () -> Boolean,
+        val presenter: suspend (LocalCalendarConfirmationRequest, () -> Boolean) -> LocalCalendarConfirmationResult,
+    )
+
+    private val hosts = CopyOnWriteArrayList<HostEntry>()
+    private val promptMutex = Mutex()
+
+    fun registerHost(
+        accountIdentity: String,
+        profile: String,
+        isActive: () -> Boolean,
+        presenter: suspend (LocalCalendarConfirmationRequest, () -> Boolean) -> LocalCalendarConfirmationResult,
+    ): AutoCloseable {
+        val entry = HostEntry(accountIdentity, profile, isActive, presenter)
+        hosts.add(entry)
+        return AutoCloseable { hosts.remove(entry) }
+    }
+
+    override suspend fun confirm(
+        request: LocalCalendarConfirmationRequest,
+        isCancelled: () -> Boolean,
+    ): LocalCalendarConfirmationResult {
+        if (!request.ownership.inForeground || !request.ownership.screenUnlocked) {
+            return LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable")
+        }
+        return promptMutex.withLock {
+            if (isCancelled()) {
+                return@withLock LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled")
+            }
+            val host =
+                hosts.lastOrNull {
+                    it.accountIdentity == request.ownership.subject.accountIdentity &&
+                        it.profile == request.ownership.subject.botProfile &&
+                        it.isActive()
+                } ?: return@withLock LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable")
+            host.presenter(request, isCancelled)
+        }
+    }
+}
+
 internal class LocalCalendarTaskException(
     val status: Int,
     val code: String,
@@ -597,6 +680,8 @@ internal class PhoneCalendarTaskHandler(
     private val activeScopeCheck: (LocalCalendarOwnership) -> Boolean = { true },
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
+    private val confirmer: LocalCalendarConfirmer? = null,
+    private val confirmationTimeoutMs: Long = DEFAULT_PHONE_PROMPT_TIMEOUT_MILLIS,
 ) {
     constructor(
         backend: CalendarProviderBackend,
@@ -608,6 +693,8 @@ internal class PhoneCalendarTaskHandler(
         activeScopeCheck: (LocalCalendarOwnership) -> Boolean = { true },
         wallClock: () -> Long = System::currentTimeMillis,
         zoneProvider: () -> ZoneId = ZoneId::systemDefault,
+        confirmer: LocalCalendarConfirmer? = null,
+        confirmationTimeoutMs: Long = DEFAULT_PHONE_PROMPT_TIMEOUT_MILLIS,
     ) : this(
         backend = backend,
         grantEvaluator = MobileGrantPolicyEvaluator(grantStore, policyEngine),
@@ -617,11 +704,23 @@ internal class PhoneCalendarTaskHandler(
         activeScopeCheck = activeScopeCheck,
         wallClock = wallClock,
         zoneProvider = zoneProvider,
+        confirmer = confirmer,
+        confirmationTimeoutMs = confirmationTimeoutMs,
     )
 
     private data class ParsedTimestamp(
         val instant: Instant,
         val offset: ZoneOffset,
+    )
+
+    private data class ApprovedConfirmation(
+        val grantId: String,
+        val selectedCalendarId: String? = null,
+    )
+
+    private data class AuthorizedGrant(
+        val grant: MobileCapabilityGrant,
+        val approval: ApprovedConfirmation? = null,
     )
 
     private data class ResolvedTarget(
@@ -630,9 +729,16 @@ internal class PhoneCalendarTaskHandler(
         val scope: LocalCalendarRecurrenceScope?,
         val instanceStart: Instant?,
         val appliedScope: String,
+        val approval: ApprovedConfirmation? = null,
     )
 
     fun handle(
+        ownership: LocalCalendarOwnership,
+        requestJson: JSONObject,
+        isCancelled: () -> Boolean = { false },
+    ): LocalCalendarResponse = runBlocking { handleSuspending(ownership, requestJson, isCancelled) }
+
+    suspend fun handleSuspending(
         ownership: LocalCalendarOwnership,
         requestJson: JSONObject,
         isCancelled: () -> Boolean = { false },
@@ -773,31 +879,36 @@ internal class PhoneCalendarTaskHandler(
         return null
     }
 
-    private fun handleListCalendars(
+    private suspend fun handleListCalendars(
         ownership: LocalCalendarOwnership,
         isCancelled: () -> Boolean,
     ): JSONObject {
         checkLive(ownership, isCancelled)
-        val grant =
-            requireAuthorized(
+        if (!backend.hasReadPermission()) {
+            throw LocalCalendarTaskException(403, "authorization_required", "Calendar read permission is not granted.")
+        }
+        val auth =
+            authorizeWithInlineConfirm(
                 ownership = ownership,
                 operation = MobileOperationType.READ,
                 action = "list_calendars",
                 requestedCalendarIds = emptySet(),
                 writableCalendarIds = null,
                 detailLevel = CalendarDetailLevel.FULL_DETAILS,
+                reviewTitle = "查看系统日历列表",
+                reviewDetails = "允许 ${ownership.subject.botProfile} 查看已授权的日历名称与写入属性。",
+                isCancelled = isCancelled,
             )
-        if (!backend.hasReadPermission()) {
-            throw LocalCalendarTaskException(403, "authorization_required", "Calendar read permission is not granted.")
-        }
         val visible =
             executor
                 .listCalendars(includeReadOnly = true)
-                .filter { grant.dataScope.allCalendars || it.id in grant.dataScope.calendarIds }
+                .filter { auth.grant.dataScope.allCalendars || it.id in auth.grant.dataScope.calendarIds }
+        checkLive(ownership, isCancelled)
+        consumeOnceIfNeeded(ownership, auth.grant)
         return JSONObject().put("calendars", JSONArray(visible.map(::calendarInfoJson)))
     }
 
-    private fun handleList(
+    private suspend fun handleList(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
@@ -811,7 +922,20 @@ internal class PhoneCalendarTaskHandler(
         val query = optionalString(json, "query", LocalCalendarBridgeProtocol.MAX_QUERY_LEN, allowNewline = false)
         val limit = optionalLimit(json)
         val windowDays = Duration.between(start.instant, end.instant).toMillis() / 86_400_000.0
-        val effectiveIds = resolveReadableCalendarIds(ownership, requestedIds, windowDays, "list", isCancelled)
+        val (effectiveIds, grant) =
+            resolveReadableCalendarIds(
+                ownership = ownership,
+                requestedIds = requestedIds,
+                windowDays = windowDays,
+                action = "list",
+                reviewTitle = "查看日程",
+                reviewDetails =
+                    buildString {
+                        append("时间范围：${start.instant} 至 ${end.instant}")
+                        if (query != null) append("\n关键词：$query")
+                    },
+                isCancelled = isCancelled,
+            )
         val matches =
             backend
                 .queryEvents(effectiveIds, start.instant, end.instant, zoneProvider())
@@ -819,6 +943,7 @@ internal class PhoneCalendarTaskHandler(
                 .filter { matchesQuery(it, query) }
                 .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
         checkLive(ownership, isCancelled)
+        consumeOnceIfNeeded(ownership, grant)
         val bounded = if (limit != null) matches.take(limit) else matches
         return JSONObject()
             .put("events", JSONArray(bounded.map(::eventJson)))
@@ -827,7 +952,7 @@ internal class PhoneCalendarTaskHandler(
             .put("calendar_ids", JSONArray(effectiveIds.sorted()))
     }
 
-    private fun handleFind(
+    private suspend fun handleFind(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
@@ -843,7 +968,20 @@ internal class PhoneCalendarTaskHandler(
         val windowDays = Duration.between(searchStart, searchEnd).toMillis() / 86_400_000.0
         val requestedIds = optionalCalendarIds(json)
         val limit = optionalLimit(json)
-        val effectiveIds = resolveReadableCalendarIds(ownership, requestedIds, windowDays, "find", isCancelled)
+        val (effectiveIds, grant) =
+            resolveReadableCalendarIds(
+                ownership = ownership,
+                requestedIds = requestedIds,
+                windowDays = windowDays,
+                action = "find",
+                reviewTitle = "查找日程",
+                reviewDetails =
+                    buildString {
+                        if (query != null) append("关键词：$query\n")
+                        append("时间范围：$searchStart 至 $searchEnd")
+                    },
+                isCancelled = isCancelled,
+            )
         val matches =
             backend
                 .queryEvents(effectiveIds, searchStart, searchEnd, zoneProvider())
@@ -851,6 +989,7 @@ internal class PhoneCalendarTaskHandler(
                 .filter { matchesQuery(it, query) }
                 .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
         checkLive(ownership, isCancelled)
+        consumeOnceIfNeeded(ownership, grant)
         val bounded = if (limit != null) matches.take(limit) else matches
         return JSONObject()
             .put("events", JSONArray(bounded.map(::eventJson)))
@@ -861,7 +1000,7 @@ internal class PhoneCalendarTaskHandler(
             .put("calendar_ids", JSONArray(effectiveIds.sorted()))
     }
 
-    private fun handleCreate(
+    private suspend fun handleCreate(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
@@ -902,22 +1041,71 @@ internal class PhoneCalendarTaskHandler(
                 if (rrule != null) add("rrule")
                 if (reminderMinutes.isNotEmpty()) add("reminder_minutes")
             }
-        val grant =
-            requireAuthorized(
+        val preAuth =
+            authorizeWithInlineConfirm(
                 ownership = ownership,
                 operation = MobileOperationType.CREATE,
                 action = "create",
                 requestedCalendarIds = if (requestedCalId != null) setOf(requestedCalId) else emptySet(),
                 writableCalendarIds = realWritableIds,
                 requestedFields = requestedFields,
+                allowPrompt = false,
+                isCancelled = isCancelled,
             )
         val authorizedIds =
-            if (grant.dataScope.allCalendars) {
+            if (preAuth.grant.dataScope.allCalendars) {
                 realWritableIds
             } else {
-                grant.dataScope.calendarIds.intersect(realWritableIds)
+                preAuth.grant.dataScope.calendarIds.intersect(realWritableIds)
             }
-        val targetCalendarId = resolveTargetWritableCalendar(requestedCalId, realWritable, authorizedIds)
+        if (requestedCalId != null && requestedCalId !in authorizedIds) {
+            throw LocalCalendarTaskException(403, "calendar_not_authorized", "Requested calendar is not authorized for writing.")
+        }
+        val candidateInfos =
+            if (requestedCalId != null) {
+                realWritable.filter { it.id == requestedCalId }
+            } else {
+                realWritable.filter { it.id in authorizedIds }
+            }
+        if (candidateInfos.isEmpty()) {
+            throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
+        }
+        val targetOptions = buildCalendarTargetOptions(candidateInfos, realWritable)
+        val baseDetails =
+            buildString {
+                append("标题：$title\n")
+                append("时间：${formatInstant(start.instant, effectiveZone)} 至 ${formatInstant(end.instant, effectiveZone)}")
+                if (reminderMinutes.isNotEmpty()) append("\n提前提醒：${reminderMinutes.joinToString("、")} 分钟")
+                if (location != null) append("\n地点：$location")
+                if (rrule != null) append("\n重复规则：$rrule")
+            }
+        val preselectedId = requestedCalId ?: reliableSinglePrimaryCalendar(candidateInfos)?.id
+        val auth =
+            authorizeWithInlineConfirm(
+                ownership = ownership,
+                operation = MobileOperationType.CREATE,
+                action = "create",
+                requestedCalendarIds = if (requestedCalId != null) setOf(requestedCalId) else emptySet(),
+                writableCalendarIds = realWritableIds,
+                requestedFields = requestedFields,
+                reviewTitle = "新增日程",
+                reviewDetails =
+                    if (targetOptions.size == 1) {
+                        "$baseDetails\n目标日历：${targetOptions.single().displayLabel}\n${targetOptions.single().syncConsequence}"
+                    } else {
+                        baseDetails
+                    },
+                baseDetailsWithoutTarget = if (targetOptions.size > 1) baseDetails else null,
+                calendarTargets = targetOptions,
+                preselectedCalendarId = preselectedId,
+                isCancelled = isCancelled,
+            )
+        val chosenCalId =
+            auth.approval?.selectedCalendarId
+                ?: resolveTargetWritableCalendar(requestedCalId, realWritable, authorizedIds)
+        if (chosenCalId !in authorizedIds) {
+            throw LocalCalendarTaskException(403, "calendar_not_authorized", "Selected calendar is not authorized for writing.")
+        }
         val input =
             MobileCalendarCreateInput(
                 title = title,
@@ -925,7 +1113,7 @@ internal class PhoneCalendarTaskHandler(
                 end = end.instant,
                 notes = notes,
                 location = location,
-                calendarId = targetCalendarId,
+                calendarId = chosenCalId,
                 allDay = allDay,
                 timezone = effectiveZone,
                 rrule = rrule,
@@ -937,16 +1125,17 @@ internal class PhoneCalendarTaskHandler(
                 beforeCommit = {
                     checkLive(ownership, isCancelled)
                     val rechecked =
-                        requireAuthorized(
+                        requireAuthorizedAfterDecision(
                             ownership = ownership,
                             operation = MobileOperationType.CREATE,
                             action = "create",
-                            requestedCalendarIds = setOf(targetCalendarId),
+                            requestedCalendarIds = setOf(chosenCalId),
                             writableCalendarIds = realWritableIds,
                             requestedFields = requestedFields,
+                            approved = auth.approval,
                         )
                     val stillAllowed =
-                        rechecked.dataScope.allCalendars || targetCalendarId in rechecked.dataScope.calendarIds
+                        rechecked.dataScope.allCalendars || chosenCalId in rechecked.dataScope.calendarIds
                     if (!stillAllowed) {
                         throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
                     }
@@ -963,7 +1152,7 @@ internal class PhoneCalendarTaskHandler(
             .put("active_alert_times", JSONArray(alertPairs(created).map { it.second }))
     }
 
-    private fun handleReschedule(
+    private suspend fun handleReschedule(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
@@ -990,7 +1179,29 @@ internal class PhoneCalendarTaskHandler(
                 if (requestedReminders != null) add("reminder_minutes")
                 if (explicitZone != null) add("timezone")
             }
-        val target = resolveMutationTarget(ownership, json, MobileOperationType.UPDATE, "reschedule", requestedFields, isCancelled)
+        val target =
+            resolveMutationTarget(
+                ownership = ownership,
+                json = json,
+                operation = MobileOperationType.UPDATE,
+                action = "reschedule",
+                requestedFields = requestedFields,
+                isCancelled = isCancelled,
+                reviewTitle = "修改日程时间",
+                reviewDetailBuilder = { ev, scope ->
+                    val prevZone = resolvedZone(ev.timezone)
+                    val nextZone = explicitZone ?: prevZone
+                    val duration = Duration.between(ev.start, ev.end).takeIf { !it.isNegative && !it.isZero } ?: Duration.ofHours(1)
+                    val endInstant = newEnd?.instant ?: newStart.instant.plus(duration)
+                    buildString {
+                        append("日程：${ev.title}\n")
+                        append("原时间：${formatInstant(ev.start, prevZone)} 至 ${formatInstant(ev.end, prevZone)}\n")
+                        append("新时间：${formatInstant(newStart.instant, nextZone)} 至 ${formatInstant(endInstant, nextZone)}")
+                        if (requestedReminders != null) append("\n提前提醒：${requestedReminders.joinToString("、")} 分钟")
+                        if (scope != null) append("\n重复范围：${scope.wireValue}")
+                    }
+                },
+            )
         val existing = target.event
         val baseStart = target.instanceStart ?: existing.start
         val baseDuration =
@@ -1022,6 +1233,7 @@ internal class PhoneCalendarTaskHandler(
                 destinationCalendarId = null,
                 writableCalendarIds = realWritableIds,
                 requestedFields = requestedFields,
+                approved = target.approval,
                 isCancelled = isCancelled,
                 commitAttempted = commitAttempted,
             )
@@ -1048,7 +1260,7 @@ internal class PhoneCalendarTaskHandler(
             .put("applied_scope", target.appliedScope)
     }
 
-    private fun handleUpdate(
+    private suspend fun handleUpdate(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
@@ -1101,21 +1313,52 @@ internal class PhoneCalendarTaskHandler(
                 if (rrule != null || clearRrule) add("rrule")
                 if (reminderMinutes != null) add("reminder_minutes")
             }
-        val target = resolveMutationTarget(ownership, json, MobileOperationType.UPDATE, "update", requestedFields, isCancelled)
+        val target =
+            resolveMutationTarget(
+                ownership = ownership,
+                json = json,
+                operation = MobileOperationType.UPDATE,
+                action = "update",
+                requestedFields = requestedFields,
+                isCancelled = isCancelled,
+                reviewTitle = "修改日程",
+                reviewDetailBuilder = { ev, scope ->
+                    buildString {
+                        append("日程：${ev.title}\n")
+                        if (title != null) append("新标题：$title\n")
+                        if (start != null) append("新开始：${formatInstant(start.instant, explicitZone ?: resolvedZone(ev.timezone))}\n")
+                        if (end != null) append("新结束：${formatInstant(end.instant, explicitZone ?: resolvedZone(ev.timezone))}\n")
+                        if (targetCalId != null) append("移动到日历：$targetCalId\n")
+                        if (reminderMinutes != null) append("提前提醒：${reminderMinutes.joinToString("、")} 分钟\n")
+                        if (clearNotes) append("清除备注\n")
+                        if (clearLocation) append("清除地点\n")
+                        if (clearRrule) append("清除重复规则\n")
+                        if (scope != null) append("重复范围：${scope.wireValue}")
+                    }.trimEnd()
+                },
+            )
         val existing = target.event
         val realWritable = backend.listCalendars(includeReadOnly = false).filter { it.writable }
         val realWritableIds = realWritable.mapTo(hashSetOf()) { it.id }
         val authorizedWritable = linkedSetOf(existing.calendarId)
+        var effectiveApproval = target.approval
         if (targetCalId != null) {
-            val destGrant =
-                requireAuthorized(
+            val destAuth =
+                authorizeWithInlineConfirm(
                     ownership = ownership,
                     operation = MobileOperationType.UPDATE,
                     action = "update",
                     requestedCalendarIds = setOf(targetCalId),
                     writableCalendarIds = realWritableIds,
                     requestedFields = requestedFields,
+                    approved = effectiveApproval,
+                    allowPrompt = effectiveApproval == null,
+                    reviewTitle = "移动日程至目标日历",
+                    reviewDetails = "日程：${existing.title}\n目标日历：$targetCalId",
+                    isCancelled = isCancelled,
                 )
+            val destGrant = destAuth.grant
+            effectiveApproval = effectiveApproval ?: destAuth.approval
             val destAllowed =
                 if (destGrant.dataScope.allCalendars) realWritableIds else destGrant.dataScope.calendarIds.intersect(realWritableIds)
             resolveTargetWritableCalendar(targetCalId, realWritable, destAllowed)
@@ -1153,6 +1396,7 @@ internal class PhoneCalendarTaskHandler(
                 destinationCalendarId = targetCalId,
                 writableCalendarIds = realWritableIds,
                 requestedFields = requestedFields,
+                approved = effectiveApproval,
                 isCancelled = isCancelled,
                 commitAttempted = commitAttempted,
             )
@@ -1174,14 +1418,32 @@ internal class PhoneCalendarTaskHandler(
             .put("applied_scope", target.appliedScope)
     }
 
-    private fun handleDelete(
+    private suspend fun handleDelete(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
         commitAttempted: AtomicBoolean,
         committed: AtomicBoolean,
     ): JSONObject {
-        val target = resolveMutationTarget(ownership, json, MobileOperationType.DELETE, "delete", emptySet(), isCancelled)
+        val target =
+            resolveMutationTarget(
+                ownership = ownership,
+                json = json,
+                operation = MobileOperationType.DELETE,
+                action = "delete",
+                requestedFields = emptySet(),
+                isCancelled = isCancelled,
+                reviewTitle = "删除日程",
+                reviewDetailBuilder = { ev, scope ->
+                    val zone = resolvedZone(ev.timezone)
+                    buildString {
+                        append("日程：${ev.title}\n")
+                        append("时间：${formatInstant(ev.start, zone)} 至 ${formatInstant(ev.end, zone)}")
+                        if (scope != null) append("\n重复范围：${scope.wireValue}")
+                        append("\n删除后系统日历提醒将一并取消。")
+                    }
+                },
+            )
         val existing = target.event
         val baseStart = target.instanceStart ?: existing.start
         val silencedAlerts = alertPairs(existing, baseStart).map { it.second }
@@ -1195,6 +1457,7 @@ internal class PhoneCalendarTaskHandler(
                 destinationCalendarId = null,
                 writableCalendarIds = realWritableIds,
                 requestedFields = emptySet(),
+                approved = target.approval,
                 isCancelled = isCancelled,
                 commitAttempted = commitAttempted,
             )
@@ -1268,6 +1531,7 @@ internal class PhoneCalendarTaskHandler(
         destinationCalendarId: String?,
         writableCalendarIds: Set<String>,
         requestedFields: Set<String>,
+        approved: ApprovedConfirmation?,
         isCancelled: () -> Boolean,
         commitAttempted: AtomicBoolean,
     ) {
@@ -1279,13 +1543,14 @@ internal class PhoneCalendarTaskHandler(
                 setOf(expected.calendarId)
             }
         val rechecked =
-            requireAuthorized(
+            requireAuthorizedAfterDecision(
                 ownership = ownership,
                 operation = operation,
                 action = action,
                 requestedCalendarIds = requested,
                 writableCalendarIds = writableCalendarIds,
                 requestedFields = requestedFields,
+                approved = approved,
             )
         val stillAllowed = rechecked.dataScope.allCalendars || requested.all { it in rechecked.dataScope.calendarIds }
         if (!stillAllowed) {
@@ -1325,16 +1590,21 @@ internal class PhoneCalendarTaskHandler(
         }
     }
 
-    private fun resolveReadableCalendarIds(
+    private suspend fun resolveReadableCalendarIds(
         ownership: LocalCalendarOwnership,
         requestedIds: Set<String>,
         windowDays: Double,
         action: String,
+        reviewTitle: String,
+        reviewDetails: String,
         isCancelled: () -> Boolean,
-    ): Set<String> {
+    ): Pair<Set<String>, MobileCapabilityGrant> {
         checkLive(ownership, isCancelled)
-        val grant =
-            requireAuthorized(
+        if (!backend.hasReadPermission()) {
+            throw LocalCalendarTaskException(403, "authorization_required", "Calendar read permission is not granted.")
+        }
+        val auth =
+            authorizeWithInlineConfirm(
                 ownership = ownership,
                 operation = MobileOperationType.READ,
                 action = action,
@@ -1342,13 +1612,13 @@ internal class PhoneCalendarTaskHandler(
                 writableCalendarIds = null,
                 detailLevel = CalendarDetailLevel.FULL_DETAILS,
                 windowDays = windowDays,
+                reviewTitle = reviewTitle,
+                reviewDetails = reviewDetails,
+                isCancelled = isCancelled,
             )
-        if (!backend.hasReadPermission()) {
-            throw LocalCalendarTaskException(403, "authorization_required", "Calendar read permission is not granted.")
-        }
         val realIds = executor.listCalendars(includeReadOnly = true).mapTo(hashSetOf()) { it.id }
         val allowed =
-            if (grant.dataScope.allCalendars) realIds else grant.dataScope.calendarIds.intersect(realIds)
+            if (auth.grant.dataScope.allCalendars) realIds else auth.grant.dataScope.calendarIds.intersect(realIds)
         if (allowed.isEmpty()) {
             throw LocalCalendarTaskException(403, "calendar_not_authorized", "No authorized calendars are available.")
         }
@@ -1356,9 +1626,9 @@ internal class PhoneCalendarTaskHandler(
             if (!allowed.containsAll(requestedIds)) {
                 throw LocalCalendarTaskException(403, "calendar_not_authorized", "Requested calendar is not authorized.")
             }
-            return requestedIds
+            return requestedIds to auth.grant
         }
-        return allowed
+        return allowed to auth.grant
     }
 
     private fun resolveTargetWritableCalendar(
@@ -1388,13 +1658,15 @@ internal class PhoneCalendarTaskHandler(
             )
     }
 
-    private fun resolveMutationTarget(
+    private suspend fun resolveMutationTarget(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         operation: MobileOperationType,
         action: String,
         requestedFields: Set<String>,
         isCancelled: () -> Boolean,
+        reviewTitle: String,
+        reviewDetailBuilder: (MobileCalendarEventRecord, LocalCalendarRecurrenceScope?) -> String,
     ): ResolvedTarget {
         val eventId = optionalString(json, "event_id", LocalCalendarBridgeProtocol.MAX_ID_LEN, allowNewline = false)
         val query = optionalString(json, "query", LocalCalendarBridgeProtocol.MAX_QUERY_LEN, allowNewline = false)
@@ -1424,8 +1696,9 @@ internal class PhoneCalendarTaskHandler(
         if (!backend.hasReadPermission() || !backend.hasWritePermission()) {
             throw LocalCalendarTaskException(403, "authorization_required", "Calendar read/write permission is not granted.")
         }
-        val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
-        val (matched, writeGrant) =
+        val realWritable = backend.listCalendars(includeReadOnly = false).filter { it.writable }
+        val realWritableIds = realWritable.mapTo(hashSetOf()) { it.id }
+        val matched =
             if (eventId != null) {
                 if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
                     throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
@@ -1460,13 +1733,15 @@ internal class PhoneCalendarTaskHandler(
                             "Requested calendar is not authorized for writing.",
                         )
                     }
-                    requireAuthorized(
+                    authorizeWithInlineConfirm(
                         ownership = ownership,
                         operation = operation,
                         action = action,
                         requestedCalendarIds = requestedIds,
                         writableCalendarIds = realWritableIds,
                         requestedFields = requestedFields,
+                        allowPrompt = false,
+                        isCancelled = isCancelled,
                     )
                 }
                 val event =
@@ -1486,15 +1761,16 @@ internal class PhoneCalendarTaskHandler(
                         "Target event calendar is not in the requested calendar_ids.",
                     )
                 }
-                val scopedGrant =
-                    requireAuthorized(
-                        ownership = ownership,
-                        operation = operation,
-                        action = action,
-                        requestedCalendarIds = setOf(event.calendarId),
-                        writableCalendarIds = realWritableIds,
-                        requestedFields = requestedFields,
-                    )
+                authorizeWithInlineConfirm(
+                    ownership = ownership,
+                    operation = operation,
+                    action = action,
+                    requestedCalendarIds = setOf(event.calendarId),
+                    writableCalendarIds = realWritableIds,
+                    requestedFields = requestedFields,
+                    allowPrompt = false,
+                    isCancelled = isCancelled,
+                )
                 if (query != null && !event.title.contains(query, ignoreCase = true)) {
                     throw LocalCalendarTaskException(
                         409,
@@ -1502,22 +1778,24 @@ internal class PhoneCalendarTaskHandler(
                         "event_id does not match the supplied query.",
                     )
                 }
-                event to scopedGrant
+                event
             } else {
-                val readGrant =
-                    requireAuthorized(
+                val readAuth =
+                    authorizeWithInlineConfirm(
                         ownership = ownership,
                         operation = MobileOperationType.READ,
                         action = action,
                         requestedCalendarIds = requestedIds,
                         writableCalendarIds = null,
                         detailLevel = CalendarDetailLevel.FULL_DETAILS,
+                        allowPrompt = false,
+                        isCancelled = isCancelled,
                     )
                 val readAllowed =
-                    if (readGrant.dataScope.allCalendars) {
+                    if (readAuth.grant.dataScope.allCalendars) {
                         realWritableIds
                     } else {
-                        readGrant.dataScope.calendarIds.intersect(realWritableIds)
+                        readAuth.grant.dataScope.calendarIds.intersect(realWritableIds)
                     }
                 val searchCalendars =
                     if (requestedIds.isNotEmpty()) {
@@ -1538,8 +1816,6 @@ internal class PhoneCalendarTaskHandler(
                 val now = Instant.ofEpochMilli(wallClock())
                 val from = windowStart?.instant ?: now.minus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
                 val until = windowEnd?.instant ?: now.plus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
-                // Instances.CONTENT_URI returns one row per recurring occurrence sharing the same event.id.
-                // Deduplicate by event ID and resolve recurring series back to the master row before conflict checks.
                 val matchingRows =
                     backend
                         .queryEvents(searchCalendars, from, until, zoneProvider())
@@ -1560,20 +1836,20 @@ internal class PhoneCalendarTaskHandler(
                         else -> {
                             val onlyId = groupedById.keys.single()
                             val rows = groupedById.getValue(onlyId)
-                            val master = backend.getEventById(onlyId) ?: rows.first()
-                            master
+                            backend.getEventById(onlyId) ?: rows.first()
                         }
                     }
-                val scopedGrant =
-                    requireAuthorized(
-                        ownership = ownership,
-                        operation = operation,
-                        action = action,
-                        requestedCalendarIds = setOf(resolved.calendarId),
-                        writableCalendarIds = realWritableIds,
-                        requestedFields = requestedFields,
-                    )
-                resolved to scopedGrant
+                authorizeWithInlineConfirm(
+                    ownership = ownership,
+                    operation = operation,
+                    action = action,
+                    requestedCalendarIds = setOf(resolved.calendarId),
+                    writableCalendarIds = realWritableIds,
+                    requestedFields = requestedFields,
+                    allowPrompt = false,
+                    isCancelled = isCancelled,
+                )
+                resolved
             }
         val recurring = !matched.rrule.isNullOrBlank()
         if (recurring && scope == null) {
@@ -1585,16 +1861,102 @@ internal class PhoneCalendarTaskHandler(
             )
         }
         val effectiveScope = if (recurring) checkNotNull(scope) else null
+        if ((effectiveScope == LocalCalendarRecurrenceScope.THIS_ONLY || effectiveScope == LocalCalendarRecurrenceScope.FOLLOWING) &&
+            recurringBackend == null
+        ) {
+            throw UnsupportedOperationException("Recurring split scope is not supported by this backend.")
+        }
+        val targetInfo = realWritable.filter { it.id == matched.calendarId }
+        val targetOptions = buildCalendarTargetOptions(targetInfo, realWritable)
+        val detailBody =
+            buildString {
+                append(reviewDetailBuilder(matched, effectiveScope))
+                if (targetOptions.size == 1) {
+                    append("\n目标日历：${targetOptions.single().displayLabel}")
+                    append("\n${targetOptions.single().syncConsequence}")
+                }
+            }
+        val auth =
+            authorizeWithInlineConfirm(
+                ownership = ownership,
+                operation = operation,
+                action = action,
+                requestedCalendarIds = setOf(matched.calendarId),
+                writableCalendarIds = realWritableIds,
+                requestedFields = requestedFields,
+                reviewTitle = reviewTitle,
+                reviewDetails = detailBody,
+                calendarTargets = targetOptions,
+                preselectedCalendarId = matched.calendarId,
+                allowPrompt = true,
+                isCancelled = isCancelled,
+            )
         return ResolvedTarget(
             event = matched,
-            grant = writeGrant,
+            grant = auth.grant,
             scope = effectiveScope,
             instanceStart = if (recurring) instanceStart else null,
             appliedScope = effectiveScope?.wireValue ?: "single",
+            approval = auth.approval,
         )
     }
 
-    private fun requireAuthorized(
+    private fun buildCalendarTargetOptions(
+        candidates: List<MobileCalendarInfo>,
+        allWritable: List<MobileCalendarInfo>,
+    ): List<MobileCalendarTargetOption> =
+        candidates.map { info ->
+            MobileCalendarTargetOption(
+                id = info.id,
+                title = info.title.ifBlank { "未命名日历" },
+                accountName = info.accountName,
+                accountType = info.accountType,
+                primary = info.primary,
+                fingerprint = mobileCalendarIdentityFingerprint(info),
+                displayLabel = formatCalendarTargetDisplayLabelZh(info, allWritable),
+                syncConsequence = formatCalendarSyncConsequenceZh(info.accountName, info.accountType),
+            )
+        }
+
+    private fun formatInstant(
+        instant: Instant,
+        zone: ZoneId,
+    ): String = LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(instant.atZone(zone))
+
+    private fun buildAccessRequest(
+        ownership: LocalCalendarOwnership,
+        operation: MobileOperationType,
+        action: String,
+        requestedCalendarIds: Set<String>,
+        writableCalendarIds: Set<String>?,
+        detailLevel: CalendarDetailLevel?,
+        windowDays: Double?,
+        requestedFields: Set<String>,
+    ): MobileActionAccessRequest =
+        MobileActionAccessRequest(
+            subject = ownership.subject,
+            capability = MobileCapability.CALENDAR,
+            operation = operation,
+            actionName = "phone_calendar.$action",
+            requestId = ownership.callId,
+            nowWallMs = wallClock(),
+            taskId = ownership.taskId,
+            sessionId = ownership.sessionId,
+            requestedCalendarIds = requestedCalendarIds,
+            writableCalendarIds = writableCalendarIds,
+            requestedCalendarDetails = detailLevel,
+            requestedWindowDays = windowDays,
+            requestedFields = requestedFields,
+            inForeground = ownership.inForeground,
+            screenUnlocked = ownership.screenUnlocked,
+            osPermissionGranted =
+                if (operation == MobileOperationType.READ) backend.hasReadPermission() else backend.hasWritePermission(),
+        )
+
+    private fun isInlineConfirmable(reason: ConfirmationReason): Boolean =
+        reason == ConfirmationReason.ALWAYS_ASK || reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY
+
+    private suspend fun authorizeWithInlineConfirm(
         ownership: LocalCalendarOwnership,
         operation: MobileOperationType,
         action: String,
@@ -1603,38 +1965,179 @@ internal class PhoneCalendarTaskHandler(
         detailLevel: CalendarDetailLevel? = null,
         windowDays: Double? = null,
         requestedFields: Set<String> = emptySet(),
+        approved: ApprovedConfirmation? = null,
+        allowPrompt: Boolean = true,
+        reviewTitle: String = "确认日历操作",
+        reviewDetails: String = "",
+        baseDetailsWithoutTarget: String? = null,
+        calendarTargets: List<MobileCalendarTargetOption> = emptyList(),
+        preselectedCalendarId: String? = null,
+        isCancelled: () -> Boolean = { false },
+    ): AuthorizedGrant {
+        if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
+            throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+        }
+        val request =
+            buildAccessRequest(
+                ownership = ownership,
+                operation = operation,
+                action = action,
+                requestedCalendarIds = requestedCalendarIds,
+                writableCalendarIds = writableCalendarIds,
+                detailLevel = detailLevel,
+                windowDays = windowDays,
+                requestedFields = requestedFields,
+            )
+        return when (val decision = grantEvaluator.evaluate(request)) {
+            is MobileGrantDecision.AllowAutonomous -> AuthorizedGrant(decision.grant, approved)
+            is MobileGrantDecision.Deny -> {
+                val code = if (decision.reason == DenialReason.REVOKED) "authorization_revoked" else "authorization_required"
+                throw LocalCalendarTaskException(403, code, decision.detail)
+            }
+            is MobileGrantDecision.RequireConfirmation -> {
+                if (approved != null) {
+                    val grant = decision.grant
+                    if (!isInlineConfirmable(decision.reason) || grant == null || grant.grantId != approved.grantId) {
+                        throw LocalCalendarTaskException(
+                            403,
+                            "authorization_revoked",
+                            "Calendar authorization changed before execution.",
+                        )
+                    }
+                    return AuthorizedGrant(grant, approved)
+                }
+                if (!isInlineConfirmable(decision.reason)) {
+                    throw LocalCalendarTaskException(403, "authorization_required", decision.detail)
+                }
+                val grant =
+                    decision.grant
+                        ?: throw LocalCalendarTaskException(403, "authorization_required", decision.detail)
+                if (!allowPrompt) {
+                    return AuthorizedGrant(grant, null)
+                }
+                if (confirmer == null || !ownership.inForeground || !ownership.screenUnlocked) {
+                    throw LocalCalendarTaskException(
+                        403,
+                        "confirmation_unavailable",
+                        "Foreground confirmation is unavailable for this calendar request.",
+                    )
+                }
+                val review =
+                    MobileActionReview(
+                        title = reviewTitle,
+                        details = reviewDetails.ifBlank { decision.detail },
+                        deadline = wallClock() + confirmationTimeoutMs,
+                        reason = decision.reason,
+                        calendarTargets = calendarTargets,
+                        preselectedCalendarId = preselectedCalendarId,
+                        baseDetailsWithoutTarget = baseDetailsWithoutTarget,
+                    )
+                val prompt =
+                    LocalCalendarConfirmationRequest(
+                        id = "${ownership.callId}:${ownership.idempotencyKey}",
+                        ownership = ownership,
+                        operation = operation,
+                        action = "phone_calendar.$action",
+                        review = review,
+                        requireConfirmation = decision.copy(review = review),
+                    )
+                val answer =
+                    withTimeoutOrNull(confirmationTimeoutMs) {
+                        confirmer.confirm(prompt, isCancelled)
+                    } ?: throw LocalCalendarTaskException(409, "confirmation_timeout", "Calendar confirmation timed out.")
+                if (!answer.approved) {
+                    val code =
+                        when {
+                            isCancelled() -> "cancelled"
+                            answer.reasonCode == "confirmation_unavailable" -> "confirmation_unavailable"
+                            answer.reasonCode == "cancelled" -> "cancelled"
+                            else -> "user_cancelled"
+                        }
+                    val message =
+                        when (code) {
+                            "cancelled" -> "Calendar request cancelled."
+                            "confirmation_unavailable" -> "Foreground confirmation is unavailable for this calendar request."
+                            else -> "Calendar action was cancelled by the user."
+                        }
+                    throw LocalCalendarTaskException(if (code == "cancelled") 409 else 403, code, message)
+                }
+                checkLive(ownership, isCancelled)
+                val selectedCalId = answer.selectedCalendarId
+                if (calendarTargets.size > 1) {
+                    if (selectedCalId == null || calendarTargets.none { it.id == selectedCalId }) {
+                        throw LocalCalendarTaskException(
+                            403,
+                            "calendar_not_authorized",
+                            "Selected calendar is not authorized.",
+                        )
+                    }
+                }
+                val recheckCalIds =
+                    if (selectedCalId != null && calendarTargets.size > 1) setOf(selectedCalId) else requestedCalendarIds
+                val approval = ApprovedConfirmation(grantId = grant.grantId, selectedCalendarId = selectedCalId)
+                val rechecked =
+                    requireAuthorizedAfterDecision(
+                        ownership = ownership,
+                        operation = operation,
+                        action = action,
+                        requestedCalendarIds = recheckCalIds,
+                        writableCalendarIds = writableCalendarIds,
+                        detailLevel = detailLevel,
+                        windowDays = windowDays,
+                        requestedFields = requestedFields,
+                        approved = approval,
+                    )
+                AuthorizedGrant(rechecked, approval)
+            }
+        }
+    }
+
+    private fun requireAuthorizedAfterDecision(
+        ownership: LocalCalendarOwnership,
+        operation: MobileOperationType,
+        action: String,
+        requestedCalendarIds: Set<String>,
+        writableCalendarIds: Set<String>?,
+        detailLevel: CalendarDetailLevel? = null,
+        windowDays: Double? = null,
+        requestedFields: Set<String> = emptySet(),
+        approved: ApprovedConfirmation?,
     ): MobileCapabilityGrant {
         if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
             throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
         }
-        val osPermitted =
-            if (operation == MobileOperationType.READ) backend.hasReadPermission() else backend.hasWritePermission()
         val request =
-            MobileActionAccessRequest(
-                subject = ownership.subject,
-                capability = MobileCapability.CALENDAR,
+            buildAccessRequest(
+                ownership = ownership,
                 operation = operation,
-                actionName = "phone_calendar.$action",
-                requestId = ownership.callId,
-                nowWallMs = wallClock(),
-                taskId = ownership.taskId,
-                sessionId = ownership.sessionId,
+                action = action,
                 requestedCalendarIds = requestedCalendarIds,
                 writableCalendarIds = writableCalendarIds,
-                requestedCalendarDetails = detailLevel,
-                requestedWindowDays = windowDays,
+                detailLevel = detailLevel,
+                windowDays = windowDays,
                 requestedFields = requestedFields,
-                inForeground = ownership.inForeground,
-                screenUnlocked = ownership.screenUnlocked,
-                osPermissionGranted = osPermitted,
             )
         return when (val decision = grantEvaluator.evaluate(request)) {
             is MobileGrantDecision.AllowAutonomous -> decision.grant
-            is MobileGrantDecision.RequireConfirmation ->
-                throw LocalCalendarTaskException(403, "authorization_required", decision.detail)
             is MobileGrantDecision.Deny -> {
                 val code = if (decision.reason == DenialReason.REVOKED) "authorization_revoked" else "authorization_required"
                 throw LocalCalendarTaskException(403, code, decision.detail)
+            }
+            is MobileGrantDecision.RequireConfirmation -> {
+                val grant = decision.grant
+                if (approved != null &&
+                    isInlineConfirmable(decision.reason) &&
+                    grant != null &&
+                    grant.grantId == approved.grantId
+                ) {
+                    grant
+                } else {
+                    throw LocalCalendarTaskException(
+                        403,
+                        "authorization_revoked",
+                        "Calendar authorization changed before execution.",
+                    )
+                }
             }
         }
     }

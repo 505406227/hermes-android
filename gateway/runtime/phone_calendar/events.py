@@ -26,7 +26,7 @@ PLUGIN_ID = "phone_calendar"
 CLIENT_REQUEST_NAME = "calendar.execute"
 CHANNEL = "LOCAL_CALENDAR_BRIDGE"
 REMINDER_OWNER = "system_calendar"
-RPC_TIMEOUT_S = 20.0
+RPC_TIMEOUT_S = 180.0
 
 ACTIONS = frozenset(("list_calendars", "list", "find", "create", "reschedule", "update", "delete"))
 MUTATING_ACTIONS = frozenset(("create", "reschedule", "update", "delete"))
@@ -127,6 +127,9 @@ _SAFE_ERROR_CODES = frozenset((
     "calendar_not_authorized",
     "authorization_required",
     "authorization_revoked",
+    "user_cancelled",
+    "confirmation_unavailable",
+    "confirmation_timeout",
     "origin_forbidden",
     "payload_too_large",
     "outcome_unknown",

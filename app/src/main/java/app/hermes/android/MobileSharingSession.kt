@@ -1807,6 +1807,13 @@ internal fun describeMobileOperation(operation: String): String =
     when (operation.trim().lowercase()) {
         "calendar.events" -> "查看日历"
         "calendar.create" -> "新增日程"
+        "phone_calendar.list_calendars" -> "查看日历列表"
+        "phone_calendar.list" -> "查看日历"
+        "phone_calendar.find" -> "查找日程"
+        "phone_calendar.create" -> "新增日程"
+        "phone_calendar.reschedule" -> "修改日程时间"
+        "phone_calendar.update" -> "修改日程"
+        "phone_calendar.delete" -> "删除日程"
         "reminders.list" -> "查看提醒事项"
         "reminders.create" -> "新增提醒事项"
         "reminders.complete" -> "完成提醒事项"

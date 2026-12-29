@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import app.hermes.android.gateway.DurableLocalCalendarIdempotencyLedger
+import app.hermes.android.gateway.LocalCalendarConfirmationHub
 import app.hermes.android.gateway.LocalCalendarOwnership
 import app.hermes.android.gateway.LocalCalendarResponse
 import app.hermes.android.gateway.PhoneCalendarTaskHandler
@@ -1368,7 +1369,7 @@ internal class NativeGateway private constructor(
                         val isOnDevice = family.phone != null
                         val serverOrigin = origin.toString().trimEnd('/')
                         val grantStore = if (isOnDevice) MobileGrantStore.forContext(app) else null
-                        val calendarHandler: ((LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? =
+                        val calendarHandler: (suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? =
                             if (isOnDevice && grantStore != null) {
                                 val taskHandler =
                                     PhoneCalendarTaskHandler(
@@ -1384,8 +1385,9 @@ internal class NativeGateway private constructor(
                                                 family.accountIdentity() == ownership.subject.accountIdentity &&
                                                 phoneProfileAccess(ownership.subject.botProfile).current
                                         },
+                                        confirmer = LocalCalendarConfirmationHub,
                                     )
-                                taskHandler::handle
+                                taskHandler::handleSuspending
                             } else {
                                 null
                             }

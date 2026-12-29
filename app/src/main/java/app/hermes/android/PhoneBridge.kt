@@ -180,7 +180,7 @@ internal class PhoneEndpoint(
     private val calendarSubjectProvider: () -> MobileGrantSubject? = {
         resolveActiveCalendarSubject(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
     },
-    private val calendarHandler: ((LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
+    private val calendarHandler: (suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
     private val inForegroundProvider: () -> Boolean = { AndroidUpdates.isAppProcessForeground(context) },
 ) {
     val folders = PhoneFolders(context)
@@ -434,7 +434,7 @@ internal class PhoneBridge(
     private val createExecution: ((PhoneCallScope, PhoneFileRequest, Long, () -> Boolean, () -> Unit) -> PhoneExecution)? = null,
     private val deviceBridgeEnabled: Boolean = true,
     private val calendarEnabled: Boolean = false,
-    private val calendarHandler: ((LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
+    private val calendarHandler: (suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
     private val calendarSubject: (() -> MobileGrantSubject?)? = null,
     private val inForegroundProvider: () -> Boolean = { false },
 ) {
@@ -755,7 +755,7 @@ internal class PhoneBridge(
         job.start()
     }
 
-    private fun executeCalendar(
+    private suspend fun executeCalendar(
         owner: PhoneCallScope,
         envelope: JSONObject,
     ): JSONObject {

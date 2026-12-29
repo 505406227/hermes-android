@@ -3,7 +3,9 @@ package app.hermes.android.gateway
 import app.hermes.android.CalendarDetailLevel
 import app.hermes.android.CalendarProviderBackend
 import app.hermes.android.CalendarRecurrenceScope
+import app.hermes.android.ConfirmationReason
 import app.hermes.android.InMemoryMobileGrantStorage
+import app.hermes.android.MobileActionReview
 import app.hermes.android.MobileCalendarCreateInput
 import app.hermes.android.MobileCalendarEventRecord
 import app.hermes.android.MobileCalendarInfo
@@ -12,11 +14,14 @@ import app.hermes.android.MobileCapability
 import app.hermes.android.MobileCapabilityGrant
 import app.hermes.android.MobileConfirmationMode
 import app.hermes.android.MobileDataScope
+import app.hermes.android.MobileGrantDecision
 import app.hermes.android.MobileGrantDuration
 import app.hermes.android.MobileGrantPolicyEngine
 import app.hermes.android.MobileGrantStore
 import app.hermes.android.MobileGrantSubject
 import app.hermes.android.MobileOperationType
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -29,6 +34,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class LocalCalendarBridgeTest {
     private val alertMethod = 1
@@ -759,6 +765,277 @@ class LocalCalendarBridgeTest {
         assertEquals(500, overflowRes.status)
         assertEquals(1, fullStorage.readAll().size)
     }
+
+    @Test
+    fun inlineRequireConfirmationAndOnceGrantExactConsumption() =
+        runBlocking {
+            val backend = FakeCalendarBackend()
+            backend.calendars.add(MobileCalendarInfo("cal-2", 2L, "Work", "sync@example", "com.google", writable = true))
+            val createJson =
+                JSONObject()
+                    .put("action", "create")
+                    .put("title", "Confirm Me")
+                    .put("start", "2026-12-30T09:00:00+08:00")
+                    .put("end", "2026-12-30T10:00:00+08:00")
+                    .put("calendar_id", "cal-1")
+
+            fun makeStore(
+                ops: Set<MobileOperationType>,
+                mode: MobileConfirmationMode,
+                duration: MobileGrantDuration,
+                calendarIds: Set<String> = setOf("cal-1"),
+                localMutations: Boolean = true,
+            ): MobileGrantStore =
+                MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs }).apply {
+                    upsert(
+                        MobileCapabilityGrant(
+                            grantId = "g-1",
+                            subject = subject,
+                            capability = MobileCapability.CALENDAR,
+                            allowedOperations = ops,
+                            dataScope = MobileDataScope(calendarIds = calendarIds, calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                            confirmationMode = mode,
+                            duration = duration,
+                            createdAtWallMs = nowMs - 1_000L,
+                            localCalendarMutationsGranted = localMutations,
+                        ),
+                    )
+                }
+
+            // (1) ALWAYS_ASK create: approve executes ONCE in same request (no double prompt in beforeCommit).
+            val prompts = AtomicInteger(0)
+            val seenReviews = mutableListOf<LocalCalendarConfirmationRequest>()
+            val alwaysStore =
+                makeStore(
+                    ops = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                    mode = MobileConfirmationMode.ALWAYS_ASK,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                )
+            var nextDecision = LocalCalendarConfirmationResult(approved = true)
+            val fakeConfirmer =
+                object : LocalCalendarConfirmer {
+                    override suspend fun confirm(
+                        request: LocalCalendarConfirmationRequest,
+                        isCancelled: () -> Boolean,
+                    ): LocalCalendarConfirmationResult {
+                        prompts.incrementAndGet()
+                        seenReviews.add(request)
+                        return nextDecision
+                    }
+                }
+            val askHandler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = alwaysStore,
+                    policyEngine = MobileGrantPolicyEngine(alwaysStore),
+                    confirmer = fakeConfirmer,
+                    wallClock = { nowMs },
+                )
+            val created = askHandler.handleSuspending(ownership(callId = "ask-1", idempotencyKey = "idem-ask-1"), createJson)
+            assertEquals(200, created.status)
+            assertEquals(1, prompts.get())
+            assertTrue(seenReviews.single().review.details.contains("Confirm Me"))
+            assertEquals(1, backend.events.size)
+
+            // (2) Cancel returns user_cancelled and writes nothing.
+            nextDecision = LocalCalendarConfirmationResult(approved = false, reasonCode = "user_cancelled")
+            val cancelled = askHandler.handleSuspending(ownership(callId = "ask-2", idempotencyKey = "idem-ask-2"), createJson)
+            assertEquals(403, cancelled.status)
+            assertEquals("user_cancelled", cancelled.body.getString("code"))
+            assertEquals(1, backend.events.size)
+
+            // (3) Multi-calendar ambiguity picker selects cal-2 inline in same request.
+            val ambigStore =
+                makeStore(
+                    ops = setOf(MobileOperationType.CREATE),
+                    mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    calendarIds = setOf("cal-1", "cal-2"),
+                )
+            val pickerConfirmer =
+                object : LocalCalendarConfirmer {
+                    override suspend fun confirm(
+                        request: LocalCalendarConfirmationRequest,
+                        isCancelled: () -> Boolean,
+                    ): LocalCalendarConfirmationResult {
+                        assertEquals(2, request.review.calendarTargets.size)
+                        return LocalCalendarConfirmationResult(approved = true, selectedCalendarId = "cal-2")
+                    }
+                }
+            val ambigHandler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = ambigStore,
+                    policyEngine = MobileGrantPolicyEngine(ambigStore),
+                    confirmer = pickerConfirmer,
+                    wallClock = { nowMs },
+                )
+            val picked =
+                ambigHandler.handleSuspending(
+                    ownership(callId = "pick-1", idempotencyKey = "idem-pick-1"),
+                    JSONObject(createJson.toString()).apply { remove("calendar_id") },
+                )
+            assertEquals(200, picked.status)
+            assertEquals("cal-2", picked.body.getJSONObject("event").getString("calendar_id"))
+
+            // (4) Revoked while waiting writes nothing and returns authorization_revoked.
+            val revokeConfirmer =
+                object : LocalCalendarConfirmer {
+                    override suspend fun confirm(
+                        request: LocalCalendarConfirmationRequest,
+                        isCancelled: () -> Boolean,
+                    ): LocalCalendarConfirmationResult {
+                        alwaysStore.revokeGrant(subject, "g-1", nowMs)
+                        return LocalCalendarConfirmationResult(approved = true)
+                    }
+                }
+            val revokeHandler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = alwaysStore,
+                    policyEngine = MobileGrantPolicyEngine(alwaysStore),
+                    confirmer = revokeConfirmer,
+                    wallClock = { nowMs },
+                )
+            val revokedRes = revokeHandler.handleSuspending(ownership(callId = "rev-1", idempotencyKey = "idem-rev-1"), createJson)
+            assertEquals(403, revokedRes.status)
+            assertEquals("authorization_revoked", revokedRes.body.getString("code"))
+            assertEquals(2, backend.events.size)
+
+            // (5) Background or missing host returns confirmation_unavailable without writing; timeout returns confirmation_timeout.
+            val bgStore =
+                makeStore(
+                    ops = setOf(MobileOperationType.CREATE),
+                    mode = MobileConfirmationMode.ALWAYS_ASK,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                )
+            val bgHandler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = bgStore,
+                    policyEngine = MobileGrantPolicyEngine(bgStore),
+                    confirmer = null,
+                    wallClock = { nowMs },
+                )
+            val noHost = bgHandler.handleSuspending(ownership(callId = "nh-1", idempotencyKey = "idem-nh-1"), createJson)
+            assertEquals(403, noHost.status)
+            assertEquals("confirmation_unavailable", noHost.body.getString("code"))
+
+            val hubRes =
+                LocalCalendarConfirmationHub.confirm(
+                    LocalCalendarConfirmationRequest(
+                        id = "hub-bg",
+                        ownership = ownership(inForeground = false),
+                        operation = MobileOperationType.CREATE,
+                        action = "phone_calendar.create",
+                        review = MobileActionReview("t", "d", nowMs + 1_000L),
+                        requireConfirmation =
+                            MobileGrantDecision.RequireConfirmation(
+                                ConfirmationReason.ALWAYS_ASK,
+                                null,
+                                "d",
+                            ),
+                    ),
+                ) { false }
+            assertFalse(hubRes.approved)
+            assertEquals("confirmation_unavailable", hubRes.reasonCode)
+
+            val slowConfirmer =
+                object : LocalCalendarConfirmer {
+                    override suspend fun confirm(
+                        request: LocalCalendarConfirmationRequest,
+                        isCancelled: () -> Boolean,
+                    ): LocalCalendarConfirmationResult {
+                        delay(500L)
+                        return LocalCalendarConfirmationResult(approved = true)
+                    }
+                }
+            val slowHandler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = bgStore,
+                    policyEngine = MobileGrantPolicyEngine(bgStore),
+                    confirmer = slowConfirmer,
+                    confirmationTimeoutMs = 50L,
+                    wallClock = { nowMs },
+                )
+            val timedOut = slowHandler.handleSuspending(ownership(callId = "to-1", idempotencyKey = "idem-to-1"), createJson)
+            assertEquals(409, timedOut.status)
+            assertEquals("confirmation_timeout", timedOut.body.getString("code"))
+            assertEquals(2, backend.events.size)
+
+            // (6a) Standalone READ with ONCE grant consumes once cleanly; 2nd standalone read denied (403).
+            val readOnceStore =
+                makeStore(
+                    ops = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                    mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.ONCE,
+                )
+            val readOnceHandler =
+                PhoneCalendarTaskHandler(backend, readOnceStore, MobileGrantPolicyEngine(readOnceStore), wallClock = { nowMs })
+            assertEquals(
+                200,
+                readOnceHandler
+                    .handleSuspending(
+                        ownership(callId = "ro-1", idempotencyKey = "idem-ro-1"),
+                        JSONObject().put("action", "list_calendars"),
+                    ).status,
+            )
+            assertEquals(
+                403,
+                readOnceHandler
+                    .handleSuspending(
+                        ownership(callId = "ro-2", idempotencyKey = "idem-ro-2"),
+                        JSONObject().put("action", "list_calendars"),
+                    ).status,
+            )
+
+            // (6b) Query-based reschedule with ONCE {READ, UPDATE} + ALWAYS_ASK: internal READ does NOT burn ONCE or prompt twice!
+            val writePrompts = AtomicInteger(0)
+            val writeOnceStore =
+                makeStore(
+                    ops = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                    mode = MobileConfirmationMode.ALWAYS_ASK,
+                    duration = MobileGrantDuration.ONCE,
+                )
+            val writeOnceHandler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = writeOnceStore,
+                    policyEngine = MobileGrantPolicyEngine(writeOnceStore),
+                    confirmer =
+                        object : LocalCalendarConfirmer {
+                            override suspend fun confirm(
+                                request: LocalCalendarConfirmationRequest,
+                                isCancelled: () -> Boolean,
+                            ): LocalCalendarConfirmationResult {
+                                writePrompts.incrementAndGet()
+                                return LocalCalendarConfirmationResult(approved = true)
+                            }
+                        },
+                    wallClock = { nowMs },
+                )
+            val moved =
+                writeOnceHandler.handleSuspending(
+                    ownership(callId = "wo-1", idempotencyKey = "idem-wo-1"),
+                    JSONObject()
+                        .put("action", "reschedule")
+                        .put("query", "Confirm Me")
+                        .put("new_start", "2026-12-30T10:00:00+08:00"),
+                )
+            assertEquals(200, moved.status)
+            assertEquals(1, writePrompts.get())
+            assertFalse(writeOnceStore.isGrantStillActive(subject, "g-1", nowMs, localCalendarHandlerEnabled = true))
+            val movedAgain =
+                writeOnceHandler.handleSuspending(
+                    ownership(callId = "wo-2", idempotencyKey = "idem-wo-2"),
+                    JSONObject()
+                        .put("action", "reschedule")
+                        .put("query", "Confirm Me")
+                        .put("new_start", "2026-12-30T11:00:00+08:00"),
+                )
+            assertEquals(403, movedAgain.status)
+        }
 
     @Test
     fun durableLedgerSurvivesRestartMultiClientBackgroundingAndPruningWithoutPii() {

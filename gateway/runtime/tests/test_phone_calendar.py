@@ -66,7 +66,7 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
         def fake_request_client(session_id, name, payload, *, timeout):
             self.assertEqual(session_id, "sess-cal-only")
             self.assertEqual(name, "calendar.execute")
-            self.assertEqual(timeout, 20.0)
+            self.assertEqual(timeout, 180.0)
             self.assertEqual(payload["channel"], "LOCAL_CALENDAR_BRIDGE")
             self.assertNotIn("device_id", payload)
             seen.append((payload["call_id"], payload["idempotency_key"], payload["request"]))
