@@ -619,11 +619,248 @@ internal interface LocalCalendarConfirmer {
  * [MobileForegroundActionConfirmDialog] host (even for calendar-only users with no CONNECTOR_V2
  * pairing). Serializes concurrent prompts so dialogs never overwrite each other.
  */
+internal data class LocalCalendarDiffSpec(
+    val action: String,
+    val ownership: LocalCalendarOwnership,
+    val existing: MobileCalendarEventRecord? = null,
+    val title: String? = null,
+    val start: Instant? = null,
+    val end: Instant? = null,
+    val zone: ZoneId? = null,
+    val explicitTimezoneChange: ZoneId? = null,
+    val allDay: Boolean? = null,
+    val location: String? = null,
+    val clearLocation: Boolean = false,
+    val notes: String? = null,
+    val clearNotes: Boolean = false,
+    val rrule: String? = null,
+    val clearRrule: Boolean = false,
+    val reminderMinutes: List<Int>? = null,
+    val recurrenceScope: LocalCalendarRecurrenceScope? = null,
+    val sourceCalendar: MobileCalendarInfo? = null,
+    val destinationCalendar: MobileCalendarInfo? = null,
+    val allWritableCalendars: List<MobileCalendarInfo> = emptyList(),
+    val query: String? = null,
+)
+
+private fun shortContextId(raw: String): String =
+    raw
+        .trim()
+        .take(12)
+        .ifBlank { "未命名" }
+
+private fun snippetZh(raw: String): String {
+    val clean =
+        raw
+            .trim()
+            .replace("\n", " ")
+    return if (clean.length > 40) clean.take(40) + "…" else clean
+}
+
+internal fun formatRecurrenceScopeZh(scope: LocalCalendarRecurrenceScope): String =
+    when (scope) {
+        LocalCalendarRecurrenceScope.THIS_ONLY -> "仅此一次"
+        LocalCalendarRecurrenceScope.FOLLOWING -> "此日程及后续"
+        LocalCalendarRecurrenceScope.ALL -> "整个重复系列"
+    }
+
+internal fun formatRruleZh(rrule: String): String {
+    val parts =
+        rrule
+            .trim()
+            .removePrefix("RRULE:")
+            .split(';')
+            .mapNotNull { segment ->
+                val idx = segment.indexOf('=')
+                if (idx <= 0) null else segment.substring(0, idx).uppercase() to segment.substring(idx + 1).uppercase()
+            }.toMap()
+    val interval = parts["INTERVAL"]?.toIntOrNull()?.takeIf { it > 1 } ?: 1
+    val freqUnit =
+        when (parts["FREQ"]) {
+            "DAILY" -> if (interval == 1) "每天" else "每 $interval 天"
+            "WEEKLY" -> if (interval == 1) "每周" else "每 $interval 周"
+            "MONTHLY" -> if (interval == 1) "每月" else "每 $interval 个月"
+            "YEARLY" -> if (interval == 1) "每年" else "每 $interval 年"
+            else -> return "自定义重复"
+        }
+    val dayMap =
+        mapOf(
+            "MO" to "周一",
+            "TU" to "周二",
+            "WE" to "周三",
+            "TH" to "周四",
+            "FR" to "周五",
+            "SA" to "周六",
+            "SU" to "周日",
+        )
+    val byDay =
+        parts["BYDAY"]
+            ?.split(',')
+            ?.mapNotNull { dayMap[it.trim()] }
+            ?.takeIf { it.isNotEmpty() }
+            ?.joinToString("、")
+    val count = parts["COUNT"]?.toIntOrNull()?.let { "共 $it 次" }
+    val until =
+        parts["UNTIL"]
+            ?.takeIf { it.length >= 8 && it.take(8).all { ch -> ch in '0'..'9' } }
+            ?.let { "至 ${it.substring(0, 4)}-${it.substring(4, 6)}-${it.substring(6, 8)}" }
+    return listOfNotNull(freqUnit, byDay, count, until).joinToString("，")
+}
+
+internal fun formatRemindersZh(
+    minutes: List<Int>,
+    isCreate: Boolean,
+): String {
+    val clean =
+        minutes
+            .filter { it >= 0 }
+            .distinct()
+            .sorted()
+    if (clean.isEmpty()) return if (isCreate) "不设置提醒" else "取消提醒"
+    val labels =
+        clean.map { m ->
+            when {
+                m == 0 -> "开始时"
+                m % 1440 == 0 -> "提前 ${m / 1440} 天"
+                m % 60 == 0 -> "提前 ${m / 60} 小时"
+                else -> "提前 $m 分钟"
+            }
+        }
+    return labels.joinToString("、") + "提醒"
+}
+
+private fun formatCalendarLabelZh(
+    info: MobileCalendarInfo?,
+    allWritable: List<MobileCalendarInfo>,
+): String {
+    if (info == null) return "未命名日历"
+    return formatCalendarTargetDisplayLabelZh(info, allWritable)
+}
+
+/**
+ * Single unified plain-Chinese review builder shared by `create`, `reschedule`, `update`,
+ * and `delete` confirmations so the dialog always reflects the final resolved payload diff.
+ */
+internal fun buildCalendarConfirmationSummary(
+    spec: LocalCalendarDiffSpec,
+    includeSingleTargetCalendar: Boolean = true,
+): String {
+    val fmt: (Instant, ZoneId) -> String = { instant, zone ->
+        LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(instant.atZone(zone))
+    }
+    val sessionLine = "会话：${shortContextId(spec.ownership.sessionId)} · 请求：${shortContextId(spec.ownership.callId)}"
+    val lines = mutableListOf(sessionLine)
+    val ev = spec.existing
+    if (spec.action == "create" || ev == null) {
+        val zone = spec.zone ?: ZoneOffset.UTC
+        spec.title?.let { lines.add("标题：$it") }
+        if (spec.start != null && spec.end != null) {
+            val allDayTag = if (spec.allDay == true) "（全天）" else ""
+            lines.add("时间：${fmt(spec.start, zone)} 至 ${fmt(spec.end, zone)}$allDayTag")
+        }
+        spec.location?.takeIf(String::isNotBlank)?.let { lines.add("地点：$it") }
+        spec.notes?.takeIf(String::isNotBlank)?.let { lines.add("备注：${snippetZh(it)}") }
+        spec.rrule?.takeIf(String::isNotBlank)?.let { lines.add("重复：${formatRruleZh(it)}") }
+        spec.reminderMinutes?.let { lines.add("提醒：${formatRemindersZh(it, isCreate = true)}") }
+        if (includeSingleTargetCalendar && spec.destinationCalendar != null) {
+            lines.add("目标日历：${formatCalendarLabelZh(spec.destinationCalendar, spec.allWritableCalendars)}")
+            lines.add(formatCalendarSyncConsequenceZh(spec.destinationCalendar.accountName, spec.destinationCalendar.accountType))
+        }
+        return lines.joinToString("\n")
+    }
+    val oldZone = runCatching { ZoneId.of(ev.timezone.trim()) }.getOrDefault(ZoneOffset.UTC)
+    val oldRange = "${fmt(ev.start, oldZone)} 至 ${fmt(ev.end, oldZone)}"
+    val sourceLabel = formatCalendarLabelZh(spec.sourceCalendar, spec.allWritableCalendars)
+    lines.add("日程：${ev.title}")
+    lines.add("当前时间：$oldRange")
+    lines.add("当前日历：$sourceLabel")
+    if (spec.action == "delete") {
+        spec.recurrenceScope?.let { lines.add("适用范围：${formatRecurrenceScopeZh(it)}") }
+        lines.add("删除后系统日历提醒将一并取消。")
+        return lines.joinToString("\n")
+    }
+    val newZone = spec.explicitTimezoneChange ?: oldZone
+    val finalStart = spec.start ?: ev.start
+    val finalEnd = spec.end ?: ev.end
+    val newTitle = spec.title
+    if (newTitle != null && newTitle != ev.title) {
+        lines.add("标题：${ev.title} → $newTitle")
+    }
+    val tzChanged = spec.explicitTimezoneChange != null && spec.explicitTimezoneChange.id != ev.timezone
+    if (finalStart != ev.start || finalEnd != ev.end || tzChanged) {
+        lines.add("时间：$oldRange → ${fmt(finalStart, newZone)} 至 ${fmt(finalEnd, newZone)}")
+    }
+    if (spec.allDay != null && spec.allDay != ev.allDay) {
+        val beforeAllDay = if (ev.allDay) "是" else "否"
+        val afterAllDay = if (spec.allDay) "是" else "否"
+        lines.add("全天：$beforeAllDay → $afterAllDay")
+    }
+    if (tzChanged && spec.explicitTimezoneChange != null) {
+        lines.add("时区：${ev.timezone} → ${spec.explicitTimezoneChange.id}")
+    }
+    when {
+        spec.clearLocation && !ev.location.isNullOrBlank() ->
+            lines.add("地点：${ev.location} → 无（清除）")
+        spec.location != null && spec.location != ev.location ->
+            lines.add("地点：${ev.location.orEmpty().ifBlank { "无" }} → ${spec.location}")
+    }
+    when {
+        spec.clearNotes && !ev.notes.isNullOrBlank() ->
+            lines.add("备注：${snippetZh(ev.notes)} → 无（清除）")
+        spec.notes != null && spec.notes != ev.notes -> {
+            val oldNote =
+                ev.notes
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(::snippetZh)
+                    ?: "无"
+            lines.add("备注：$oldNote → ${snippetZh(spec.notes)}")
+        }
+    }
+    when {
+        spec.clearRrule && !ev.rrule.isNullOrBlank() ->
+            lines.add("重复：${formatRruleZh(ev.rrule)} → 不重复（清除）")
+        spec.rrule != null && spec.rrule != ev.rrule -> {
+            val oldRepeat =
+                ev.rrule
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(::formatRruleZh)
+                    ?: "不重复"
+            lines.add("重复：$oldRepeat → ${formatRruleZh(spec.rrule)}")
+        }
+    }
+    if (spec.reminderMinutes != null) {
+        val oldRem =
+            ev.reminderMinutes
+                .filter { it >= 0 }
+                .distinct()
+                .sorted()
+        val newRem =
+            spec.reminderMinutes
+                .filter { it >= 0 }
+                .distinct()
+                .sorted()
+        if (oldRem != newRem) {
+            lines.add("提醒：${formatRemindersZh(oldRem, isCreate = false)} → ${formatRemindersZh(newRem, isCreate = false)}")
+        }
+    }
+    val dest = spec.destinationCalendar
+    if (dest != null && dest.id != ev.calendarId) {
+        val destLabel = formatCalendarLabelZh(dest, spec.allWritableCalendars)
+        lines.add("日历：$sourceLabel → $destLabel")
+        lines.add(formatCalendarSyncConsequenceZh(dest.accountName, dest.accountType))
+    } else if (includeSingleTargetCalendar && spec.sourceCalendar != null) {
+        lines.add(formatCalendarSyncConsequenceZh(spec.sourceCalendar.accountName, spec.sourceCalendar.accountType))
+    }
+    spec.recurrenceScope?.let { lines.add("适用范围：${formatRecurrenceScopeZh(it)}") }
+    return lines.joinToString("\n")
+}
+
 internal object LocalCalendarConfirmationHub : LocalCalendarConfirmer {
     private class HostEntry(
         val accountIdentity: String,
         val profile: String,
         val isActive: () -> Boolean,
+        val activeSessionIdProvider: () -> String?,
         val presenter: suspend (LocalCalendarConfirmationRequest, () -> Boolean) -> LocalCalendarConfirmationResult,
     )
 
@@ -634,9 +871,10 @@ internal object LocalCalendarConfirmationHub : LocalCalendarConfirmer {
         accountIdentity: String,
         profile: String,
         isActive: () -> Boolean,
+        activeSessionIdProvider: () -> String? = { null },
         presenter: suspend (LocalCalendarConfirmationRequest, () -> Boolean) -> LocalCalendarConfirmationResult,
     ): AutoCloseable {
-        val entry = HostEntry(accountIdentity, profile, isActive, presenter)
+        val entry = HostEntry(accountIdentity, profile, isActive, activeSessionIdProvider, presenter)
         hosts.add(entry)
         return AutoCloseable { hosts.remove(entry) }
     }
@@ -648,6 +886,7 @@ internal object LocalCalendarConfirmationHub : LocalCalendarConfirmer {
         if (!request.ownership.inForeground || !request.ownership.screenUnlocked) {
             return LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable")
         }
+        val requiredSessionId = request.ownership.sessionId
         return promptMutex.withLock {
             if (isCancelled()) {
                 return@withLock LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled")
@@ -656,7 +895,8 @@ internal object LocalCalendarConfirmationHub : LocalCalendarConfirmer {
                 hosts.lastOrNull {
                     it.accountIdentity == request.ownership.subject.accountIdentity &&
                         it.profile == request.ownership.subject.botProfile &&
-                        it.isActive()
+                        it.isActive() &&
+                        (requiredSessionId.isBlank() || it.activeSessionIdProvider() == requiredSessionId)
                 } ?: return@withLock LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable")
             host.presenter(request, isCancelled)
         }
@@ -1089,13 +1329,24 @@ internal class PhoneCalendarTaskHandler(
             val candidateInfos = realWritable.filter { it.id in authorizedIds }
             val targetOptions = buildCalendarTargetOptions(candidateInfos, realWritable)
             val baseDetails =
-                buildString {
-                    append("标题：$title\n")
-                    append("时间：${formatInstant(start.instant, effectiveZone)} 至 ${formatInstant(end.instant, effectiveZone)}")
-                    if (reminderMinutes.isNotEmpty()) append("\n提前提醒：${reminderMinutes.joinToString("、")} 分钟")
-                    if (location != null) append("\n地点：$location")
-                    if (rrule != null) append("\n重复规则：$rrule")
-                }
+                buildCalendarConfirmationSummary(
+                    LocalCalendarDiffSpec(
+                        action = "create",
+                        ownership = ownership,
+                        title = title,
+                        start = start.instant,
+                        end = end.instant,
+                        zone = effectiveZone,
+                        allDay = allDay,
+                        location = location,
+                        notes = notes,
+                        rrule = rrule,
+                        reminderMinutes = reminderMinutes,
+                        destinationCalendar = candidateInfos.singleOrNull(),
+                        allWritableCalendars = realWritable,
+                    ),
+                    includeSingleTargetCalendar = authorizedIds.size == 1,
+                )
             if (authorizedIds.size > 1) {
                 if (confirmer == null || !ownership.inForeground || !ownership.screenUnlocked) {
                     throw LocalCalendarTaskException(
@@ -1214,13 +1465,24 @@ internal class PhoneCalendarTaskHandler(
             val candidateInfos = realWritable.filter { it.id == requestedCalId }
             val targetOptions = buildCalendarTargetOptions(candidateInfos, realWritable)
             val baseDetails =
-                buildString {
-                    append("标题：$title\n")
-                    append("时间：${formatInstant(start.instant, effectiveZone)} 至 ${formatInstant(end.instant, effectiveZone)}")
-                    if (reminderMinutes.isNotEmpty()) append("\n提前提醒：${reminderMinutes.joinToString("、")} 分钟")
-                    if (location != null) append("\n地点：$location")
-                    if (rrule != null) append("\n重复规则：$rrule")
-                }
+                buildCalendarConfirmationSummary(
+                    LocalCalendarDiffSpec(
+                        action = "create",
+                        ownership = ownership,
+                        title = title,
+                        start = start.instant,
+                        end = end.instant,
+                        zone = effectiveZone,
+                        allDay = allDay,
+                        location = location,
+                        notes = notes,
+                        rrule = rrule,
+                        reminderMinutes = reminderMinutes,
+                        destinationCalendar = candidateInfos.singleOrNull(),
+                        allWritableCalendars = realWritable,
+                    ),
+                    includeSingleTargetCalendar = true,
+                )
             auth =
                 authorizeWithInlineConfirm(
                     ownership = ownership,
@@ -1230,9 +1492,7 @@ internal class PhoneCalendarTaskHandler(
                     writableCalendarIds = realWritableIds,
                     requestedFields = requestedFields,
                     reviewTitle = "新增日程",
-                    reviewDetails =
-                        "$baseDetails\n目标日历：${targetOptions.single().displayLabel}\n" +
-                            targetOptions.single().syncConsequence,
+                    reviewDetails = baseDetails,
                     calendarTargets = targetOptions,
                     preselectedCalendarId = requestedCalId,
                     isCancelled = isCancelled,
@@ -1326,18 +1586,23 @@ internal class PhoneCalendarTaskHandler(
                 requestedFields = requestedFields,
                 isCancelled = isCancelled,
                 reviewTitle = "修改日程时间",
-                reviewDetailBuilder = { ev, scope ->
-                    val prevZone = resolvedZone(ev.timezone)
-                    val nextZone = explicitZone ?: prevZone
+                reviewDetailBuilder = { ev, scope, allWritable ->
                     val duration = Duration.between(ev.start, ev.end).takeIf { !it.isNegative && !it.isZero } ?: Duration.ofHours(1)
                     val endInstant = newEnd?.instant ?: newStart.instant.plus(duration)
-                    buildString {
-                        append("日程：${ev.title}\n")
-                        append("原时间：${formatInstant(ev.start, prevZone)} 至 ${formatInstant(ev.end, prevZone)}\n")
-                        append("新时间：${formatInstant(newStart.instant, nextZone)} 至 ${formatInstant(endInstant, nextZone)}")
-                        if (requestedReminders != null) append("\n提前提醒：${requestedReminders.joinToString("、")} 分钟")
-                        if (scope != null) append("\n重复范围：${scope.wireValue}")
-                    }
+                    buildCalendarConfirmationSummary(
+                        LocalCalendarDiffSpec(
+                            action = "reschedule",
+                            ownership = ownership,
+                            existing = ev,
+                            start = newStart.instant,
+                            end = endInstant,
+                            explicitTimezoneChange = explicitZone,
+                            reminderMinutes = requestedReminders,
+                            recurrenceScope = scope,
+                            sourceCalendar = allWritable.firstOrNull { it.id == ev.calendarId },
+                            allWritableCalendars = allWritable,
+                        ),
+                    )
                 },
             )
         val existing = target.event
@@ -1450,6 +1715,38 @@ internal class PhoneCalendarTaskHandler(
                 if (rrule != null || clearRrule) add("rrule")
                 if (reminderMinutes != null) add("reminder_minutes")
             }
+        val preWritable =
+            if (targetCalId != null && backend.hasReadPermission() && backend.hasWritePermission()) {
+                backend.listCalendars(includeReadOnly = false).filter { it.writable }
+            } else {
+                emptyList()
+            }
+        val preWritableIds = preWritable.mapTo(hashSetOf()) { it.id }
+        val resolvedDestInfo =
+            if (targetCalId != null) {
+                val destPreAuth =
+                    authorizeWithInlineConfirm(
+                        ownership = ownership,
+                        operation = MobileOperationType.UPDATE,
+                        action = "update",
+                        requestedCalendarIds = setOf(targetCalId),
+                        writableCalendarIds = preWritableIds,
+                        requestedFields = requestedFields,
+                        allowPrompt = false,
+                        isCancelled = isCancelled,
+                    )
+                val destPreAllowed =
+                    if (destPreAuth.grant.dataScope.allCalendars) {
+                        preWritableIds
+                    } else {
+                        destPreAuth.grant.dataScope.calendarIds
+                            .intersect(preWritableIds)
+                    }
+                resolveTargetWritableCalendar(targetCalId, preWritable, destPreAllowed)
+                preWritable.single { it.id == targetCalId }
+            } else {
+                null
+            }
         val target =
             resolveMutationTarget(
                 ownership = ownership,
@@ -1459,19 +1756,31 @@ internal class PhoneCalendarTaskHandler(
                 requestedFields = requestedFields,
                 isCancelled = isCancelled,
                 reviewTitle = "修改日程",
-                reviewDetailBuilder = { ev, scope ->
-                    buildString {
-                        append("日程：${ev.title}\n")
-                        if (title != null) append("新标题：$title\n")
-                        if (start != null) append("新开始：${formatInstant(start.instant, explicitZone ?: resolvedZone(ev.timezone))}\n")
-                        if (end != null) append("新结束：${formatInstant(end.instant, explicitZone ?: resolvedZone(ev.timezone))}\n")
-                        if (targetCalId != null) append("移动到日历：$targetCalId\n")
-                        if (reminderMinutes != null) append("提前提醒：${reminderMinutes.joinToString("、")} 分钟\n")
-                        if (clearNotes) append("清除备注\n")
-                        if (clearLocation) append("清除地点\n")
-                        if (clearRrule) append("清除重复规则\n")
-                        if (scope != null) append("重复范围：${scope.wireValue}")
-                    }.trimEnd()
+                destinationCalendar = resolvedDestInfo,
+                reviewDetailBuilder = { ev, scope, allWritable ->
+                    buildCalendarConfirmationSummary(
+                        LocalCalendarDiffSpec(
+                            action = "update",
+                            ownership = ownership,
+                            existing = ev,
+                            title = title,
+                            start = start?.instant,
+                            end = end?.instant,
+                            explicitTimezoneChange = explicitZone,
+                            allDay = allDay,
+                            location = location,
+                            clearLocation = clearLocation,
+                            notes = notes,
+                            clearNotes = clearNotes,
+                            rrule = rrule,
+                            clearRrule = clearRrule,
+                            reminderMinutes = reminderMinutes,
+                            recurrenceScope = scope,
+                            sourceCalendar = allWritable.firstOrNull { it.id == ev.calendarId },
+                            destinationCalendar = resolvedDestInfo,
+                            allWritableCalendars = allWritable,
+                        ),
+                    )
                 },
             )
         val existing = target.event
@@ -1480,6 +1789,7 @@ internal class PhoneCalendarTaskHandler(
         val authorizedWritable = linkedSetOf(existing.calendarId)
         var effectiveApproval = target.approval
         if (targetCalId != null) {
+            val destOptions = resolvedDestInfo?.let { buildCalendarTargetOptions(listOf(it), realWritable) }.orEmpty()
             val destAuth =
                 authorizeWithInlineConfirm(
                     ownership = ownership,
@@ -1490,14 +1800,44 @@ internal class PhoneCalendarTaskHandler(
                     requestedFields = requestedFields,
                     approved = effectiveApproval,
                     allowPrompt = effectiveApproval == null,
-                    reviewTitle = "移动日程至目标日历",
-                    reviewDetails = "日程：${existing.title}\n目标日历：$targetCalId",
+                    reviewTitle = "修改日程",
+                    reviewDetails =
+                        buildCalendarConfirmationSummary(
+                            LocalCalendarDiffSpec(
+                                action = "update",
+                                ownership = ownership,
+                                existing = existing,
+                                title = title,
+                                start = start?.instant,
+                                end = end?.instant,
+                                explicitTimezoneChange = explicitZone,
+                                allDay = allDay,
+                                location = location,
+                                clearLocation = clearLocation,
+                                notes = notes,
+                                clearNotes = clearNotes,
+                                rrule = rrule,
+                                clearRrule = clearRrule,
+                                reminderMinutes = reminderMinutes,
+                                recurrenceScope = target.scope,
+                                sourceCalendar = realWritable.firstOrNull { it.id == existing.calendarId },
+                                destinationCalendar = resolvedDestInfo,
+                                allWritableCalendars = realWritable,
+                            ),
+                        ),
+                    calendarTargets = destOptions,
+                    preselectedCalendarId = targetCalId,
                     isCancelled = isCancelled,
                 )
             val destGrant = destAuth.grant
             effectiveApproval = effectiveApproval ?: destAuth.approval
             val destAllowed =
-                if (destGrant.dataScope.allCalendars) realWritableIds else destGrant.dataScope.calendarIds.intersect(realWritableIds)
+                if (destGrant.dataScope.allCalendars) {
+                    realWritableIds
+                } else {
+                    destGrant.dataScope.calendarIds
+                        .intersect(realWritableIds)
+                }
             resolveTargetWritableCalendar(targetCalId, realWritable, destAllowed)
             authorizedWritable.add(targetCalId)
         }
@@ -1571,14 +1911,17 @@ internal class PhoneCalendarTaskHandler(
                 requestedFields = emptySet(),
                 isCancelled = isCancelled,
                 reviewTitle = "删除日程",
-                reviewDetailBuilder = { ev, scope ->
-                    val zone = resolvedZone(ev.timezone)
-                    buildString {
-                        append("日程：${ev.title}\n")
-                        append("时间：${formatInstant(ev.start, zone)} 至 ${formatInstant(ev.end, zone)}")
-                        if (scope != null) append("\n重复范围：${scope.wireValue}")
-                        append("\n删除后系统日历提醒将一并取消。")
-                    }
+                reviewDetailBuilder = { ev, scope, allWritable ->
+                    buildCalendarConfirmationSummary(
+                        LocalCalendarDiffSpec(
+                            action = "delete",
+                            ownership = ownership,
+                            existing = ev,
+                            recurrenceScope = scope,
+                            sourceCalendar = allWritable.firstOrNull { it.id == ev.calendarId },
+                            allWritableCalendars = allWritable,
+                        ),
+                    )
                 },
             )
         val existing = target.event
@@ -1808,7 +2151,8 @@ internal class PhoneCalendarTaskHandler(
         requestedFields: Set<String>,
         isCancelled: () -> Boolean,
         reviewTitle: String,
-        reviewDetailBuilder: (MobileCalendarEventRecord, LocalCalendarRecurrenceScope?) -> String,
+        destinationCalendar: MobileCalendarInfo? = null,
+        reviewDetailBuilder: (MobileCalendarEventRecord, LocalCalendarRecurrenceScope?, List<MobileCalendarInfo>) -> String,
     ): ResolvedTarget {
         val eventId = optionalString(json, "event_id", LocalCalendarBridgeProtocol.MAX_ID_LEN, allowNewline = false)
         val query = optionalString(json, "query", LocalCalendarBridgeProtocol.MAX_QUERY_LEN, allowNewline = false)
@@ -2015,16 +2359,9 @@ internal class PhoneCalendarTaskHandler(
         ) {
             throw UnsupportedOperationException("Recurring split scope is not supported by this backend.")
         }
-        val targetInfo = realWritable.filter { it.id == matched.calendarId }
+        val targetInfo = realWritable.filter { it.id == (destinationCalendar?.id ?: matched.calendarId) }
         val targetOptions = buildCalendarTargetOptions(targetInfo, realWritable)
-        val detailBody =
-            buildString {
-                append(reviewDetailBuilder(matched, effectiveScope))
-                if (targetOptions.size == 1) {
-                    append("\n目标日历：${targetOptions.single().displayLabel}")
-                    append("\n${targetOptions.single().syncConsequence}")
-                }
-            }
+        val detailBody = reviewDetailBuilder(matched, effectiveScope, realWritable)
         val auth =
             authorizeWithInlineConfirm(
                 ownership = ownership,
@@ -2036,7 +2373,7 @@ internal class PhoneCalendarTaskHandler(
                 reviewTitle = reviewTitle,
                 reviewDetails = detailBody,
                 calendarTargets = targetOptions,
-                preselectedCalendarId = matched.calendarId,
+                preselectedCalendarId = destinationCalendar?.id ?: matched.calendarId,
                 allowPrompt = true,
                 isCancelled = isCancelled,
             )
@@ -2066,11 +2403,6 @@ internal class PhoneCalendarTaskHandler(
                 syncConsequence = formatCalendarSyncConsequenceZh(info.accountName, info.accountType),
             )
         }
-
-    private fun formatInstant(
-        instant: Instant,
-        zone: ZoneId,
-    ): String = LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(instant.atZone(zone))
 
     private fun buildAccessRequest(
         ownership: LocalCalendarOwnership,

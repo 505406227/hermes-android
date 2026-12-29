@@ -1042,6 +1042,7 @@ internal fun ForegroundMobileGrantReceiver(
     profile: String?,
     inPrivateChatForeground: Boolean,
     hasExplicitActionChatSession: Boolean,
+    activeSessionId: String? = null,
 ) {
     if (account == null || profile.isNullOrBlank()) return
     val context = LocalContext.current
@@ -1078,6 +1079,7 @@ internal fun ForegroundMobileGrantReceiver(
     var ownedRevision by remember(account, profile, subject) { mutableIntStateOf(0) }
     val deliveryWindow = remember(account, profile) { AtomicLong() }
     val currentHasExplicitActionChat by rememberUpdatedState(hasExplicitActionChatSession)
+    val currentActiveSessionId by rememberUpdatedState(activeSessionId)
 
     fun maybeHandoffToBackground() {
         val activeSubject = subject ?: return
@@ -1163,8 +1165,15 @@ internal fun ForegroundMobileGrantReceiver(
                         lifecycle.currentState == Lifecycle.State.RESUMED &&
                         phone.unlocked()
                 },
+                activeSessionIdProvider = { currentActiveSessionId },
             ) { req, isCancelled ->
-                if (!inPrivateChatForeground || lifecycle.currentState != Lifecycle.State.RESUMED || !phone.unlocked()) {
+                val reqSession = req.ownership.sessionId
+                val matchesSession = reqSession.isBlank() || currentActiveSessionId == reqSession
+                if (!inPrivateChatForeground ||
+                    lifecycle.currentState != Lifecycle.State.RESUMED ||
+                    !phone.unlocked() ||
+                    !matchesSession
+                ) {
                     LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable")
                 } else if (isCancelled()) {
                     LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled")
@@ -1188,8 +1197,13 @@ internal fun ForegroundMobileGrantReceiver(
             cancelLocalPrompt("confirmation_unavailable")
         }
     }
-    LaunchedEffect(pendingLocalCalendar) {
+    LaunchedEffect(pendingLocalCalendar, activeSessionId) {
         val active = pendingLocalCalendar ?: return@LaunchedEffect
+        val requiredSession = active.request.ownership.sessionId
+        if (requiredSession.isNotBlank() && activeSessionId != requiredSession) {
+            active.decision.complete(LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable"))
+            return@LaunchedEffect
+        }
         while (!active.decision.isCompleted) {
             if (active.isCancelled()) {
                 active.decision.complete(LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled"))

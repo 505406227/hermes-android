@@ -1119,6 +1119,137 @@ class LocalCalendarBridgeTest {
         }
 
     @Test
+    fun unifiedConfirmationSummaryAndSameBotSessionIsolation() =
+        runBlocking {
+            val personal = MobileCalendarInfo("cal-1", 1L, "个人日历", "local", "local", writable = true, primary = true)
+            val work = MobileCalendarInfo("cal-2", 2L, "工作日历", "sync@example", "com.google", writable = true)
+            val allCals = listOf(personal, work)
+            val baseEvent =
+                MobileCalendarEventRecord(
+                    id = "ev-1",
+                    calendarId = "cal-1",
+                    title = "周会",
+                    start = Instant.parse("2026-12-30T01:00:00Z"),
+                    end = Instant.parse("2026-12-30T02:00:00Z"),
+                    allDay = false,
+                    notes = "旧备注",
+                    location = "A座301",
+                    timezone = "Asia/Shanghai",
+                    rrule = "FREQ=WEEKLY;BYDAY=WE",
+                    reminderMinutes = listOf(15),
+                )
+            val own = ownership(sessionId = "sess-alpha", callId = "call-99")
+
+            // Location-only change
+            val locSummary =
+                buildCalendarConfirmationSummary(
+                    LocalCalendarDiffSpec(
+                        action = "update",
+                        ownership = own,
+                        existing = baseEvent,
+                        location = "B座502",
+                        sourceCalendar = personal,
+                        allWritableCalendars = allCals,
+                    ),
+                )
+            assertTrue(locSummary.contains("sess-alpha"))
+            assertTrue(locSummary.contains("地点：A座301 → B座502"))
+            assertFalse(locSummary.contains("cal-1"))
+
+            // Notes-only change + all-day toggle + timezone change + recurrence rule & scope in plain Chinese
+            val richSummary =
+                buildCalendarConfirmationSummary(
+                    LocalCalendarDiffSpec(
+                        action = "update",
+                        ownership = own,
+                        existing = baseEvent,
+                        notes = "新议程",
+                        allDay = true,
+                        explicitTimezoneChange = ZoneId.of("UTC"),
+                        rrule = "FREQ=DAILY;INTERVAL=2;COUNT=5",
+                        recurrenceScope = LocalCalendarRecurrenceScope.ALL,
+                        sourceCalendar = personal,
+                        allWritableCalendars = allCals,
+                    ),
+                )
+            assertTrue(richSummary.contains("备注：旧备注 → 新议程"))
+            assertTrue(richSummary.contains("全天：否 → 是"))
+            assertTrue(richSummary.contains("时区：Asia/Shanghai → UTC"))
+            assertTrue(richSummary.contains("每周，周三 → 每 2 天，共 5 次"))
+            assertFalse(richSummary.contains("FREQ="))
+            assertTrue(richSummary.contains("适用范围：整个重复系列"))
+
+            // Calendar move shows source display name -> destination display name + sync consequence (no raw IDs)
+            val moveSummary =
+                buildCalendarConfirmationSummary(
+                    LocalCalendarDiffSpec(
+                        action = "update",
+                        ownership = own,
+                        existing = baseEvent,
+                        sourceCalendar = personal,
+                        destinationCalendar = work,
+                        allWritableCalendars = allCals,
+                    ),
+                )
+            assertTrue(moveSummary.contains("日历："))
+            assertTrue(moveSummary.contains("个人日历"))
+            assertTrue(moveSummary.contains("→"))
+            assertTrue(moveSummary.contains("工作日历"))
+            assertTrue(moveSummary.contains("同步"))
+            assertFalse(moveSummary.contains("cal-1"))
+            assertFalse(moveSummary.contains("cal-2"))
+
+            // Clearing reminders explicitly displays 取消提醒
+            val clearRemSummary =
+                buildCalendarConfirmationSummary(
+                    LocalCalendarDiffSpec(
+                        action = "reschedule",
+                        ownership = own,
+                        existing = baseEvent,
+                        reminderMinutes = emptyList(),
+                        sourceCalendar = personal,
+                        allWritableCalendars = allCals,
+                    ),
+                )
+            assertTrue(clearRemSummary.contains("提前 15 分钟提醒 → 取消提醒"))
+
+            // Same-Bot different session must refuse confirmation with confirmation_unavailable.
+            var activeSession = "sess-other"
+            val reg =
+                LocalCalendarConfirmationHub.registerHost(
+                    accountIdentity = subject.accountIdentity,
+                    profile = subject.botProfile,
+                    isActive = { true },
+                    activeSessionIdProvider = { activeSession },
+                ) { _, _ -> LocalCalendarConfirmationResult(approved = true) }
+            try {
+                val prompt =
+                    LocalCalendarConfirmationRequest(
+                        id = "req-sess-mismatch",
+                        ownership = own,
+                        operation = MobileOperationType.UPDATE,
+                        action = "phone_calendar.update",
+                        review = MobileActionReview("修改日程", locSummary, nowMs + 10_000L),
+                        requireConfirmation =
+                            MobileGrantDecision.RequireConfirmation(
+                                ConfirmationReason.USER_ALWAYS_ASK,
+                                null,
+                                locSummary,
+                            ),
+                    )
+                val mismatched = LocalCalendarConfirmationHub.confirm(prompt) { false }
+                assertFalse(mismatched.approved)
+                assertEquals("confirmation_unavailable", mismatched.reasonCode)
+
+                activeSession = "sess-alpha"
+                val matched = LocalCalendarConfirmationHub.confirm(prompt) { false }
+                assertTrue(matched.approved)
+            } finally {
+                reg.close()
+            }
+        }
+
+    @Test
     fun durableLedgerSurvivesRestartMultiClientBackgroundingAndPruningWithoutPii() {
         val storage = InMemoryLocalCalendarReceiptStorage()
         val backend = FakeCalendarBackend()

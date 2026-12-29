@@ -157,6 +157,43 @@ internal fun resolveActiveCalendarSubject(
 internal fun calendarDeviceIdForSubject(subject: MobileGrantSubject): String =
     subject.deviceId.takeIf(String::isNotBlank) ?: phoneTextDigest("calendar\u0000${subject.storageKey()}").take(32)
 
+/**
+ * Resolves or provisions the deterministic local on-device [MobileGrantSubject] so unpaired
+ * on-device calendar-only users (`api.phone != null`) can configure grants directly in the normal
+ * Grants UI without `CONNECTOR_V2` pairing, matching [resolveActiveCalendarSubject] identically.
+ */
+internal fun resolveLocalCalendarGrantSubject(
+    owner: String,
+    profile: String,
+    serverOrigin: String,
+    store: MobileGrantStore,
+    nowWallMs: Long = System.currentTimeMillis(),
+): MobileGrantSubject {
+    resolveActiveCalendarSubject(
+        owner = owner,
+        profile = profile,
+        serverOrigin = serverOrigin,
+        store = store,
+        nowWallMs = nowWallMs,
+        localCalendarHandlerEnabled = true,
+    )?.let { return it }
+    val normalizedOrigin = serverOrigin.trim().removeSuffix("/")
+    store
+        .registeredSubjects()
+        .firstOrNull { subject ->
+            subject.accountIdentity == owner &&
+                subject.botProfile == profile &&
+                subject.normalizedOrigin == normalizedOrigin
+        }?.let { return it }
+    val deviceId = phoneTextDigest("local-calendar\u0000$normalizedOrigin\u0000$owner\u0000$profile").take(32)
+    return MobileGrantSubject(
+        serverOrigin = normalizedOrigin,
+        accountIdentity = owner,
+        deviceId = deviceId,
+        botProfile = profile,
+    )
+}
+
 internal interface PhoneExecution {
     suspend fun execute(
         command: String,

@@ -484,6 +484,66 @@ class PhoneBridgeTest {
         val refused =
             runCatching { protocol.describe(access, "rose") }.exceptionOrNull()
         assertTrue(refused is IllegalStateException)
+
+        // Unpaired on-device calendar-only subject helper matches resolveActiveCalendarSubject identically.
+        val emptyStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        val provisioned =
+            resolveLocalCalendarGrantSubject(
+                owner = "acct-new",
+                profile = "rose",
+                serverOrigin = "https://phone.local/",
+                store = emptyStore,
+                nowWallMs = nowMs,
+            )
+        assertEquals("https://phone.local", provisioned.normalizedOrigin)
+        assertEquals("acct-new", provisioned.accountIdentity)
+        assertEquals("rose", provisioned.botProfile)
+        assertTrue(provisioned.deviceId.length == 32)
+        // Re-running is deterministic and matches resolveActiveCalendarSubject after a local calendar grant is saved.
+        emptyStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "unpaired-cal-grant",
+                subject = provisioned,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.UPDATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        assertEquals(
+            provisioned,
+            resolveActiveCalendarSubject(
+                owner = "acct-new",
+                profile = "rose",
+                serverOrigin = "https://phone.local",
+                store = emptyStore,
+                nowWallMs = nowMs,
+                localCalendarHandlerEnabled = true,
+            ),
+        )
+        assertEquals(
+            provisioned,
+            resolveLocalCalendarGrantSubject(
+                owner = "acct-new",
+                profile = "rose",
+                serverOrigin = "https://phone.local",
+                store = emptyStore,
+                nowWallMs = nowMs,
+            ),
+        )
+        assertNull(
+            resolveActiveCalendarSubject(
+                owner = "acct-new",
+                profile = "rose",
+                serverOrigin = "https://phone.local",
+                store = emptyStore,
+                nowWallMs = nowMs,
+                localCalendarHandlerEnabled = false,
+            ),
+        )
     }
 
     @Test

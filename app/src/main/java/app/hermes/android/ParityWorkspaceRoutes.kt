@@ -4335,8 +4335,21 @@ private fun ParityMobileGrantsRoute(
     var enrollmentRefreshTick by remember { mutableIntStateOf(0) }
     var showPairingPanel by remember(activeProfile) { mutableStateOf(false) }
     val subject =
-        remember(api.origin, dashboardAccount, activeProfile, enrollmentRefreshTick, registrationRevision) {
+        remember(api.origin, api.phone, dashboardAccount, activeProfile, enrollmentRefreshTick, registrationRevision, mobileGrantStore) {
             resolveEnrolledMobileGrantSubject(context, api, dashboardAccount, activeProfile)
+                ?: if (api.phone != null && dashboardAccount != null) {
+                    resolveLocalCalendarGrantSubject(
+                        owner = dashboardAccount.storage.identity,
+                        profile = activeProfile,
+                        serverOrigin =
+                            api.origin
+                                .toString()
+                                .trimEnd('/'),
+                        store = mobileGrantStore,
+                    )
+                } else {
+                    null
+                }
         }
     var availableCalendars by remember(activeProfile) { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
     var availableFolderRoots by remember(dashboardAccount, activeProfile) { mutableStateOf<List<String>>(emptyList()) }
