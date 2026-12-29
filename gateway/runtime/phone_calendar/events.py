@@ -1,13 +1,15 @@
-"""System Calendar lifecycle over the task-bound device route.
+"""System Calendar lifecycle over upstream v1.1.2 plugin client requests.
 
-Security & correlation invariants (#1263, #1267):
-- Uses upstream ``tools.user_device.binding.route_for_task(kwargs.get("task_id"))``
-  and ``tools.context.is_interrupted`` (same pattern as ``phone_documents/folder.py``).
+Security & correlation invariants (#1263, #1267, #1273):
+- Uses upstream v1.1.2 ``ctx.request_client(session_id, "calendar.execute", ...)``
+  (``plugin.request`` -> ``gateway/session_plugin_rpc.py::ask_session_client``),
+  closed over per profile in ``register(ctx)``.
+- Does NOT require ``UserDeviceDescriptor`` (``client.capabilities {device}``),
+  so calendar-only users never receive unsolicited ``DEVICE_TOOL_NAMES`` file
+  tools (``tools/user_device/descriptor.py:38-43``) or a false screen-control
+  prompt block (``agent/user_device_prompt.py``).
 - Reads the active tool call ID strictly from ``approval.context.current_tool_call_id()``
-  (upstream v1.1.2 ``tools/calls.py`` binds ``ids.tool_call_id`` via contextvar and does
-  not pass ``tool_call_id`` in plugin ``kwargs``).
-- Never fabricates a random UUID fallback when call correlation is missing; fails closed
-  honestly instead of pretending idempotent deduplication.
+  (never from plugin ``kwargs`` and never substituting a random UUID).
 - Never accepts ownership or routing fields from model arguments.
 - Keeps internal transport names, debug flags, and receipt-lookup hints out of
   model-visible schema and returned payloads.
@@ -20,10 +22,12 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+PLUGIN_ID = "phone_calendar"
+CLIENT_REQUEST_NAME = "calendar.execute"
 CHANNEL = "LOCAL_CALENDAR_BRIDGE"
 REMINDER_OWNER = "system_calendar"
 RPC_METHOD = "device.calendar"
-RPC_TIMEOUT_S = 20
+RPC_TIMEOUT_S = 20.0
 
 ACTIONS = frozenset(("list_calendars", "list", "find", "create", "reschedule", "update", "delete"))
 MUTATING_ACTIONS = frozenset(("create", "reschedule", "update", "delete"))
@@ -235,6 +239,15 @@ def _require_string(value, field: str, max_len: int, allow_newline: bool = False
     if not trimmed.strip() or len(trimmed) > max_len:
         raise CalendarRequestError("invalid_request", f"{field} length must be 1..{max_len}.")
     return trimmed
+
+
+def _clean_id(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > MAX_ID_LEN or _CTRL_SINGLE.search(cleaned):
+        return ""
+    return cleaned
 
 
 def _parse_iso_with_tz(value, field: str) -> tuple[str, datetime]:
@@ -557,12 +570,7 @@ def _current_call_id() -> str:
         value = current_tool_call_id()
     except Exception:
         return ""
-    if not isinstance(value, str):
-        return ""
-    cleaned = value.strip()
-    if not cleaned or len(cleaned) > MAX_ID_LEN or _CTRL_SINGLE.search(cleaned):
-        return ""
-    return cleaned
+    return _clean_id(value)
 
 
 def _derive_idempotency_key(task_id: str, call_id: str) -> str:
@@ -588,19 +596,16 @@ def _sanitize_public_response(result) -> dict:
     return {k: v for k, v in result.items() if k not in _INTERNAL_RESPONSE_KEYS}
 
 
-def _run(args, route, cancelled, task_id, call_id) -> dict:
-    if not isinstance(task_id, str) or not task_id.strip() or len(task_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(task_id):
+def _run_client(args, request_client, cancelled, task_id, session_id, call_id) -> dict:
+    clean_task_id = _clean_id(task_id)
+    clean_session_id = _clean_id(session_id)
+    clean_call_id = _clean_id(call_id)
+    if not clean_task_id or not clean_session_id:
         return _error_dict("missing_task_route", "Calendar access is not bound to an active task.")
-    clean_task_id = task_id.strip()
-    if not isinstance(call_id, str) or not call_id.strip() or len(call_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(call_id):
+    if not clean_call_id:
         return _error_dict("missing_call_id", "Calendar access requires an active tool call ID.", idempotent=False)
-    clean_call_id = call_id.strip()
-    if route is None or getattr(route, "withdrawn", True) or not route.connected():
+    if not callable(request_client):
         return _error_dict("route_unavailable", "No phone calendar route is available for this task.")
-    descriptor = getattr(route, "descriptor", None)
-    device_id = descriptor.get("device_id") if isinstance(descriptor, dict) else None
-    if not isinstance(device_id, str) or not device_id.strip() or len(device_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(device_id):
-        return _error_dict("ownership_required", "No verified device identity is attached to this task.")
 
     payload = prepare_request(args)
     encoded_size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
@@ -612,41 +617,47 @@ def _run(args, route, cancelled, task_id, call_id) -> dict:
     idempotency_key = _derive_idempotency_key(clean_task_id, clean_call_id)
     is_mutating = payload["action"] in MUTATING_ACTIONS
     envelope = {
-        "device_id": device_id.strip(),
         "channel": CHANNEL,
         "call_id": clean_call_id,
         "idempotency_key": idempotency_key,
         "request": payload,
     }
     try:
-        result = route.request(RPC_METHOD, envelope, timeout=RPC_TIMEOUT_S, cancelled=cancelled)
+        result = request_client(clean_session_id, CLIENT_REQUEST_NAME, envelope, timeout=RPC_TIMEOUT_S)
     except TimeoutError:
         if is_mutating:
             return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
         return _error_dict("timeout", "Calendar read timed out.")
-    except Exception:
+    except Exception as exc:
+        if getattr(exc, "reason", None) == "failed":
+            return _error_dict("authorization_required", "Calendar request was refused.")
         if is_mutating:
             return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
         return _error_dict("bridge_unavailable", "Phone calendar is unavailable.")
     return _sanitize_public_response(result)
 
 
-def handle(args, **kwargs) -> str:
+def handle_with_client(args, request_client, **kwargs) -> str:
     try:
-        task_id = kwargs.get("task_id")
-        if not isinstance(task_id, str) or not task_id.strip() or len(task_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(task_id):
+        if not callable(request_client):
+            return _error_json("route_unavailable", "No phone calendar route is available for this task.")
+        clean_task_id = _clean_id(kwargs.get("task_id"))
+        clean_session_id = _clean_id(kwargs.get("session_id"))
+        if not clean_task_id or not clean_session_id:
             return _error_json("missing_task_route", "Calendar access is not bound to an active task.")
         call_id = _current_call_id()
         if not call_id:
             return _error_json("missing_call_id", "Calendar access requires an active tool call ID.", idempotent=False)
         from tools.context import is_interrupted
-        from tools.user_device.binding import route_for_task
-        route = route_for_task(task_id.strip())
         return json.dumps(
-            _run(args, route, is_interrupted, task_id=task_id.strip(), call_id=call_id),
+            _run_client(args, request_client, is_interrupted, clean_task_id, clean_session_id, call_id),
             ensure_ascii=False,
         )
     except CalendarRequestError as exc:
         return _error_json(exc.code, exc.message)
     except Exception:
         return _error_json("route_unavailable", "No phone calendar route is available for this task.")
+
+
+def handle(args, **kwargs) -> str:
+    return handle_with_client(args, None, **kwargs)

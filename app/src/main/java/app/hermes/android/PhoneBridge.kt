@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.system.Os
+import app.hermes.android.gateway.LocalCalendarBridgeProtocol
+import app.hermes.android.gateway.LocalCalendarOwnership
+import app.hermes.android.gateway.LocalCalendarResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -42,10 +45,23 @@ internal data class PhoneProtocol(
         claimed: Any?,
     ): Boolean = addressedTo(expected, claimed)
 
+    /**
+     * Upstream v1.1.2 `gateway/session_plugin_rpc.py:95` sends `plugin.request` scoped by
+     * `_plugin_home_scope(owner_home)` without injecting a `profile` key. An omitted `profile`
+     * is bound to this per-profile socket; a present mismatched `profile` is always refused.
+     */
+    fun acceptsCalendarRequest(
+        expected: String,
+        claimed: Any?,
+    ): Boolean = claimed == null || (claimed is String && claimed == expected)
+
     fun describe(
         access: PhoneBridgeAccess,
         profile: String,
     ): JSONObject {
+        check(access.hasDeviceBridge) {
+            "Calendar-only access must not declare a UserDeviceDescriptor"
+        }
         val kernel = Os.uname()
         check(kernel.sysname == "Linux")
         return JSONObject().apply {
@@ -61,10 +77,13 @@ internal data class PhoneProtocol(
             put("temp_dir", "/tmp")
             put(
                 "shell",
-                if (access.folder != null) {
-                    "just-bash 3.6.5 (virtual Bash, selected folder only, no host execution or network)"
-                } else {
-                    "Android screen driver only"
+                when {
+                    access.folder != null ->
+                        "just-bash 3.6.5 (virtual Bash, selected folder only, no host execution or network)"
+                    access.computer != null ->
+                        "Android screen driver only"
+                    else ->
+                        error("Calendar-only access must not declare a UserDeviceDescriptor")
                 },
             )
             put("shell_available", access.folder != null)
@@ -96,11 +115,47 @@ internal data class PhoneBridgeAccess(
     val computer: PhoneComputerAccess?,
     val profileAccess: PhoneProfileAccess,
     val mountedRoots: List<PhoneMountedRoot> = emptyList(),
+    val calendarDeviceId: String? = null,
 ) {
-    val deviceId = folder?.deviceId ?: requireNotNull(computer).deviceId
+    val hasDeviceBridge: Boolean
+        get() = folder != null || computer != null
+
+    val hasCalendar: Boolean
+        get() = !calendarDeviceId.isNullOrBlank()
+
+    val deviceId: String =
+        folder?.deviceId
+            ?: computer?.deviceId
+            ?: calendarDeviceId?.takeIf(String::isNotBlank)
+            ?: error("PhoneBridgeAccess requires folder, computer, or calendar access")
+
     val folderBinding: PhoneBridgeFolderBinding?
         get() = folder?.let { PhoneBridgeFolderBinding(it, mountedRoots) }
 }
+
+internal fun resolveActiveCalendarSubject(
+    owner: String,
+    profile: String,
+    serverOrigin: String?,
+    store: MobileGrantStore,
+    nowWallMs: Long = System.currentTimeMillis(),
+): MobileGrantSubject? {
+    val normalizedOrigin = serverOrigin?.trim()?.removeSuffix("/")?.takeIf { it.isNotBlank() }
+    val matching =
+        store.registeredSubjects().filter { subject ->
+            subject.accountIdentity == owner &&
+                subject.botProfile == profile &&
+                (normalizedOrigin == null || subject.normalizedOrigin == normalizedOrigin) &&
+                store.activeGrantsFor(subject, nowWallMs).any {
+                    it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs)
+                }
+        }
+    return matching.singleOrNull()
+}
+
+internal fun calendarDeviceIdForSubject(
+    subject: MobileGrantSubject,
+): String = subject.deviceId.takeIf(String::isNotBlank) ?: phoneTextDigest("calendar\u0000${subject.storageKey()}").take(32)
 
 internal interface PhoneExecution {
     suspend fun execute(
@@ -121,6 +176,10 @@ internal class PhoneEndpoint(
     val profileAccess: () -> PhoneProfileAccess,
     val selectedFast: () -> Boolean,
     val serverOrigin: String? = null,
+    private val calendarSubjectProvider: () -> MobileGrantSubject? = {
+        resolveActiveCalendarSubject(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
+    },
+    private val calendarHandler: ((LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
 ) {
     val folders = PhoneFolders(context)
 
@@ -129,8 +188,15 @@ internal class PhoneEndpoint(
         if (!selected() || !period.current) return null
         val binding = folders.resolveBridgeBinding(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
         val computer = PhoneComputerAccess.lookup(owner, profile)
-        if (!period.current || !selected() || (binding == null && computer == null)) return null
-        return PhoneBridgeAccess(binding?.primary, computer, period, binding?.mountedRoots.orEmpty())
+        val calendarDeviceId = calendarSubjectProvider()?.let(::calendarDeviceIdForSubject)
+        if (!period.current || !selected() || (binding == null && computer == null && calendarDeviceId == null)) return null
+        return PhoneBridgeAccess(
+            folder = binding?.primary,
+            computer = computer,
+            profileAccess = period,
+            mountedRoots = binding?.mountedRoots.orEmpty(),
+            calendarDeviceId = calendarDeviceId,
+        )
     }
 
     fun connect(
@@ -155,7 +221,11 @@ internal class PhoneEndpoint(
                             folders.resolveBridgeBinding(owner, profile, serverOrigin, MobileGrantStore.forContext(context)) ==
                             access.folderBinding
                     ) &&
-                    (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile))
+                    (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile)) &&
+                    (
+                        !access.hasCalendar ||
+                            calendarSubjectProvider()?.let(::calendarDeviceIdForSubject) == access.calendarDeviceId
+                    )
             },
             scope = session,
             canWrite = access.folder?.edit == true,
@@ -330,6 +400,10 @@ internal class PhoneEndpoint(
                     }
                 }
             },
+            deviceBridgeEnabled = access.hasDeviceBridge,
+            calendarEnabled = access.hasCalendar,
+            calendarHandler = calendarHandler,
+            calendarSubject = calendarSubjectProvider,
         )
 }
 
@@ -354,6 +428,10 @@ internal class PhoneBridge(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val authorizeLease: (suspend (PhoneCallScope, String, PhoneFileRequest, Long, () -> Unit) -> PhoneFileExecutionLease?)? = null,
     private val createExecution: ((PhoneCallScope, PhoneFileRequest, Long, () -> Boolean, () -> Unit) -> PhoneExecution)? = null,
+    private val deviceBridgeEnabled: Boolean = true,
+    private val calendarEnabled: Boolean = false,
+    private val calendarHandler: ((LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
+    private val calendarSubject: (() -> MobileGrantSubject?)? = null,
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
@@ -508,6 +586,9 @@ internal class PhoneBridge(
         if (params == null || params.opt("device_id") != device) return error(id, 4404)
         val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
         if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
+        val isCalendarMethod = method == LocalCalendarBridgeProtocol.RPC_METHOD
+        if (isCalendarMethod && (!calendarEnabled || calendarHandler == null)) return error(id, 4403)
+        if (!isCalendarMethod && !deviceBridgeEnabled) return error(id, 4403)
         if (pending.size >= 24 && method !in setOf("device.cancel", "device.release")) return error(id, 4403)
         val ticket = generation.get()
         if (!phoneLock.unlocked()) {
@@ -518,7 +599,7 @@ internal class PhoneBridge(
         // join a replacement turn merely because the session id stayed the same.
         val owner = scope(sid) ?: return error(id, 4403)
         if (!protocol.addressedTo(profile, params.opt("profile"))) return error(id, 4403)
-        val control = control(method, owner, params)
+        val control = if (!isCalendarMethod) control(method, owner, params) else null
         val execution =
             if (method == "device.exec") {
                 val grant =
@@ -541,6 +622,7 @@ internal class PhoneBridge(
                     }
                     val result =
                         when {
+                            isCalendarMethod -> executeCalendar(owner, params, ticket)
                             control != null -> control
                             execution != null -> execute(execution, params)
                             method == "device.authorize" -> authorize(id, owner, params, ticket)
@@ -548,7 +630,7 @@ internal class PhoneBridge(
                         }
                     currentCoroutineContext().ensureActive()
                     if (!live(ticket)) throw SecurityException()
-                    val token = execution?.grant?.key ?: (result.opt("grant") as? String)
+                    val token = execution?.grant?.key ?: if (!isCalendarMethod) result.opt("grant") as? String else null
                     // Use the same lock as stop, detach and incoming control frames.
                     // Never hand bytes from a retired execution to a replacement turn.
                     synchronized(replyLock) {
@@ -578,6 +660,104 @@ internal class PhoneBridge(
             if (!entered.get() && supervisor.isActive) error(id, 4403)
         }
         job.start()
+    }
+
+    /**
+     * Handles upstream v1.1.2 `plugin.request` calls (`phone_calendar` / `calendar.execute`)
+     * without requiring a `UserDeviceDescriptor`, so calendar-only users never receive
+     * unsolicited `DEVICE_TOOL_NAMES` file tools (`tools/user_device/descriptor.py:38-43`).
+     */
+    fun receivePluginRequest(frame: JSONObject) {
+        val id = deviceRequestId(frame) ?: return
+        val params = frame.optJSONObject("params") ?: return error(id, 4403)
+        if (params.opt("plugin") != LocalCalendarBridgeProtocol.PLUGIN_ID ||
+            params.opt("name") != LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME ||
+            !calendarEnabled ||
+            calendarHandler == null
+        ) {
+            return error(id, -32601)
+        }
+        val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
+        if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
+        if (pending.size >= 24) return error(id, 4403)
+        val ticket = generation.get()
+        if (!phoneLock.unlocked()) {
+            locked()
+            return error(id, 4403)
+        }
+        val owner = scope(sid) ?: return error(id, 4403)
+        if (!protocol.acceptsCalendarRequest(profile, params.opt("profile"))) return error(id, 4403)
+        val payload = params.optJSONObject("payload") ?: return error(id, 4403)
+        if (payload.has("device_id") && payload.opt("device_id") != device) return error(id, 4404)
+        val entered = AtomicBoolean()
+        val job =
+            tasks.launch(start = CoroutineStart.LAZY) {
+                entered.set(true)
+                try {
+                    if (scope(sid) != owner ||
+                        !protocol.acceptsCalendarRequest(profile, params.opt("profile")) ||
+                        !live(ticket)
+                    ) {
+                        error(id, 4403)
+                        return@launch
+                    }
+                    val body = executeCalendar(owner, payload, ticket)
+                    currentCoroutineContext().ensureActive()
+                    if (!live(ticket)) throw SecurityException()
+                    val reply = JSONObject().put("ok", true).put("value", body)
+                    synchronized(replyLock) {
+                        if (!phoneLock.unlocked()) locked()
+                        val valid =
+                            pending[id]?.job?.isActive == true &&
+                                profileAccess.current &&
+                                generation.get() == ticket &&
+                                scope(sid) == owner
+                        if (!valid) throw SecurityException()
+                        send(envelope(id).put("result", reply))
+                    }
+                } catch (_: CancellationException) {
+                    if (supervisor.isActive) error(id, 4403)
+                } catch (_: SecurityException) {
+                    error(id, 4403)
+                } catch (_: Exception) {
+                    error(id, 4500)
+                }
+            }
+        pending[id] = Pending(sid, job, ticket, null)
+        job.invokeOnCompletion {
+            pending.remove(id)
+            if (!entered.get() && supervisor.isActive) error(id, 4403)
+        }
+        job.start()
+    }
+
+    private fun executeCalendar(
+        owner: PhoneCallScope,
+        envelope: JSONObject,
+        ticket: Long,
+    ): JSONObject {
+        val handler = calendarHandler ?: throw SecurityException()
+        val subject = calendarSubject?.invoke() ?: throw SecurityException()
+        if (subject.botProfile != profile) throw SecurityException()
+        val callId = (envelope.opt("call_id") as? String).orEmpty()
+        val idempotencyKey = (envelope.opt("idempotency_key") as? String).orEmpty()
+        val channel = (envelope.opt("channel") as? String).orEmpty()
+        val requestJson = envelope.optJSONObject("request") ?: throw SecurityException()
+        val ownership =
+            LocalCalendarOwnership(
+                subject = subject,
+                sessionId = owner.session,
+                taskId = owner.run.id,
+                callId = callId,
+                idempotencyKey = idempotencyKey,
+                channel = channel,
+                inForeground = true,
+                screenUnlocked = phoneLock.unlocked(),
+                turnEpoch = owner.epoch,
+            )
+        return handler(ownership, requestJson) {
+            !live(ticket) || scope(owner.session) != owner
+        }.body
     }
 
     private suspend fun authorize(

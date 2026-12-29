@@ -1,4 +1,4 @@
-"""Unit tests for phone_calendar under upstream v1.1.2 approval.context binding (#1267)."""
+"""Unit tests for phone_calendar over upstream v1.1.2 plugin.request (#1267, #1273)."""
 import contextvars
 import json
 import os
@@ -26,7 +26,6 @@ def _approval_context_module():
 
 @contextmanager
 def _bind_upstream_call(tool_call_id: str):
-    """Mirrors upstream v1.1.2 tools/calls.py::_approval_observability + approval/context.py:196."""
     token = _TOOL_CALL_ID_VAR.set(tool_call_id)
     try:
         yield
@@ -34,151 +33,164 @@ def _bind_upstream_call(tool_call_id: str):
         _TOOL_CALL_ID_VAR.reset(token)
 
 
-class _StubRoute:
-    def __init__(self, handler=None, device_id="phone-1", withdrawn=False, connected=True):
-        self.descriptor = {"device_id": device_id} if device_id is not None else {}
-        self.withdrawn = withdrawn
-        self._connected = connected
-        self._handler = handler
-        self.calls = []
-
-    def connected(self):
-        return self._connected
-
-    def request(self, method, params, **kwargs):
-        self.calls.append((method, params, kwargs))
-        if self._handler is None:
-            raise AssertionError("route.request should not have been called")
-        return self._handler(method, params, kwargs)
+class _StubClientError(Exception):
+    def __init__(self, message: str, reason: str = "unanswered"):
+        super().__init__(message)
+        self.reason = reason
 
 
-class PhoneCalendarUpstreamCallContextTest(unittest.TestCase):
-    def _mock_runtime(self, route_fn, interrupted=False, include_approval=True):
-        modules = {
-            "tools.context": SimpleNamespace(is_interrupted=lambda: interrupted),
-            "tools.user_device.binding": SimpleNamespace(route_for_task=route_fn),
-        }
+class PhoneCalendarPluginRequestTest(unittest.TestCase):
+    def _mock_runtime(self, interrupted=False, include_approval=True):
+        modules = {"tools.context": SimpleNamespace(is_interrupted=lambda: interrupted)}
         if include_approval:
             modules["approval.context"] = _approval_context_module()
         return patch.dict(sys.modules, modules)
 
-    def test_replay_and_distinct_calls_use_approval_context_not_kwargs(self):
+    def _register(self, request_client):
+        calls = []
+        phone_calendar.register(
+            SimpleNamespace(
+                request_client=request_client,
+                register_tool=lambda **tool: calls.append(tool),
+            )
+        )
+        self.assertEqual(len(calls), 1)
+        return calls[0]
+
+    def test_calendar_only_uses_plugin_request_without_user_device_descriptor(self):
+        # Upstream tools/user_device/descriptor.py:38-43 always adds DEVICE_TOOL_NAMES
+        # when any non-null UserDeviceDescriptor is declared. Using ctx.request_client
+        # avoids declaring a device descriptor at all, so zero file tools are exposed.
         seen = []
 
-        def respond(method, params, kwargs):
-            self.assertEqual(method, "device.calendar")
-            self.assertEqual(params["device_id"], "phone-1")
-            self.assertEqual(params["channel"], "LOCAL_CALENDAR_BRIDGE")
-            seen.append((params["call_id"], params["idempotency_key"]))
+        def fake_request_client(session_id, name, payload, *, timeout):
+            self.assertEqual(session_id, "sess-cal-only")
+            self.assertEqual(name, "calendar.execute")
+            self.assertEqual(timeout, 20.0)
+            self.assertEqual(payload["channel"], "LOCAL_CALENDAR_BRIDGE")
+            self.assertNotIn("device_id", payload)
+            seen.append((payload["call_id"], payload["idempotency_key"], payload["request"]))
+            action = payload["request"]["action"]
+            if action == "create":
+                return {
+                    "channel": "LOCAL_CALENDAR_BRIDGE",
+                    "reminder_owner": "system_calendar",
+                    "created": True,
+                    "event": {"id": "e-1", "title": payload["request"]["title"]},
+                    "active_alert_times": ["2026-12-30T08:45:00+08:00"],
+                }
+            if action == "reschedule":
+                return {
+                    "channel": "LOCAL_CALENDAR_BRIDGE",
+                    "reminder_owner": "system_calendar",
+                    "updated": True,
+                    "silenced_alert_times": ["2026-12-30T08:45:00+08:00"],
+                    "active_alert_times": ["2026-12-30T09:45:00+08:00"],
+                }
             return {
                 "channel": "LOCAL_CALENDAR_BRIDGE",
                 "reminder_owner": "system_calendar",
-                "call_id": params["call_id"],
-                "idempotency_key": params["idempotency_key"],
-                "replayed": len(seen) == 2,
-                "created": True,
-                "active_alert_times": ["2026-12-30T08:45:00+08:00"],
+                "deleted": True,
+                "silent": True,
+                "active_alert_times": [],
+                "silenced_alert_times": ["2026-12-30T09:45:00+08:00"],
             }
 
-        route = _StubRoute(handler=respond)
-        req = {
-            "action": "create",
-            "title": "明早开会",
-            "start": "2026-12-30T09:00:00+08:00",
-            "end": "2026-12-30T10:00:00+08:00",
-            "reminder_minutes": [15],
-        }
-        # Mirror upstream v1.1.2 tools/calls.py:410-418: NO tool_call_id in kwargs.
-        dispatch_kwargs = {"task_id": "task-9", "session_id": "sess-9", "conversation_id": "conv-9", "user_task": "meeting"}
-        with self._mock_runtime(lambda tid: route):
-            with _bind_upstream_call("call_same"):
-                first = json.loads(phone_calendar.handle(req, **dispatch_kwargs))
-                replay = json.loads(phone_calendar.handle(req, **dispatch_kwargs))
-            with _bind_upstream_call("call_second"):
-                second = json.loads(phone_calendar.handle(req, **dispatch_kwargs))
-
-        self.assertEqual(seen[0], seen[1])
-        self.assertEqual(seen[0][0], "call_same")
-        self.assertNotEqual(seen[0][1], seen[2][1])
-        self.assertEqual(seen[2][0], "call_second")
-        self.assertTrue(first["created"])
-        self.assertTrue(replay["created"])
-        self.assertTrue(second["created"])
-        # Internal transport/debug keys must not leak to model-visible output.
-        for payload in (first, replay, second):
-            for hidden in ("channel", "call_id", "idempotency_key", "retry_safe", "replayed"):
-                self.assertNotIn(hidden, payload)
-
-    def test_missing_call_id_never_fakes_uuid_idempotency_or_trusts_kwargs(self):
+        tool = self._register(fake_request_client)
+        self.assertEqual(tool["name"], "phone_calendar")
+        self.assertEqual(tool["toolset"], "phone_calendar")
         source = Path(events.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("route_for_task", source)
         self.assertNotIn("import uuid", source)
         self.assertNotIn('kwargs.get("tool_call_id")', source)
         self.assertNotIn("http.client", source)
-        route = _StubRoute()
 
-        with self._mock_runtime(lambda tid: route, include_approval=True):
-            # Empty contextvar must ignore any kwarg tool_call_id and fail closed.
-            res_kwarg = json.loads(
-                phone_calendar.handle({"action": "create", "title": "X"}, task_id="task-1", tool_call_id="kwarg-spoof")
+        dispatch_kwargs = {"task_id": "task-1", "session_id": "sess-cal-only", "conversation_id": "c-1"}
+        with self._mock_runtime():
+            with _bind_upstream_call("call_create"):
+                created = json.loads(tool["handler"]({
+                    "action": "create", "title": "明早开会",
+                    "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
+                    "reminder_minutes": [15],
+                }, **dispatch_kwargs))
+                replay = json.loads(tool["handler"]({
+                    "action": "create", "title": "明早开会",
+                    "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
+                    "reminder_minutes": [15],
+                }, **dispatch_kwargs))
+            with _bind_upstream_call("call_move"):
+                moved = json.loads(tool["handler"]({
+                    "action": "reschedule", "event_id": "e-1", "new_start": "2026-12-30T10:00:00+08:00",
+                }, **dispatch_kwargs))
+            with _bind_upstream_call("call_del"):
+                deleted = json.loads(tool["handler"]({"action": "delete", "event_id": "e-1"}, **dispatch_kwargs))
+
+        self.assertEqual(seen[0][1], seen[1][1])
+        self.assertNotEqual(seen[0][1], seen[2][1])
+        self.assertTrue(created["created"])
+        self.assertTrue(replay["created"])
+        self.assertEqual(moved["silenced_alert_times"], ["2026-12-30T08:45:00+08:00"])
+        self.assertEqual(moved["active_alert_times"], ["2026-12-30T09:45:00+08:00"])
+        self.assertTrue(deleted["deleted"])
+        self.assertTrue(deleted["silent"])
+        for payload in (created, replay, moved, deleted):
+            for hidden in ("channel", "call_id", "idempotency_key", "retry_safe", "replayed"):
+                self.assertNotIn(hidden, payload)
+
+    def test_missing_call_id_session_id_task_id_and_refusal_fail_closed(self):
+        called = []
+
+        def fake_client(session_id, name, payload, *, timeout):
+            called.append((session_id, name, payload))
+            return {"channel": "LOCAL_CALENDAR_BRIDGE", "reminder_owner": "system_calendar"}
+
+        tool = self._register(fake_client)
+        with self._mock_runtime():
+            self.assertEqual(
+                json.loads(tool["handler"]({"action": "list_calendars"}, task_id="task-1", session_id="s-1"))["code"],
+                "missing_call_id",
             )
-            self.assertEqual(res_kwarg["code"], "missing_call_id")
-            self.assertFalse(res_kwarg["idempotent"])
-            with _bind_upstream_call("   "):
-                res_blank = json.loads(phone_calendar.handle({"action": "list_calendars"}, task_id="task-1"))
-                self.assertEqual(res_blank["code"], "missing_call_id")
-                self.assertFalse(res_blank["idempotent"])
-
-        with patch.dict(sys.modules, {
-            "approval.context": None,
-            "tools.context": SimpleNamespace(is_interrupted=lambda: False),
-            "tools.user_device.binding": SimpleNamespace(route_for_task=lambda tid: route),
-        }):
-            res_absent = json.loads(phone_calendar.handle({"action": "list_calendars"}, task_id="task-1"))
-            self.assertEqual(res_absent["code"], "missing_call_id")
-            self.assertFalse(res_absent["idempotent"])
-
-        self.assertEqual(route.calls, [])
-
-    def test_missing_task_id_route_failures_spoofing_and_interrupt_fail_closed(self):
-        route = _StubRoute()
-        with self._mock_runtime(lambda tid: route):
-            with _bind_upstream_call("call-1"):
-                for bad_task in (None, "", "   ", 123, "bad\ntask"):
-                    res = json.loads(phone_calendar.handle({"action": "list_calendars"}, task_id=bad_task))
-                    self.assertEqual(res["code"], "missing_task_route")
-                for bad in (
-                    {"action": "list_calendars", "channel": "CONNECTOR_V2"},
-                    {"action": "list_calendars", "bot_profile": "other"},
-                    {"action": "list_calendars", "device_id": "other"},
-                    {"action": "list_calendars", "session_id": "other"},
-                    {"action": "list_calendars", "account_identity": "other"},
-                    {"action": "list_calendars", "task_id": "other"},
-                    {"action": "list_calendars", "call_id": "other"},
-                    {"action": "list_calendars", "idempotency_key": "other"},
-                ):
-                    res = json.loads(phone_calendar.handle(bad, task_id="task-1"))
-                    self.assertEqual(res["code"], "invalid_request")
-        with self._mock_runtime(lambda tid: (_ for _ in ()).throw(RuntimeError("boom"))):
             with _bind_upstream_call("call-1"):
                 self.assertEqual(
-                    json.loads(phone_calendar.handle({"action": "list_calendars"}, task_id="task-1"))["code"],
+                    json.loads(tool["handler"]({"action": "list_calendars"}, task_id="task-1"))["code"],
+                    "missing_task_route",
+                )
+                self.assertEqual(
+                    json.loads(tool["handler"]({"action": "list_calendars"}, session_id="s-1"))["code"],
+                    "missing_task_route",
+                )
+                self.assertEqual(
+                    json.loads(phone_calendar.handle({"action": "list_calendars"}, task_id="t", session_id="s"))["code"],
                     "route_unavailable",
                 )
-        with self._mock_runtime(lambda tid: route, interrupted=True):
-            with _bind_upstream_call("call-1"):
-                self.assertEqual(
-                    json.loads(phone_calendar.handle({"action": "list_calendars"}, task_id="task-1"))["code"],
-                    "cancelled",
-                )
-        self.assertEqual(route.calls, [])
+        self.assertEqual(called, [])
 
-    def test_model_visible_schema_plugin_yaml_and_errors_are_factual_and_clean(self):
+    def test_per_profile_register_closures_do_not_cross_talk(self):
+        profile_hits = []
+        tool_a = self._register(
+            lambda sid, name, payload, *, timeout: profile_hits.append(("a", sid))
+            or {"channel": "LOCAL_CALENDAR_BRIDGE", "reminder_owner": "system_calendar", "calendars": []}
+        )
+        tool_b = self._register(
+            lambda sid, name, payload, *, timeout: profile_hits.append(("b", sid))
+            or {"channel": "LOCAL_CALENDAR_BRIDGE", "reminder_owner": "system_calendar", "calendars": []}
+        )
+        with self._mock_runtime():
+            with _bind_upstream_call("call-a"):
+                tool_a["handler"]({"action": "list_calendars"}, task_id="t-1", session_id="s-a")
+            with _bind_upstream_call("call-b"):
+                tool_b["handler"]({"action": "list_calendars"}, task_id="t-2", session_id="s-b")
+        self.assertEqual(profile_hits, [("a", "s-a"), ("b", "s-b")])
+
+    def test_unanswered_and_failed_plugin_requests_and_model_visible_hygiene(self):
         plugin_yaml = (Path(__file__).resolve().parents[1] / "phone_calendar/plugin.yaml").read_text(encoding="utf-8")
         schema_text = json.dumps(phone_calendar.SCHEMA, ensure_ascii=False)
         forbidden = (
             "LOCAL_CALENDAR_BRIDGE",
             "CONNECTOR_V2",
             "device.calendar",
+            "plugin.request",
+            "calendar.execute",
             "PhoneBridge",
             "retry_safe",
             "idempotency_key",
@@ -191,35 +203,44 @@ class PhoneCalendarUpstreamCallContextTest(unittest.TestCase):
             "always confirm",
         )
         for text in (plugin_yaml, schema_text):
-            lowered = text.lower()
             for token in forbidden:
-                self.assertNotIn(token.lower(), lowered)
+                self.assertNotIn(token.lower(), text.lower())
 
-        def fail_timeout(method, params, kwargs):
-            raise TimeoutError("20s")
+        def raise_unanswered(sid, name, payload, *, timeout):
+            raise _StubClientError("no viewer answered", reason="unanswered")
 
-        route = _StubRoute(handler=fail_timeout)
-        with self._mock_runtime(lambda tid: route):
-            with _bind_upstream_call("call-timeout"):
-                mut = json.loads(phone_calendar.handle({
+        def raise_failed(sid, name, payload, *, timeout):
+            raise _StubClientError("refused", reason="failed")
+
+        tool_unanswered = self._register(raise_unanswered)
+        tool_failed = self._register(raise_failed)
+        kw = {"task_id": "task-7", "session_id": "sess-7"}
+        with self._mock_runtime():
+            with _bind_upstream_call("call-u"):
+                mut = json.loads(tool_unanswered["handler"]({
                     "action": "create", "title": "Dentist",
                     "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
-                }, task_id="task-7"))
-                rd = json.loads(phone_calendar.handle({"action": "list_calendars"}, task_id="task-7"))
+                }, **kw))
+                rd = json.loads(tool_unanswered["handler"]({"action": "list_calendars"}, **kw))
+            with _bind_upstream_call("call-f"):
+                refused = json.loads(tool_failed["handler"]({
+                    "action": "create", "title": "Dentist",
+                    "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
+                }, **kw))
 
         self.assertEqual(mut, {
             "error": "The write outcome could not be confirmed.",
             "code": "outcome_unknown",
             "outcome_unknown": True,
         })
-        self.assertEqual(rd, {"error": "Calendar read timed out.", "code": "timeout"})
-        for payload in (mut, rd):
-            lowered = json.dumps(payload).lower()
+        self.assertEqual(rd, {"error": "Phone calendar is unavailable.", "code": "bridge_unavailable"})
+        self.assertEqual(refused, {"error": "Calendar request was refused.", "code": "authorization_required"})
+        for payload in (mut, rd, refused):
             for token in forbidden:
-                self.assertNotIn(token.lower(), lowered)
+                self.assertNotIn(token.lower(), json.dumps(payload).lower())
 
         with patch.dict(os.environ, {"PHONE_CALENDAR_PORT": "12345", "PHONE_CALENDAR_GRANT": "ab" * 32}, clear=True):
-            self.assertEqual(json.loads(phone_calendar.handle({"action": "list_calendars"}))["code"], "missing_task_route")
+            self.assertEqual(json.loads(phone_calendar.handle({"action": "list_calendars"}))["code"], "route_unavailable")
 
 
 class PhoneCalendarValidationTest(unittest.TestCase):
@@ -240,6 +261,8 @@ class PhoneCalendarValidationTest(unittest.TestCase):
             ({"action": "reschedule", "event_id": "e1", "new_start": "2026-12-30T10:00:00+08:00",
               "recurrence_scope": "this_only"}, "instance_start_required"),
             ({"action": "delete", "event_id": "e1", "recurrence_scope": "series"}, "invalid_recurrence_scope"),
+            ({"action": "list_calendars", "bot_profile": "other"}, "invalid_request"),
+            ({"action": "list_calendars", "device_id": "other"}, "invalid_request"),
         ):
             with self.subTest(bad=bad):
                 with self.assertRaises(events.CalendarRequestError) as ctx:

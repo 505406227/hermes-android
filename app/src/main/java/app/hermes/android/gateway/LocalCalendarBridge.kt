@@ -44,6 +44,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   `METHOD_ALERT` reminders (never double-written to `AlarmManager`).
  */
 internal object LocalCalendarBridgeProtocol {
+    const val PLUGIN_ID = "phone_calendar"
+    const val CLIENT_REQUEST_NAME = "calendar.execute"
     const val CHANNEL = "LOCAL_CALENDAR_BRIDGE"
     const val REMINDER_OWNER = "system_calendar"
     const val RPC_METHOD = "device.calendar"

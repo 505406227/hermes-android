@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import app.hermes.android.gateway.LocalCalendarBridgeProtocol
+import app.hermes.android.gateway.LocalCalendarOwnership
+import app.hermes.android.gateway.LocalCalendarResponse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -444,5 +447,261 @@ class PhoneBridgeTest {
             request("exec", command(token))
             assertEquals(4403, error())
             assertEquals(1, actions.get())
+        }
+
+    @Test
+    fun calendarOnlyAccessHasValidDeviceIdWithoutDeclaringDeviceBridgeOrFileTools() {
+        val roster = PhoneProfileGrants().apply { retain(listOf("rose")) }
+        val period = roster.capture("rose")
+        val subject = MobileGrantSubject("https://phone.local", "acct-1", "cal-dev-1", "rose")
+        val nowMs = 1_767_000_000_000L
+        val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "cal-only-grant",
+                subject = subject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+            ),
+        )
+        val resolved = resolveActiveCalendarSubject("acct-1", "rose", "https://phone.local", store, nowMs)
+        assertEquals(subject, resolved)
+        val access =
+            PhoneBridgeAccess(
+                folder = null,
+                computer = null,
+                profileAccess = period,
+                calendarDeviceId = calendarDeviceIdForSubject(checkNotNull(resolved)),
+            )
+        assertEquals("cal-dev-1", access.deviceId)
+        assertTrue(access.hasCalendar)
+        assertFalse(access.hasDeviceBridge)
+        val protocol = PhoneProtocol(true, true, true, allowlist = true)
+        val refused =
+            runCatching { protocol.describe(access, "rose") }.exceptionOrNull()
+        assertTrue(refused is IllegalStateException)
+    }
+
+    @Test
+    fun calendarPluginRequestLifecycleAndIndependentRevocation() =
+        runBlocking {
+            val roster = PhoneProfileGrants().apply { retain(listOf("rose")) }
+            val period = roster.capture("rose")
+            val subject = MobileGrantSubject("https://phone.local", "acct-1", "cal-dev-1", "rose")
+            val events = linkedMapOf<String, String>()
+            val outputs = Channel<JSONObject>(32)
+            var calendarOn = true
+            var folderOn = false
+            val calendarHandler: (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse =
+                { ownership, req, _ ->
+                    assertEquals(subject, ownership.subject)
+                    assertEquals("A", ownership.taskId)
+                    assertEquals("c", ownership.sessionId)
+                    assertEquals(LocalCalendarBridgeProtocol.CHANNEL, ownership.channel)
+                    when (req.getString("action")) {
+                        "create" -> {
+                            events["e-1"] = req.getString("title")
+                            LocalCalendarResponse(
+                                200,
+                                JSONObject()
+                                    .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                                    .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
+                                    .put("created", true)
+                                    .put("event_id", "e-1"),
+                            )
+                        }
+                        "delete" -> {
+                            events.remove(req.getString("event_id"))
+                            LocalCalendarResponse(
+                                200,
+                                JSONObject()
+                                    .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                                    .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
+                                    .put("deleted", true)
+                                    .put("silent", true),
+                            )
+                        }
+                        else -> LocalCalendarResponse(400, JSONObject().put("error", "bad"))
+                    }
+                }
+
+            fun makeBridge(
+                hasFolder: Boolean,
+                hasCalendar: Boolean,
+            ): PhoneBridge =
+                PhoneBridge(
+                    device = "cal-dev-1",
+                    profile = "rose",
+                    protocol = PhoneProtocol(hasFolder, hasFolder, hasFolder, allowlist = hasFolder),
+                    parent = this,
+                    phoneLock =
+                        object : PhoneLock {
+                            override fun unlocked() = true
+
+                            override fun observe(onLock: () -> Unit) = AutoCloseable {}
+                        },
+                    profileAccess = period,
+                    current = { true },
+                    scope = { if (it == "c") PhoneCallScope(it, "epoch", NativeAdmission("A", 1)) else null },
+                    canWrite = false,
+                    approve = { _, _ -> true },
+                    onPhone = { _, _, _ -> {} },
+                    clock = { 0L },
+                    create = { _, _, _ ->
+                        object : PhoneExecution {
+                            override suspend fun execute(
+                                command: String,
+                                cwd: String?,
+                                input: String?,
+                                seconds: Int,
+                            ) = deviceOutput("folder-ok", 0, false)
+
+                            override suspend fun dispose() = Unit
+                        }
+                    },
+                    send = { outputs.trySend(it) },
+                    deviceBridgeEnabled = hasFolder,
+                    calendarEnabled = hasCalendar,
+                    calendarHandler = calendarHandler,
+                    calendarSubject = { if (calendarOn) subject else null },
+                )
+
+            fun pluginFrame(
+                id: String,
+                action: String,
+                profile: String? = null,
+            ): JSONObject =
+                JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", id)
+                    .put("method", "plugin.request")
+                    .put(
+                        "params",
+                        JSONObject()
+                            .put("session_id", "c")
+                            .put("plugin", LocalCalendarBridgeProtocol.PLUGIN_ID)
+                            .put("name", LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME)
+                            .apply { if (profile != null) put("profile", profile) }
+                            .put(
+                                "payload",
+                                JSONObject()
+                                    .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                                    .put("call_id", "call-$id")
+                                    .put("idempotency_key", "idem-$id")
+                                    .put("request", JSONObject().put("action", action).put("title", "Meet").put("event_id", "e-1")),
+                            ),
+                    )
+
+            // (a) Calendar-only: plugin.request succeeds (with omitted profile, matching session_plugin_rpc.py:95),
+            // mismatched profile is rejected, and device.authorize is refused (no file/screen access).
+            val calOnly = makeBridge(hasFolder = false, hasCalendar = true)
+            try {
+                calOnly.receivePluginRequest(pluginFrame("srq-cal-1", "create"))
+                val created = withTimeout(4000) { outputs.receive() }
+                assertTrue(created.getJSONObject("result").getBoolean("ok"))
+                assertEquals("Meet", events["e-1"])
+
+                calOnly.receivePluginRequest(pluginFrame("srq-cal-bad", "create", profile = "lily"))
+                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+
+                calOnly.receive(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", "srq-file-deny")
+                        .put("method", "device.authorize")
+                        .put(
+                            "params",
+                            JSONObject()
+                                .put("device_id", "cal-dev-1")
+                                .put("session_id", "c")
+                                .put("profile", "rose")
+                                .put("tool", "read_file")
+                                .put("summary", "read"),
+                        ),
+                )
+                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+            } finally {
+                calOnly.close()
+            }
+
+            // (b) Enable folder then revoke folder: calendar and existing event stay intact.
+            folderOn = true
+            val both = makeBridge(hasFolder = folderOn, hasCalendar = calendarOn)
+            both.close()
+            folderOn = false
+            val afterFolderRevoked = makeBridge(hasFolder = folderOn, hasCalendar = calendarOn)
+            try {
+                assertEquals("Meet", events["e-1"])
+                afterFolderRevoked.receivePluginRequest(pluginFrame("srq-cal-2", "delete"))
+                val deleted = withTimeout(4000) { outputs.receive() }
+                assertTrue(deleted.getJSONObject("result").getBoolean("ok"))
+                assertTrue(events.isEmpty())
+            } finally {
+                afterFolderRevoked.close()
+            }
+
+            // (c) Folder + calendar -> revoke calendar only: calendar declines (-32601), existing event remains intact,
+            // device.calendar is refused (4403), and folder access remains operational.
+            events["e-keep"] = "Keep Me"
+            calendarOn = false
+            val folderOnly = makeBridge(hasFolder = true, hasCalendar = false)
+            try {
+                folderOnly.receivePluginRequest(pluginFrame("srq-cal-off", "delete"))
+                assertEquals(-32601, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+                folderOnly.receive(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", "srq-devcal-off")
+                        .put("method", LocalCalendarBridgeProtocol.RPC_METHOD)
+                        .put(
+                            "params",
+                            JSONObject()
+                                .put("device_id", "cal-dev-1")
+                                .put("session_id", "c")
+                                .put("profile", "rose"),
+                        ),
+                )
+                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+                folderOnly.receive(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", "srq-folder-auth")
+                        .put("method", "device.authorize")
+                        .put(
+                            "params",
+                            JSONObject()
+                                .put("device_id", "cal-dev-1")
+                                .put("session_id", "c")
+                                .put("profile", "rose")
+                                .put("tool", "read_file")
+                                .put("summary", "read"),
+                        ),
+                )
+                val folderGrant = withTimeout(4000) { outputs.receive() }.getJSONObject("result").getString("grant")
+                folderOnly.receive(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", "srq-folder-exec")
+                        .put("method", "device.exec")
+                        .put(
+                            "params",
+                            JSONObject()
+                                .put("device_id", "cal-dev-1")
+                                .put("session_id", "c")
+                                .put("profile", "rose")
+                                .put("grant", folderGrant)
+                                .put("exec_id", "e-read")
+                                .put("command", "pwd"),
+                        ),
+                )
+                assertEquals("folder-ok", withTimeout(4000) { outputs.receive() }.getJSONObject("result").getString("output"))
+                assertEquals("Keep Me", events["e-keep"])
+            } finally {
+                folderOnly.close()
+            }
         }
 }
