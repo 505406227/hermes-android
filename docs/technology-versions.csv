@@ -260,6 +260,7 @@ Python 传递,cffi,2.1.1,2.1.1,,,,,,,https://pypi.org/pypi/cffi/json
 Python 传递,charset-normalizer,3.5.3,3.5.3,,,,,,,https://pypi.org/pypi/charset-normalizer/json
 Python 传递,click,8.5.1,8.5.1,,,,,,,https://pypi.org/pypi/click/json
 Python 传递,distro,1.9.0,1.9.0,,,,,,,https://pypi.org/pypi/distro/json
+Python 传递,docstring-parser,0.18.0,0.18.0,,,,,,,https://pypi.org/pypi/docstring-parser/json
 Python 传递,et-xmlfile,2.0.0,2.0.0,,,,,,,https://pypi.org/pypi/et-xmlfile/json
 Python 传递,fetch-use,0.4.0,0.4.0,,,,,,,https://pypi.org/pypi/fetch-use/json
 Python 传递,frozenlist,1.8.0,1.8.0,,,,,,,https://pypi.org/pypi/frozenlist/json
@@ -298,10 +299,11 @@ Python 传递,xlsxwriter,3.3.6,3.3.7,,,,,,,https://pypi.org/pypi/xlsxwriter/json
 Python 传递,yarl,1.25.1,1.25.1,,,,,,,https://pypi.org/pypi/yarl/json
 Python 剔除,pillow-heif,1.9.0,1.9.0,,,,,,,https://pypi.org/pypi/pillow-heif/json
 Python 核心,aiohttp,3.14.5,3.14.5,,,,,,,https://pypi.org/pypi/aiohttp/json
+Python 核心,anthropic,0.125.0,0.125.0,,,,,,,https://pypi.org/pypi/anthropic/json
 Python 核心,browser-harness,0.1.16,0.1.16,,,,,,,https://pypi.org/pypi/browser-harness/json
 Python 核心,certifi,2026.11.20,2026.11.20,,,,,,,https://pypi.org/pypi/certifi/json
 Python 核心,croniter,6.2.4,8.0.1,7.0.0 8.0.0,,,,,,https://pypi.org/pypi/croniter/json
-Python 核心,cryptography,50.0.2,51.0.1,51.0.0,,,,,,https://pypi.org/pypi/cryptography/json
+Python 核心（内置运行时）,cryptography,50.0.2,51.0.1,51.0.0,,,,,,https://pypi.org/pypi/cryptography/json
 Python 核心,defusedxml,0.7.1,0.7.1,,,,,,,https://pypi.org/pypi/defusedxml/json
 Python 核心,fastapi,0.133.1,0.168.3,0.134.0 0.135.0 0.135.1 0.135.2 0.135.3 0.135.4 0.136.0 0.136.1 0.136.3 0.137.0 0.137.1 0.137.2 0.138.0 0.138.1 0.138.2 0.139.0 0.139.1 0.139.2 0.140.0 0.140.1 0.140.2 0.140.3 0.140.4 0.140.5 0.140.6 0.140.7 0.140.8 0.140.9 0.140.10 0.140.11 0.140.12 0.140.13 0.141.0 0.141.1 0.142.0 0.142.1 0.142.2 0.142.3 0.142.4 0.143.0 0.143.1 0.143.2 0.143.3 0.143.4 0.143.5 0.144.0 0.145.0 0.146.0 0.147.0 0.148.0 0.149.0 0.150.0 0.151.0 0.152.0 0.153.0 0.154.0 0.155.0 0.156.0 0.156.1 0.156.2 0.156.3 0.156.4 0.156.5 0.156.6 0.156.7 0.156.8 0.157.0 0.158.0 0.158.1 0.158.2 0.159.0 0.159.1 0.160.0 0.161.0 0.161.1 0.162.0 0.162.1 0.162.2 0.162.3 0.162.4 0.162.5 0.162.6 0.162.7 0.163.0 0.163.1 0.163.2 0.164.0 0.165.0 0.165.1 0.165.2 0.166.0 0.167.0 0.168.0 0.168.1 0.168.2,,,,,,https://pypi.org/pypi/fastapi/json
 Python 核心,fire,0.7.1,0.7.1,,,,,,,https://pypi.org/pypi/fire/json
@@ -336,8 +338,10 @@ Python 核心,urllib3,2.8.0,2.8.1,,,,,,,https://pypi.org/pypi/urllib3/json
 Python 核心,uvicorn,0.54.0,0.58.0,0.55.0 0.56.0 0.57.0,,,,,,https://pypi.org/pypi/uvicorn/json
 Python 核心,watchfiles,1.3.0,1.3.0,,,,,,,https://pypi.org/pypi/watchfiles/json
 Python 核心,websockets,15.0.1,17.4,16.0 16.1 16.1.1 17.0 17.0.1 17.1 17.2 17.3,,,,,,https://pypi.org/pypi/websockets/json
+中继可选（relay/requirements.txt）,cryptography,51.0.1,51.0.1,,,,,,,https://pypi.org/pypi/cryptography/json
 中继可选,google-auth,">=2.29,<3",2.63.7,2.30.0 2.31.0 2.32.0 2.33.0 2.34.0 2.35.0 2.36.0 2.37.0 2.38.0 2.39.0 2.40.0 2.40.1 2.40.2 2.40.3 2.41.0 2.41.1 2.42.0 2.42.1 2.43.0 2.44.0 2.45.0 2.47.0 2.48.0 2.49.0 2.49.1 2.49.2 2.50.0 2.51.0 2.52.0 2.53.0 2.54.0 2.55.0 2.55.1 2.55.2 2.56.0 2.56.1 2.56.2 2.56.3 2.57.0 2.57.1 2.58.0 2.58.1 2.59.0 2.59.1 2.60.0 2.61.0 2.62.0 2.62.1 2.62.2 2.63.0 2.63.1 2.63.2 2.63.3 2.63.4 2.63.5 2.63.6,,,,,,https://pypi.org/pypi/google-auth/json
-内置 Agent,NousResearch/hermes-agent,v1.1.1,v1.1.1,,,,,,,https://api.github.com/repos/NousResearch/hermes-agent/releases/latest
+内置 Agent,NousResearch/hermes-agent,v1.1.2,v1.1.2,,,,,,,https://api.github.com/repos/NousResearch/hermes-agent/releases/latest
+内置插件,hermes-mobile-app-connector,2.0.4,2.0.4,,,,,,,https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector
 技术候选,androidx.camera:camera-core,未直接引入,1.7.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/camera/camera-core/maven-metadata.xml
 技术候选,androidx.credentials:credentials,未直接引入,1.6.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/credentials/credentials/maven-metadata.xml
 技术候选,androidx.webkit:webkit,未直接引入,1.18.0,,,,,,,https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/maven-metadata.xml
@@ -347,6 +351,6 @@ Python 核心,websockets,15.0.1,17.4,16.0 16.1 16.1.1 17.0 17.0.1 17.1 17.2 17.3
 构建环境,org.jetbrains.kotlin:kotlin-gradle-plugin,2.5.0,2.5.0,,,,,,,https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml
 构建环境,org.jlleitschuh.gradle.ktlint:org.jlleitschuh.gradle.ktlint.gradle.plugin,15.0.1,15.0.1,15.0.0,,,,,,https://plugins.gradle.org/m2/org/jlleitschuh/gradle/ktlint/org.jlleitschuh.gradle.ktlint.gradle.plugin/maven-metadata.xml
 浏览器 Worker,diff,8.0.4,9.0.0,,,,,,,https://registry.npmjs.org/diff
-浏览器 Worker,just-bash,3.6.4,3.6.5,,,,,,,https://registry.npmjs.org/just-bash
+浏览器 Worker,just-bash,3.6.5,3.6.5,,,,,,,https://registry.npmjs.org/just-bash
 浏览器 Worker,sprintf-js,1.1.3,1.1.3,,,,,,,https://registry.npmjs.org/sprintf-js
-浏览器 Worker,turndown,7.2.4,7.2.5,,,,,,,https://registry.npmjs.org/turndown
+浏览器 Worker,turndown,7.2.5,7.2.5,,,,,,,https://registry.npmjs.org/turndown

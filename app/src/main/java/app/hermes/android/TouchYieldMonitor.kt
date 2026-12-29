@@ -1,0 +1,458 @@
+package app.hermes.android
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import org.json.JSONObject
+
+internal enum class GuidePauseReason(
+    val wireName: String,
+    val label: String,
+) {
+    Manual("manual", "已手动暂停"),
+    UserTouch("user_touch", "检测到你的触碰"),
+    UserInteraction("user_interaction", "检测到你的操作"),
+    GestureCancelled("gesture_cancelled", "手势已被打断"),
+}
+
+internal enum class ScreenActionKind(
+    val semanticEchoWindowMs: Long,
+    val outsideTouchEchoWindowMs: Long = 0L,
+) {
+    Click(semanticEchoWindowMs = 450L),
+    LongClick(semanticEchoWindowMs = 450L),
+    Scroll(semanticEchoWindowMs = 650L),
+    TextInput(semanticEchoWindowMs = 400L),
+    Focus(semanticEchoWindowMs = 300L),
+    Gesture(semanticEchoWindowMs = 550L, outsideTouchEchoWindowMs = 150L),
+    GlobalAction(semanticEchoWindowMs = 350L),
+}
+
+internal enum class SemanticInteractionKind {
+    Click,
+    Scroll,
+    TextChange,
+}
+
+internal data class TouchYieldBounds(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    val valid: Boolean get() = right > left && bottom > top
+
+    fun intersects(other: TouchYieldBounds): Boolean =
+        valid && other.valid && left < other.right && right > other.left && top < other.bottom && bottom > other.top
+}
+
+internal data class TouchYieldState(
+    val active: Boolean = false,
+    val paused: Boolean = false,
+    val pauseReason: GuidePauseReason? = null,
+) {
+    val monitorEnabled: Boolean get() = active && !paused
+}
+
+internal fun GuideVisualBox.toTouchYieldBounds(): TouchYieldBounds? = if (valid) TouchYieldBounds(left, top, right, bottom) else null
+
+internal fun PhoneStep.toScreenActionKind(): ScreenActionKind =
+    when (this) {
+        PhoneStep.Open -> ScreenActionKind.Click
+        PhoneStep.LongClick -> ScreenActionKind.LongClick
+        PhoneStep.Forward, PhoneStep.Backward, PhoneStep.ScrollLeft, PhoneStep.ScrollRight -> ScreenActionKind.Scroll
+        PhoneStep.Focus -> ScreenActionKind.Focus
+        PhoneStep.Insert -> ScreenActionKind.TextInput
+    }
+
+internal fun pausedByUserFailure(reason: GuidePauseReason?): JSONObject =
+    computerFailure("paused_by_user", "Screen control is paused. Resume explicitly to continue.")
+        .apply { if (reason != null) put("reason", reason.wireName) }
+
+/**
+ * Bounded ledger of Agent-initiated screen actions used to suppress self-echo events without
+ * swallowing concurrent user touches longer than necessary.
+ *
+ * Known platform limits (pending Phase IV real-OEM calibration):
+ * - On Android 12+ (`API 31+`), `MotionEvent.ACTION_OUTSIDE` delivers zeroed coordinates
+ *   (`FLAG_ZERO_COORDS`) on `FLAG_NOT_TOUCHABLE` overlays, so outside-touch echo filtering
+ *   cannot match coordinates and relies solely on the bounded `Gesture` window plus
+ *   `GestureResultCallback.onCancelled()`.
+ * - Semantic event latencies (`TYPE_VIEW_CLICKED`, `TYPE_VIEW_SCROLLED`, `TYPE_VIEW_TEXT_CHANGED`)
+ *   vary across OEM skins (Pixel, One UI, HyperOS, ColorOS, OriginOS).
+ */
+internal class ScreenActionLedger(
+    private val clockMs: () -> Long = SystemClock::uptimeMillis,
+    private val maxEntries: Int = MAX_ENTRIES,
+) {
+    private data class Entry(
+        val token: Long,
+        val kind: ScreenActionKind,
+        val packageName: String?,
+        val bounds: TouchYieldBounds?,
+        var inFlight: Boolean,
+        var semanticExpiresAtMs: Long,
+        var outsideExpiresAtMs: Long,
+    )
+
+    private val lock = Any()
+    private val entries = ArrayDeque<Entry>()
+    private var nextToken = 1L
+
+    fun begin(
+        kind: ScreenActionKind,
+        packageName: String?,
+        bounds: TouchYieldBounds? = null,
+    ): Long =
+        synchronized(lock) {
+            val now = clockMs()
+            pruneExpiredLocked(now)
+            while (entries.size >= maxEntries.coerceAtLeast(1)) {
+                entries.removeFirst()
+            }
+            val token = nextToken++
+            val outsideWindow = if (kind == ScreenActionKind.Gesture) DEFAULT_IN_FLIGHT_MAX_MS else 0L
+            entries.addLast(
+                Entry(
+                    token = token,
+                    kind = kind,
+                    packageName = packageName?.takeIf(String::isNotBlank),
+                    bounds = bounds?.takeIf(TouchYieldBounds::valid),
+                    inFlight = true,
+                    semanticExpiresAtMs = now + DEFAULT_IN_FLIGHT_MAX_MS,
+                    outsideExpiresAtMs = now + outsideWindow,
+                ),
+            )
+            token
+        }
+
+    fun finish(
+        token: Long,
+        semanticEchoWindowMs: Long? = null,
+        outsideEchoWindowMs: Long? = null,
+    ) {
+        synchronized(lock) {
+            val now = clockMs()
+            val entry = entries.firstOrNull { it.token == token } ?: return
+            if (!entry.inFlight) return
+            entry.inFlight = false
+            val semWindow = (semanticEchoWindowMs ?: entry.kind.semanticEchoWindowMs).coerceAtLeast(0L)
+            val outWindow = (outsideEchoWindowMs ?: entry.kind.outsideTouchEchoWindowMs).coerceAtLeast(0L)
+            entry.semanticExpiresAtMs = now + semWindow
+            entry.outsideExpiresAtMs = if (outWindow > 0L) now + outWindow else now
+            pruneExpiredLocked(now)
+        }
+    }
+
+    fun cancel(token: Long) {
+        synchronized(lock) {
+            entries.removeAll { it.token == token }
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            entries.clear()
+        }
+    }
+
+    fun activeCount(): Int =
+        synchronized(lock) {
+            pruneExpiredLocked(clockMs())
+            entries.size
+        }
+
+    fun shouldSuppressOutsideTouch(): Boolean =
+        synchronized(lock) {
+            val now = clockMs()
+            pruneExpiredLocked(now)
+            entries.any { it.kind == ScreenActionKind.Gesture && now <= it.outsideExpiresAtMs }
+        }
+
+    fun shouldSuppressSemantic(
+        interaction: SemanticInteractionKind,
+        packageName: String?,
+        bounds: TouchYieldBounds? = null,
+    ): Boolean =
+        synchronized(lock) {
+            val now = clockMs()
+            pruneExpiredLocked(now)
+            val eventPkg = packageName?.takeIf(String::isNotBlank)
+            val eventBounds = bounds?.takeIf(TouchYieldBounds::valid)
+            entries.any { entry ->
+                now <= entry.semanticExpiresAtMs &&
+                    matchesSemantic(entry.kind, interaction) &&
+                    (entry.packageName == null || eventPkg == null || entry.packageName == eventPkg) &&
+                    (entry.bounds == null || eventBounds == null || entry.bounds.intersects(eventBounds))
+            }
+        }
+
+    private fun matchesSemantic(
+        actionKind: ScreenActionKind,
+        interaction: SemanticInteractionKind,
+    ): Boolean =
+        when (interaction) {
+            SemanticInteractionKind.Click ->
+                actionKind == ScreenActionKind.Click ||
+                    actionKind == ScreenActionKind.LongClick ||
+                    actionKind == ScreenActionKind.Gesture
+            SemanticInteractionKind.Scroll ->
+                actionKind == ScreenActionKind.Scroll ||
+                    actionKind == ScreenActionKind.Gesture
+            SemanticInteractionKind.TextChange ->
+                actionKind == ScreenActionKind.TextInput
+        }
+
+    private fun pruneExpiredLocked(now: Long) {
+        val iter = entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (now > entry.semanticExpiresAtMs && now > entry.outsideExpiresAtMs) {
+                iter.remove()
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_ENTRIES = 12
+        const val DEFAULT_IN_FLIGHT_MAX_MS = 2_000L
+    }
+}
+
+/**
+ * Pure-JVM touch-yield state machine.
+ *
+ * Guarantees:
+ * - Monitoring is enabled strictly while [TouchYieldState.active] && ![TouchYieldState.paused].
+ * - Pause preserves the active task/session and clears pending echo entries.
+ * - Resume occurs exclusively via explicit [resume]. Idle, timeout, or window changes never resume.
+ */
+internal class TouchYieldController(
+    private val ledger: ScreenActionLedger = ScreenActionLedger(),
+    private val onStateChanged: (TouchYieldState) -> Unit = {},
+) {
+    private var current = TouchYieldState()
+
+    val state: TouchYieldState get() = current
+    val isGuiding: Boolean get() = current.active
+    val isPaused: Boolean get() = current.paused
+    val pauseReason: GuidePauseReason? get() = current.pauseReason
+    val isMonitorEnabled: Boolean get() = current.monitorEnabled
+
+    fun onSessionStarted() {
+        ledger.clear()
+        update(TouchYieldState(active = true, paused = false, pauseReason = null))
+    }
+
+    fun onSessionStopped() {
+        ledger.clear()
+        update(TouchYieldState(active = false, paused = false, pauseReason = null))
+    }
+
+    fun pause(reason: GuidePauseReason = GuidePauseReason.Manual): Boolean {
+        if (!current.active || current.paused) return false
+        ledger.clear()
+        update(TouchYieldState(active = true, paused = true, pauseReason = reason))
+        return true
+    }
+
+    fun resume(): Boolean {
+        if (!current.active || !current.paused) return false
+        ledger.clear()
+        update(TouchYieldState(active = true, paused = false, pauseReason = null))
+        return true
+    }
+
+    fun onOutsideTouch(): Boolean {
+        if (!current.monitorEnabled) return false
+        if (ledger.shouldSuppressOutsideTouch()) return false
+        return pause(GuidePauseReason.UserTouch)
+    }
+
+    fun onSemanticInteraction(
+        kind: SemanticInteractionKind,
+        packageName: String?,
+        bounds: TouchYieldBounds? = null,
+    ): Boolean {
+        if (!current.monitorEnabled) return false
+        if (ledger.shouldSuppressSemantic(kind, packageName, bounds)) return false
+        return pause(GuidePauseReason.UserInteraction)
+    }
+
+    fun onGestureCancelled(): Boolean {
+        if (!current.monitorEnabled) return false
+        return pause(GuidePauseReason.GestureCancelled)
+    }
+
+    fun beginAction(
+        kind: ScreenActionKind,
+        packageName: String?,
+        bounds: TouchYieldBounds? = null,
+    ): Long = ledger.begin(kind, packageName, bounds)
+
+    fun finishAction(
+        token: Long,
+        semanticEchoWindowMs: Long? = null,
+        outsideEchoWindowMs: Long? = null,
+    ) = ledger.finish(token, semanticEchoWindowMs, outsideEchoWindowMs)
+
+    fun cancelAction(token: Long) = ledger.cancel(token)
+
+    fun pausedError(): JSONObject = pausedByUserFailure(current.pauseReason)
+
+    private fun update(next: TouchYieldState) {
+        if (next == current) return
+        current = next
+        onStateChanged(next)
+    }
+}
+
+internal const val SEMANTIC_INTERACTION_EVENT_MASK =
+    AccessibilityEvent.TYPE_VIEW_CLICKED or
+        AccessibilityEvent.TYPE_VIEW_SCROLLED or
+        AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+
+internal fun semanticInteractionKindForEvent(eventType: Int): SemanticInteractionKind? =
+    when (eventType) {
+        AccessibilityEvent.TYPE_VIEW_CLICKED -> SemanticInteractionKind.Click
+        AccessibilityEvent.TYPE_VIEW_SCROLLED -> SemanticInteractionKind.Scroll
+        AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> SemanticInteractionKind.TextChange
+        else -> null
+    }
+
+internal fun computeTouchYieldEventTypes(
+    currentEventTypes: Int,
+    baseEventTypes: Int,
+    enabled: Boolean,
+): Int =
+    if (enabled) {
+        currentEventTypes or SEMANTIC_INTERACTION_EVENT_MASK
+    } else {
+        (currentEventTypes and SEMANTIC_INTERACTION_EVENT_MASK.inv()) or (baseEventTypes and SEMANTIC_INTERACTION_EVENT_MASK.inv())
+    }
+
+/**
+ * Passive 1x1 transparent `TYPE_ACCESSIBILITY_OVERLAY` sentinel that observes outside touches
+ * via `MotionEvent.ACTION_OUTSIDE` while remaining completely non-touchable (`FLAG_NOT_TOUCHABLE`)
+ * and invisible to TalkBack. The user's first touch passes directly to the underlying app.
+ */
+internal class TouchYieldSentinelOverlay(
+    private val service: AccessibilityService,
+    private val windowManagerProvider: () -> WindowManager?,
+    private val onOutsideTouch: () -> Unit,
+) {
+    private var sentinelView: View? = null
+    private var attachedManager: WindowManager? = null
+    private var baseEventTypes: Int? = null
+
+    val isAttached: Boolean get() = sentinelView != null
+
+    fun setMonitoringEnabled(enabled: Boolean) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        syncSemanticEventTypes(enabled)
+        if (enabled) attach() else detach()
+    }
+
+    private fun syncSemanticEventTypes(enabled: Boolean) {
+        val info: AccessibilityServiceInfo = runCatching { service.serviceInfo }.getOrNull() ?: return
+        val base = baseEventTypes ?: (info.eventTypes and SEMANTIC_INTERACTION_EVENT_MASK.inv()).also { baseEventTypes = it }
+        val desired = computeTouchYieldEventTypes(info.eventTypes, base, enabled)
+        if (info.eventTypes != desired) {
+            info.eventTypes = desired
+            runCatching { service.serviceInfo = info }
+        }
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun attach() {
+        if (sentinelView != null) return
+        val manager = windowManagerProvider() ?: return
+        val view =
+            object : View(service) {
+                override fun onDetachedFromWindow() {
+                    super.onDetachedFromWindow()
+                    if (sentinelView === this) {
+                        sentinelView = null
+                        attachedManager = null
+                    }
+                }
+            }.apply {
+                alpha = 0f
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setOnTouchListener { _, event ->
+                    if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                        onOutsideTouch()
+                    }
+                    false
+                }
+            }
+        val params =
+            WindowManager
+                .LayoutParams(
+                    1,
+                    1,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                    PixelFormat.TRANSPARENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = 0
+                    y = 0
+                    title = "TouchYieldSentinel"
+                }
+        val added =
+            try {
+                manager.addView(view, params)
+                true
+            } catch (_: WindowManager.BadTokenException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            } catch (_: IllegalArgumentException) {
+                false
+            } catch (_: IllegalStateException) {
+                false
+            }
+        if (added) {
+            sentinelView = view
+            attachedManager = manager
+        }
+    }
+
+    private fun detach() {
+        val view = sentinelView ?: return
+        val manager = attachedManager
+        sentinelView = null
+        attachedManager = null
+        if (manager != null) {
+            runCatching { manager.removeViewImmediate(view) }
+        }
+    }
+}
+
+internal fun AccessibilityEvent.extractTouchYieldBounds(): TouchYieldBounds? {
+    val node = runCatching { source }.getOrNull() ?: return null
+    return try {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.isEmpty) null else TouchYieldBounds(rect.left, rect.top, rect.right, rect.bottom)
+    } catch (_: RuntimeException) {
+        null
+    } finally {
+        runCatching { node.recycle() }
+    }
+}

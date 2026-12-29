@@ -38,6 +38,7 @@ internal class GuideNoticeTickets {
 
     class Ticket(
         val status: GuideNoticeStatus,
+        val pauseReason: GuidePauseReason? = null,
     ) {
         val id = UUID.randomUUID().toString()
         val primary = if (status == GuideNoticeStatus.Paused) GuideNoticeCommand.Resume else GuideNoticeCommand.Pause
@@ -50,6 +51,7 @@ internal class GuideNoticeTickets {
         paused: Boolean,
         watching: Boolean,
         active: Boolean,
+        pauseReason: GuidePauseReason? = null,
     ): Ticket? {
         if (closed) return null
         val status =
@@ -59,8 +61,9 @@ internal class GuideNoticeTickets {
                 active -> GuideNoticeStatus.Operating
                 else -> GuideNoticeStatus.Watching
             }
-        if (status == current?.status) return null
-        return Ticket(status).also { current = it }
+        val resolvedReason = if (status == GuideNoticeStatus.Paused) pauseReason else null
+        if (status == current?.status && resolvedReason == current?.pauseReason) return null
+        return Ticket(status, resolvedReason).also { current = it }
     }
 
     fun consume(
@@ -124,8 +127,9 @@ internal class GuideNotice(
         paused: Boolean,
         watching: Boolean,
         active: Boolean,
+        pauseReason: GuidePauseReason? = null,
     ) {
-        val ticket = tickets.change(paused, watching, active) ?: return
+        val ticket = tickets.change(paused, watching, active, pauseReason) ?: return
         if (owner !== this) {
             owner?.close()
             owner = this
@@ -156,7 +160,11 @@ internal class GuideNotice(
                     .Builder(app, GUIDE_NOTICE_CHANNEL)
                     .setSmallIcon(R.drawable.ic_phone_assist_page)
                     .setContentTitle(ticket.status.title)
-                    .setSilent(true)
+                    .apply {
+                        if (ticket.status == GuideNoticeStatus.Paused && ticket.pauseReason != null) {
+                            setContentText(ticket.pauseReason.label)
+                        }
+                    }.setSilent(true)
                     .setOnlyAlertOnce(true)
                     .setShowWhen(false)
                     .setOngoing(true)
@@ -166,7 +174,7 @@ internal class GuideNotice(
                     .setAllowSystemGeneratedContextualActions(false)
                     .addAction(
                         if (continuing) R.drawable.ic_play else R.drawable.workspace_guide_pause,
-                        if (continuing) "继续" else "暂停",
+                        if (continuing) "继续操作" else "暂停",
                         primary,
                     ).addAction(R.drawable.ic_stop, "结束", end)
                     .build()

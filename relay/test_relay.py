@@ -2,10 +2,13 @@
 
 import base64
 import concurrent.futures
+import functools
 import json
 import secrets
+import socket
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -14,7 +17,7 @@ from types import SimpleNamespace
 from wsgiref.simple_server import make_server
 
 from ledger import LEASE, PAGE, Ledger, Rejected, digest
-from server import App, Firebase, Quiet, deliver, device_wake_body, wake_body
+from server import App, BoundedThreadingWSGIServer, Firebase, Quiet, deliver, device_wake_body, wake_body
 
 
 def activity_snapshot(
@@ -756,6 +759,9 @@ class RelayTests(unittest.TestCase):
                 headers = {"Authorization": "Bearer " + token}
                 if data is not None:
                     headers["Content-Type"] = "application/json"
+                    if path == "/devices/../evil/wake":
+                        headers["Content-Length"] = str(len(data))
+                        data = b""
                 req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
                 with opener.open(req, timeout=2) as response:
                     self.assertEqual(response.headers["Cache-Control"], "no-store")
@@ -788,6 +794,62 @@ class RelayTests(unittest.TestCase):
                 with err.exception as resp:
                     self.assertEqual(resp.code, code)
         finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_threaded_server_not_blocked_by_stalled_client_and_enforces_timeout_and_limit(self):
+        server_cls = functools.partial(BoundedThreadingWSGIServer, max_concurrent=2, request_timeout=1.0)
+        server = make_server("127.0.0.1", 0, App(self.ledger, self.firebase), server_class=server_cls, handler_class=Quiet)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        sockets = []
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def open_stalled():
+                sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=2.0)
+                sock.sendall(b"POST /notify HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n")
+                sockets.append(sock)
+                return sock
+
+            def post(path, data, token):
+                headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+                req = urllib.request.Request(base + path, data=data, headers=headers, method="POST")
+                with opener.open(req, timeout=0.6) as response:
+                    return json.loads(response.read())
+
+            stalled1 = open_stalled()
+            time.sleep(0.05)
+            t0 = time.monotonic()
+            self.assertEqual(post("/notify", json.dumps(envelope()).encode(), self.install_key)["status"], "queued")
+            sync_body = json.dumps(dict(self.a.identity, results=True, requests=True, after=0, fid=None)).encode()
+            self.assertEqual(post("/v1/sync", sync_body, self.a.token)["events"][0]["session"], "session-A")
+            self.assertLess(time.monotonic() - t0, 0.7)
+
+            stalled2 = open_stalled()
+            time.sleep(0.08)
+            probe = socket.create_connection(("127.0.0.1", server.server_port), timeout=1.0)
+            sockets.append(probe)
+            try:
+                probe.sendall(b"GET /v1/activity HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            raw_503 = probe.recv(4096)
+            self.assertTrue(raw_503.startswith(b"HTTP/1.1 503 "))
+            self.assertIn(b'{"error":"unavailable"}', raw_503)
+
+            for sock in (stalled1, stalled2):
+                sock.settimeout(2.5)
+                try:
+                    self.assertEqual(sock.recv(1), b"")
+                except ConnectionError:
+                    pass
+            self.assertEqual(post("/notify", json.dumps(envelope(ref="after")).encode(), self.install_key)["status"], "queued")
+        finally:
+            for sock in sockets:
+                sock.close()
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)

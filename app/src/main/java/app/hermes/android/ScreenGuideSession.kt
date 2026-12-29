@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /** One explicit grant. A tool call borrows the foreground window; idle time never reads the screen. */
@@ -137,7 +138,7 @@ internal class ScreenGuideSession(
     private var access: PhoneComputerAccess? = null
     private var lease: (() -> Boolean)? = null
     private var closed = false
-    private var paused = false
+    private val paused: Boolean get() = service.touchYield.isPaused
     private var nextCapture = 0L
     private var acting = false
     private var imaging = false
@@ -160,11 +161,12 @@ internal class ScreenGuideSession(
 
     private fun publish() {
         if (!source.authorized()) return service.closeTask(this, userInitiated = false)
-        val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, source.access, ::handle)
-        access = registration
-        registration.register()
-        notice.update(paused = false, watching = false, active = false)
-        sync()
+        if (access == null) {
+            val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, source.access, ::handle)
+            access = registration
+            registration.register()
+        }
+        service.touchYield.onSessionStarted()
     }
 
     // New chat connections announce access on open. Only refresh already connected
@@ -186,23 +188,51 @@ internal class ScreenGuideSession(
 
     private fun pause() {
         if (closed || paused) return
-        paused = true
-        revoke()
-        notice.update(paused = true, watching = false, active = false)
+        service.touchYield.pause(GuidePauseReason.Manual)
     }
 
     private fun resume() {
-        if (closed || !paused) return
-        paused = false
-        publish()
+        service.resumeGuide()
+    }
+
+    internal fun resumeFromUser(): Boolean {
+        if (closed || !paused) return false
+        if (!source.authorized()) {
+            service.closeTask(this, userInitiated = false)
+            return false
+        }
+        if (access == null) {
+            val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, source.access, ::handle)
+            access = registration
+            registration.register()
+        }
+        return service.touchYield.resume()
+    }
+
+    internal fun onTouchYieldStateChanged(state: TouchYieldState) {
+        if (closed || !state.active) return
+        if (state.paused) {
+            // Keep PhoneComputerAccess registered while paused so subsequent screen calls receive
+            // paused_by_user without disrupting unrelated non-screen tasks or session progress.
+            views.clear()
+            notice.update(paused = true, watching = false, active = false, pauseReason = state.pauseReason)
+        } else {
+            notice.update(paused = false, watching = false, active = false, pauseReason = null)
+            sync()
+        }
     }
 
     fun onClosed() {
         if (closed) return
         closed = true
+        service.touchYield.onSessionStopped()
         revoke()
         notice.close()
     }
+
+    private fun pausedError() = pausedByUserFailure(service.guidePauseReason)
+
+    private fun pausedOr(fallback: () -> JSONObject): JSONObject = if (paused) pausedError() else fallback()
 
     private fun unavailable() = computerFailure("no_window", "No permitted foreground window is available.")
 
@@ -249,9 +279,11 @@ internal class ScreenGuideSession(
         call: PhoneComputerCall,
         valid: () -> Boolean,
     ): JSONObject {
-        if (lease != null || closed || paused || !valid()) return restricted()
+        if (lease != null || closed || !valid()) return restricted()
+        if (paused) return pausedError()
         lease = valid
         try {
+            if (paused) return pausedError()
             if (!live()) return restricted()
             val params = call.args
             acting = call.name !in setOf("list_windows", "list_apps", "get_window_state", "get_desktop_state")
@@ -266,6 +298,7 @@ internal class ScreenGuideSession(
             if (call.name == "list_apps") {
                 val list = JSONArray()
                 for (app in allowedApps()) list.put(JSONObject().put("name", app.label.take(96)).put("pid", pid(app.pkg)))
+                if (paused) return pausedError()
                 return JSONObject().put("apps", list)
             }
             if (call.name == "bring_to_front") return launchApp(call)
@@ -273,11 +306,15 @@ internal class ScreenGuideSession(
                 views.keys.removeAll { it.session == owner.session }
             }
             if (call.after) delay(270)
+            if (paused) return pausedError()
             val page = foreground(wait = call.after || call.name == "list_windows")
+            if (paused) return pausedError()
             if (call.name == "list_windows") return windows(page, call)
-            if (page == null || !live()) return unavailable()
+            if (page == null || !live()) return pausedOr(::unavailable)
             allowedApps()
-            val frame = reader.read() ?: return unavailable()
+            if (paused) return pausedError()
+            val frame = reader.read() ?: return pausedOr(::unavailable)
+            if (paused) return pausedError()
             if (!live() || frame.packageName != page.pkg || frame.window != page.id) return stale()
             if (call.name == "get_window_state" || call.name == "get_desktop_state") {
                 if (call.name == "get_window_state" && !call.after && !matches(params, frame)) return stale()
@@ -303,7 +340,7 @@ internal class ScreenGuideSession(
             imaging = false
             if (!closed) {
                 service.guideFocus(this)
-                notice.update(paused, watching = false, active = false)
+                notice.update(paused, watching = false, active = false, pauseReason = service.guidePauseReason)
             }
         }
     }
@@ -377,6 +414,7 @@ internal class ScreenGuideSession(
             return accepted()
         }
         return try {
+            if (paused) return pausedError()
             if (!live()) return restricted()
             target.launch(service)
             accepted()
@@ -560,16 +598,17 @@ internal class ScreenGuideSession(
             "scroll" -> return scroll(liveFrame, item, args)
             "press_key" -> {
                 val key = args.optString("key").lowercase(Locale.ROOT)
+                if (paused) return pausedError()
                 if (!service.permitsControl(this, PhoneStep.Open, liveFrame.packageName, liveFrame.window) || !live()) {
-                    return restricted()
+                    return pausedOr(::restricted)
                 }
                 return when (key) {
                     "back", "escape", "esc" ->
-                        if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) accepted() else unknown()
+                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK, liveFrame.packageName)
                     "home" ->
-                        if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) accepted() else unknown()
+                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME, liveFrame.packageName)
                     "recents", "overview" ->
-                        if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)) accepted() else unknown()
+                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, liveFrame.packageName)
                     "enter", "return" -> {
                         if (!grant.fill) return restricted()
                         val seenPixels = seen?.pixels
@@ -591,22 +630,40 @@ internal class ScreenGuideSession(
                                             )
                                     ) {
                                         is PixelCapture.Captured -> {
-                                            val latest = reader.read() ?: return restricted()
+                                            val latest = reader.read() ?: return pausedOr(::restricted)
                                             if (!latest.sameWindow(liveFrame)) return stale()
                                             !isDestructiveScreen(latest, cap.pixels)
                                         }
                                         PixelCapture.Stale -> return stale()
-                                        PixelCapture.Restricted -> return restricted()
+                                        PixelCapture.Restricted -> return pausedOr(::restricted)
                                     }
                                 } finally {
                                     imaging = prevImaging
                                 }
                             }
+                        if (paused) return pausedError()
                         if (!safe) return restricted()
-                        when (reader.imeEnter(liveFrame)) {
+                        val editorBounds =
+                            liveFrame.elements
+                                .firstOrNull { it.focused }
+                                ?.box()
+                                ?.toTouchYieldBounds()
+                        val token = service.touchYield.beginAction(ScreenActionKind.TextInput, liveFrame.packageName, editorBounds)
+                        val outcome =
+                            try {
+                                reader.imeEnter(liveFrame)
+                            } catch (error: RuntimeException) {
+                                service.touchYield.cancelAction(token)
+                                throw error
+                            }
+                        when (outcome) {
+                            PhoneSubmission.Accepted, PhoneSubmission.Unconfirmed -> service.touchYield.finishAction(token)
+                            PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> service.touchYield.cancelAction(token)
+                        }
+                        when (outcome) {
                             PhoneSubmission.Accepted -> accepted()
-                            PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> stale()
-                            PhoneSubmission.Unconfirmed -> unknown()
+                            PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> pausedOr(::stale)
+                            PhoneSubmission.Unconfirmed -> pausedOr(::unknown)
                         }
                     }
                     else -> restricted()
@@ -689,13 +746,15 @@ internal class ScreenGuideSession(
                 val stepFrame: PhoneFrame
                 val stepTarget: PhoneElement
                 if (i == 0) {
+                    if (paused) return failAx(pausedError())
                     if (!live() || !service.permitsControl(this, step, frame.packageName, frame.window)) {
-                        return failAx(restricted())
+                        return failAx(pausedOr(::restricted))
                     }
                     stepFrame = frame
                     stepTarget = axTarget
                 } else {
                     delay(160L)
+                    if (paused) return failAx(pausedError())
                     val refreshed = reader.read()
                     val permitted = service.permitsControl(this, step, frame.packageName, frame.window)
                     when (val next = decideNextScrollStep(frame, axTarget, step, refreshed, live(), permitted)) {
@@ -713,8 +772,8 @@ internal class ScreenGuideSession(
                         NextScrollDecision.ReachedEdge -> {
                             return accepted().put("steps_executed", executed).put("reached_edge", true)
                         }
-                        NextScrollDecision.Stale -> return failAx(stale())
-                        NextScrollDecision.Restricted -> return failAx(restricted())
+                        NextScrollDecision.Stale -> return failAx(pausedOr(::stale))
+                        NextScrollDecision.Restricted -> return failAx(pausedOr(::restricted))
                     }
                 }
                 val res = submit(stepFrame, stepTarget, step, null)
@@ -789,10 +848,17 @@ internal class ScreenGuideSession(
                 return failWithProgress(restricted())
             }
             if (!service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) || !live()) {
-                return failWithProgress(restricted())
+                return failWithProgress(pausedOr(::restricted))
             }
             currentCoroutineContext().ensureActive()
-            if (!dispatchAndAwait(guideSwipeGesture(fx, fy, tx, ty))) return failWithProgress(unknown())
+            if (!dispatchAndAwait(
+                    guideSwipeGesture(fx, fy, tx, ty),
+                    packageName = frame.packageName,
+                    bounds = swipeBox.toTouchYieldBounds(),
+                )
+            ) {
+                return failWithProgress(pausedOr(::unknown))
+            }
             executed++
         }
         return accepted().put("steps_executed", executed).also {
@@ -814,29 +880,68 @@ internal class ScreenGuideSession(
             maxOf(fy, ty) + pad,
         )
 
+    private fun performTrackedGlobalAction(
+        action: Int,
+        packageName: String,
+    ): JSONObject {
+        if (paused) return pausedError()
+        val token = service.touchYield.beginAction(ScreenActionKind.GlobalAction, packageName)
+        val ok =
+            try {
+                service.performGlobalAction(action)
+            } catch (error: RuntimeException) {
+                service.touchYield.cancelAction(token)
+                throw error
+            }
+        if (ok) service.touchYield.finishAction(token) else service.touchYield.cancelAction(token)
+        return if (ok) accepted() else pausedOr(::unknown)
+    }
+
     private suspend fun dispatchAndAwait(
         gesture: GestureDescription,
         timeoutMs: Long = 1800L,
-    ): Boolean =
-        withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine { cont ->
-                val ok =
-                    service.dispatchGesture(
-                        gesture,
-                        object : AccessibilityService.GestureResultCallback() {
-                            override fun onCompleted(gestureDescription: GestureDescription?) {
-                                if (cont.isActive) cont.resume(true)
-                            }
+        packageName: String? = null,
+        bounds: TouchYieldBounds? = null,
+    ): Boolean {
+        if (paused) return false
+        val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds)
+        val settled = AtomicBoolean(false)
 
-                            override fun onCancelled(gestureDescription: GestureDescription?) {
-                                if (cont.isActive) cont.resume(false)
-                            }
-                        },
-                        null,
-                    )
-                if (!ok && cont.isActive) cont.resume(false)
-            }
-        } ?: false
+        fun settle(cancelled: Boolean) {
+            if (!settled.compareAndSet(false, true)) return
+            if (cancelled) service.touchYield.cancelAction(token) else service.touchYield.finishAction(token)
+        }
+        return try {
+            withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine { cont ->
+                    val ok =
+                        service.dispatchGesture(
+                            gesture,
+                            object : AccessibilityService.GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    settle(cancelled = false)
+                                    if (cont.isActive) cont.resume(true)
+                                }
+
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    settle(cancelled = true)
+                                    service.touchYield.onGestureCancelled()
+                                    if (cont.isActive) cont.resume(false)
+                                }
+                            },
+                            null,
+                        )
+                    if (!ok) {
+                        settle(cancelled = true)
+                        if (cont.isActive) cont.resume(false)
+                    }
+                    cont.invokeOnCancellation { settle(cancelled = true) }
+                }
+            } ?: false
+        } finally {
+            settle(cancelled = true)
+        }
+    }
 
     private fun isSafeGestureElement(element: PhoneElement): Boolean =
         element.role != PhoneRole.Editor &&
@@ -1211,10 +1316,17 @@ internal class ScreenGuideSession(
             !live() ||
             covered(areaRect)
         ) {
-            return stale()
+            return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
-        return if (dispatchAndAwait(guideLongPressGesture(px, py, 650L), timeoutMs = 1500L)) accepted() else unknown()
+        val ok =
+            dispatchAndAwait(
+                guideLongPressGesture(px, py, 650L),
+                timeoutMs = 1500L,
+                packageName = liveFrame.packageName,
+                bounds = area.toTouchYieldBounds(),
+            )
+        return if (ok) accepted() else pausedOr(::unknown)
     }
 
     private suspend fun doubleClick(
@@ -1264,10 +1376,17 @@ internal class ScreenGuideSession(
             !live() ||
             covered(areaRect)
         ) {
-            return stale()
+            return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
-        return if (dispatchAndAwait(guideDoubleTapGesture(px, py), timeoutMs = 1200L)) accepted() else unknown()
+        val ok =
+            dispatchAndAwait(
+                guideDoubleTapGesture(px, py),
+                timeoutMs = 1200L,
+                packageName = liveFrame.packageName,
+                bounds = area.toTouchYieldBounds(),
+            )
+        return if (ok) accepted() else pausedOr(::unknown)
     }
 
     private suspend fun drag(
@@ -1382,10 +1501,48 @@ internal class ScreenGuideSession(
             covered(toArea.rect()) ||
             covered(dragSweep.rect())
         ) {
-            return stale()
+            return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
-        return if (dispatchAndAwait(guideDragGesture(fx, fy, tx, ty), timeoutMs = 2000L)) accepted() else unknown()
+        val ok =
+            dispatchAndAwait(
+                guideDragGesture(fx, fy, tx, ty),
+                timeoutMs = 2000L,
+                packageName = frame.packageName,
+                bounds = dragSweep.toTouchYieldBounds(),
+            )
+        return if (ok) accepted() else pausedOr(::unknown)
+    }
+
+    private fun applyTracked(
+        frame: PhoneFrame,
+        target: PhoneElement,
+        step: PhoneStep,
+        text: String?,
+        allowSameButtonRetry: Boolean,
+        allowSomReverify: Boolean,
+    ): PhoneSubmission {
+        val token = service.touchYield.beginAction(step.toScreenActionKind(), frame.packageName, target.box()?.toTouchYieldBounds())
+        val outcome =
+            try {
+                reader.apply(
+                    frame,
+                    target,
+                    step,
+                    text,
+                    allowSameFrameRetry = false,
+                    allowSameButtonRetry = allowSameButtonRetry,
+                    allowSomReverify = allowSomReverify,
+                )
+            } catch (error: RuntimeException) {
+                service.touchYield.cancelAction(token)
+                throw error
+            }
+        when (outcome) {
+            PhoneSubmission.Accepted, PhoneSubmission.Unconfirmed -> service.touchYield.finishAction(token)
+            PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> service.touchYield.cancelAction(token)
+        }
+        return outcome
     }
 
     private suspend fun submit(
@@ -1396,24 +1553,25 @@ internal class ScreenGuideSession(
         allowSameButtonRetry: Boolean = false,
         somSeenPixels: PhonePixels? = null,
     ): JSONObject {
+        if (paused) return pausedError()
         if (!live() || step !in target.steps) return restricted()
         return when (
-            reader.apply(
+            applyTracked(
                 frame,
                 target,
                 step,
                 text,
-                allowSameFrameRetry = false,
                 allowSameButtonRetry = allowSameButtonRetry,
                 allowSomReverify = somSeenPixels != null,
             )
         ) {
-            PhoneSubmission.Stale -> stale()
-            PhoneSubmission.Unconfirmed -> unknown()
+            PhoneSubmission.Stale -> pausedOr(::stale)
+            PhoneSubmission.Unconfirmed -> pausedOr(::unknown)
             PhoneSubmission.Accepted -> accepted()
             PhoneSubmission.NeedsReverify -> {
+                if (paused) return pausedError()
                 val pixels = somSeenPixels ?: return stale()
-                val freshFrame = reader.read() ?: return stale()
+                val freshFrame = reader.read() ?: return pausedOr(::stale)
                 if (!freshFrame.sameWindow(frame)) return stale()
                 val freshIdx = locateTargetElementIndex(target, freshFrame.elements) ?: return stale()
                 val freshTarget = freshFrame.elements[freshIdx]
@@ -1435,24 +1593,24 @@ internal class ScreenGuideSession(
                     )
                 ) {
                     PixelCheck.Verified -> Unit
-                    PixelCheck.Stale -> return stale()
-                    PixelCheck.Restricted -> return restricted()
+                    PixelCheck.Stale -> return pausedOr(::stale)
+                    PixelCheck.Restricted -> return pausedOr(::restricted)
                 }
+                if (paused) return pausedError()
                 if (!live() || step !in freshTarget.steps) return restricted()
                 when (
-                    reader.apply(
+                    applyTracked(
                         freshFrame,
                         freshTarget,
                         step,
                         text,
-                        allowSameFrameRetry = false,
                         allowSameButtonRetry = false,
                         allowSomReverify = false,
                     )
                 ) {
                     PhoneSubmission.Accepted -> accepted()
-                    PhoneSubmission.Unconfirmed -> unknown()
-                    PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> stale()
+                    PhoneSubmission.Unconfirmed -> pausedOr(::unknown)
+                    PhoneSubmission.Stale, PhoneSubmission.NeedsReverify -> pausedOr(::stale)
                 }
             }
         }
@@ -1551,9 +1709,16 @@ internal class ScreenGuideSession(
             !live() ||
             covered(area)
         ) {
-            return stale()
+            return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
-        return if (dispatchAndAwait(guideTapGesture(px, py), timeoutMs = 1200L)) accepted() else unknown()
+        val ok =
+            dispatchAndAwait(
+                guideTapGesture(px, py),
+                timeoutMs = 1200L,
+                packageName = frame.packageName,
+                bounds = areaBox.toTouchYieldBounds(),
+            )
+        return if (ok) accepted() else pausedOr(::unknown)
     }
 }

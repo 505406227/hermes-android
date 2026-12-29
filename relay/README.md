@@ -12,7 +12,7 @@
 
 ## 安装
 
-管理员先在自己控制的隔离实例上用合成账号试验。不要把生产连接器改指测试服务。本中继只接收官方移动连接器的 `POST /notify`，不提供 Live Activity、设备工具唤醒、正文预览或服务器配对管理。不要替换依赖这些功能的已有中继。
+管理员先在自己控制的隔离实例上用合成账号试验。不要把生产连接器改指测试服务。本中继接收官方移动连接器的 `POST /notify`、`POST /activity`（Live Activity 快照 v1，上限 32 KiB）、`GET /v1/activity`、`POST /v1/activity` 及 `POST /devices/{device_id}/wake`（静默 FCM `hermes_wake=1` 数据唤醒）。仍不提供正文预览或服务器配对管理。不要替换依赖这些功能的已有中继。
 
 ### 启动中继
 
@@ -23,7 +23,7 @@
    python server.py --db "$DB" serve --port 8719
    ```
 
-2. 用两端都信任的 HTTPS 反向代理将专用域名或独立前缀转发到 `http://127.0.0.1:8719/`。代理剥掉外部前缀，只允许 POST 到 `/notify` 和 `/v1/` 下的手机接口。保留 Authorization、Content-Type 和原始 JSON 错误响应，限制正文为 16 KiB，限制速率、并发和超时，关闭请求体与请求头日志。不要对外开放回环端口。只运行一个中继进程，共享磁盘、独立副本或回滚数据库会破坏去重保证。
+2. 用两端都信任的 HTTPS 反向代理将专用域名或独立前缀转发到 `http://127.0.0.1:8719/`。代理剥掉外部前缀，仅放行 `POST /notify`、`POST /activity`、`POST /devices/{device_id}/wake`、`GET /v1/activity` 以及 `POST /v1/<op>`（`<op>` 仅限 `relay/server.py` 中 `OPS` 集合：`enroll`、`sync`、`bind`、`claim`、`posted`、`read`、`local`、`result`、`retire`、`firebase`、`activity`）。保留 Authorization、Content-Type 和原始 JSON 错误响应；请求体上限为 16 KiB，`POST /activity` 为 32 KiB。服务端已内置多线程并发上限与单连接 socket 超时，反向代理仍须强制限制速率、并发和总超时，关闭请求体与请求头日志。不要对外开放回环端口。只运行一个中继进程，共享磁盘、独立副本或回滚数据库会破坏去重保证。
 
 ### 配置官方插件
 
@@ -74,7 +74,7 @@ python server.py --db "$DB" summary
 
 ## 可选的 Firebase 唤醒
 
-Android 的系统任务在有网络时补收，间隔至少约 15 分钟，省电模式下可能更久。要更及时唤醒已退出进程的客户端，可以为本应用单独准备有权操作的 Google 项目。只把[Firebase Android 公开选项](https://firebase.google.com/docs/projects/multiprojects)写入服务账号可读的独立文件，字段为 `project`（项目 ID）、`application`（Firebase Android app ID）、`key`（限制到该 Android 应用的客户端 API key）和 `package`（本版为 `app.hermes.android`，调试版带 `.debug`）。仅信任自己管理的项目，切勿复用 Hermes 官方客户端凭据。
+Android 的系统任务（WorkManager 15 分钟 `PeriodicWorkRequest`，即 `RelaySyncWorker`）仅在有网络时补收**通知**，间隔至少约 15 分钟，省电模式下可能更久；连接器工具唤醒没有 15 分钟定期兜底。要更及时唤醒已退出进程的客户端，可以为本应用单独准备有权操作的 Google 项目。只把[Firebase Android 公开选项](https://firebase.google.com/docs/projects/multiprojects)写入服务账号可读的独立文件，字段为 `project`（项目 ID）、`application`（Firebase Android app ID）、`key`（限制到该 Android 应用的客户端 API key）和 `package`（本版允许 `app.hermes.android`、`app.hermes.android.debug` 或 `app.hermes.android.preview`）。仅信任自己管理的项目，切勿复用 Hermes 官方客户端凭据。
 
 仅在中继服务器按 [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/auth-server) 配置 Application Default Credentials 并启用 Cloud Messaging API，限定发送权限。服务账号密钥不在上述文件，也不下发手机。服务端需在单独的虚拟环境中按哈希校验安装 `requirements.txt`（已锁定 `google-auth[requests]` 及其完整传递依赖的 SHA-256 摘要）。把 `CLIENT_OPTIONS` 设为上述公开选项文件的路径，停止原中继进程后用同一数据库启动。
 
@@ -83,7 +83,12 @@ python -m pip install --require-hashes -r requirements.txt
 python server.py --db "$DB" serve --port 8719 --firebase "$CLIENT_OPTIONS"
 ```
 
-手机需要可用的 Google Play 服务和网络。在登记页点「检查可选的 Firebase 唤醒」，核对项目再选「启用唤醒」，按[官方 Android 注册流程](https://firebase.google.com/docs/cloud-messaging/android/get-started)登记 Firebase Installation ID。同一应用实例只用一个项目。中继只发 `hermes_sync=1` 数据唤醒，不提供通知正文或跳转目标。Android 再向中继和原 Dashboard 核对，不自动执行审批、发送或工具。
+手机需要可用的 Google Play 服务和网络。在登记页点「检查可选的 Firebase 唤醒」，核对项目再选「启用唤醒」，按[官方 Android 注册流程](https://firebase.google.com/docs/cloud-messaging/android/get-started)登记 Firebase Installation ID。同一应用实例只用一个项目。中继下发两类静默数据唤醒，均不提供通知正文或跳转目标：
+
+- `{"hermes_sync": "1"}`：仅触发通知同步（`RelaySyncWorker`），Android 再向中继和原 Dashboard 核对，永不自动执行审批、发送或工具。
+- `{"hermes_wake": "1", "device_id": "<id>"}`：`deliver()` 优先于 `hermes_sync` 投递；Android 校验静默数据与发送方项目后触发 `MobileConnectorWakeWorker`（或轻推已在运行的接收器/前台服务）。执行前重新核对身份（`device_id` 与可选 `profile`）、登记有效且未暂停、会话代次、`allowBackground`，锁屏时另查 `allowScreenLocked`（当前仅 `CALENDAR`、`REMINDERS`、`CONTACTS`、`HEALTH` 支持锁屏继续；`LOCATION`、`FILES`、`DEVICE_EXECUTION`、`NOTIFICATIONS` 不支持）、租约与过期时间（`35s`）及撤销墓碑，仅执行明确授权的 `mobile_*` 请求。
+
+WorkManager 15 分钟定期补收仅覆盖通知同步，不兜底连接器唤醒。Android 15+（`targetSdk 35/36`）对 `dataSync` 前台服务施加滚动 **24 小时内最多 6 小时**的运行上限，`onTimeout` 会立即停止服务以避免系统异常；客户端尚未持久化 24 小时冷却期状态。
 
 真实送达需在获授权的项目和匹配包名的设备上单独验证。让应用进程自然退出后产生测试事件，分别核对云端受理、手机唤醒、同步和通知栏。模拟回执、登记成功或手动触发系统任务都不能证明云端送达。系统可能延迟或合并唤醒，省电、断网和强行停止应用会影响投递。短时请求可能在补收前过期。
 
@@ -102,7 +107,7 @@ python server.py --db "$DB" retire --device "$DEVICE_ID"
 ## 隐私和投递边界
 
 - 只接收带有会话 ID、事件摘要和受保护信封的 `reply`、`delivery`、`turn_error`、`approval`、`clarify`、`input`。丢弃正文、密封预览、标题、客户端来源和电脑活跃状态。缺少可核对会话的事件会被过滤。
-- 结果有效 24 小时，待处理通知最长 30 分钟。数据库保留有效期内的匿名会话编号、类别和时间，以及作用域摘要、设备登记、已撤销标识和不可回放的摘要记录。应按敏感信息管理数据库和备份。已撤销设备清除 FID。中继不向外部上传个人账号、服务器凭据或会话内容。
+- 结果有效 24 小时，待处理通知最长 30 分钟，`device_wakes` 有效 **5 分钟**（`300s`），`activities` TTL 由调用方在 **`1s–24h`**（`86400s`）内指定。`activities` 仅保存 `source`、`profile_key`、`seq`、`updated`、`expires`、`ttl_seconds` 和白名单投影的 `snapshot`（`agents` 最多 32 项，每项仅 `session_key`、`started_at`、`tool_calls`、`attention`、`status` 及可选 `profile_key`）。`device_wakes` 保存 `target_device_id` 并在 `retire`（或设备过期、撤销、清除 `fid`）时删除；连接器传入的 `device_id` 若不等于 `devices.device`，会在同一 `install` 内最多向 **16** 台已启用唤醒的有效设备扇出。数据库保留有效期内的匿名会话编号、类别和时间，以及作用域摘要、设备登记、已撤销标识和不可回放的摘要记录。应按敏感信息管理数据库和备份。已撤销设备清除 FID。注意 `Ledger.clean()` 不清理 `seen`、`local_claims`、`local_results` 与 `wake_floor`。中继不向外部上传个人账号、服务器凭据或会话内容。
 - 升级时先备份专用 SQLite 库并停止旧进程，再用当前版本启动同一路径。手机需要 `/v1/bind` 和 `/v1/result` 两个受设备凭据保护的接口。旧版本不支持这两项时，登记后可能无法投递，请先升级服务。保留原版 `/notify` 路径和安装密钥。
 - 同一密封请求重放不会重复入队。手机把当前授权范围、会话和原消息行或请求编号一起计算成摘要，使用 `/v1/bind` 固定对应关系。确认被替换或已处理的请求不能借用同会话另一个待办。群聊和本机确认的私聊失败通过 `/v1/result` 协调领取、发布与已读，只上传结果摘要和领取凭据，不上传房间、内容或人员。
 - 新版手机向 `/v1/sync` 传入 `associations: true` 时，只有 `reply` 和 `delivery` 额外返回本安装范围内的事件分组摘要 `alias` 和已有物理行绑定摘要 `binding`。未绑定时后者为空。旧客户端沿用原响应。旧中继明确拒绝这个字段时，手机改用原只读同步，只从最近一秒内的候选行匹配。为处理延迟合批请先升级中继。

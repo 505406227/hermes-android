@@ -100,4 +100,36 @@ class GuideNoticeTest {
         assertEquals(GuideNoticeCommand.Stop, state.consume(end, GuideNoticeCommand.Stop.name))
         assertNull(state.change(false, true, false))
     }
+
+    @Test
+    fun pauseReasonUpdatesResumeTicketAndClearsWhenResumed() {
+        val state = GuideNoticeTickets()
+        val watching = requireNotNull(state.change(paused = false, watching = true, active = false))
+        val end = state.stopId
+        val touched =
+            requireNotNull(
+                state.change(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch),
+            )
+        assertEquals(GuideNoticeStatus.Paused, touched.status)
+        assertEquals(GuidePauseReason.UserTouch, touched.pauseReason)
+        assertEquals(GuideNoticeCommand.Resume, touched.primary)
+        assertNull(
+            state.change(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch),
+        )
+        val cancelled =
+            requireNotNull(
+                state.change(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.GestureCancelled),
+            )
+        assertNotEquals(touched.id, cancelled.id)
+        assertEquals(GuidePauseReason.GestureCancelled, cancelled.pauseReason)
+        assertNull(state.consume(touched.id, GuideNoticeCommand.Resume.name))
+        assertNull(state.consume(watching.id, GuideNoticeCommand.Pause.name))
+        assertEquals(GuideNoticeCommand.Resume, state.consume(cancelled.id, GuideNoticeCommand.Resume.name))
+        val ready =
+            requireNotNull(
+                state.change(paused = false, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch),
+            )
+        assertNull(ready.pauseReason)
+        assertEquals(GuideNoticeCommand.Stop, state.consume(end, GuideNoticeCommand.Stop.name))
+    }
 }

@@ -50,13 +50,35 @@ import java.util.Locale
 
 @Composable
 internal fun GuideRunningRow() {
+    val service = PhoneAssistService.active
+    val paused = service?.guidePaused == true
+    val pauseReason = service?.guidePauseReason
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        val name =
-            PhoneAssistService.active
-                ?.activeGuideSource
-                ?.displayName
-                .orEmpty()
-        Text(name, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+        val name = service?.activeGuideSource?.displayName.orEmpty()
+        Column(Modifier.weight(1f)) {
+            val heading =
+                if (paused) {
+                    listOfNotNull(name.takeIf(String::isNotBlank), "已暂停").joinToString(" · ")
+                } else {
+                    name
+                }
+            Text(
+                heading,
+                color = if (paused) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+            )
+            if (paused && pauseReason != null) {
+                Text(
+                    pauseReason.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (paused) {
+            TextButton(onClick = { service?.resumeGuide() }) {
+                Text("继续操作")
+            }
+        }
         TextButton(onClick = { PhoneAssistService.active?.takeIf { it.guiding }?.finishSession() }) {
             Text("停止操作", color = MaterialTheme.colorScheme.error)
         }

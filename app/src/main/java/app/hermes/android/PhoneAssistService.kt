@@ -126,6 +126,7 @@ class PhoneAssistService : AccessibilityService() {
 
         private const val STOPPED_AUTONOMOUS_PREFS = "phone_assist_stopped_autonomous"
         private const val STOPPED_AUTONOMOUS_KEY = "keys"
+        private const val RESUME_UI_CLICK_GRACE_MS = 250L
         private val stoppedStoreLock = Any()
 
         @Volatile
@@ -375,6 +376,22 @@ class PhoneAssistService : AccessibilityService() {
     private var task by mutableStateOf<Task?>(null)
     internal val guiding: Boolean get() = task?.grant != null
     internal val activeGuideSource: GuideSource? get() = task?.client?.source
+    internal var guidePaused by mutableStateOf(false)
+        private set
+    internal var guidePauseReason by mutableStateOf<GuidePauseReason?>(null)
+        private set
+    internal val touchYield =
+        TouchYieldController(ScreenActionLedger(clockMs = SystemClock::uptimeMillis)) { state ->
+            onTouchYieldStateChanged(state)
+        }
+    private val touchYieldSentinel by lazy(LazyThreadSafetyMode.NONE) {
+        TouchYieldSentinelOverlay(
+            service = this,
+            windowManagerProvider = { getSystemService(WindowManager::class.java) ?: visualWindows },
+            onOutsideTouch = { touchYield.onOutsideTouch() },
+        )
+    }
+    private var resumeClickGraceUntilMs = 0L
     private var overlay: PhoneAssistOverlay? = null
     private val handler = Handler(Looper.getMainLooper())
     private val nextPage = Runnable { task?.let { collectPage(it) } }
@@ -627,6 +644,28 @@ class PhoneAssistService : AccessibilityService() {
         return page
     }
 
+    internal fun resumeGuide(): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val client = task?.client ?: return false
+        if (!guidePaused) return false
+        // Ignore only the trailing click event of the user's own "继续操作" tap in Hermes/SystemUI.
+        resumeClickGraceUntilMs = SystemClock.uptimeMillis() + RESUME_UI_CLICK_GRACE_MS
+        return client.resumeFromUser()
+    }
+
+    private fun onTouchYieldStateChanged(state: TouchYieldState) {
+        guidePaused = state.paused
+        guidePauseReason = state.pauseReason
+        val enabled = state.monitorEnabled && active === this && task?.client != null
+        touchYieldSentinel.setMonitoringEnabled(enabled)
+        task?.client?.onTouchYieldStateChanged(state)
+    }
+
+    private fun shouldIgnoreResumeUiClick(eventPkg: String?): Boolean {
+        if (SystemClock.uptimeMillis() >= resumeClickGraceUntilMs) return false
+        return eventPkg == packageName || eventPkg == "com.android.systemui"
+    }
+
     internal fun finishSession() {
         finishSessionInternal(markAutonomousStopped = true)
     }
@@ -634,6 +673,9 @@ class PhoneAssistService : AccessibilityService() {
     private fun finishSessionInternal(markAutonomousStopped: Boolean) {
         val ended = task
         task = null
+        resumeClickGraceUntilMs = 0L
+        touchYield.onSessionStopped()
+        touchYieldSentinel.setMonitoringEnabled(false)
         if (markAutonomousStopped && ended?.autonomous == true && ended.autonomousStopKey != null) {
             markAutonomousStopKey(ended.autonomousStopKey)
         }
@@ -695,7 +737,7 @@ class PhoneAssistService : AccessibilityService() {
     ): Boolean {
         val current = task?.takeIf { it.client === client } ?: return false
         val grant = current.grant ?: return false
-        if (!client.handsOn || !permitted(current)) return false
+        if (guidePaused || !client.handsOn || !permitted(current)) return false
         val liveIme = phoneAssistImePackage(this) ?: current.imePackage
         val liveSettings = current.settingsPackages + phoneAssistSettingsPackages(this)
         val access =
@@ -777,18 +819,25 @@ class PhoneAssistService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val current = task ?: return
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
+            if (current.client == null) {
+                scheduleRefresh(0L)
+            } else {
+                // Navigation invalidates the current observation, never the user's grant,
+                // and never auto-resumes a paused session.
+                val previous = current.window ?: return
+                if (previous.page != foreground(current)) current.window = null
+            }
             return
         }
-        if (current.client == null) {
-            scheduleRefresh(0L)
-        } else {
-            // Navigation invalidates the current observation, never the user's grant.
-            val previous = current.window ?: return
-            if (previous.page != foreground(current)) current.window = null
-        }
+        if (current.client == null || guidePaused) return
+        val kind = semanticInteractionKindForEvent(type) ?: return
+        val eventPkg = event.packageName?.toString()
+        if (kind == SemanticInteractionKind.Click && shouldIgnoreResumeUiClick(eventPkg)) return
+        touchYield.onSemanticInteraction(kind, eventPkg, event.extractTouchYieldBounds())
     }
 
     override fun onInterrupt() {

@@ -9,17 +9,21 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from http import HTTPStatus
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from urllib.parse import parse_qsl
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from ledger import Ledger, Rejected, require
 
 LIMIT = 16384
 ACTIVITY_LIMIT = 32768
+MAX_CONCURRENT_REQUESTS = 32
+REQUEST_TIMEOUT_SECONDS = 15
 OPS = {"enroll", "sync", "bind", "claim", "posted", "read", "local", "result", "retire", "firebase", "activity"}
 DEVICE_WAKE_PATH = re.compile(r"^/devices/([A-Za-z0-9_-]{1,128})/wake$")
 ACTIVITY_QUERY_KEYS = {"device", "install", "scope", "profile_key"}
@@ -198,6 +202,48 @@ def work(ledger, firebase):
             time.sleep(5)
 
 
+class BoundedThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+    block_on_close = False
+    request_queue_size = 64
+
+    def __init__(self, server_address, handler_class, bind_and_activate=True,
+                 max_concurrent=MAX_CONCURRENT_REQUESTS, request_timeout=REQUEST_TIMEOUT_SECONDS):
+        self._concurrency = threading.BoundedSemaphore(max_concurrent)
+        self._request_timeout = request_timeout
+        super().__init__(server_address, handler_class, bind_and_activate=bind_and_activate)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(self._request_timeout)
+            super().process_request_thread(request, client_address)
+        finally:
+            self._concurrency.release()
+
+    def process_request(self, request, client_address):
+        if not self._concurrency.acquire(blocking=False):
+            body = b'{"error":"unavailable"}'
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                    b"Cache-Control: no-store\r\nContent-Length: 23\r\nConnection: close\r\n\r\n" + body
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._concurrency.release()
+            self.shutdown_request(request)
+            raise
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (TimeoutError, ConnectionError, BrokenPipeError)):
+            super().handle_error(request, client_address)
+
+
 class Quiet(WSGIRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -229,7 +275,8 @@ def main():
             print(json.dumps(ledger.summary()))
         else:
             cfg = firebase_settings(args.firebase) if args.firebase else None
-            with make_server("127.0.0.1", args.port, App(ledger, cfg), handler_class=Quiet) as server:
+            with make_server("127.0.0.1", args.port, App(ledger, cfg),
+                             server_class=BoundedThreadingWSGIServer, handler_class=Quiet) as server:
                 if cfg:
                     sender = Firebase(cfg)
                     threading.Thread(target=work, args=(ledger, sender), daemon=True).start()
