@@ -1041,65 +1041,195 @@ internal class PhoneCalendarTaskHandler(
                 if (rrule != null) add("rrule")
                 if (reminderMinutes.isNotEmpty()) add("reminder_minutes")
             }
-        val preAuth =
-            authorizeWithInlineConfirm(
-                ownership = ownership,
-                operation = MobileOperationType.CREATE,
-                action = "create",
-                requestedCalendarIds = if (requestedCalId != null) setOf(requestedCalId) else emptySet(),
-                writableCalendarIds = realWritableIds,
-                requestedFields = requestedFields,
-                allowPrompt = false,
-                isCancelled = isCancelled,
-            )
-        val authorizedIds =
-            if (preAuth.grant.dataScope.allCalendars) {
-                realWritableIds
-            } else {
-                preAuth.grant.dataScope.calendarIds.intersect(realWritableIds)
+        val auth: AuthorizedGrant
+        val authorizedIds: Set<String>
+        if (requestedCalId == null) {
+            if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
+                throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
             }
-        if (requestedCalId != null && requestedCalId !in authorizedIds) {
-            throw LocalCalendarTaskException(403, "calendar_not_authorized", "Requested calendar is not authorized for writing.")
-        }
-        val candidateInfos =
-            if (requestedCalId != null) {
-                realWritable.filter { it.id == requestedCalId }
-            } else {
-                realWritable.filter { it.id in authorizedIds }
+            val createGrants =
+                grantEvaluator
+                    .activeCalendarGrants(ownership.subject, wallClock())
+                    .filter { grant ->
+                        grant.duration != MobileGrantDuration.DENY &&
+                            MobileOperationType.CREATE in grant.effectiveSupportedOperations(localCalendarHandlerEnabled = true) &&
+                            grant.matchesTask(ownership.taskId, ownership.sessionId)
+                    }
+            if (createGrants.isEmpty()) {
+                authorizeWithInlineConfirm(
+                    ownership = ownership,
+                    operation = MobileOperationType.CREATE,
+                    action = "create",
+                    requestedCalendarIds = emptySet(),
+                    writableCalendarIds = realWritableIds,
+                    requestedFields = requestedFields,
+                    allowPrompt = false,
+                    isCancelled = isCancelled,
+                )
+                throw LocalCalendarTaskException(403, "authorization_required", "Calendar authorization is unavailable.")
             }
-        if (candidateInfos.isEmpty()) {
-            throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
-        }
-        val targetOptions = buildCalendarTargetOptions(candidateInfos, realWritable)
-        val baseDetails =
-            buildString {
-                append("标题：$title\n")
-                append("时间：${formatInstant(start.instant, effectiveZone)} 至 ${formatInstant(end.instant, effectiveZone)}")
-                if (reminderMinutes.isNotEmpty()) append("\n提前提醒：${reminderMinutes.joinToString("、")} 分钟")
-                if (location != null) append("\n地点：$location")
-                if (rrule != null) append("\n重复规则：$rrule")
-            }
-        val preselectedId = requestedCalId ?: reliableSinglePrimaryCalendar(candidateInfos)?.id
-        val auth =
-            authorizeWithInlineConfirm(
-                ownership = ownership,
-                operation = MobileOperationType.CREATE,
-                action = "create",
-                requestedCalendarIds = if (requestedCalId != null) setOf(requestedCalId) else emptySet(),
-                writableCalendarIds = realWritableIds,
-                requestedFields = requestedFields,
-                reviewTitle = "新增日程",
-                reviewDetails =
-                    if (targetOptions.size == 1) {
-                        "$baseDetails\n目标日历：${targetOptions.single().displayLabel}\n${targetOptions.single().syncConsequence}"
+            authorizedIds =
+                createGrants.flatMapTo(hashSetOf()) { grant ->
+                    if (grant.dataScope.allCalendars) {
+                        realWritableIds
                     } else {
-                        baseDetails
-                    },
-                baseDetailsWithoutTarget = if (targetOptions.size > 1) baseDetails else null,
-                calendarTargets = targetOptions,
-                preselectedCalendarId = preselectedId,
-                isCancelled = isCancelled,
-            )
+                        grant.dataScope.calendarIds.intersect(realWritableIds)
+                    }
+                }
+            if (authorizedIds.isEmpty()) {
+                throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
+            }
+            val candidateInfos = realWritable.filter { it.id in authorizedIds }
+            val targetOptions = buildCalendarTargetOptions(candidateInfos, realWritable)
+            val baseDetails =
+                buildString {
+                    append("标题：$title\n")
+                    append("时间：${formatInstant(start.instant, effectiveZone)} 至 ${formatInstant(end.instant, effectiveZone)}")
+                    if (reminderMinutes.isNotEmpty()) append("\n提前提醒：${reminderMinutes.joinToString("、")} 分钟")
+                    if (location != null) append("\n地点：$location")
+                    if (rrule != null) append("\n重复规则：$rrule")
+                }
+            if (authorizedIds.size > 1) {
+                if (confirmer == null || !ownership.inForeground || !ownership.screenUnlocked) {
+                    throw LocalCalendarTaskException(
+                        403,
+                        "confirmation_unavailable",
+                        "Foreground confirmation is unavailable for this calendar request.",
+                    )
+                }
+                val review =
+                    MobileActionReview(
+                        title = "新增日程",
+                        details = baseDetails,
+                        deadline = wallClock() + confirmationTimeoutMs,
+                        reason = ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                        calendarTargets = targetOptions,
+                        preselectedCalendarId = reliableSinglePrimaryCalendar(candidateInfos)?.id,
+                        baseDetailsWithoutTarget = baseDetails,
+                    )
+                val firstGrant = createGrants.first()
+                val prompt =
+                    LocalCalendarConfirmationRequest(
+                        id = "${ownership.callId}:${ownership.idempotencyKey}",
+                        ownership = ownership,
+                        operation = MobileOperationType.CREATE,
+                        action = "phone_calendar.create",
+                        review = review,
+                        requireConfirmation =
+                            MobileGrantDecision.RequireConfirmation(
+                                ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                                firstGrant,
+                                "已授权多个可写日历，请选择目标日历。",
+                                review,
+                            ),
+                    )
+                val answer =
+                    withTimeoutOrNull(confirmationTimeoutMs) {
+                        confirmer.confirm(prompt, isCancelled)
+                    } ?: throw LocalCalendarTaskException(409, "confirmation_timeout", "Calendar confirmation timed out.")
+                if (!answer.approved) {
+                    val code =
+                        when {
+                            isCancelled() -> "cancelled"
+                            answer.reasonCode == "confirmation_unavailable" -> "confirmation_unavailable"
+                            answer.reasonCode == "cancelled" -> "cancelled"
+                            else -> "user_cancelled"
+                        }
+                    val message =
+                        when (code) {
+                            "cancelled" -> "Calendar request cancelled."
+                            "confirmation_unavailable" -> "Foreground confirmation is unavailable for this calendar request."
+                            else -> "Calendar action was cancelled by the user."
+                        }
+                    throw LocalCalendarTaskException(if (code == "cancelled") 409 else 403, code, message)
+                }
+                checkLive(ownership, isCancelled)
+                val pickedCalId = answer.selectedCalendarId
+                if (pickedCalId == null || pickedCalId !in authorizedIds) {
+                    throw LocalCalendarTaskException(403, "calendar_not_authorized", "Selected calendar is not authorized.")
+                }
+                val matchingGrant =
+                    createGrants.firstOrNull { it.dataScope.allCalendars || pickedCalId in it.dataScope.calendarIds }
+                        ?: throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+                val approval = ApprovedConfirmation(grantId = matchingGrant.grantId, selectedCalendarId = pickedCalId)
+                val rechecked =
+                    requireAuthorizedAfterDecision(
+                        ownership = ownership,
+                        operation = MobileOperationType.CREATE,
+                        action = "create",
+                        requestedCalendarIds = setOf(pickedCalId),
+                        writableCalendarIds = realWritableIds,
+                        requestedFields = requestedFields,
+                        approved = approval,
+                    )
+                auth = AuthorizedGrant(rechecked, approval)
+            } else {
+                val singleCalId = authorizedIds.single()
+                auth =
+                    authorizeWithInlineConfirm(
+                        ownership = ownership,
+                        operation = MobileOperationType.CREATE,
+                        action = "create",
+                        requestedCalendarIds = setOf(singleCalId),
+                        writableCalendarIds = realWritableIds,
+                        requestedFields = requestedFields,
+                        reviewTitle = "新增日程",
+                        reviewDetails =
+                            "$baseDetails\n目标日历：${targetOptions.single().displayLabel}\n" +
+                                targetOptions.single().syncConsequence,
+                        calendarTargets = targetOptions,
+                        preselectedCalendarId = singleCalId,
+                        isCancelled = isCancelled,
+                    )
+            }
+        } else {
+            val preAuth =
+                authorizeWithInlineConfirm(
+                    ownership = ownership,
+                    operation = MobileOperationType.CREATE,
+                    action = "create",
+                    requestedCalendarIds = setOf(requestedCalId),
+                    writableCalendarIds = realWritableIds,
+                    requestedFields = requestedFields,
+                    allowPrompt = false,
+                    isCancelled = isCancelled,
+                )
+            authorizedIds =
+                if (preAuth.grant.dataScope.allCalendars) {
+                    realWritableIds
+                } else {
+                    preAuth.grant.dataScope.calendarIds.intersect(realWritableIds)
+                }
+            if (requestedCalId !in authorizedIds) {
+                throw LocalCalendarTaskException(403, "calendar_not_authorized", "Requested calendar is not authorized for writing.")
+            }
+            val candidateInfos = realWritable.filter { it.id == requestedCalId }
+            val targetOptions = buildCalendarTargetOptions(candidateInfos, realWritable)
+            val baseDetails =
+                buildString {
+                    append("标题：$title\n")
+                    append("时间：${formatInstant(start.instant, effectiveZone)} 至 ${formatInstant(end.instant, effectiveZone)}")
+                    if (reminderMinutes.isNotEmpty()) append("\n提前提醒：${reminderMinutes.joinToString("、")} 分钟")
+                    if (location != null) append("\n地点：$location")
+                    if (rrule != null) append("\n重复规则：$rrule")
+                }
+            auth =
+                authorizeWithInlineConfirm(
+                    ownership = ownership,
+                    operation = MobileOperationType.CREATE,
+                    action = "create",
+                    requestedCalendarIds = setOf(requestedCalId),
+                    writableCalendarIds = realWritableIds,
+                    requestedFields = requestedFields,
+                    reviewTitle = "新增日程",
+                    reviewDetails =
+                        "$baseDetails\n目标日历：${targetOptions.single().displayLabel}\n" +
+                            targetOptions.single().syncConsequence,
+                    calendarTargets = targetOptions,
+                    preselectedCalendarId = requestedCalId,
+                    isCancelled = isCancelled,
+                )
+        }
         val chosenCalId =
             auth.approval?.selectedCalendarId
                 ?: resolveTargetWritableCalendar(requestedCalId, realWritable, authorizedIds)
@@ -1788,7 +1918,13 @@ internal class PhoneCalendarTaskHandler(
                         requestedCalendarIds = requestedIds,
                         writableCalendarIds = null,
                         detailLevel = CalendarDetailLevel.FULL_DETAILS,
-                        allowPrompt = false,
+                        allowPrompt = true,
+                        reviewTitle = "查找待修改日程",
+                        reviewDetails =
+                            buildString {
+                                if (query != null) append("关键词：$query\n")
+                                append("需要读取已授权日历以定位目标日程。")
+                            },
                         isCancelled = isCancelled,
                     )
                 val readAllowed =
@@ -1954,7 +2090,7 @@ internal class PhoneCalendarTaskHandler(
         )
 
     private fun isInlineConfirmable(reason: ConfirmationReason): Boolean =
-        reason == ConfirmationReason.ALWAYS_ASK || reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY
+        reason == ConfirmationReason.USER_ALWAYS_ASK || reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY
 
     private suspend fun authorizeWithInlineConfirm(
         ownership: LocalCalendarOwnership,

@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
@@ -1025,6 +1027,7 @@ internal fun rememberMobileActionChat(
 
 private class LocalCalendarPendingPrompt(
     val request: LocalCalendarConfirmationRequest,
+    val isCancelled: () -> Boolean,
     val decision: CompletableDeferred<LocalCalendarConfirmationResult> = CompletableDeferred(),
 )
 
@@ -1104,11 +1107,17 @@ internal fun ForegroundMobileGrantReceiver(
     }
 
     DisposableEffect(account, profile, inPrivateChatForeground, lifecycle, phone, grantStore) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val runOnMain: (() -> Unit) -> Unit = { action ->
+            if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+        }
         val cancelLocalPrompt: (String) -> Unit = { reason ->
-            pendingLocalCalendar?.decision?.complete(
-                LocalCalendarConfirmationResult(approved = false, reasonCode = reason),
-            )
-            pendingLocalCalendar = null
+            runOnMain {
+                pendingLocalCalendar?.decision?.complete(
+                    LocalCalendarConfirmationResult(approved = false, reasonCode = reason),
+                )
+                pendingLocalCalendar = null
+            }
         }
         val observer =
             LifecycleEventObserver { _, event ->
@@ -1122,22 +1131,24 @@ internal fun ForegroundMobileGrantReceiver(
             }
         val grantSub =
             grantStore.addListener { changed ->
-                val active = pendingLocalCalendar ?: return@addListener
-                val targetSubject = active.request.ownership.subject
-                val targetGrantId = active.request.requireConfirmation.grant?.grantId
-                if (changed != null && !changed.matches(targetSubject)) return@addListener
-                val stillActive =
-                    !grantStore.isRetired(targetSubject) &&
-                        (
-                            targetGrantId == null ||
-                                grantStore.isGrantStillActive(
-                                    targetSubject,
-                                    targetGrantId,
-                                    localCalendarHandlerEnabled = true,
-                                )
-                        )
-                if (!stillActive) {
-                    cancelLocalPrompt("confirmation_unavailable")
+                runOnMain {
+                    val active = pendingLocalCalendar ?: return@runOnMain
+                    val targetSubject = active.request.ownership.subject
+                    val targetGrantId = active.request.requireConfirmation.grant?.grantId
+                    if (changed != null && !changed.matches(targetSubject)) return@runOnMain
+                    val stillActive =
+                        !grantStore.isRetired(targetSubject) &&
+                            (
+                                targetGrantId == null ||
+                                    grantStore.isGrantStillActive(
+                                        targetSubject,
+                                        targetGrantId,
+                                        localCalendarHandlerEnabled = true,
+                                    )
+                            )
+                    if (!stillActive) {
+                        cancelLocalPrompt("confirmation_unavailable")
+                    }
                 }
             }
         lifecycle.addObserver(observer)
@@ -1156,12 +1167,14 @@ internal fun ForegroundMobileGrantReceiver(
                 } else if (isCancelled()) {
                     LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled")
                 } else {
-                    val prompt = LocalCalendarPendingPrompt(req)
-                    pendingLocalCalendar = prompt
+                    val prompt = LocalCalendarPendingPrompt(req, isCancelled)
+                    runOnMain { pendingLocalCalendar = prompt }
                     try {
                         prompt.decision.await()
                     } finally {
-                        if (pendingLocalCalendar === prompt) pendingLocalCalendar = null
+                        runOnMain {
+                            if (pendingLocalCalendar === prompt) pendingLocalCalendar = null
+                        }
                     }
                 }
             }
@@ -1171,6 +1184,16 @@ internal fun ForegroundMobileGrantReceiver(
             lock.close()
             lifecycle.removeObserver(observer)
             cancelLocalPrompt("confirmation_unavailable")
+        }
+    }
+    LaunchedEffect(pendingLocalCalendar) {
+        val active = pendingLocalCalendar ?: return@LaunchedEffect
+        while (!active.decision.isCompleted) {
+            if (active.isCancelled()) {
+                active.decision.complete(LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled"))
+                break
+            }
+            delay(100L)
         }
     }
     DisposableEffect(grantStore, subject) {

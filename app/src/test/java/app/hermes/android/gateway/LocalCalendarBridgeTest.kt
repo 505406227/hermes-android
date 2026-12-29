@@ -81,6 +81,7 @@ class LocalCalendarBridgeTest {
         var failAfterCommitAttempt: RuntimeException? = null
         var failAfterOnCommitted: RuntimeException? = null
         var queryOverride: ((Set<String>, Instant, Instant, ZoneId) -> List<MobileCalendarEventRecord>)? = null
+        var queryCalls = 0
         val seenUpdateScopes = mutableListOf<CalendarRecurrenceScope?>()
         val seenDeleteScopes = mutableListOf<CalendarRecurrenceScope?>()
 
@@ -96,11 +97,13 @@ class LocalCalendarBridgeTest {
             start: Instant,
             end: Instant,
             zone: ZoneId,
-        ): List<MobileCalendarEventRecord> =
-            queryOverride?.invoke(calendarIds, start, end, zone)
+        ): List<MobileCalendarEventRecord> {
+            queryCalls++
+            return queryOverride?.invoke(calendarIds, start, end, zone)
                 ?: events.values.filter {
                     it.calendarId in calendarIds && it.end.isAfter(start) && it.start.isBefore(end)
                 }
+        }
 
         override fun getEventById(eventId: String): MobileCalendarEventRecord? = events[eventId]
 
@@ -931,7 +934,7 @@ class LocalCalendarBridgeTest {
                         review = MobileActionReview("t", "d", nowMs + 1_000L),
                         requireConfirmation =
                             MobileGrantDecision.RequireConfirmation(
-                                ConfirmationReason.ALWAYS_ASK,
+                                ConfirmationReason.USER_ALWAYS_ASK,
                                 null,
                                 "d",
                             ),
@@ -990,7 +993,8 @@ class LocalCalendarBridgeTest {
                     ).status,
             )
 
-            // (6b) Query-based reschedule with ONCE {READ, UPDATE} + ALWAYS_ASK: internal READ does NOT burn ONCE or prompt twice!
+            // (6b) Query-based reschedule with ONCE {READ, UPDATE} + ALWAYS_ASK: READ prompts to authorize search
+            // without burning ONCE, UPDATE prompts once on the concrete event, and ONCE is consumed once on commit.
             val writePrompts = AtomicInteger(0)
             val writeOnceStore =
                 makeStore(
@@ -1024,7 +1028,7 @@ class LocalCalendarBridgeTest {
                         .put("new_start", "2026-12-30T10:00:00+08:00"),
                 )
             assertEquals(200, moved.status)
-            assertEquals(1, writePrompts.get())
+            assertEquals(2, writePrompts.get())
             assertFalse(writeOnceStore.isGrantStillActive(subject, "g-1", nowMs, localCalendarHandlerEnabled = true))
             val movedAgain =
                 writeOnceHandler.handleSuspending(
@@ -1035,6 +1039,55 @@ class LocalCalendarBridgeTest {
                         .put("new_start", "2026-12-30T11:00:00+08:00"),
                 )
             assertEquals(403, movedAgain.status)
+
+            // (7) READ = USER_ALWAYS_ASK + UPDATE = AUTO_IN_SCOPE: cancelling READ prevents queryEvents & candidate leak.
+            backend.events["dup-1"] = backend.events.values.first().copy(id = "dup-1", calendarId = "cal-1", title = "Secret Meet 1")
+            backend.events["dup-2"] = backend.events.values.first().copy(id = "dup-2", calendarId = "cal-1", title = "Secret Meet 2")
+            val readAskStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+            readAskStore.upsert(
+                MobileCapabilityGrant(
+                    grantId = "g-read-ask",
+                    subject = subject,
+                    capability = MobileCapability.CALENDAR,
+                    allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                    dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    operationConfirmationOverrides = mapOf(MobileOperationType.READ to MobileConfirmationMode.ALWAYS_ASK),
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = nowMs - 1_000L,
+                    localCalendarMutationsGranted = true,
+                ),
+            )
+            val queriesBefore = backend.queryCalls
+            val readAskHandler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = readAskStore,
+                    policyEngine = MobileGrantPolicyEngine(readAskStore),
+                    confirmer =
+                        object : LocalCalendarConfirmer {
+                            override suspend fun confirm(
+                                request: LocalCalendarConfirmationRequest,
+                                isCancelled: () -> Boolean,
+                            ): LocalCalendarConfirmationResult {
+                                assertEquals(MobileOperationType.READ, request.operation)
+                                return LocalCalendarConfirmationResult(approved = false, reasonCode = "user_cancelled")
+                            }
+                        },
+                    wallClock = { nowMs },
+                )
+            val noLeak =
+                readAskHandler.handleSuspending(
+                    ownership(callId = "nl-1", idempotencyKey = "idem-nl-1"),
+                    JSONObject()
+                        .put("action", "reschedule")
+                        .put("query", "Secret Meet")
+                        .put("new_start", "2026-12-30T12:00:00+08:00"),
+                )
+            assertEquals(403, noLeak.status)
+            assertEquals("user_cancelled", noLeak.body.getString("code"))
+            assertFalse(noLeak.body.has("candidates"))
+            assertEquals(queriesBefore, backend.queryCalls)
         }
 
     @Test

@@ -501,7 +501,7 @@ class PhoneBridgeTest {
             val seenUnlocked = mutableListOf<Boolean>()
             var throwUnexpected = false
             var simulateLockedPolicyDeny = false
-            val calendarHandler: (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse =
+            val calendarHandler: suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse =
                 { ownership, req, _ ->
                     if (throwUnexpected) throw IllegalStateException("simulated provider crash")
                     seenForeground.add(ownership.inForeground)
