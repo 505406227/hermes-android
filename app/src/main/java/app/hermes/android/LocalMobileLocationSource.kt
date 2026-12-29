@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Only used during foreground, user-approved mobile_location requests. No prompt preference is read. */
 internal class LocalMobileLocationSource(
@@ -17,15 +18,22 @@ internal class LocalMobileLocationSource(
     override fun permission(): PhoneLocationPrecision? {
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
         return when {
-            !runCatching { manager.isLocationEnabled }.getOrDefault(false) -> null
+            !runCatching { manager.isLocationEnabled }.getOrDefault(false) -> {
+                clearPhoneCityCache()
+                null
+            }
             context.checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED -> PhoneLocationPrecision.PRECISE
             context.checkSelfPermission(ACCESS_COARSE_LOCATION) == PERMISSION_GRANTED -> PhoneLocationPrecision.APPROXIMATE
-            else -> null
+            else -> {
+                clearPhoneCityCache()
+                null
+            }
         }
     }
 
     override suspend fun sample(precision: PhoneLocationPrecision): MobilePlace? =
         withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
             val fine = precision == PhoneLocationPrecision.PRECISE
             val sample = context.phoneLocationFix(fine) ?: return@withContext null
             currentCoroutineContext().ensureActive()
@@ -33,7 +41,12 @@ internal class LocalMobileLocationSource(
             if (fine) {
                 if (granted == precision) MobilePlace.precise(sample) else null
             } else {
-                val city = lookupPhoneCity(context, sample, cityOnly = true) ?: return@withContext null
+                val city =
+                    withTimeoutOrNull(6_000L) {
+                        lookupPhoneCity(context, sample, cityOnly = true)
+                    } ?: return@withContext null
+                currentCoroutineContext().ensureActive()
+                if (permission() == null) return@withContext null
                 MobilePlace.city(sample, city)
             }
         }

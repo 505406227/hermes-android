@@ -6,6 +6,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
 import java.time.OffsetDateTime
@@ -55,6 +56,8 @@ internal sealed interface MobileAction {
         val recurrenceRule: String? = null,
         val skipHolidays: Boolean = false,
         val holidayRegion: String? = null,
+        val localTime: String? = null,
+        val zoneId: String? = null,
     ) : MobileAction
 
     class Cancel(
@@ -69,6 +72,84 @@ internal sealed interface MobileAction {
  * reminders, recurring alarms, timers, location, contacts, health, and file operations
  * without artificial 5-key, 31-day, or 86400s client caps.
  */
+internal fun formatContactSearchSummaryZh(
+    limit: Int,
+    requestedFields: Set<String>,
+    grantFields: Set<String>? = null,
+): String {
+    val rawExtras =
+        when {
+            requestedFields.isNotEmpty() -> requestedFields
+            grantFields != null -> grantFields
+            else -> emptySet()
+        }
+    val extraOrder = listOf("phone", "email", "birthday", "address")
+    val extraLabels =
+        rawExtras
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it != "name" && it != "id" }
+            .distinct()
+            .sortedWith(
+                compareBy<String>({ field ->
+                    val idx = extraOrder.indexOf(field)
+                    if (idx >= 0) idx else extraOrder.size
+                }, { it }),
+            ).map(::contactFieldLabelZh)
+            .distinct()
+    val fields = listOf("姓名") + extraLabels
+    val fieldSummary =
+        when (fields.size) {
+            1 -> fields.single()
+            2 -> "${fields[0]}和${fields[1]}"
+            else -> fields.dropLast(1).joinToString("、") + "和" + fields.last()
+        }
+    return "最多 $limit 人，$fieldSummary"
+}
+
+internal fun formatAlarmReviewSummaryZh(
+    row: JSONObject,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val label = row.optString("label").ifBlank { "提醒" }
+    val rawFireAt = row.optString("fire_at")
+    val formattedTime =
+        runCatching {
+            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm XXX").withZone(zone).format(Instant.parse(rawFireAt))
+        }.getOrDefault(rawFireAt)
+    val weekdaysArr = row.optJSONArray("weekdays")
+    val weekdayLabels =
+        if (weekdaysArr != null && weekdaysArr.length() > 0) {
+            (0 until weekdaysArr.length())
+                .mapNotNull {
+                    weekdaysArr
+                        .optString(it)
+                        .trim()
+                        .lowercase()
+                        .takeIf(String::isNotEmpty)
+                }.map { day ->
+                    when (day) {
+                        "monday", "mon" -> "周一"
+                        "tuesday", "tue" -> "周二"
+                        "wednesday", "wed" -> "周三"
+                        "thursday", "thu" -> "周四"
+                        "friday", "fri" -> "周五"
+                        "saturday", "sat" -> "周六"
+                        "sunday", "sun" -> "周日"
+                        else -> day
+                    }
+                }.distinct()
+        } else {
+            emptyList()
+        }
+    val suffix =
+        if (weekdayLabels.isNotEmpty()) {
+            " · 每${weekdayLabels.joinToString("、")}（取消将停用整组重复提醒）"
+        } else {
+            "（单次提醒）"
+        }
+    return "$label · $formattedTime$suffix"
+}
+
 internal sealed interface MobileScopedAction {
     val capability: MobileCapability
     val operation: MobileOperationType
@@ -221,10 +302,18 @@ internal sealed interface MobileScopedAction {
         override val operation = MobileOperationType.READ
     }
 
+    data class HealthLogEntryReview(
+        val metric: String,
+        val value: Double,
+        val date: Instant? = null,
+        val food: String? = null,
+    )
+
     data class HealthLog(
         val entries: List<Pair<String, Double>>,
         val date: Instant?,
         val food: String?,
+        val entryDetails: List<HealthLogEntryReview> = emptyList(),
     ) : MobileScopedAction {
         override val capability = MobileCapability.HEALTH
         override val operation = MobileOperationType.CREATE
@@ -358,7 +447,7 @@ private fun JSONObject.optionalStringList(
     }
 }
 
-private data class LocalAlarmResolution(
+internal data class LocalAlarmResolution(
     val instant: Instant,
     val ambiguity: String? = null,
 )
@@ -380,6 +469,68 @@ private fun localAlarm(
     val local = date.atTime(clock)
     // Ask for an absolute time when the local clock skips or repeats the requested minute.
     return local.toInstant(zone.rules.getValidOffsets(local).single())
+}
+
+private fun weekdayTokenToDayOfWeek(token: String): DayOfWeek? =
+    when (token.trim().lowercase()) {
+        "monday" -> DayOfWeek.MONDAY
+        "tuesday" -> DayOfWeek.TUESDAY
+        "wednesday" -> DayOfWeek.WEDNESDAY
+        "thursday" -> DayOfWeek.THURSDAY
+        "friday" -> DayOfWeek.FRIDAY
+        "saturday" -> DayOfWeek.SATURDAY
+        "sunday" -> DayOfWeek.SUNDAY
+        else -> null
+    }
+
+internal fun nextWeeklyAlarmInstant(
+    time: String,
+    weekdays: Set<String>,
+    after: Instant,
+    zone: ZoneId,
+    skipHolidays: Boolean = false,
+    holidayRegion: String? = null,
+    holidayCalendar: RegionalHolidayCalendar = DefaultRegionalHolidayCalendar(),
+): LocalAlarmResolution {
+    require(time.matches(Regex("[0-2][0-9]:[0-5][0-9]")))
+    val days = weekdays.mapNotNull(::weekdayTokenToDayOfWeek).toSet()
+    require(days.isNotEmpty()) { "At least one valid weekday is required" }
+    val clock = LocalTime.parse(time)
+    val phone = after.atZone(zone)
+    val region = holidayRegion?.takeIf { it.isNotBlank() } ?: "CN"
+    val candidateDate = phone.toLocalDate()
+    val maxLookahead = if (skipHolidays) 366 else 8
+    val chosen =
+        run {
+            var found: java.time.LocalDate? = null
+            for (offset in 0..maxLookahead) {
+                val date = candidateDate.plusDays(offset.toLong())
+                if (date.dayOfWeek !in days) continue
+                if (offset == 0 && clock <= phone.toLocalTime()) continue
+                if (skipHolidays && holidayCalendar.isHoliday(date, region)) continue
+                found = date
+                break
+            }
+            requireNotNull(found) { "No matching future weekday found for alarm" }
+        }
+    val local = chosen.atTime(clock)
+    val offsets = zone.rules.getValidOffsets(local)
+    return when (offsets.size) {
+        1 -> LocalAlarmResolution(local.toInstant(offsets.single()))
+        0 -> {
+            val transition = zone.rules.getTransition(local)
+            val shifted = transition?.instant ?: local.atZone(zone).toInstant()
+            LocalAlarmResolution(
+                shifted,
+                "当地时间 $time 在时区 ${zone.id} 因夏令时切换被跳过，需确认实际提醒时刻。",
+            )
+        }
+        else ->
+            LocalAlarmResolution(
+                local.toInstant(offsets.first()),
+                "当地时间 $time 在时区 ${zone.id} 因夏令时回拨出现两次，需确认具体时刻。",
+            )
+    }
 }
 
 private fun resolveLocalAlarmWithAmbiguity(
@@ -704,8 +855,12 @@ internal fun MobileTask.parseScopedAction(
                 val fields = linkedMapOf<String, Any?>()
                 args.keys().forEach { key -> if (key != "id") fields[key] = args.opt(key) }
                 require(fields.isNotEmpty())
+                val listId = args.optionalText("list_id", 256) ?: args.optionalText("list", 300)
+                val hasRecurring = args.has("recurrence") && !args.isNull("recurrence")
                 ParsedScopedAction(
                     action = MobileScopedAction.ReminderUpdate(id, fields),
+                    requestedRecurringReminder = hasRecurring,
+                    requestedReminderListIds = setOfNotNull(listId),
                     scopeSummary = "修改提醒 #$id",
                 )
             }
@@ -741,13 +896,23 @@ internal fun MobileTask.parseScopedAction(
                 val skipHolidays = args.optBoolean("skip_holidays", false)
                 val region = args.optionalText("holiday_region", 64) ?: args.optionalText("region", 64)
                 val systemClock = args.optBoolean("system_clock", false)
+                val localTime = if (args.has("time")) args.input("time", 5) else null
                 val resolution =
                     if (args.has("at")) {
                         val instant = args.instant("at")
                         require(instant > now)
                         LocalAlarmResolution(instant)
+                    } else if (weekdays.isNotEmpty()) {
+                        nextWeeklyAlarmInstant(
+                            time = requireNotNull(localTime),
+                            weekdays = weekdays,
+                            after = now,
+                            zone = zone,
+                            skipHolidays = skipHolidays,
+                            holidayRegion = region,
+                        )
                     } else {
-                        resolveLocalAlarmWithAmbiguity(args.input("time", 5), now, zone)
+                        resolveLocalAlarmWithAmbiguity(requireNotNull(localTime), now, zone)
                     }
                 val label = args.input("label", 200, "定时提醒")
                 val alarm =
@@ -758,6 +923,8 @@ internal fun MobileTask.parseScopedAction(
                         recurrenceRule = recurrence,
                         skipHolidays = skipHolidays,
                         holidayRegion = region,
+                        localTime = localTime,
+                        zoneId = if (localTime != null) zone.id else null,
                     )
                 ParsedScopedAction(
                     action = MobileScopedAction.AlarmCreate(alarm, systemClock),
@@ -827,8 +994,20 @@ internal fun MobileTask.parseScopedAction(
                     }
                 val date = args.optionalInstant("date")
                 val food = args.optionalText("food", 300)
+                val entryDetails =
+                    List(arr.length()) { idx ->
+                        val row = arr.getJSONObject(idx)
+                        val metric = row.input("metric", 64)
+                        val value = (row.get("value") as Number).toDouble()
+                        MobileScopedAction.HealthLogEntryReview(
+                            metric = metric,
+                            value = value,
+                            date = row.optionalInstant("date") ?: date,
+                            food = row.optionalText("food", 300) ?: food,
+                        )
+                    }
                 ParsedScopedAction(
-                    action = MobileScopedAction.HealthLog(entries, date, food),
+                    action = MobileScopedAction.HealthLog(entries, date, food, entryDetails),
                     requestedHealthMetrics = entries.mapTo(linkedSetOf()) { it.first },
                     scopeSummary = "记录健康数据（${entries.size} 项）",
                 )
@@ -875,12 +1054,19 @@ internal fun MobileAction.review(
                 "$label\n确认后开始 · $seconds 秒\n$whenText\n结束时发送应用通知。",
                 deadline,
             )
-        is MobileAction.Alarm ->
+        is MobileAction.Alarm -> {
+            val repeatText =
+                if (weekdays.isNotEmpty()) {
+                    "每周 ${weekdays.sorted().joinToString("、")} 重复提醒"
+                } else {
+                    "仅提醒一次"
+                }
             MobileActionReview(
                 "设置本应用提醒？",
-                "$label\n${display(whenDue)}\n$whenText\n仅提醒一次，按系统通知设置响铃。",
+                "$label\n${display(whenDue)}\n$whenText\n$repeatText，按系统通知设置响铃。",
                 deadline,
             )
+        }
         is MobileAction.Cancel -> MobileActionReview("取消这条提醒？", existing ?: return null, deadline)
         MobileAction.ListReminders ->
             MobileActionReview(
@@ -899,6 +1085,7 @@ internal fun MobileScopedAction.review(
     existing: String?,
 ): MobileActionReview {
     val fmt = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(zone)
+
     fun display(instant: Instant) = fmt.format(instant)
     val header = "确认原因 · $reasonDetail\n时区 · ${zone.id}"
     return when (this) {
@@ -937,8 +1124,25 @@ internal fun MobileScopedAction.review(
             MobileActionReview("读取提醒事项？", "$header\n${existing ?: "按当前筛选条件返回提醒列表"}", deadline, reason)
         is MobileScopedAction.ReminderCreate ->
             MobileActionReview("创建提醒事项？", "$header\n标题 · $title", deadline, reason)
-        is MobileScopedAction.ReminderUpdate ->
-            MobileActionReview("修改提醒事项？", "$header\n编号 · $id", deadline, reason)
+        is MobileScopedAction.ReminderUpdate -> {
+            val changes =
+                fields.entries.joinToString("\n") { (key, value) ->
+                    val rendered =
+                        when {
+                            value == null || value === JSONObject.NULL -> "清除"
+                            key == "clear_due" && value == true -> "清除"
+                            else -> value.toString()
+                        }
+                    "• $key -> $rendered"
+                }
+            val existingLine = existing?.takeIf { it.isNotBlank() }?.let { "\n原提醒 · $it" }.orEmpty()
+            MobileActionReview(
+                "修改提醒事项？",
+                "$header\n编号 · $id$existingLine\n变更内容：\n$changes",
+                deadline,
+                reason,
+            )
+        }
         is MobileScopedAction.ReminderComplete ->
             MobileActionReview("标记提醒完成？", "$header\n编号 · $id", deadline, reason)
         is MobileScopedAction.ReminderDelete ->
@@ -959,13 +1163,15 @@ internal fun MobileScopedAction.review(
             MobileActionReview("读取提醒列表？", "$header\n${existing ?: "暂无提醒"}", deadline, reason)
         is MobileScopedAction.LocationRead ->
             MobileActionReview("共享当前位置？", "$header\n精度 · ${requestedPrecision?.label ?: "按授权精度"}", deadline, reason)
-        is MobileScopedAction.ContactsSearch ->
+        is MobileScopedAction.ContactsSearch -> {
+            val summary = existing?.takeIf { it.isNotBlank() } ?: formatContactSearchSummaryZh(limit, fields)
             MobileActionReview(
                 "查询联系人？",
-                "$header\n关键词 · $query\n字段 · ${fields.ifEmpty { setOf("姓名") }.joinToString("、")}",
+                "$header\n关键词 · $query\n返回范围 · $summary",
                 deadline,
                 reason,
             )
+        }
         is MobileScopedAction.HealthSummary ->
             MobileActionReview(
                 "读取健康数据？",
@@ -973,13 +1179,33 @@ internal fun MobileScopedAction.review(
                 deadline,
                 reason,
             )
-        is MobileScopedAction.HealthLog ->
+        is MobileScopedAction.HealthLog -> {
+            val rows =
+                if (entryDetails.isNotEmpty()) {
+                    entryDetails
+                } else {
+                    entries.map { (metric, value) ->
+                        MobileScopedAction.HealthLogEntryReview(metric, value, date, food)
+                    }
+                }
+            val formatted =
+                rows.joinToString("\n") { entry ->
+                    val unit = healthMetricUnit(entry.metric)?.let { " $it" }.orEmpty()
+                    val whenLabel = entry.date?.let(::display) ?: "当前时间"
+                    val foodSuffix =
+                        entry.food
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { " · 食物 $it" }
+                            .orEmpty()
+                    "• ${entry.metric}：${entry.value}$unit（$whenLabel$foodSuffix）"
+                }
             MobileActionReview(
                 "写入健康记录？",
-                "$header\n条目 · ${entries.joinToString("、") { "${it.first}=${it.second}" }}",
+                "$header\n条目：\n$formatted",
                 deadline,
                 reason,
             )
+        }
         is MobileScopedAction.Generic ->
             MobileActionReview(
                 "确认执行 ${capability.label} 操作？",
@@ -1178,6 +1404,11 @@ internal class MobileActionFlow(
                 scopeSummary = scope.label,
                 initialStatus =
                     if (autonomous) MobileExecutionStatus.RUNNING else MobileExecutionStatus.AWAITING_CONFIRMATION,
+                expectedSubjectGeneration =
+                    if (decision is MobileGrantDecision.AllowAutonomous) decision.subjectGeneration else null,
+                expectedCapabilityGeneration =
+                    if (decision is MobileGrantDecision.AllowAutonomous) decision.generation else null,
+                expectedGrant = matchedGrant,
                 onCancel = { job?.cancel(CancellationException("revoked")) },
             )
         if (coordinator != null && handle == null) {

@@ -12,6 +12,8 @@ import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
 
 private const val BOOT_REMINDER_PREFS: String = "mobile-reminders-v1"
 private const val BOOT_REMINDER_ACTION: String = "app.hermes.android.MOBILE_REMINDER"
@@ -68,14 +70,22 @@ internal fun rescheduleMobileRemindersAfterBoot(
         for ((key, raw) in all) {
             if (key.length != 36) continue
             val entry = MobileReminder.decode(key, raw as? String ?: continue) ?: continue
+            val sameBootTimer = !entry.alarm && entry.boot == currentBootCount
+            val isWeeklyAlarm = entry.alarm && entry.weekdays.isNotEmpty() && !entry.localTime.isNullOrBlank()
             val targetWallMs: Long? =
                 if (entry.alarm) {
                     entry.due
                 } else {
                     entry.planned
                 }
+            val passedWhileStopped =
+                if (sameBootTimer) {
+                    entry.due <= currentElapsedMs
+                } else {
+                    targetWallMs == null || targetWallMs <= currentWallMs
+                }
 
-            if (targetWallMs == null || targetWallMs <= currentWallMs) {
+            if (passedWhileStopped && !isWeeklyAlarm) {
                 cancelExisting(entry.id)
                 updates[key] = null
                 ended.add(entry.finish(MobileReminderOutcome.Rebooted, currentWallMs, currentElapsedMs, currentBootCount))
@@ -91,11 +101,42 @@ internal fun rescheduleMobileRemindersAfterBoot(
                 continue
             }
 
-            val newDue =
-                if (entry.alarm) {
-                    targetWallMs
+            val nextAlarmDue =
+                if (passedWhileStopped && isWeeklyAlarm) {
+                    ended.add(entry.finish(MobileReminderOutcome.Rebooted, currentWallMs, currentElapsedMs, currentBootCount))
+                    expiredArchived++
+                    val zone =
+                        runCatching { ZoneId.of(entry.zoneId ?: ZoneId.systemDefault().id) }
+                            .getOrElse { ZoneId.systemDefault() }
+                    runCatching {
+                        nextWeeklyAlarmInstant(
+                            time = requireNotNull(entry.localTime),
+                            weekdays = entry.weekdays,
+                            after = Instant.ofEpochMilli(currentWallMs),
+                            zone = zone,
+                            skipHolidays = entry.skipHolidays,
+                            holidayRegion = entry.holidayRegion,
+                        ).instant.toEpochMilli()
+                    }.getOrNull() ?: run {
+                        cancelExisting(entry.id)
+                        updates[key] = null
+                        continue
+                    }
                 } else {
-                    currentElapsedMs + (targetWallMs - currentWallMs)
+                    targetWallMs ?: continue
+                }
+
+            val newDue =
+                when {
+                    entry.alarm -> nextAlarmDue
+                    sameBootTimer -> entry.due
+                    else -> currentElapsedMs + (requireNotNull(targetWallMs) - currentWallMs)
+                }
+            val newPlanned =
+                when {
+                    entry.alarm -> entry.planned
+                    sameBootTimer -> currentWallMs + (entry.due - currentElapsedMs)
+                    else -> targetWallMs
                 }
 
             val updatedEntry =
@@ -107,7 +148,12 @@ internal fun rescheduleMobileRemindersAfterBoot(
                     due = newDue,
                     boot = currentBootCount,
                     profile = entry.profile,
-                    planned = if (entry.alarm) entry.planned else targetWallMs,
+                    planned = newPlanned,
+                    weekdays = entry.weekdays,
+                    localTime = entry.localTime,
+                    zoneId = entry.zoneId,
+                    skipHolidays = entry.skipHolidays,
+                    holidayRegion = entry.holidayRegion,
                 )
 
             val scheduled =
@@ -116,7 +162,7 @@ internal fun rescheduleMobileRemindersAfterBoot(
                 }.isSuccess
 
             if (scheduled) {
-                if (entry.boot == currentBootCount && entry.due == newDue) {
+                if (entry.boot == currentBootCount && entry.due == newDue && entry.planned == newPlanned) {
                     alreadyCurrent++
                 } else {
                     updates[key] = updatedEntry.encode()
@@ -175,8 +221,9 @@ class MobileRemindersBootReceiver : BroadcastReceiver() {
                     currentBootCount = bootCount,
                     canScheduleExactAlarms = exactAllowed,
                     scheduler = { id, isAlarm, triggerAtMillis ->
-                        val pending = buildReminderBroadcastPendingIntent(app, id, create = true)
-                            ?: error("PendingIntent unavailable")
+                        val pending =
+                            buildReminderBroadcastPendingIntent(app, id, create = true)
+                                ?: error("PendingIntent unavailable")
                         val type =
                             if (isAlarm) {
                                 AlarmManager.RTC_WAKEUP

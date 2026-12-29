@@ -1045,7 +1045,13 @@ internal fun MobileSharingControls(
                         windowPolicy = resolvedPolicy,
                         unlocked = phoneLock::unlocked,
                         revocationCheck = {
-                            !persistentMode || hasAnyPermittingGrant(grantStore, currentSubject())
+                            !persistentMode ||
+                                isChatGrantSessionAlive(
+                                    grantStore,
+                                    grantCoordinator,
+                                    currentSubject(),
+                                    screenUnlocked = phoneLock.unlocked(),
+                                )
                         },
                         persistentRegistration = persistentMode,
                     ) != true
@@ -1188,6 +1194,7 @@ internal fun MobileSharingControls(
         )
     }
     pendingForegroundAction?.let { fg ->
+        val detailBody = fg.requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: fg.requireConfirmation.detail
         SettingsConfirmDialog(
             title = "确认 $profile 执行「${describeMobileOperation(fg.request.operation)}」？",
             confirmLabel = "仅允许本次",
@@ -1195,7 +1202,7 @@ internal fun MobileSharingControls(
             properties = secureProps,
             body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("${account.api.origin.host} · $profile\n\n${fg.requireConfirmation.detail}")
+                    Text("${account.api.origin.host} · $profile\n\n$detailBody")
                 }
             },
             onConfirm = { fg.decision.complete(true) },

@@ -14,11 +14,22 @@ import org.json.JSONObject
 import java.io.IOException
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val MOBILE_CONNECTOR_PROTOCOL_VERSION = 2
 internal const val MOBILE_CONNECTOR_MAX_CLAIM_BATCH = 4
 internal const val MOBILE_CONNECTOR_LEASE_SECONDS = 35
 internal const val MOBILE_CONNECTOR_MAX_RESULT_BYTES = 128_000
+
+/** Computes JSON byte length under Python `json.dumps(ensure_ascii=True)` escaping (`\uXXXX` per UTF-16 non-ASCII char). */
+internal fun jsonAsciiEscapedByteSize(json: String): Int {
+    var total = 0
+    for (ch in json) {
+        total += if (ch.code >= 0x80) 6 else 1
+    }
+    return total
+}
+
 internal const val MOBILE_CONNECTOR_MAX_ARGS_BYTES = 16_000
 internal const val MOBILE_CONNECTOR_MAX_GRANTS = 16
 internal const val MOBILE_CONNECTOR_MAX_FEATURES = 64
@@ -239,7 +250,24 @@ internal data class MobileClaimedRequest(
     val createdAt: Double,
     val expiresAt: Double,
     val lease: String,
-)
+    val claimedAt: Double? = null,
+) {
+    fun effectiveDeadlineSeconds(leaseSeconds: Double = MOBILE_CONNECTOR_LEASE_SECONDS.toDouble()): Double {
+        val leaseDeadline = claimedAt?.takeIf { it.isFinite() && it >= 0.0 }?.plus(leaseSeconds)
+        return if (leaseDeadline != null) maxOf(expiresAt, leaseDeadline) else expiresAt
+    }
+
+    fun effectiveDeadlineWallMs(leaseSeconds: Long = MOBILE_CONNECTOR_LEASE_SECONDS.toLong()): Long =
+        (effectiveDeadlineSeconds(leaseSeconds.toDouble()) * 1_000.0).toLong()
+
+    fun isExpiredAt(
+        nowWallMs: Long,
+        leaseSeconds: Long = MOBILE_CONNECTOR_LEASE_SECONDS.toLong(),
+    ): Boolean = !expiresAt.isFinite() || nowWallMs.toDouble() >= effectiveDeadlineSeconds(leaseSeconds.toDouble()) * 1_000.0
+
+    fun withClaimedAtIfMissing(claimedAtSeconds: Double): MobileClaimedRequest =
+        if (claimedAt != null) this else copy(claimedAt = claimedAtSeconds)
+}
 
 internal data class MobileRequestRecord(
     val id: String,
@@ -271,7 +299,7 @@ internal data class MobileDeviceResultPayload(
             put("observed_at", observedAt.toString())
         }
 
-    fun encodedByteSize(): Int = toJson().toString().toByteArray(Charsets.UTF_8).size
+    fun encodedByteSize(): Int = jsonAsciiEscapedByteSize(toJson().toString())
 
     fun validateSizeLimit() {
         val bytes = encodedByteSize()
@@ -338,6 +366,7 @@ internal class MobileConnectorProtocolV2(
     private val api: Api,
     private val profile: String,
     private val guard: () -> Unit = {},
+    private val clockWallMs: () -> Long = System::currentTimeMillis,
 ) {
     private val owner = requireNotNull(api.identity) { "Authenticated dashboard identity required" }
     private val generation = api.nativeGateway.authenticationGeneration
@@ -442,6 +471,7 @@ internal class MobileConnectorProtocolV2(
 
     suspend fun claimPending(binding: MobileBinding): List<MobileClaimedRequest> {
         require(binding.token.length >= MOBILE_CONNECTOR_MIN_TOKEN_LENGTH) { "Device token too short" }
+        val claimStartSec = clockWallMs() / 1_000.0
         val response =
             send(
                 method = "POST",
@@ -464,6 +494,9 @@ internal class MobileConnectorProtocolV2(
             val operation = row.getString("operation")
             val createdAt = (row.get("created_at") as Number).toDouble()
             val expiresAt = (row.get("expires_at") as Number).toDouble()
+            val claimedAt =
+                (row.opt("claimed_at") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+                    ?: claimStartSec
             require(rowProfile == profile && rowDevice == binding.id && status == "running") {
                 "Claimed request metadata mismatch"
             }
@@ -484,6 +517,7 @@ internal class MobileConnectorProtocolV2(
                 createdAt = createdAt,
                 expiresAt = expiresAt,
                 lease = lease,
+                claimedAt = claimedAt,
             )
         }.sortedBy { it.expiresAt }
     }
@@ -493,6 +527,7 @@ internal class MobileConnectorProtocolV2(
         request: MobileClaimedRequest,
         result: MobileDeviceResultPayload,
         recovery: ForegroundResultDelivery? = null,
+        beforeDeliver: (() -> Unit)? = null,
     ): MobileRequestRecord {
         require(v2RequestIdRegex.matches(request.id)) { "Invalid request_id" }
         require(v2LeaseRegex.matches(request.lease)) { "Invalid lease" }
@@ -523,14 +558,30 @@ internal class MobileConnectorProtocolV2(
         }
 
         suspend fun deliver(manual: Boolean): MobileRequestRecord {
+            val guardAborted = AtomicBoolean(false)
             val raw =
-                send(
-                    method = "POST",
-                    path = path,
-                    body = payload,
-                    deviceToken = binding.token,
-                    beforeSend = { if (manual) check(canResubmit()) },
-                )
+                try {
+                    send(
+                        method = "POST",
+                        path = path,
+                        body = payload,
+                        deviceToken = binding.token,
+                        beforeSend = {
+                            try {
+                                beforeDeliver?.invoke()
+                                if (manual) check(canResubmit())
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (aborted: Throwable) {
+                                guardAborted.set(true)
+                                throw aborted
+                            }
+                        },
+                    )
+                } catch (failure: Throwable) {
+                    if (guardAborted.get()) throw NativeWriteGuardAbortedException(failure)
+                    throw failure
+                }
             return verifyCompletedRecord(parseRequestRecord(raw), binding, original, resultJson)
         }
 
@@ -538,6 +589,7 @@ internal class MobileConnectorProtocolV2(
             record.status == "running" && record.result == null && sameRequest(record, binding, original)
 
         suspend fun checkAfter(failure: IOException): MobileRequestRecord {
+            if (failure is NativeWriteGuardAbortedException) throw failure
             if (failure is MobileConnectorProtocolException &&
                 failure !is MobileConnectorConflictException &&
                 failure !is MobileConnectorBusyException
@@ -556,6 +608,7 @@ internal class MobileConnectorProtocolV2(
         try {
             return deliver(manual = false)
         } catch (failure: IOException) {
+            if (failure is NativeWriteGuardAbortedException) throw failure
             // The sole automatic follow-up is a GET. A conflict may mean a rotated lease.
             val first = checkAfter(failure)
             if (matchesCompletedRecord(first, binding, original, resultJson)) return first

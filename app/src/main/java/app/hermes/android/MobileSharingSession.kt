@@ -6,10 +6,12 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,6 +24,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** A task owns registration, polling and reporting as one unit, including during cancellation. */
 internal class MobileSharingReceiver {
@@ -40,6 +43,8 @@ internal class MobileSharingReceiver {
 
 private val receiver = MobileSharingReceiver()
 
+private const val OVERSIZE_RESULT_ERROR = "结果超出 128000 字节传输上限"
+
 /** Persist proof before delivery. Failure leaves the existing user-directed receipt check available. */
 private suspend fun MobileReceiptLog.deliver(
     client: MobileConnectorClient,
@@ -47,11 +52,15 @@ private suspend fun MobileReceiptLog.deliver(
     request: MobileClaimedRequest,
     payload: MobileDeviceResultPayload,
     recovery: ForegroundResultDelivery? = null,
+    beforeDeliver: (() -> Unit)? = null,
     checkAccess: suspend () -> Unit,
 ) {
+    beforeDeliver?.invoke()
+    checkAccess()
+    payload.validateSizeLimit()
     val receipt = withContext(Dispatchers.IO) { prepare(binding, request.toMobileTask(), payload.toJson(), parallel = true) }
     checkAccess()
-    client.completeV2(binding, request, payload, recovery)
+    client.completeV2(binding, request, payload, recovery, beforeDeliver)
     withContext(Dispatchers.IO) { settle(binding, receipt) }
 }
 
@@ -114,6 +123,7 @@ internal class MobileSharingSession(
     private val deliveryInForeground: () -> Boolean = { false },
     private val reviewDelivery: (suspend (MobileCapability) -> ResultDeliveryChoice)? = null,
     private val wasExplicitlyStopped: () -> Boolean = { false },
+    private val clockWallMs: () -> Long = System::currentTimeMillis,
 ) {
     @Volatile private var deadline = Long.MAX_VALUE
 
@@ -412,7 +422,7 @@ internal class MobileSharingSession(
                 coordinator = liveCoordinator,
                 enrollment = enrollment,
             )
-            runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+            runCatching { MobileConnectorBackgroundService.startIfEligible(context, expectedSubject) }
         }
     }
 
@@ -563,82 +573,119 @@ internal class MobileSharingSession(
             } else {
                 null
             }
-        if (actionScope != null) {
-            val device = LocalMobileActionDevice(context, account, profile, binding, actionScope)
-            check(device.permitted())
-            val window = requireNotNull(actionWindow)
-            val persistentActive = window.isIndefinite || allowBackground
-            val keepRegistration = wasRegistered || persistentActive
-            val sessionWire =
-                if (keepRegistration) {
-                    (activeWire ?: ConnectorWireRegistration.empty()).withActionScope(actionScope, alias)
-                } else {
-                    null
+        val sessionCapSpec: MobileSessionScopeCap? =
+            when {
+                actionScope != null -> {
+                    val targetCal = actionScope.calendar
+                    if (targetCal != null) {
+                        MobileSessionScopeCap(
+                            allowedOperations = setOf("calendar.create"),
+                            allowedCapabilities = setOf(MobileCapability.CALENDAR),
+                            allowedCalendarIds = setOf(targetCal.id.toString()),
+                            calendarFingerprint = targetCal.fingerprint,
+                            calendarAlias = alias,
+                            calendarLabel = targetCal.label,
+                            requirePerActionConfirmation = true,
+                            allowBackground = false,
+                        )
+                    } else {
+                        MobileSessionScopeCap(
+                            allowedOperations = setOf("alarms.list", "alarms.create", "alarms.cancel", "timers.start"),
+                            allowedCapabilities = setOf(MobileCapability.REMINDERS),
+                            requirePerActionConfirmation = true,
+                            allowBackground = false,
+                        )
+                    }
                 }
-            val flow =
-                MobileActionFlow(
-                    scope = actionScope,
-                    device = device,
-                    confirm = requireNotNull(confirmAction),
-                    millis = clock,
-                    expires = window.expires,
-                    policyEngine = policyEngine,
-                    subject = subject,
-                    coordinator = liveCoordinator,
-                    inForeground = { true },
-                    screenUnlocked = phone::unlocked,
-                )
-            // Allow only revocation or scope restoration in cleanup, even if the screen is already locked.
-            val revoker =
-                account.api.mobileConnector(profile) {
-                    check(originalProfile.current)
-                    check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
-                }
-            try {
-                if (!keepRegistration) {
-                    withContext(Dispatchers.IO) { enrollment.temporary(binding.id) }
-                }
-                checkAccess()
-                if (sessionWire != null) {
-                    client.register(binding, sessionWire)
-                } else {
-                    client.register(binding, alias, write = actionScope.grant)
-                }
-                if (keepRegistration && !wasRegistered) {
-                    withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = false) }
-                }
-                if (liveStore != null && liveCoordinator != null) {
-                    attachBackgroundConnectorBinding(
-                        subject = subject,
-                        binding = binding,
-                        client = client,
-                        store = liveStore,
-                        coordinator = liveCoordinator,
-                        enrollment = enrollment,
-                        onAuthExpired = { window.close() },
+                !grantDrivenListening && (calendar != null || location != null) ->
+                    MobileSessionScopeCap(
+                        allowedOperations =
+                            buildSet {
+                                if (calendar != null) add("calendar.events")
+                                if (location != null) add("location.current")
+                            },
+                        allowedCapabilities =
+                            buildSet {
+                                if (calendar != null) add(MobileCapability.CALENDAR)
+                                if (location != null) add(MobileCapability.LOCATION)
+                            },
+                        allowedCalendarIds = calendar?.let { setOf(it.id.toString()) }.orEmpty(),
+                        calendarAlias = calendar?.let { alias },
+                        calendarLabel = calendar?.name,
+                        maxCalendarDetailLevel = if (calendar != null) CalendarDetailLevel.BUSY_ONLY else null,
+                        requirePerActionConfirmation = true,
+                        allowBackground = false,
                     )
+                else -> null
+            }
+        val activeSessionCap =
+            if (sessionCapSpec != null) {
+                if (MobileConnectorBackgroundRegistry.currentBinding()?.subject?.matches(subject) == true) {
+                    MobileConnectorBackgroundRegistry.stopActiveRuntime()
                 }
-                checkAccess()
-                onRegistered(clock())
-                if (window.isIndefinite) {
-                    listen(
-                        client = client,
-                        binding = binding,
-                        alias = alias,
-                        status = status,
-                        confirm = confirm,
-                        actions = flow,
-                        subject = subject,
-                        liveStore = liveStore,
-                        liveCoordinator = liveCoordinator,
+                liveCoordinator?.activateSessionScopeCap(subject, sessionCapSpec)
+                    ?: liveStore?.activateSessionScopeCap(subject, sessionCapSpec)
+            } else {
+                null
+            }
+        var lastConfirmedSyncWallMs: Long? = null
+        try {
+            if (actionScope != null) {
+                val device = LocalMobileActionDevice(context, account, profile, binding, actionScope)
+                check(device.permitted())
+                val window = requireNotNull(actionWindow)
+                val persistentActive = window.isIndefinite || allowBackground
+                val keepRegistration = wasRegistered || persistentActive
+                val sessionWire = activeSessionCap?.toWireRegistration()
+                val flow =
+                    MobileActionFlow(
+                        scope = actionScope,
+                        device = device,
+                        confirm = requireNotNull(confirmAction),
+                        millis = clock,
+                        expires = window.expires,
                         policyEngine = policyEngine,
-                        dispatcher = dispatcher,
-                        enrollment = enrollment,
-                        initialWire = sessionWire,
-                        temporaryWindow = !keepRegistration,
+                        subject = subject,
+                        coordinator = liveCoordinator,
+                        inForeground = { true },
+                        screenUnlocked = phone::unlocked,
                     )
-                } else {
-                    withTimeoutOrNull(window.remaining(clock())) {
+                // Allow only revocation or scope restoration in cleanup, even if the screen is already locked.
+                val revoker =
+                    account.api.mobileConnector(profile) {
+                        check(originalProfile.current)
+                        check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
+                    }
+                try {
+                    if (!keepRegistration) {
+                        withContext(Dispatchers.IO) { enrollment.temporary(binding.id) }
+                    }
+                    checkAccess()
+                    val registerStartedAt = clockWallMs()
+                    if (sessionWire != null && sessionWire.grants.isNotEmpty()) {
+                        client.register(binding, sessionWire)
+                        lastConfirmedSyncWallMs = registerStartedAt
+                    } else {
+                        client.register(binding, alias, write = actionScope.grant)
+                        lastConfirmedSyncWallMs = registerStartedAt
+                    }
+                    if (keepRegistration && !wasRegistered) {
+                        withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = false) }
+                    }
+                    if (activeSessionCap == null && liveStore != null && liveCoordinator != null) {
+                        attachBackgroundConnectorBinding(
+                            subject = subject,
+                            binding = binding,
+                            client = client,
+                            store = liveStore,
+                            coordinator = liveCoordinator,
+                            enrollment = enrollment,
+                            onAuthExpired = { window.close() },
+                        )
+                    }
+                    checkAccess()
+                    onRegistered(clock())
+                    if (window.isIndefinite) {
                         listen(
                             client = client,
                             binding = binding,
@@ -654,117 +701,174 @@ internal class MobileSharingSession(
                             enrollment = enrollment,
                             initialWire = sessionWire,
                             temporaryWindow = !keepRegistration,
+                            activeSessionCap = activeSessionCap,
+                            onSyncConfirmed = { lastConfirmedSyncWallMs = it },
                         )
+                    } else {
+                        withTimeoutOrNull(window.remaining(clock())) {
+                            listen(
+                                client = client,
+                                binding = binding,
+                                alias = alias,
+                                status = status,
+                                confirm = confirm,
+                                actions = flow,
+                                subject = subject,
+                                liveStore = liveStore,
+                                liveCoordinator = liveCoordinator,
+                                policyEngine = policyEngine,
+                                dispatcher = dispatcher,
+                                enrollment = enrollment,
+                                initialWire = sessionWire,
+                                temporaryWindow = !keepRegistration,
+                                activeSessionCap = activeSessionCap,
+                                onSyncConfirmed = { lastConfirmedSyncWallMs = it },
+                            )
+                        }
                     }
-                }
-            } finally {
-                if (keepRegistration) {
-                    if (wasRegistered &&
-                        originalProfile.current &&
-                        enrollment.registered &&
-                        !enrollment.retired &&
-                        !enrollment.withdrawn &&
-                        !enrollment.withdrawalPending
-                    ) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            runCatching {
-                                check(originalProfile.current)
-                                val restoredWire =
-                                    liveStore?.let { store ->
-                                        val cals = readAvailableCalendars()
-                                        ConnectorWireRegistration.fromActiveGrants(
-                                            grants = store.activeGrantsFor(subject),
-                                            availableCalendarIds = cals.keys,
-                                            calendarAliasResolver = { id, writable ->
-                                                ConnectorCalendarAlias(
-                                                    id = id,
-                                                    title = cals[id]?.name ?: if (writable) "已授权日历" else "手机日历",
-                                                    writable = writable,
-                                                )
-                                            },
-                                        )
-                                    } ?: ConnectorWireRegistration.empty()
-                                if (sessionWire == null || restoredWire.canonicalKey() != sessionWire.canonicalKey()) {
-                                    revoker.register(binding, restoredWire)
+                } finally {
+                    if (keepRegistration) {
+                        if (wasRegistered &&
+                            originalProfile.current &&
+                            enrollment.registered &&
+                            !enrollment.retired &&
+                            !enrollment.withdrawn &&
+                            !enrollment.withdrawalPending
+                        ) {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                runCatching {
+                                    check(originalProfile.current)
+                                    val restoredWire =
+                                        liveStore?.let { store ->
+                                            val cals = readAvailableCalendars()
+                                            ConnectorWireRegistration.fromActiveGrants(
+                                                grants = store.activeGrantsFor(subject),
+                                                availableCalendarIds = cals.keys,
+                                                calendarAliasResolver = { id, writable ->
+                                                    ConnectorCalendarAlias(
+                                                        id = id,
+                                                        title = cals[id]?.name ?: if (writable) "已授权日历" else "手机日历",
+                                                        writable = writable,
+                                                    )
+                                                },
+                                            )
+                                        } ?: ConnectorWireRegistration.empty()
+                                    val onlyNaturalDepletion =
+                                        restoredWire.grants.isEmpty() &&
+                                            !wasExplicitlyStopped() &&
+                                            !enrollment.paused &&
+                                            !enrollment.retired &&
+                                            !enrollment.withdrawn &&
+                                            !enrollment.withdrawalPending &&
+                                            liveStore != null &&
+                                            isNaturalOnceDepletionWithoutRevocation(
+                                                store = liveStore,
+                                                subject = subject,
+                                                nowWallMs = clockWallMs(),
+                                                lastConfirmedSyncWallMs = lastConfirmedSyncWallMs,
+                                            )
+                                    if (!onlyNaturalDepletion &&
+                                        (sessionWire == null || restoredWire.canonicalKey() != sessionWire.canonicalKey())
+                                    ) {
+                                        revoker.register(binding, restoredWire)
+                                    }
                                 }
                             }
                         }
-                    }
-                    val shouldKeepBg =
-                        !wasExplicitlyStopped() &&
-                            !enrollment.paused &&
-                            !enrollment.withdrawn &&
-                            !enrollment.withdrawalPending &&
-                            !enrollment.retired &&
-                            !shouldTeardownConnectorOnPause(
-                                windowAllowBackground = allowBackground || window.policy.allowBackground,
-                                store = liveStore,
-                                subject = subject,
-                            )
-                    if (shouldKeepBg) {
-                        runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+                        val shouldKeepBg =
+                            !wasExplicitlyStopped() &&
+                                !enrollment.paused &&
+                                !enrollment.withdrawn &&
+                                !enrollment.withdrawalPending &&
+                                !enrollment.retired &&
+                                !shouldTeardownConnectorOnPause(
+                                    windowAllowBackground = allowBackground || window.policy.allowBackground,
+                                    store = liveStore,
+                                    subject = subject,
+                                )
+                        if (shouldKeepBg) {
+                            activeSessionCap?.let { cap ->
+                                liveCoordinator?.clearSessionScopeCap(subject, cap.generation)
+                                    ?: liveStore?.clearSessionScopeCap(subject, cap.generation)
+                            }
+                            runCatching { MobileConnectorBackgroundService.startIfEligible(context, subject) }
+                        } else {
+                            window.close()
+                            val clearMeta =
+                                enrollment.withdrawn || enrollment.withdrawalPending || enrollment.retired || !originalProfile.current
+                            if (originalProfile.current) context.stopMobileProfile(account, profile, clearPersisted = clearMeta)
+                        }
                     } else {
                         window.close()
-                        val clearMeta =
-                            enrollment.withdrawn || enrollment.withdrawalPending || enrollment.retired || !originalProfile.current
-                        if (originalProfile.current) context.stopMobileProfile(account, profile, clearPersisted = clearMeta)
-                    }
-                } else {
-                    window.close()
-                    if (originalProfile.current) context.stopMobileProfile(account, profile)
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        runCatching {
-                            check(originalProfile.current)
-                            enrollment.prepare(binding.id, withdrawing = true)
-                            revoker.unpairV2(binding)
-                            enrollment.acknowledge(binding.id, withdrawn = true)
+                        if (originalProfile.current) context.stopMobileProfile(account, profile)
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching {
+                                check(originalProfile.current)
+                                enrollment.prepare(binding.id, withdrawing = true)
+                                revoker.unpairV2(binding)
+                                enrollment.acknowledge(binding.id, withdrawn = true)
+                            }
                         }
                     }
                 }
+                return@use
             }
-            return@use
-        }
-        if (!listening) {
-            if (originalProfile.current) context.stopMobileProfile(account, profile)
-            client.unpairV2(binding)
-            withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = true) }
+            if (!listening) {
+                if (originalProfile.current) context.stopMobileProfile(account, profile)
+                client.unpairV2(binding)
+                withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = true) }
+                checkAccess()
+                return@use
+            }
+            val cappedWire = activeSessionCap?.toWireRegistration()
+            val registerStartedAt = clockWallMs()
+            if (cappedWire != null && cappedWire.grants.isNotEmpty()) {
+                client.register(binding, cappedWire)
+                lastConfirmedSyncWallMs = registerStartedAt
+            } else if (activeWire != null && activeWire.grants.isNotEmpty()) {
+                client.register(binding, activeWire)
+                lastConfirmedSyncWallMs = registerStartedAt
+            } else {
+                client.register(binding, alias, location != null)
+                lastConfirmedSyncWallMs = registerStartedAt
+            }
+            if (!wasRegistered) {
+                withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = false) }
+            }
+            if (activeSessionCap == null && liveStore != null && liveCoordinator != null) {
+                attachBackgroundConnectorBinding(
+                    subject = subject,
+                    binding = binding,
+                    client = client,
+                    store = liveStore,
+                    coordinator = liveCoordinator,
+                    enrollment = enrollment,
+                )
+            }
             checkAccess()
-            return@use
-        }
-        if (activeWire != null && activeWire.grants.isNotEmpty()) {
-            client.register(binding, activeWire)
-        } else {
-            client.register(binding, alias, location != null)
-        }
-        if (!wasRegistered) {
-            withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = false) }
-        }
-        if (liveStore != null && liveCoordinator != null) {
-            attachBackgroundConnectorBinding(
-                subject = subject,
-                binding = binding,
+            listen(
                 client = client,
-                store = liveStore,
-                coordinator = liveCoordinator,
+                binding = binding,
+                alias = alias,
+                status = status,
+                confirm = confirm,
+                actions = null,
+                subject = subject,
+                liveStore = liveStore,
+                liveCoordinator = liveCoordinator,
+                policyEngine = policyEngine,
+                dispatcher = dispatcher,
                 enrollment = enrollment,
+                initialWire = cappedWire ?: activeWire?.takeIf { it.grants.isNotEmpty() },
+                activeSessionCap = activeSessionCap,
+                onSyncConfirmed = { lastConfirmedSyncWallMs = it },
             )
+        } finally {
+            activeSessionCap?.let { cap ->
+                liveCoordinator?.clearSessionScopeCap(subject, cap.generation)
+                    ?: liveStore?.clearSessionScopeCap(subject, cap.generation)
+            }
         }
-        checkAccess()
-        listen(
-            client = client,
-            binding = binding,
-            alias = alias,
-            status = status,
-            confirm = confirm,
-            actions = null,
-            subject = subject,
-            liveStore = liveStore,
-            liveCoordinator = liveCoordinator,
-            policyEngine = policyEngine,
-            dispatcher = dispatcher,
-            enrollment = enrollment,
-            initialWire = activeWire?.takeIf { it.grants.isNotEmpty() },
-        )
     }
 
     private fun readAvailableCalendars(): Map<String, DeviceCalendar> =
@@ -810,12 +914,32 @@ internal class MobileSharingSession(
                 coordinator = coordinator,
                 availableCalendarIds = { readAvailableCalendars().keys },
             )
+        val bgIsBindingActive = {
+            originalProfile.current &&
+                account.api.reminderOwner(account.storage.key) == account.reminderOwner &&
+                !store.isRetired(subject) &&
+                enrollment.registered &&
+                !enrollment.paused &&
+                !enrollment.retired &&
+                !enrollment.withdrawn &&
+                !enrollment.withdrawalPending &&
+                enrollment.deviceId == binding.id
+        }
+        val bgClient =
+            account.api.mobileConnector(profile) {
+                check(bgIsBindingActive()) { "后台连接绑定已失效" }
+            }
+        val bgSessionEpoch = { store.sessionEpochFor(subject) + enrollment.sessionEpoch }
         val transport =
             dispatcher.asBackgroundTransport(
-                client = client,
+                client = bgClient,
                 binding = binding,
                 receipts = receipts,
                 effectLedger = MobileEffectLedger(context, account.storage, profile),
+                phoneLock = phone,
+                isBindingActive = bgIsBindingActive,
+                context = context,
+                sessionEpochProvider = bgSessionEpoch,
             )
         checkAccess()
         MobileConnectorBackgroundRegistry.attachBinding(
@@ -839,6 +963,7 @@ internal class MobileSharingSession(
                     onAuthExpired = onAuthExpired,
                     isRegistrationActive = { enrollment.registered && enrollment.deviceId == binding.id },
                     isPaused = { enrollment.paused },
+                    sessionEpochProvider = bgSessionEpoch,
                 ),
             context = context,
         )
@@ -869,7 +994,7 @@ internal class MobileSharingSession(
         val generation = account.api.nativeGateway.authenticationGeneration
         return ForegroundResultDelivery(
             remainingMillis = {
-                minOf(expires - clock(), (request.expiresAt * 1_000).toLong() - System.currentTimeMillis())
+                minOf(expires - clock(), request.effectiveDeadlineWallMs() - clockWallMs())
             },
             current = {
                 runCatching {
@@ -911,6 +1036,8 @@ internal class MobileSharingSession(
         enrollment: MobileRegistration,
         initialWire: ConnectorWireRegistration?,
         temporaryWindow: Boolean = false,
+        activeSessionCap: MobileSessionScopeCap? = null,
+        onSyncConfirmed: (Long?) -> Unit = {},
     ) {
         val effects = MobileEffectLedger(context, account.storage, profile)
         val policyDirty = AtomicBoolean(false)
@@ -921,30 +1048,28 @@ internal class MobileSharingSession(
                 }
             }
         var syncedWire = initialWire
+        var lastConfirmedSyncWallMs: Long? = if (initialWire != null) clockWallMs() else null
 
         fun buildCurrentWire(): ConnectorWireRegistration {
+            if (activeSessionCap != null) {
+                return activeSessionCap.toWireRegistration()
+            }
             val store = liveStore
-            val base =
-                if (store != null) {
-                    val availableCalendars = readAvailableCalendars()
-                    ConnectorWireRegistration.fromActiveGrants(
-                        grants = store.activeGrantsFor(subject),
-                        availableCalendarIds = availableCalendars.keys,
-                        calendarAliasResolver = { id, writable ->
-                            ConnectorCalendarAlias(
-                                id = id,
-                                title = availableCalendars[id]?.name ?: if (writable) "已授权日历" else "手机日历",
-                                writable = writable,
-                            )
-                        },
-                    )
-                } else {
-                    ConnectorWireRegistration.empty()
-                }
-            return if (actionScope != null && !temporaryWindow) {
-                base.withActionScope(actionScope, alias)
+            return if (store != null) {
+                val availableCalendars = readAvailableCalendars()
+                ConnectorWireRegistration.fromActiveGrants(
+                    grants = store.activeGrantsFor(subject),
+                    availableCalendarIds = availableCalendars.keys,
+                    calendarAliasResolver = { id, writable ->
+                        ConnectorCalendarAlias(
+                            id = id,
+                            title = availableCalendars[id]?.name ?: if (writable) "已授权日历" else "手机日历",
+                            writable = writable,
+                        )
+                    },
+                )
             } else {
-                base
+                ConnectorWireRegistration.empty()
             }
         }
         val readPolicy =
@@ -1005,7 +1130,14 @@ internal class MobileSharingSession(
                 if (policyDirty.getAndSet(false) && liveStore != null) {
                     val nextWire = buildCurrentWire()
                     if (grantDrivenListening && nextWire.grants.isEmpty()) {
-                        if (syncedWire?.grants?.isNotEmpty() == true) {
+                        val onlyNaturalDepletion =
+                            isNaturalOnceDepletionWithoutRevocation(
+                                store = liveStore,
+                                subject = subject,
+                                nowWallMs = clockWallMs(),
+                                lastConfirmedSyncWallMs = lastConfirmedSyncWallMs,
+                            )
+                        if (!onlyNaturalDepletion && syncedWire?.grants?.isNotEmpty() == true) {
                             runCatching { client.register(binding, ConnectorWireRegistration.empty()) }
                         }
                         return
@@ -1013,12 +1145,17 @@ internal class MobileSharingSession(
                     if (syncedWire != null &&
                         nextWire.planRemoteSync(syncedWire, hasInFlightRequests = false) == ConnectorWireSyncAction.SYNC_IMMEDIATELY
                     ) {
+                        val syncStartedAt = clockWallMs()
                         try {
                             client.register(binding, nextWire)
                             syncedWire = nextWire
+                            lastConfirmedSyncWallMs = syncStartedAt
+                            onSyncConfirmed(syncStartedAt)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
+                            lastConfirmedSyncWallMs = null
+                            onSyncConfirmed(null)
                             policyDirty.set(true)
                         }
                     }
@@ -1030,11 +1167,13 @@ internal class MobileSharingSession(
                     delay(3000)
                     continue
                 }
-                val started = clock()
-                deadline = started + MOBILE_REPLY_MILLIS
+                val started: Long
                 val claimedRequests =
                     try {
-                        client.claimV2(binding).also {
+                        started = clock()
+                        deadline = started + MOBILE_REPLY_MILLIS
+                        val claimObservedSec = clockWallMs() / 1_000.0
+                        client.claimV2(binding).map { it.withClaimedAtIfMissing(claimObservedSec) }.also {
                             tokenRetried = false
                             if (transientFailures > 0) {
                                 transientFailures = 0
@@ -1096,158 +1235,307 @@ internal class MobileSharingSession(
                     } finally {
                         MobileConnectorBackgroundRegistry.endPendingClaim(subject)
                     }
-                for (claimed in claimedRequests) {
-                    currentCoroutineContext().ensureActive()
-                    checkAccess()
-                    val task = claimed.toMobileTask()
-                    val seen = withContext(Dispatchers.IO) { receipts.previous(binding, task) }
-                    if (seen != null) {
-                        client.verifyReceipt(binding, seen)
-                        continue
-                    }
-                    val reservation = receipts.reserve(binding, task) ?: continue
-                    try {
-                        val hasActiveV2Grants =
-                            dispatcher != null &&
-                                liveStore != null &&
-                                liveStore.activeGrantsFor(subject).isNotEmpty()
-                        if (hasActiveV2Grants) {
-                            val access = account.api.nativeGateway.phoneProfileAccess(profile)
-                            check(access.current)
-                            var authority: MobileExecutionHandle? = null
-                            val outcome =
-                                dispatcher!!.executeWithDecision(
-                                    request = claimed,
-                                    screenUnlocked = phone.unlocked(),
-                                    inForeground = true,
-                                    retainAuthority = { authority = it },
-                                    binding = binding,
-                                    effectLedger = effects,
-                                )
-                            when (outcome) {
-                                is MobileDispatchOutcome.Executed -> {
-                                    checkAccess()
-                                    val recovery = deliveryFor(binding, claimed, dispatcher, authority, access, outcome.payload)
-                                    receipts.deliver(client, binding, claimed, outcome.payload, recovery) {
-                                        if (outcome.payload.status == "succeeded") checkProfile()
+                val remainingBatchIds = claimedRequests.mapTo(linkedSetOf()) { it.id }
+                try {
+                    for (claimed in claimedRequests) {
+                        currentCoroutineContext().ensureActive()
+                        if (enrollment.paused || enrollment.retired || enrollment.withdrawn || enrollment.withdrawalPending) {
+                            liveCoordinator?.recordRevokedFence(subject, remainingBatchIds, clockWallMs())
+                            return
+                        }
+                        if (claimed.isExpiredAt(clockWallMs())) {
+                            remainingBatchIds.remove(claimed.id)
+                            continue
+                        }
+                        val leaseRemaining = (claimed.effectiveDeadlineWallMs() - clockWallMs()).coerceAtLeast(0L)
+                        deadline = maxOf(started + MOBILE_REPLY_MILLIS, clock() + leaseRemaining)
+                        checkAccess()
+                        val task = claimed.toMobileTask()
+                        val seen = withContext(Dispatchers.IO) { receipts.previous(binding, task) }
+                        if (seen != null) {
+                            client.verifyReceipt(binding, seen)
+                            remainingBatchIds.remove(claimed.id)
+                            continue
+                        }
+                        val reservation =
+                            receipts.reserve(binding, task) ?: run {
+                                remainingBatchIds.remove(claimed.id)
+                                continue
+                            }
+                        var authority: MobileExecutionHandle? = null
+                        try {
+                            val hasActiveV2Grants =
+                                dispatcher != null &&
+                                    liveStore != null &&
+                                    liveStore.activeGrantsFor(subject).isNotEmpty()
+                            if (hasActiveV2Grants) {
+                                val access = account.api.nativeGateway.phoneProfileAccess(profile)
+                                check(access.current)
+
+                                fun handleBeforeDeliver(payload: MobileDeviceResultPayload): () -> Unit =
+                                    {
                                         checkAccess()
-                                    }
-                                    if (outcome.payload.status == "succeeded" && dispatcher.isMutatingOperation(claimed.operation)) {
-                                        withContext(Dispatchers.IO) { effects.settle(binding.effectKey(profile, task)) }
-                                    }
-                                    val opLabel = describeMobileOperation(claimed.operation)
-                                    val notice =
-                                        if (outcome.payload.status == "succeeded") {
-                                            "已按授权自动执行：$opLabel"
-                                        } else {
-                                            outcome.payload.error ?: "本次未执行"
-                                        }
-                                    if (actions != null) actionStatus(notice) else status(null)
-                                    if (effects.unconfirmed != null) return
-                                    continue
-                                }
-                                is MobileDispatchOutcome.Denied -> {
-                                    checkAccess()
-                                    receipts.deliver(client, binding, claimed, outcome.payload) { checkAccess() }
-                                    if (actions != null) actionStatus(outcome.payload.error ?: "已拒绝")
-                                    continue
-                                }
-                                is MobileDispatchOutcome.NeedsConfirmation -> {
-                                    val legacyHandlesOp =
-                                        legacyForegroundHandlesOperation(
-                                            hasActions = actions != null,
-                                            hasCalendar = calendar != null,
-                                            hasLocation = location != null,
-                                            operation = claimed.operation,
-                                        )
-                                    if (!legacyHandlesOp) {
-                                        val approved =
-                                            confirmForegroundAction?.invoke(claimed, outcome.decision) == true
-                                        val payload =
-                                            if (approved) {
-                                                dispatcher.executeConfirmedForeground(
-                                                    request = claimed,
-                                                    accessRequest = outcome.accessRequest,
-                                                    grant = outcome.decision.grant,
-                                                    retainAuthority = { authority = it },
-                                                    binding = binding,
-                                                    effectLedger = effects,
-                                                )
-                                            } else {
-                                                MobileDeviceResultPayload(
-                                                    status = "unavailable",
-                                                    error = outcome.decision.detail,
-                                                )
+                                        check(!claimed.isExpiredAt(clockWallMs())) { "请求已过期" }
+                                        val captured = authority
+                                        if (payload.status == "succeeded") {
+                                            check(captured != null && dispatcher!!.canDeliverResult(context, captured, payload)) {
+                                                "授权已撤销或权限不足，拒绝回报结果"
                                             }
+                                        } else {
+                                            check(
+                                                !liveCoordinator!!.isRequestRevoked(subject, claimed.id, clockWallMs()) &&
+                                                    (captured == null || liveCoordinator.isHandleValid(captured, clockWallMs())),
+                                            ) {
+                                                "授权已撤销，拒绝回报结果"
+                                            }
+                                        }
+                                    }
+                                val liveBindingActive = {
+                                    originalProfile.current &&
+                                        account.api.reminderOwner(account.storage.key) == account.reminderOwner &&
+                                        !enrollment.paused &&
+                                        !enrollment.retired &&
+                                        !enrollment.withdrawn &&
+                                        !enrollment.withdrawalPending
+                                }
+                                val outcome =
+                                    dispatcher!!.executeWithDecision(
+                                        request = claimed,
+                                        screenUnlocked = phone.unlocked(),
+                                        inForeground = true,
+                                        retainAuthority = { authority = it },
+                                        binding = binding,
+                                        effectLedger = effects,
+                                        isBindingActive = liveBindingActive,
+                                        explicitForegroundCalendarId = actionScope?.calendar?.id?.toString(),
+                                        trackPendingDelivery = true,
+                                    )
+                                when (outcome) {
+                                    is MobileDispatchOutcome.Executed -> {
                                         checkAccess()
-                                        val recovery = deliveryFor(binding, claimed, dispatcher, authority, access, payload)
-                                        receipts.deliver(client, binding, claimed, payload, recovery) {
-                                            if (payload.status == "succeeded") checkProfile()
+                                        val recovery = deliveryFor(binding, claimed, dispatcher, authority, access, outcome.payload)
+                                        val beforeDeliver = handleBeforeDeliver(outcome.payload)
+                                        receipts.deliver(client, binding, claimed, outcome.payload, recovery, beforeDeliver) {
+                                            if (outcome.payload.status == "succeeded") checkProfile()
                                             checkAccess()
                                         }
-                                        if (payload.status == "succeeded" && dispatcher.isMutatingOperation(claimed.operation)) {
+                                        val shouldSettleEffect =
+                                            dispatcher.isMutatingOperation(claimed.operation) &&
+                                                (
+                                                    outcome.payload.status == "succeeded" ||
+                                                        (
+                                                            outcome.payload.status == "failed" &&
+                                                                outcome.payload.error == OVERSIZE_RESULT_ERROR
+                                                        )
+                                                )
+                                        if (shouldSettleEffect) {
                                             withContext(Dispatchers.IO) { effects.settle(binding.effectKey(profile, task)) }
                                         }
-                                        val opLabel = describeMobileOperation(claimed.operation)
-                                        if (actions != null) {
-                                            actionStatus(
-                                                if (payload.status == "succeeded") "已确认并执行：$opLabel" else payload.error ?: "本次未执行",
-                                            )
-                                        }
+                                        val notice = describeV2Notice(claimed.operation, outcome.payload)
+                                        if (actions != null) actionStatus(notice) else status(null)
                                         if (effects.unconfirmed != null) return
+                                        remainingBatchIds.remove(claimed.id)
                                         continue
                                     }
+                                    is MobileDispatchOutcome.CommittedButRevoked -> {
+                                        if (actions != null) actionStatus("本机操作已完成，但随后因停止或撤权未向服务器回报")
+                                        if (effects.unconfirmed != null) return
+                                        remainingBatchIds.remove(claimed.id)
+                                        continue
+                                    }
+                                    MobileDispatchOutcome.Revoked -> {
+                                        if (actions != null) actionStatus("授权已撤销，已停止执行且未回报结果")
+                                        remainingBatchIds.remove(claimed.id)
+                                        continue
+                                    }
+                                    MobileDispatchOutcome.Expired -> {
+                                        if (actions != null) actionStatus("申请已超过有效时间，未执行")
+                                        remainingBatchIds.remove(claimed.id)
+                                        continue
+                                    }
+                                    is MobileDispatchOutcome.Denied -> {
+                                        checkAccess()
+                                        receipts.deliver(
+                                            client,
+                                            binding,
+                                            claimed,
+                                            outcome.payload,
+                                            beforeDeliver = handleBeforeDeliver(outcome.payload),
+                                        ) { checkAccess() }
+                                        if (actions != null) actionStatus(outcome.payload.error ?: "已拒绝")
+                                        remainingBatchIds.remove(claimed.id)
+                                        continue
+                                    }
+                                    is MobileDispatchOutcome.NeedsConfirmation -> {
+                                        val legacyHandlesOp =
+                                            legacyForegroundHandlesOperation(
+                                                hasActions = actions != null,
+                                                hasCalendar = calendar != null,
+                                                hasLocation = location != null,
+                                                operation = claimed.operation,
+                                            )
+                                        if (!legacyHandlesOp) {
+                                            val enriched = dispatcher.enrichConfirmationReview(claimed, outcome.decision)
+                                            val approved = confirmForegroundAction?.invoke(claimed, enriched) == true
+                                            if (approved && claimed.isExpiredAt(clockWallMs())) {
+                                                if (actions != null) actionStatus("申请已超过有效时间，未执行")
+                                                remainingBatchIds.remove(claimed.id)
+                                                continue
+                                            }
+                                            val confirmedOutcome =
+                                                if (approved) {
+                                                    dispatcher.executeConfirmedForegroundOutcome(
+                                                        request = claimed,
+                                                        accessRequest = outcome.accessRequest,
+                                                        grant = outcome.decision.grant,
+                                                        retainAuthority = { authority = it },
+                                                        binding = binding,
+                                                        effectLedger = effects,
+                                                        confirmedPlan = outcome.confirmedPlan,
+                                                        isBindingActive = liveBindingActive,
+                                                        expectedSubjectGeneration = outcome.expectedSubjectGeneration,
+                                                        expectedCapabilityGeneration = outcome.expectedCapabilityGeneration,
+                                                        trackPendingDelivery = true,
+                                                    )
+                                                } else {
+                                                    MobileDispatchOutcome.Executed(
+                                                        MobileDeviceResultPayload(
+                                                            status = "unavailable",
+                                                            error = outcome.decision.detail,
+                                                        ),
+                                                    )
+                                                }
+                                            val payload =
+                                                when (confirmedOutcome) {
+                                                    is MobileDispatchOutcome.Executed -> confirmedOutcome.payload
+                                                    is MobileDispatchOutcome.Denied -> confirmedOutcome.payload
+                                                    is MobileDispatchOutcome.CommittedButRevoked -> {
+                                                        if (actions != null) actionStatus("本机操作已完成，但随后因停止或撤权未向服务器回报")
+                                                        if (effects.unconfirmed != null) return
+                                                        remainingBatchIds.remove(claimed.id)
+                                                        continue
+                                                    }
+                                                    MobileDispatchOutcome.Revoked -> {
+                                                        if (actions != null) actionStatus("授权已撤销，已停止执行且未回报结果")
+                                                        remainingBatchIds.remove(claimed.id)
+                                                        continue
+                                                    }
+                                                    MobileDispatchOutcome.Expired -> {
+                                                        if (actions != null) actionStatus("申请已超过有效时间，未执行")
+                                                        remainingBatchIds.remove(claimed.id)
+                                                        continue
+                                                    }
+                                                    is MobileDispatchOutcome.NeedsConfirmation -> {
+                                                        remainingBatchIds.remove(claimed.id)
+                                                        continue
+                                                    }
+                                                }
+                                            checkAccess()
+                                            val recovery = deliveryFor(binding, claimed, dispatcher, authority, access, payload)
+                                            val beforeDeliver = handleBeforeDeliver(payload)
+                                            receipts.deliver(client, binding, claimed, payload, recovery, beforeDeliver) {
+                                                if (payload.status == "succeeded") checkProfile()
+                                                checkAccess()
+                                            }
+                                            val shouldSettleEffect =
+                                                dispatcher.isMutatingOperation(claimed.operation) &&
+                                                    (
+                                                        payload.status == "succeeded" ||
+                                                            (payload.status == "failed" && payload.error == OVERSIZE_RESULT_ERROR)
+                                                    )
+                                            if (shouldSettleEffect) {
+                                                withContext(Dispatchers.IO) { effects.settle(binding.effectKey(profile, task)) }
+                                            }
+                                            if (actions != null) {
+                                                actionStatus(
+                                                    if (payload.status == "succeeded") {
+                                                        if (claimed.operation.trim().lowercase() == "alarms.cancel" &&
+                                                            (payload.data as? JSONObject)?.optBoolean("cancelled", true) == false
+                                                        ) {
+                                                            "未找到对应提醒，未取消"
+                                                        } else {
+                                                            "已确认并执行：${describeMobileOperation(claimed.operation)}"
+                                                        }
+                                                    } else {
+                                                        payload.error ?: "本次未执行"
+                                                    },
+                                                )
+                                            }
+                                            if (effects.unconfirmed != null) return
+                                            remainingBatchIds.remove(claimed.id)
+                                            continue
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        try {
-                            val result =
-                                if (actions != null) {
-                                    actions.process(task, alias, started, ::checkAccess) {
-                                        checkProfile()
-                                        client.verifyActive(binding, task)
+                            try {
+                                val result =
+                                    if (actions != null) {
+                                        actions.process(task, alias, started, ::checkAccess) {
+                                            checkProfile()
+                                            client.verifyActive(binding, task)
+                                        }
+                                    } else {
+                                        processor.process(task, started, ::checkProfile)
                                     }
-                                } else {
-                                    processor.process(task, started, ::checkProfile)
-                                }
-                            val succeeded = result.get("status") == "succeeded"
-                            val writing = actions != null && task.operation != "alarms.list"
-                            val outcome =
-                                if (!succeeded) {
-                                    result.nativeText("error").ifBlank { "本次未执行" }
-                                } else {
-                                    when (task.operation) {
-                                        "calendar.create" -> "已在所选日历核对新增日程"
-                                        "alarms.cancel" -> "已取消所选应用提醒"
-                                        "alarms.list" -> "已共享本次提醒列表"
-                                        else -> "已设置应用提醒，实际通知受系统设置影响"
+                                val succeeded = result.get("status") == "succeeded"
+                                val writing = actions != null && task.operation != "alarms.list"
+                                val outcome =
+                                    if (!succeeded) {
+                                        result.nativeText("error").ifBlank { "本次未执行" }
+                                    } else {
+                                        when (task.operation) {
+                                            "calendar.create" -> "已在所选日历核对新增日程"
+                                            "alarms.cancel" ->
+                                                if (result.optJSONObject("data")?.optBoolean("cancelled", true) == false) {
+                                                    "未找到对应提醒，未取消"
+                                                } else {
+                                                    "已取消所选应用提醒"
+                                                }
+                                            "alarms.list" -> "已共享本次提醒列表"
+                                            else -> "已设置应用提醒，实际通知受系统设置影响"
+                                        }
                                     }
+                                if (writing) actionStatus("$outcome。服务器回执待核对。")
+                                checkAccess()
+                                if (succeeded) checkProfile()
+                                checkAccess()
+                                val receipt = withContext(Dispatchers.IO) { receipts.prepare(binding, task, result) }
+                                checkAccess()
+                                client.complete(binding, task, result)
+                                withContext(Dispatchers.IO) {
+                                    receipts.settle(binding, receipt)
+                                    if (writing && succeeded) check(effects.settle(binding.effectKey(profile, task)))
                                 }
-                            if (writing) actionStatus("$outcome。服务器回执待核对。")
-                            checkAccess()
-                            if (succeeded) checkProfile()
-                            checkAccess()
-                            val receipt = withContext(Dispatchers.IO) { receipts.prepare(binding, task, result) }
-                            checkAccess()
-                            client.complete(binding, task, result)
-                            withContext(Dispatchers.IO) {
-                                receipts.settle(binding, receipt)
-                                if (writing && succeeded) check(effects.settle(binding.effectKey(profile, task)))
+                                if (actions != null) actionStatus(outcome)
+                                status(
+                                    when {
+                                        actions != null -> null
+                                        result.get("status") == "failed" -> "未能读取所选日历"
+                                        else -> null
+                                    },
+                                )
+                                if (effects.unconfirmed != null) return
+                                remainingBatchIds.remove(claimed.id)
+                            } finally {
+                                location?.finish()
                             }
-                            if (actions != null) actionStatus(outcome)
-                            status(
-                                when {
-                                    actions != null -> null
-                                    result.get("status") == "failed" -> "未能读取所选日历"
-                                    else -> null
-                                },
-                            )
-                            if (effects.unconfirmed != null) return
                         } finally {
-                            location?.finish()
+                            authority?.let { liveCoordinator?.endResultDelivery(it) }
+                            receipts.release(reservation)
                         }
-                    } finally {
-                        receipts.release(reservation)
+                    }
+                } finally {
+                    if (remainingBatchIds.isNotEmpty() &&
+                        (
+                            enrollment.paused ||
+                                enrollment.retired ||
+                                enrollment.withdrawn ||
+                                enrollment.withdrawalPending ||
+                                !currentCoroutineContext().isActive
+                        )
+                    ) {
+                        liveCoordinator?.recordRevokedFence(subject, remainingBatchIds, clockWallMs())
                     }
                 }
                 deadline = Long.MAX_VALUE
@@ -1374,16 +1662,58 @@ internal fun legacyForegroundHandlesOperation(
             (operation == "location.current" && hasLocation)
     }
 
+internal fun describeV2Notice(
+    operation: String,
+    payload: MobileDeviceResultPayload,
+): String {
+    if (payload.status != "succeeded") return payload.error ?: "本次未执行"
+    if (operation.trim().lowercase() == "alarms.cancel" &&
+        (payload.data as? JSONObject)?.optBoolean("cancelled", true) == false
+    ) {
+        return "未找到对应提醒，未取消"
+    }
+    return "已按授权自动执行：${describeMobileOperation(operation)}"
+}
+
 internal interface MobileAlarmRequestHandler {
     fun permitted(): Boolean
 
     fun listAlarms(): JSONObject
 
+    fun listAlarms(verify: () -> Unit): JSONObject {
+        verify()
+        return listAlarms()
+    }
+
     fun createAlarm(action: MobileAction.Alarm): JSONObject
+
+    fun createAlarm(
+        action: MobileAction.Alarm,
+        verify: () -> Unit,
+    ): JSONObject {
+        verify()
+        return createAlarm(action)
+    }
 
     fun startTimer(action: MobileAction.Timer): JSONObject
 
+    fun startTimer(
+        action: MobileAction.Timer,
+        verify: () -> Unit,
+    ): JSONObject {
+        verify()
+        return startTimer(action)
+    }
+
     fun cancelAlarm(id: String): JSONObject
+
+    fun cancelAlarm(
+        id: String,
+        verify: () -> Unit,
+    ): JSONObject {
+        verify()
+        return cancelAlarm(id)
+    }
 }
 
 internal class AndroidMobileAlarmRequestHandler(
@@ -1395,36 +1725,92 @@ internal class AndroidMobileAlarmRequestHandler(
 
     override fun permitted(): Boolean = reminders.permitted()
 
-    override fun listAlarms(): JSONObject {
+    override fun listAlarms(): JSONObject = listAlarms {}
+
+    override fun listAlarms(verify: () -> Unit): JSONObject {
+        verify()
         val now = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         val rows = reminders.current(owner)
+        verify()
         return JSONObject().put("alarms", JSONArray(rows.map { it.result(now, elapsed) }))
     }
 
-    override fun createAlarm(action: MobileAction.Alarm): JSONObject = reminders.schedule(owner, subject.botProfile, action) {}
+    override fun createAlarm(action: MobileAction.Alarm): JSONObject = createAlarm(action) {}
 
-    override fun startTimer(action: MobileAction.Timer): JSONObject = reminders.schedule(owner, subject.botProfile, action) {}
+    override fun createAlarm(
+        action: MobileAction.Alarm,
+        verify: () -> Unit,
+    ): JSONObject = reminders.schedule(owner, subject.botProfile, action, verify)
 
-    override fun cancelAlarm(id: String): JSONObject {
-        val cancelled = reminders.cancel(owner, id) {}
+    override fun startTimer(action: MobileAction.Timer): JSONObject = startTimer(action) {}
+
+    override fun startTimer(
+        action: MobileAction.Timer,
+        verify: () -> Unit,
+    ): JSONObject = reminders.schedule(owner, subject.botProfile, action, verify)
+
+    override fun cancelAlarm(id: String): JSONObject = cancelAlarm(id) {}
+
+    override fun cancelAlarm(
+        id: String,
+        verify: () -> Unit,
+    ): JSONObject {
+        val cancelled = reminders.cancel(owner, id, verify)
         return JSONObject().put("id", id).put("cancelled", cancelled)
     }
 }
+
+internal class PreWriteRefusalException(
+    message: String,
+) : RuntimeException(message)
+
+internal data class MobileConfirmedExecutionPlan(
+    val confirmedNowMs: Long,
+    val parsedAlarm: MobileAction.Alarm? = null,
+    val parsedTimer: MobileAction.Timer? = null,
+    val confirmedCalendarId: String? = null,
+    val confirmedCalendarFingerprint: String? = null,
+    val expectedSessionCapGeneration: Long? = null,
+)
 
 internal sealed interface MobileDispatchOutcome {
     data class Executed(
         val payload: MobileDeviceResultPayload,
     ) : MobileDispatchOutcome
 
+    data class CommittedButRevoked(
+        val payload: MobileDeviceResultPayload,
+    ) : MobileDispatchOutcome
+
+    data object Revoked : MobileDispatchOutcome
+
+    data object Expired : MobileDispatchOutcome
+
     data class NeedsConfirmation(
         val decision: MobileGrantDecision.RequireConfirmation,
         val accessRequest: MobileActionAccessRequest,
+        val confirmedPlan: MobileConfirmedExecutionPlan? = null,
+        val expectedSubjectGeneration: Long? = null,
+        val expectedCapabilityGeneration: Long? = null,
     ) : MobileDispatchOutcome
 
     data class Denied(
         val payload: MobileDeviceResultPayload,
     ) : MobileDispatchOutcome
+}
+
+internal fun parseWireLocationPrecision(arguments: JSONObject): LocationScopePrecision? {
+    if (!arguments.has("precision") || arguments.isNull("precision")) return null
+    val raw =
+        (arguments.opt("precision") as? String)?.trim()?.lowercase()
+            ?: throw IllegalArgumentException("precision must be a string")
+    return when (raw) {
+        "" -> null
+        "precise", "fine", "exact" -> LocationScopePrecision.PRECISE
+        "city", "approximate", "coarse" -> LocationScopePrecision.APPROXIMATE
+        else -> throw IllegalArgumentException("Unsupported location precision: $raw")
+    }
 }
 
 /**
@@ -1453,28 +1839,168 @@ internal class MobileBackgroundRequestDispatcher(
     private val availableCalendarIds: () -> Set<String> = { emptySet() },
     private val clockWallMs: () -> Long = System::currentTimeMillis,
     private val alarmHandler: MobileAlarmRequestHandler? = null,
+    private val clockElapsedMs: (() -> Long)? = null,
+    private val calendarFingerprintProvider: (String) -> String? = { null },
 ) {
+    fun enrichConfirmationReview(
+        request: MobileClaimedRequest,
+        decision: MobileGrantDecision.RequireConfirmation,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): MobileGrantDecision.RequireConfirmation {
+        if (decision.review != null) return decision
+        val parsed =
+            request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), zone)
+                ?: return decision
+        val existingSummary =
+            when (val action = parsed.action) {
+                is MobileScopedAction.ReminderUpdate -> remindersExecutor.findItemSummary(action.id)
+                is MobileScopedAction.ReminderComplete -> remindersExecutor.findItemSummary(action.id)
+                is MobileScopedAction.ReminderDelete -> remindersExecutor.findItemSummary(action.id)
+                is MobileScopedAction.ContactsSearch ->
+                    formatContactSearchSummaryZh(
+                        limit = action.limit,
+                        requestedFields = action.fields,
+                        grantFields = decision.grant?.dataScope?.contactFields,
+                    )
+                is MobileScopedAction.AlarmsList ->
+                    runCatching {
+                        val rows = alarmHandler?.listAlarms()?.optJSONArray("alarms") ?: return@runCatching null
+                        if (rows.length() == 0) {
+                            "暂无活动提醒"
+                        } else {
+                            (0 until rows.length())
+                                .mapNotNull { rows.optJSONObject(it) }
+                                .joinToString("\n") { formatAlarmReviewSummaryZh(it, zone) }
+                        }
+                    }.getOrNull()
+                is MobileScopedAction.AlarmCancel ->
+                    runCatching {
+                        val rows = alarmHandler?.listAlarms()?.optJSONArray("alarms") ?: return@runCatching null
+                        (0 until rows.length())
+                            .mapNotNull { rows.optJSONObject(it) }
+                            .firstOrNull { it.optString("id") == action.id }
+                            ?.let { formatAlarmReviewSummaryZh(it, zone) }
+                    }.getOrNull()
+                else -> null
+            }
+        val review =
+            parsed.action.review(
+                zone = zone,
+                deadline = request.effectiveDeadlineWallMs(),
+                reason = decision.reason,
+                reasonDetail = decision.detail,
+                existing = existingSummary,
+            )
+        return decision.copy(review = review)
+    }
+
     fun asBackgroundTransport(
         client: MobileConnectorClient,
         binding: MobileBinding,
         deviceName: String = "Hermes Android",
         receipts: MobileReceiptLog? = null,
         effectLedger: MobileEffectLedger? = null,
+        phoneLock: PhoneLock? = null,
+        isBindingActive: () -> Boolean = { true },
+        context: Context? = null,
+        sessionEpochProvider: () -> Long = { store.sessionEpochFor(subject) },
     ): ConnectorBackgroundTransport =
-        client.asBackgroundTransport(binding, deviceName) submit@{ request, screenUnlocked ->
+        client.asBackgroundTransportWithEpoch(binding, deviceName) submit@{ request, screenUnlocked, expectedSessionEpoch ->
+            val startSessionEpoch = expectedSessionEpoch ?: sessionEpochProvider()
+            val epochAwareActive = { isBindingActive() && sessionEpochProvider() == startSessionEpoch }
             val task = request.toMobileTask()
             val reservation = receipts?.reserve(binding, task)
             if (receipts != null && reservation == null) return@submit ConnectorBackgroundExecResult.SkippedIneligible
+            var authority: MobileExecutionHandle? = null
             try {
-                val payload = execute(request, screenUnlocked, inForeground = false, binding = binding, effectLedger = effectLedger)
-                if (receipts != null) {
-                    receipts.deliver(client, binding, request, payload) {
-                        if (payload.status == "succeeded") check(!coordinator.isRequestRevoked(subject, request.id, clockWallMs()))
+                val outcome =
+                    executeWithDecision(
+                        request = request,
+                        screenUnlocked = screenUnlocked,
+                        inForeground = false,
+                        retainAuthority = { authority = it },
+                        binding = binding,
+                        effectLedger = effectLedger,
+                        screenUnlockedProvider = { phoneLock?.unlocked() ?: screenUnlocked },
+                        isBindingActive = epochAwareActive,
+                        trackPendingDelivery = true,
+                    )
+                val payload =
+                    when (outcome) {
+                        is MobileDispatchOutcome.Executed -> outcome.payload
+                        is MobileDispatchOutcome.Denied -> outcome.payload
+                        is MobileDispatchOutcome.CommittedButRevoked -> return@submit ConnectorBackgroundExecResult.SkippedRevoked
+                        MobileDispatchOutcome.Revoked -> return@submit ConnectorBackgroundExecResult.SkippedRevoked
+                        MobileDispatchOutcome.Expired -> return@submit ConnectorBackgroundExecResult.SkippedIneligible
+                        is MobileDispatchOutcome.NeedsConfirmation -> {
+                            coordinator.recordStandalone(
+                                request = outcome.accessRequest,
+                                grantId = outcome.decision.grant?.grantId,
+                                autonomous = true,
+                                scopeSummary = request.operation.trim().lowercase(),
+                                status = MobileExecutionStatus.DENIED,
+                                error = outcome.decision.detail,
+                            )
+                            MobileDeviceResultPayload(status = "unavailable", error = outcome.decision.detail)
+                        }
                     }
-                } else {
-                    client.completeV2(binding, request, payload)
+                val beforeDeliver: () -> Unit = {
+                    check(epochAwareActive()) { "后台连接绑定已失效" }
+                    check(!store.isRetired(subject)) { "原 Bot 的授权已停用" }
+                    check(!request.isExpiredAt(clockWallMs())) { "请求已过期" }
+                    val captured = authority
+                    if (captured != null) {
+                        val liveGrant = captured.grantId?.let { store.grantById(subject, it) }
+                        val liveUnlocked = phoneLock?.unlocked() ?: screenUnlocked
+                        check(liveGrant == null || (liveGrant.allowBackground && (liveUnlocked || liveGrant.allowScreenLocked))) {
+                            "当前授权不允许在后台或锁屏状态下回报"
+                        }
+                        check(coordinator.isHandleValid(captured, clockWallMs())) { "授权已撤销" }
+                        if (payload.status == "succeeded" && context != null) {
+                            check(canDeliverResult(context, captured, payload)) { "授权已撤销或权限不足" }
+                        }
+                    } else {
+                        check(!coordinator.isRequestRevoked(subject, request.id, clockWallMs())) { "请求已撤销" }
+                    }
                 }
-                if (payload.status == "succeeded" && effectLedger != null && isMutatingOperation(request.operation)) {
+                try {
+                    if (receipts != null) {
+                        receipts.deliver(client, binding, request, payload, beforeDeliver = beforeDeliver) {
+                            beforeDeliver()
+                        }
+                    } else {
+                        beforeDeliver()
+                        payload.validateSizeLimit()
+                        client.completeV2(binding, request, payload, beforeDeliver = beforeDeliver)
+                    }
+                } catch (aborted: NativeWriteGuardAbortedException) {
+                    return@submit if (request.isExpiredAt(clockWallMs())) {
+                        ConnectorBackgroundExecResult.SkippedIneligible
+                    } else {
+                        ConnectorBackgroundExecResult.SkippedRevoked
+                    }
+                } catch (state: IllegalStateException) {
+                    val revokedOrExpired =
+                        !epochAwareActive() ||
+                            store.isRetired(subject) ||
+                            request.isExpiredAt(clockWallMs()) ||
+                            (authority != null && !coordinator.isHandleValid(authority!!, clockWallMs())) ||
+                            coordinator.isRequestRevoked(subject, request.id, clockWallMs())
+                    if (!revokedOrExpired) throw state
+                    return@submit if (request.isExpiredAt(clockWallMs())) {
+                        ConnectorBackgroundExecResult.SkippedIneligible
+                    } else {
+                        ConnectorBackgroundExecResult.SkippedRevoked
+                    }
+                }
+                val shouldSettleEffect =
+                    effectLedger != null &&
+                        isMutatingOperation(request.operation) &&
+                        (
+                            payload.status == "succeeded" ||
+                                (payload.status == "failed" && payload.error == OVERSIZE_RESULT_ERROR)
+                        )
+                if (shouldSettleEffect) {
                     withContext(Dispatchers.IO) { effectLedger.settle(binding.effectKey(subject.botProfile, task)) }
                 }
                 when (payload.status) {
@@ -1488,6 +2014,7 @@ internal class MobileBackgroundRequestDispatcher(
                     else -> ConnectorBackgroundExecResult.Failed(payload.error.orEmpty())
                 }
             } finally {
+                authority?.let(coordinator::endResultDelivery)
                 if (reservation != null) receipts?.release(reservation)
             }
         }
@@ -1504,6 +2031,11 @@ internal class MobileBackgroundRequestDispatcher(
         when (val outcome = executeWithDecision(request, screenUnlocked, inForeground, binding = binding, effectLedger = effectLedger)) {
             is MobileDispatchOutcome.Executed -> outcome.payload
             is MobileDispatchOutcome.Denied -> outcome.payload
+            is MobileDispatchOutcome.CommittedButRevoked -> outcome.payload
+            MobileDispatchOutcome.Revoked ->
+                MobileDeviceResultPayload(status = "unavailable", error = "授权已撤销，结果已丢弃")
+            MobileDispatchOutcome.Expired ->
+                MobileDeviceResultPayload(status = "unavailable", error = "申请已超过有效时间，未执行")
             is MobileDispatchOutcome.NeedsConfirmation -> {
                 coordinator.recordStandalone(
                     request = outcome.accessRequest,
@@ -1526,7 +2058,8 @@ internal class MobileBackgroundRequestDispatcher(
         if (subject != handle.subject || !coordinator.isHandleValid(handle, clockWallMs())) return false
         val access = handle.originalRequest
         return when {
-            access.actionName.startsWith("alarms.") || access.actionName == "timers.start" -> alarmHandler?.permitted() == true
+            access.actionName.startsWith("alarms.") && access.actionName != "alarms.create" -> alarmHandler != null
+            access.actionName == "alarms.create" || access.actionName == "timers.start" -> alarmHandler?.permitted() == true
             handle.capability == MobileCapability.CALENDAR ->
                 if (handle.operation == MobileOperationType.READ) calendarReadPermitted() else calendarWritePermitted()
             handle.capability == MobileCapability.REMINDERS -> true
@@ -1537,20 +2070,66 @@ internal class MobileBackgroundRequestDispatcher(
                     "city" -> locationSource.permission() != null
                     else -> false
                 }
-            handle.capability == MobileCapability.HEALTH ->
-                access.requestedHealthMetrics.isNotEmpty() &&
-                    access.requestedHealthMetrics.all { metric ->
-                        val permissions =
-                            if (handle.operation == MobileOperationType.READ) {
-                                HealthConnectPermissionCatalog.requiredReadPermissions(listOf(metric))
-                            } else {
-                                HealthConnectPermissionCatalog.requiredWritePermissions(listOf(metric))
-                            }
-                        permissions.isNotEmpty() && permissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+            handle.capability == MobileCapability.HEALTH -> {
+                val metrics = handle.resolvedHealthMetrics ?: access.requestedHealthMetrics
+                if (metrics.isEmpty()) return false
+                val liveGrant = handle.grantId?.let { store.grantById(subject, it) }
+                if (liveGrant != null) {
+                    val allowedMetrics =
+                        if (handle.operation == MobileOperationType.READ) {
+                            liveGrant.dataScope.healthReadMetrics
+                        } else {
+                            liveGrant.dataScope.healthWriteMetrics
+                        }
+                    if (!metrics.all { it in allowedMetrics }) return false
+                }
+                val candidates =
+                    if (handle.operation == MobileOperationType.READ) {
+                        buildSet {
+                            addAll(HealthConnectPermissionCatalog.requiredReadPermissions(metrics))
+                            if (!access.inForeground) add(HealthConnectPermissionCatalog.backgroundReadPermission)
+                            if (handle.usedHealthHistory) add(HealthConnectPermissionCatalog.historyReadPermission)
+                        }
+                    } else {
+                        HealthConnectPermissionCatalog.requiredWritePermissions(metrics)
                     }
+                val grantedSet =
+                    candidates.filterTo(hashSetOf()) { permission ->
+                        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+                    }
+                if (handle.operation == MobileOperationType.READ) {
+                    HealthConnectPermissionCatalog
+                        .missingReadPermissions(
+                            metrics = metrics,
+                            grantedPermissions = grantedSet,
+                            inBackground = !access.inForeground,
+                            requireHistory = handle.usedHealthHistory,
+                        ).isEmpty()
+                } else {
+                    HealthConnectPermissionCatalog.missingWritePermissions(metrics, grantedSet).isEmpty()
+                }
+            }
             else -> false
         }
     }
+
+    private fun isOsPermittedFor(
+        opName: String,
+        capability: MobileCapability,
+        opType: MobileOperationType,
+    ): Boolean =
+        when {
+            opName in setOf("alarms.create", "timers.start") -> alarmHandler?.permitted() == true
+            opName in setOf("alarms.list", "alarms.cancel") -> alarmHandler != null
+            capability == MobileCapability.CALENDAR ->
+                if (opType == MobileOperationType.READ) calendarReadPermitted() else calendarWritePermitted()
+            capability == MobileCapability.REMINDERS -> true
+            capability == MobileCapability.CONTACTS -> contactsReadPermitted()
+            capability == MobileCapability.HEALTH ->
+                healthExecutor.availability() == HealthConnectAvailability.Available
+            capability == MobileCapability.LOCATION -> locationSource.permission() != null
+            else -> false
+        }
 
     suspend fun executeWithDecision(
         request: MobileClaimedRequest,
@@ -1559,6 +2138,10 @@ internal class MobileBackgroundRequestDispatcher(
         retainAuthority: (MobileExecutionHandle) -> Unit = {},
         binding: MobileBinding? = null,
         effectLedger: MobileEffectLedger? = null,
+        screenUnlockedProvider: () -> Boolean = { screenUnlocked },
+        isBindingActive: () -> Boolean = { true },
+        explicitForegroundCalendarId: String? = null,
+        trackPendingDelivery: Boolean = false,
     ): MobileDispatchOutcome {
         val opName = request.operation.trim().lowercase()
         val mapping =
@@ -1568,30 +2151,130 @@ internal class MobileBackgroundRequestDispatcher(
                 )
         val (capability, opType) = mapping
         val nowMs = clockWallMs()
-        val isAlarmOp = opName in setOf("alarms.list", "alarms.create", "alarms.cancel", "timers.start")
-        val osPermitted =
-            when {
-                isAlarmOp -> alarmHandler?.permitted() == true
-                capability == MobileCapability.CALENDAR ->
-                    if (opType == MobileOperationType.READ) calendarReadPermitted() else calendarWritePermitted()
-                capability == MobileCapability.REMINDERS -> true
-                capability == MobileCapability.CONTACTS -> contactsReadPermitted()
-                capability == MobileCapability.HEALTH ->
-                    healthExecutor.availability() == HealthConnectAvailability.Available
-                capability == MobileCapability.LOCATION -> locationSource.permission() != null
-                else -> false
-            }
-
+        val osPermitted = isOsPermittedFor(opName, capability, opType)
         val accessRequest =
-            buildAccessRequest(
-                request = request,
-                capability = capability,
-                opType = opType,
-                inForeground = inForeground,
-                screenUnlocked = screenUnlocked,
-                osPermitted = osPermitted,
-                nowWallMs = nowMs,
+            try {
+                buildAccessRequest(
+                    request = request,
+                    capability = capability,
+                    opType = opType,
+                    inForeground = inForeground,
+                    screenUnlocked = screenUnlocked,
+                    osPermitted = osPermitted,
+                    nowWallMs = nowMs,
+                )
+            } catch (badArg: IllegalArgumentException) {
+                return MobileDispatchOutcome.Denied(
+                    MobileDeviceResultPayload(status = "unavailable", error = badArg.message ?: "无效参数"),
+                )
+            }
+        if (request.isExpiredAt(nowMs)) {
+            coordinator.recordStandalone(
+                request = accessRequest,
+                grantId = null,
+                autonomous = !inForeground,
+                scopeSummary = opName,
+                status = MobileExecutionStatus.TIMED_OUT,
+                error = "申请已超过有效时间，未执行",
             )
+            return MobileDispatchOutcome.Expired
+        }
+        val activeCap = store.activeSessionScopeCap(subject)
+        if (activeCap != null) {
+            fun denyCap(reason: String): MobileDispatchOutcome.Denied {
+                coordinator.recordStandalone(
+                    request = accessRequest,
+                    grantId = null,
+                    autonomous = !inForeground,
+                    scopeSummary = opName,
+                    status = MobileExecutionStatus.DENIED,
+                    error = reason,
+                )
+                return MobileDispatchOutcome.Denied(MobileDeviceResultPayload(status = "unavailable", error = reason))
+            }
+            if (opName !in activeCap.allowedOperations) {
+                return denyCap("当前会话仅限已选范围，未执行此操作")
+            }
+            if (!inForeground && !activeCap.allowBackground) {
+                return denyCap("当前会话仅限前台逐次确认")
+            }
+            val singleCapCalId = activeCap.allowedCalendarIds.singleOrNull()
+            if (opName.startsWith("calendar.")) {
+                val rawCalId =
+                    request.arguments
+                        .optString("calendar_id")
+                        .trim()
+                        .takeIf { request.arguments.has("calendar_id") && !request.arguments.isNull("calendar_id") && it.isNotEmpty() }
+                val resolvedCalId =
+                    if (rawCalId != null && rawCalId == activeCap.calendarAlias && singleCapCalId != null) {
+                        singleCapCalId
+                    } else {
+                        rawCalId
+                    }
+                if (resolvedCalId != null && resolvedCalId !in activeCap.allowedCalendarIds) {
+                    return denyCap("请求的目标日历不在本次选定范围内，未执行")
+                }
+                request.arguments.optJSONArray("calendar_ids")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val rawEntry = (arr.opt(i) as? String)?.trim().orEmpty()
+                        if (rawEntry.isEmpty()) continue
+                        val resolvedEntry =
+                            if (rawEntry == activeCap.calendarAlias && singleCapCalId != null) singleCapCalId else rawEntry
+                        if (resolvedEntry !in activeCap.allowedCalendarIds) {
+                            return denyCap("请求的目标日历不在本次选定范围内，未执行")
+                        }
+                    }
+                }
+                if (singleCapCalId != null) {
+                    if (availableCalendarIds().isNotEmpty() && singleCapCalId !in availableCalendarIds()) {
+                        return denyCap("所选日历已不可用，请重新选择")
+                    }
+                    if (activeCap.calendarFingerprint != null &&
+                        calendarFingerprintProvider(singleCapCalId) != activeCap.calendarFingerprint
+                    ) {
+                        return denyCap("所选日历状态已变化，请重新选择")
+                    }
+                }
+            }
+            if (activeCap.requirePerActionConfirmation) {
+                if (!inForeground) return denyCap("当前会话仅限前台逐次确认")
+                val parsed =
+                    if (opName == "alarms.create" || opName == "timers.start") {
+                        request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(nowMs), ZoneId.systemDefault())
+                    } else {
+                        null
+                    }
+                val calHint = activeCap.calendarLabel ?: singleCapCalId
+                val detail =
+                    when {
+                        opName == "calendar.create" && calHint != null ->
+                            "当前会话承诺仅写入所选日历「$calHint」，请确认本次新增日程。"
+                        opName == "calendar.events" && calHint != null ->
+                            "当前会话仅共享所选日历「$calHint」的忙闲时段，请确认本次读取。"
+                        else -> "当前会话要求逐次确认本次操作。"
+                    }
+                return MobileDispatchOutcome.NeedsConfirmation(
+                    decision =
+                        MobileGrantDecision.RequireConfirmation(
+                            reason = ConfirmationReason.USER_ALWAYS_ASK,
+                            grant = null,
+                            detail = detail,
+                        ),
+                    accessRequest = accessRequest,
+                    confirmedPlan =
+                        MobileConfirmedExecutionPlan(
+                            confirmedNowMs = nowMs,
+                            parsedAlarm = (parsed?.action as? MobileScopedAction.AlarmCreate)?.alarm,
+                            parsedTimer = (parsed?.action as? MobileScopedAction.TimerStart)?.timer,
+                            confirmedCalendarId = singleCapCalId,
+                            confirmedCalendarFingerprint = activeCap.calendarFingerprint,
+                            expectedSessionCapGeneration = activeCap.generation,
+                        ),
+                    expectedSubjectGeneration = store.subjectGenerationFor(subject),
+                    expectedCapabilityGeneration = store.capabilityGenerationFor(subject, capability),
+                )
+            }
+        }
         val engine = MobileGrantPolicyEngine(store, coordinator)
         val decision = engine.evaluate(accessRequest)
         val allowed =
@@ -1612,7 +2295,25 @@ internal class MobileBackgroundRequestDispatcher(
                 }
                 is MobileGrantDecision.RequireConfirmation -> {
                     if (inForeground) {
-                        return MobileDispatchOutcome.NeedsConfirmation(decision, accessRequest)
+                        val parsed =
+                            if (opName == "alarms.create" || opName == "timers.start") {
+                                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(nowMs), ZoneId.systemDefault())
+                            } else {
+                                null
+                            }
+                        val plan =
+                            MobileConfirmedExecutionPlan(
+                                confirmedNowMs = nowMs,
+                                parsedAlarm = (parsed?.action as? MobileScopedAction.AlarmCreate)?.alarm,
+                                parsedTimer = (parsed?.action as? MobileScopedAction.TimerStart)?.timer,
+                            )
+                        return MobileDispatchOutcome.NeedsConfirmation(
+                            decision = decision,
+                            accessRequest = accessRequest,
+                            confirmedPlan = plan,
+                            expectedSubjectGeneration = store.subjectGenerationFor(subject),
+                            expectedCapabilityGeneration = store.capabilityGenerationFor(subject, capability),
+                        )
                     }
                     coordinator.recordStandalone(
                         request = accessRequest,
@@ -1628,19 +2329,68 @@ internal class MobileBackgroundRequestDispatcher(
                 }
             }
 
-        val payload =
-            runAuthorizedExecution(
-                request = request,
-                opName = opName,
-                accessRequest = accessRequest,
-                grant = allowed.grant,
-                autonomous = true,
-                nowMs = nowMs,
-                retainAuthority = retainAuthority,
-                binding = binding,
-                effectLedger = effectLedger,
+        // #995 / #1008: When an explicit foreground target calendar is set and differs from (or
+        // overlaps an allCalendars) auto-grant, never silently write to a different calendar.
+        if (inForeground &&
+            opName == "calendar.create" &&
+            accessRequest.requestedCalendarIds.isEmpty() &&
+            explicitForegroundCalendarId != null &&
+            (
+                allowed.grant.dataScope.allCalendars ||
+                    explicitForegroundCalendarId !in allowed.grant.dataScope.calendarIds
             )
-        return MobileDispatchOutcome.Executed(payload)
+        ) {
+            val autoScopeLabel =
+                if (allowed.grant.dataScope.allCalendars) {
+                    "全部可见日历"
+                } else {
+                    allowed.grant.dataScope.calendarIds
+                        .sorted()
+                        .joinToString("、")
+                }
+            val conflictDetail =
+                if (allowed.grant.dataScope.allCalendars ||
+                    explicitForegroundCalendarId in allowed.grant.dataScope.calendarIds
+                ) {
+                    "当前对话选定的目标日历「$explicitForegroundCalendarId」与自动授权范围（$autoScopeLabel）存在冲突，请确认本次写入目标。"
+                } else {
+                    "当前对话选定的目标日历「$explicitForegroundCalendarId」不在自动授权范围（$autoScopeLabel）内；如需写入该日历，请先在手机授权页调整范围。"
+                }
+            return MobileDispatchOutcome.NeedsConfirmation(
+                decision =
+                    MobileGrantDecision.RequireConfirmation(
+                        reason = ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                        grant = allowed.grant,
+                        detail = conflictDetail,
+                    ),
+                accessRequest = accessRequest,
+                confirmedPlan =
+                    MobileConfirmedExecutionPlan(
+                        confirmedNowMs = nowMs,
+                        confirmedCalendarId = explicitForegroundCalendarId,
+                    ),
+                expectedSubjectGeneration = allowed.subjectGeneration,
+                expectedCapabilityGeneration = allowed.generation,
+            )
+        }
+
+        return runAuthorizedExecution(
+            request = request,
+            opName = opName,
+            accessRequest = accessRequest,
+            grant = allowed.grant,
+            autonomous = true,
+            nowMs = nowMs,
+            retainAuthority = retainAuthority,
+            binding = binding,
+            effectLedger = effectLedger,
+            screenUnlockedProvider = screenUnlockedProvider,
+            isBindingActive = isBindingActive,
+            expectedSubjectGeneration = allowed.subjectGeneration,
+            expectedCapabilityGeneration = allowed.generation,
+            expectedGrant = allowed.grant,
+            trackPendingDelivery = trackPendingDelivery,
+        )
     }
 
     /** Executes an action in foreground after explicit user confirmation for `RequireConfirmation`. */
@@ -1652,17 +2402,73 @@ internal class MobileBackgroundRequestDispatcher(
         binding: MobileBinding? = null,
         effectLedger: MobileEffectLedger? = null,
     ): MobileDeviceResultPayload =
-        runAuthorizedExecution(
+        when (
+            val outcome =
+                executeConfirmedForegroundOutcome(
+                    request = request,
+                    accessRequest = accessRequest,
+                    grant = grant,
+                    retainAuthority = retainAuthority,
+                    binding = binding,
+                    effectLedger = effectLedger,
+                )
+        ) {
+            is MobileDispatchOutcome.Executed -> outcome.payload
+            is MobileDispatchOutcome.Denied -> outcome.payload
+            is MobileDispatchOutcome.CommittedButRevoked -> outcome.payload
+            MobileDispatchOutcome.Revoked ->
+                MobileDeviceResultPayload(status = "unavailable", error = "授权已撤销，结果已丢弃")
+            MobileDispatchOutcome.Expired ->
+                MobileDeviceResultPayload(status = "unavailable", error = "申请已超过有效时间，未执行")
+            is MobileDispatchOutcome.NeedsConfirmation ->
+                MobileDeviceResultPayload(status = "unavailable", error = outcome.decision.detail)
+        }
+
+    suspend fun executeConfirmedForegroundOutcome(
+        request: MobileClaimedRequest,
+        accessRequest: MobileActionAccessRequest,
+        grant: MobileCapabilityGrant?,
+        retainAuthority: (MobileExecutionHandle) -> Unit = {},
+        binding: MobileBinding? = null,
+        effectLedger: MobileEffectLedger? = null,
+        screenUnlockedProvider: () -> Boolean = { accessRequest.screenUnlocked },
+        confirmedPlan: MobileConfirmedExecutionPlan? = null,
+        isBindingActive: () -> Boolean = { true },
+        expectedSubjectGeneration: Long? = null,
+        expectedCapabilityGeneration: Long? = null,
+        trackPendingDelivery: Boolean = false,
+    ): MobileDispatchOutcome {
+        val nowMs = clockWallMs()
+        if (request.isExpiredAt(nowMs)) {
+            coordinator.recordStandalone(
+                request = accessRequest,
+                grantId = grant?.grantId,
+                autonomous = false,
+                scopeSummary = request.operation.trim().lowercase(),
+                status = MobileExecutionStatus.TIMED_OUT,
+                error = "申请已超过有效时间，未执行",
+            )
+            return MobileDispatchOutcome.Expired
+        }
+        return runAuthorizedExecution(
             request = request,
             opName = request.operation.trim().lowercase(),
             accessRequest = accessRequest,
             grant = grant,
             autonomous = false,
-            nowMs = clockWallMs(),
+            nowMs = nowMs,
             retainAuthority = retainAuthority,
             binding = binding,
             effectLedger = effectLedger,
+            screenUnlockedProvider = screenUnlockedProvider,
+            isBindingActive = isBindingActive,
+            expectedSubjectGeneration = expectedSubjectGeneration,
+            expectedCapabilityGeneration = expectedCapabilityGeneration,
+            expectedGrant = grant,
+            confirmedPlan = confirmedPlan,
+            trackPendingDelivery = trackPendingDelivery,
         )
+    }
 
     private suspend fun runAuthorizedExecution(
         request: MobileClaimedRequest,
@@ -1674,7 +2480,45 @@ internal class MobileBackgroundRequestDispatcher(
         retainAuthority: (MobileExecutionHandle) -> Unit,
         binding: MobileBinding? = null,
         effectLedger: MobileEffectLedger? = null,
-    ): MobileDeviceResultPayload {
+        screenUnlockedProvider: () -> Boolean = { accessRequest.screenUnlocked },
+        isBindingActive: () -> Boolean = { true },
+        expectedSubjectGeneration: Long? = null,
+        expectedCapabilityGeneration: Long? = null,
+        expectedGrant: MobileCapabilityGrant? = null,
+        confirmedPlan: MobileConfirmedExecutionPlan? = null,
+        trackPendingDelivery: Boolean = false,
+    ): MobileDispatchOutcome {
+        if (request.isExpiredAt(nowMs)) {
+            coordinator.recordStandalone(
+                request = accessRequest,
+                grantId = grant?.grantId,
+                autonomous = autonomous,
+                scopeSummary = opName,
+                status = MobileExecutionStatus.TIMED_OUT,
+                error = "申请已超过有效时间，未执行",
+            )
+            return MobileDispatchOutcome.Expired
+        }
+        val liveCapAtStart = store.activeSessionScopeCap(subject)
+        if (confirmedPlan?.expectedSessionCapGeneration != null &&
+            (liveCapAtStart?.generation ?: 0L) != confirmedPlan.expectedSessionCapGeneration
+        ) {
+            coordinator.recordStandalone(
+                request = accessRequest,
+                grantId = grant?.grantId,
+                autonomous = autonomous,
+                scopeSummary = opName,
+                status = MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                error = "会话范围已变化，旧确认已失效",
+            )
+            return MobileDispatchOutcome.Revoked
+        }
+        val parentContext = currentCoroutineContext()
+        val execJob = Job(parentContext[Job])
+        val sideEffectAttempted = AtomicBoolean(false)
+        val sideEffectCommitted = AtomicBoolean(false)
+        val readOnceConsumed = AtomicBoolean(false)
+        val reservedEffectKey = AtomicReference<String?>(null)
         val handle =
             coordinator.begin(
                 request = accessRequest,
@@ -1682,28 +2526,288 @@ internal class MobileBackgroundRequestDispatcher(
                 autonomous = autonomous,
                 scopeSummary = opName,
                 initialStatus = MobileExecutionStatus.RUNNING,
-            ) ?: return MobileDeviceResultPayload(status = "unavailable", error = "请求所属授权已撤销，拒绝执行")
+                onCancel = {
+                    if (!sideEffectAttempted.get()) {
+                        execJob.cancel(CancellationException("revoked"))
+                    }
+                },
+                expectedSubjectGeneration = expectedSubjectGeneration,
+                expectedCapabilityGeneration = expectedCapabilityGeneration,
+                expectedGrant = expectedGrant,
+            ) ?: run {
+                execJob.cancel()
+                return MobileDispatchOutcome.Revoked
+            }
 
-        if (!coordinator.consumeOnceGrantIfNeeded(handle, nowMs)) {
-            coordinator.completeFailed(handle, "单次授权已被使用或失效", MobileExecutionStatus.DENIED, clockWallMs())
-            return MobileDeviceResultPayload(status = "unavailable", error = "单次授权已被使用或失效")
-        }
-
-        if (accessRequest.operation.isMutating && binding != null && effectLedger != null) {
-            val reserved = withContext(Dispatchers.IO) { effectLedger.reserve(binding, request.toMobileTask()) }
-            if (!reserved) {
-                val msg = "上次操作或回执尚未确认，未重复执行"
-                coordinator.completeFailed(handle, msg, MobileExecutionStatus.FAILED, clockWallMs())
-                return MobileDeviceResultPayload(status = "unavailable", error = msg)
+        fun verifyStillAllowed() {
+            execJob.ensureActive()
+            check(isBindingActive()) { "原账号或后台绑定已失效" }
+            check(coordinator.isHandleValid(handle, clockWallMs())) { "授权在执行期间已撤销" }
+            check(!request.isExpiredAt(clockWallMs())) { "申请已超过有效时间，未执行" }
+            check(isOsPermittedFor(opName, accessRequest.capability, accessRequest.operation)) { "缺少系统权限" }
+            if (!accessRequest.inForeground) {
+                val liveGrant = handle.grantId?.let { store.grantById(subject, it) }
+                check(
+                    liveGrant == null ||
+                        (liveGrant.allowBackground && (screenUnlockedProvider() || liveGrant.allowScreenLocked)),
+                ) {
+                    "当前授权不允许在后台或锁屏状态下执行"
+                }
             }
         }
 
-        return try {
-            val effectiveScope = grant?.dataScope ?: MobileDataScope(allCalendars = true, allReminders = true)
-            val data =
-                withContext(Dispatchers.IO) {
-                    dispatchToExecutor(opName, request, effectiveScope)
+        fun releaseUnwrittenEffectSlotSync() {
+            val key = reservedEffectKey.getAndSet(null)
+            if (key != null && !sideEffectCommitted.get() && effectLedger != null) {
+                effectLedger.releaseDefinitelyNotWritten(key)
+            }
+        }
+
+        fun verifyTargetCalendarState() {
+            val expectedFp = confirmedPlan?.confirmedCalendarFingerprint ?: liveCapAtStart?.calendarFingerprint
+            val targetId = confirmedPlan?.confirmedCalendarId ?: liveCapAtStart?.allowedCalendarIds?.singleOrNull()
+            if (targetId != null && opName.startsWith("calendar.")) {
+                if (availableCalendarIds().isNotEmpty() && targetId !in availableCalendarIds()) {
+                    throw PreWriteRefusalException("所选日历已不可用，未执行操作")
                 }
+                if (expectedFp != null && calendarFingerprintProvider(targetId) != expectedFp) {
+                    throw PreWriteRefusalException("所选日历状态已变化，未执行操作")
+                }
+            }
+        }
+
+        val beforeCommit: () -> Unit = {
+            verifyStillAllowed()
+            verifyTargetCalendarState()
+            if (reservedEffectKey.get() == null && binding != null && effectLedger != null) {
+                val task = request.toMobileTask()
+                if (!effectLedger.reserve(binding, task)) {
+                    throw PreWriteRefusalException("上次操作或回执尚未确认，未重复执行")
+                }
+                reservedEffectKey.set(binding.effectKey(subject.botProfile, task))
+            }
+            if (!sideEffectAttempted.get()) {
+                try {
+                    verifyStillAllowed()
+                } catch (failure: Throwable) {
+                    releaseUnwrittenEffectSlotSync()
+                    throw failure
+                }
+                if (!coordinator.consumeOnceGrantIfNeeded(handle, clockWallMs())) {
+                    releaseUnwrittenEffectSlotSync()
+                    throw PreWriteRefusalException("单次授权已被使用或失效")
+                }
+                try {
+                    verifyStillAllowed()
+                } catch (failure: Throwable) {
+                    releaseUnwrittenEffectSlotSync()
+                    throw failure
+                }
+                sideEffectAttempted.set(true)
+            }
+        }
+
+        val beforeRead: () -> Unit = {
+            verifyStillAllowed()
+            verifyTargetCalendarState()
+            if (readOnceConsumed.compareAndSet(false, true)) {
+                if (!coordinator.consumeOnceGrantIfNeeded(handle, clockWallMs())) {
+                    throw PreWriteRefusalException("单次授权已被使用或失效")
+                }
+                verifyStillAllowed()
+            }
+        }
+
+        suspend fun releaseUnwrittenEffectSlot() {
+            val key = reservedEffectKey.getAndSet(null)
+            if (key != null && !sideEffectCommitted.get() && effectLedger != null) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    effectLedger.releaseDefinitelyNotWritten(key)
+                }
+            }
+        }
+
+        fun committedInterruptedOutcome(data: JSONObject? = null): MobileDispatchOutcome.CommittedButRevoked {
+            if (!coordinator.isHandleValid(handle, clockWallMs())) {
+                coordinator.recordLocalOutcomeAfterRevocation(handle, opName, clockWallMs())
+            } else {
+                coordinator.completeFailed(
+                    handle,
+                    "本机主写入已完成，但后续步骤中断未向服务器回报",
+                    MobileExecutionStatus.FAILED,
+                    clockWallMs(),
+                )
+            }
+            return MobileDispatchOutcome.CommittedButRevoked(
+                MobileDeviceResultPayload(status = "succeeded", data = data),
+            )
+        }
+
+        return try {
+            val baseScope = grant?.dataScope ?: MobileDataScope(allCalendars = true, allReminders = true)
+            val effectiveScope =
+                if (liveCapAtStart != null) {
+                    baseScope.copy(
+                        allCalendars = false,
+                        calendarIds = liveCapAtStart.allowedCalendarIds,
+                        calendarDetailLevel = liveCapAtStart.maxCalendarDetailLevel ?: baseScope.calendarDetailLevel,
+                    )
+                } else {
+                    baseScope
+                }
+            val effectiveOps = grant?.allowedOperations ?: MobileOperationType.entries.toSet()
+            val normalizedRequest =
+                if (liveCapAtStart != null &&
+                    opName.startsWith("calendar.") &&
+                    liveCapAtStart.allowedCalendarIds.size == 1 &&
+                    !liveCapAtStart.calendarAlias.isNullOrBlank()
+                ) {
+                    val targetId = liveCapAtStart.allowedCalendarIds.single()
+                    val cloned = JSONObject(request.arguments.toString())
+                    var changed = false
+                    if (cloned.optString("calendar_id") == liveCapAtStart.calendarAlias) {
+                        cloned.put("calendar_id", targetId)
+                        changed = true
+                    }
+                    cloned.optJSONArray("calendar_ids")?.let { arr ->
+                        val nextArr = JSONArray()
+                        var arrChanged = false
+                        for (i in 0 until arr.length()) {
+                            val item = arr.opt(i)
+                            if (item is String && item == liveCapAtStart.calendarAlias) {
+                                nextArr.put(targetId)
+                                arrChanged = true
+                            } else {
+                                nextArr.put(item)
+                            }
+                        }
+                        if (arrChanged) {
+                            cloned.put("calendar_ids", nextArr)
+                            changed = true
+                        }
+                    }
+                    if (changed) request.copy(arguments = cloned) else request
+                } else {
+                    request
+                }
+            val data =
+                withContext(Dispatchers.IO + execJob) {
+                    dispatchToExecutor(
+                        opName = opName,
+                        request = normalizedRequest,
+                        dataScope = effectiveScope,
+                        allowedOperations = effectiveOps,
+                        inBackground = !accessRequest.inForeground,
+                        beforeRead = beforeRead,
+                        beforeCommit = beforeCommit,
+                        verifyStillAllowed = ::verifyStillAllowed,
+                        onCommitted = { sideEffectCommitted.set(true) },
+                        onHealthValidated = { metrics, usedHistory ->
+                            handle.resolvedHealthMetrics = metrics
+                            handle.usedHealthHistory = usedHistory
+                        },
+                        confirmedPlan = confirmedPlan,
+                    )
+                }
+            if (!coordinator.isHandleValid(handle, clockWallMs())) {
+                return if (sideEffectCommitted.get()) {
+                    committedInterruptedOutcome(data)
+                } else {
+                    releaseUnwrittenEffectSlot()
+                    coordinator.completeFailed(
+                        handle,
+                        "授权在执行期间已撤销",
+                        MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                        clockWallMs(),
+                    )
+                    MobileDispatchOutcome.Revoked
+                }
+            }
+            if (accessRequest.operation.isMutating && !sideEffectCommitted.get()) {
+                releaseUnwrittenEffectSlot()
+            }
+            val payload = MobileDeviceResultPayload(status = "succeeded", data = data)
+            val boundedPayload =
+                if (payload.encodedByteSize() > MOBILE_CONNECTOR_MAX_RESULT_BYTES) {
+                    MobileDeviceResultPayload(status = "failed", error = OVERSIZE_RESULT_ERROR)
+                } else {
+                    payload
+                }
+            if (boundedPayload.status == "succeeded") {
+                retainAuthority(handle)
+                coordinator.completeSucceeded(handle, opName, clockWallMs(), awaitingDelivery = trackPendingDelivery)
+            } else {
+                val awaitOversizeDelivery = trackPendingDelivery && boundedPayload.error == OVERSIZE_RESULT_ERROR
+                if (awaitOversizeDelivery) retainAuthority(handle)
+                coordinator.completeFailed(
+                    handle,
+                    boundedPayload.error ?: OVERSIZE_RESULT_ERROR,
+                    MobileExecutionStatus.FAILED,
+                    clockWallMs(),
+                    awaitingDelivery = awaitOversizeDelivery,
+                )
+            }
+            MobileDispatchOutcome.Executed(boundedPayload)
+        } catch (cancelled: CancellationException) {
+            if (!parentContext.isActive) {
+                if (sideEffectCommitted.get()) {
+                    coordinator.recordLocalOutcomeAfterRevocation(handle, opName, clockWallMs())
+                } else {
+                    if (!sideEffectAttempted.get()) releaseUnwrittenEffectSlot()
+                    coordinator.completeFailed(
+                        handle,
+                        "任务已取消",
+                        MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                        clockWallMs(),
+                    )
+                }
+                throw cancelled
+            }
+            if (sideEffectCommitted.get()) {
+                committedInterruptedOutcome()
+            } else {
+                if (!sideEffectAttempted.get()) releaseUnwrittenEffectSlot()
+                coordinator.completeFailed(
+                    handle,
+                    "授权在执行期间已撤销",
+                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                    clockWallMs(),
+                )
+                MobileDispatchOutcome.Revoked
+            }
+        } catch (oversize: MobileResultOversizeException) {
+            val msg = oversize.message ?: OVERSIZE_RESULT_ERROR
+            coordinator.completeFailed(handle, msg, MobileExecutionStatus.FAILED, clockWallMs())
+            MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "failed", error = OVERSIZE_RESULT_ERROR))
+        } catch (refusal: PreWriteRefusalException) {
+            if (sideEffectCommitted.get()) return committedInterruptedOutcome()
+            releaseUnwrittenEffectSlot()
+            val msg = refusal.message ?: "前置校验未通过"
+            coordinator.completeFailed(handle, msg, MobileExecutionStatus.DENIED, clockWallMs())
+            MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "unavailable", error = msg))
+        } catch (perm: MobileHealthPermissionException) {
+            if (sideEffectCommitted.get()) return committedInterruptedOutcome()
+            releaseUnwrittenEffectSlot()
+            val msg = perm.message ?: "缺少 Health Connect 权限"
+            coordinator.completeFailed(handle, msg, MobileExecutionStatus.DENIED, clockWallMs())
+            MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "unavailable", error = msg))
+        } catch (unavail: MobileHealthUnavailableException) {
+            if (sideEffectCommitted.get()) return committedInterruptedOutcome()
+            releaseUnwrittenEffectSlot()
+            val msg = unavail.message ?: "Health Connect 不可用"
+            coordinator.completeFailed(handle, msg, MobileExecutionStatus.FAILED, clockWallMs())
+            MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "unavailable", error = msg))
+        } catch (badArg: IllegalArgumentException) {
+            if (sideEffectCommitted.get()) return committedInterruptedOutcome()
+            releaseUnwrittenEffectSlot()
+            val msg = badArg.message ?: "无效参数"
+            coordinator.completeFailed(handle, msg, MobileExecutionStatus.FAILED, clockWallMs())
+            MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "failed", error = msg))
+        } catch (state: IllegalStateException) {
+            if (sideEffectCommitted.get()) {
+                return committedInterruptedOutcome()
+            }
+            if (!sideEffectAttempted.get()) releaseUnwrittenEffectSlot()
             if (!coordinator.isHandleValid(handle, clockWallMs())) {
                 coordinator.completeFailed(
                     handle,
@@ -1711,35 +2815,29 @@ internal class MobileBackgroundRequestDispatcher(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
                     clockWallMs(),
                 )
-                return MobileDeviceResultPayload(status = "unavailable", error = "授权已撤销，结果已丢弃")
+                return MobileDispatchOutcome.Revoked
             }
-            coordinator.completeSucceeded(handle, opName, clockWallMs())
-            retainAuthority(handle)
-            MobileDeviceResultPayload(status = "succeeded", data = data)
-        } catch (cancelled: CancellationException) {
-            coordinator.completeFailed(
-                handle,
-                "任务已取消",
-                MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                clockWallMs(),
-            )
-            throw cancelled
-        } catch (perm: MobileHealthPermissionException) {
-            val msg = perm.message ?: "缺少 Health Connect 权限"
-            coordinator.completeFailed(handle, msg, MobileExecutionStatus.DENIED, clockWallMs())
-            MobileDeviceResultPayload(status = "unavailable", error = msg)
-        } catch (unavail: MobileHealthUnavailableException) {
-            val msg = unavail.message ?: "Health Connect 不可用"
-            coordinator.completeFailed(handle, msg, MobileExecutionStatus.FAILED, clockWallMs())
-            MobileDeviceResultPayload(status = "unavailable", error = msg)
-        } catch (state: IllegalStateException) {
+            if (request.isExpiredAt(clockWallMs())) {
+                coordinator.completeFailed(
+                    handle,
+                    "申请已超过有效时间，未执行",
+                    MobileExecutionStatus.TIMED_OUT,
+                    clockWallMs(),
+                )
+                return MobileDispatchOutcome.Expired
+            }
             val msg = state.message ?: "缺少系统权限或前置条件"
             coordinator.completeFailed(handle, msg, MobileExecutionStatus.DENIED, clockWallMs())
-            MobileDeviceResultPayload(status = "unavailable", error = msg)
+            MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "unavailable", error = msg))
         } catch (error: Exception) {
+            if (sideEffectCommitted.get()) {
+                return committedInterruptedOutcome()
+            }
             val msg = error.message ?: "执行失败"
             coordinator.completeFailed(handle, msg, MobileExecutionStatus.FAILED, clockWallMs())
-            MobileDeviceResultPayload(status = "failed", error = msg)
+            MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "failed", error = msg))
+        } finally {
+            execJob.cancel()
         }
     }
 
@@ -1747,6 +2845,14 @@ internal class MobileBackgroundRequestDispatcher(
         opName: String,
         request: MobileClaimedRequest,
         dataScope: MobileDataScope,
+        allowedOperations: Set<MobileOperationType>,
+        inBackground: Boolean,
+        beforeRead: () -> Unit,
+        beforeCommit: () -> Unit,
+        verifyStillAllowed: () -> Unit,
+        onCommitted: () -> Unit,
+        onHealthValidated: (metrics: Set<String>, usedHistory: Boolean) -> Unit,
+        confirmedPlan: MobileConfirmedExecutionPlan? = null,
     ): JSONObject {
         val arguments = request.arguments
         val allowedCalendars =
@@ -1755,31 +2861,23 @@ internal class MobileBackgroundRequestDispatcher(
             } else {
                 dataScope.calendarIds
             }
+        val allowedReminderListIds = if (dataScope.allReminders) null else dataScope.reminderListIds
         return when (opName) {
             "calendar.events" -> {
-                val raw = calendarExecutor.executeWireEvents(arguments, allowedCalendars)
                 if (dataScope.calendarDetailLevel == CalendarDetailLevel.BUSY_ONLY) {
-                    val events = raw.optJSONArray("events") ?: JSONArray()
-                    val busy = JSONArray()
-                    for (i in 0 until events.length()) {
-                        val item = events.optJSONObject(i) ?: continue
-                        busy.put(
-                            JSONObject()
-                                .put("start", item.optString("start"))
-                                .put("end", item.optString("end")),
-                        )
-                    }
-                    JSONObject()
-                        .put("busy", busy)
-                        .put("count", busy.length())
-                        .put("start", raw.optString("start"))
-                        .put("end", raw.optString("end"))
-                        .put("calendar_ids", raw.optJSONArray("calendar_ids") ?: JSONArray())
+                    calendarExecutor.executeWireBusy(arguments, allowedCalendars, checkActive = beforeRead)
                 } else {
-                    raw
+                    calendarExecutor.executeWireEvents(arguments, allowedCalendars, checkActive = beforeRead)
                 }
             }
-            "calendar.create" -> calendarExecutor.executeWireCreate(arguments, allowedCalendars)
+            "calendar.create" ->
+                calendarExecutor.executeWireCreate(
+                    arguments = arguments,
+                    writableCalendarIds = allowedCalendars,
+                    defaultCalendarId = confirmedPlan?.confirmedCalendarId,
+                    beforeCommit = beforeCommit,
+                    onCommitted = onCommitted,
+                )
             "calendar.update" -> {
                 val eventId = arguments.optString("id").ifBlank { arguments.optString("event_id") }.trim()
                 val updated =
@@ -1819,61 +2917,147 @@ internal class MobileBackgroundRequestDispatcher(
                                     },
                             ),
                         writableCalendarIds = allowedCalendars,
+                        beforeCommit = beforeCommit,
+                        onCommitted = onCommitted,
                     )
                 updated.toWireJson().put("updated", true)
             }
             "calendar.delete" -> {
                 val eventId = arguments.optString("id").ifBlank { arguments.optString("event_id") }.trim()
-                val deleted = calendarExecutor.deleteEvent(eventId, allowedCalendars)
+                val deleted =
+                    calendarExecutor.deleteEvent(
+                        eventId = eventId,
+                        writableCalendarIds = allowedCalendars,
+                        beforeCommit = beforeCommit,
+                        onCommitted = onCommitted,
+                    )
                 JSONObject().put("deleted", deleted).put("id", eventId)
             }
-            "reminders.list" -> remindersExecutor.executeWireList(arguments)
-            "reminders.create" -> remindersExecutor.executeWireCreate(arguments)
-            "reminders.complete" -> remindersExecutor.executeWireComplete(arguments)
-            "reminders.update" -> remindersExecutor.executeWireUpdate(arguments)
+            "reminders.list" ->
+                remindersExecutor.executeWireList(
+                    arguments = arguments,
+                    allowedListIds = allowedReminderListIds,
+                    checkActive = beforeRead,
+                )
+            "reminders.create" ->
+                remindersExecutor.executeWireCreate(
+                    arguments = arguments,
+                    allowedListIds = allowedReminderListIds,
+                    allowRecurring = dataScope.allowRecurringReminders,
+                    beforeCommit = beforeCommit,
+                    onCommitted = onCommitted,
+                )
+            "reminders.complete" ->
+                remindersExecutor.executeWireComplete(
+                    arguments = arguments,
+                    allowedListIds = allowedReminderListIds,
+                    allowRecurring =
+                        dataScope.allowRecurringReminders &&
+                            MobileOperationType.CREATE in allowedOperations,
+                    beforeCommit = beforeCommit,
+                    onCommitted = onCommitted,
+                    beforeNextOccurrence = verifyStillAllowed,
+                )
+            "reminders.update" ->
+                remindersExecutor.executeWireUpdate(
+                    arguments = arguments,
+                    allowedListIds = allowedReminderListIds,
+                    allowRecurring = dataScope.allowRecurringReminders,
+                    beforeCommit = beforeCommit,
+                    onCommitted = onCommitted,
+                )
             "reminders.delete" -> {
                 val id = arguments.optString("id").trim()
-                val deleted = remindersExecutor.deleteReminder(id)
+                val deleted =
+                    remindersExecutor.deleteReminder(
+                        id = id,
+                        allowedListIds = allowedReminderListIds,
+                        beforeCommit = beforeCommit,
+                        onCommitted = onCommitted,
+                    )
                 JSONObject().put("deleted", deleted).put("id", id)
             }
-            "alarms.list" -> checkNotNull(alarmHandler) { "定时提醒执行器未就绪" }.listAlarms()
+            "alarms.list" -> checkNotNull(alarmHandler) { "定时提醒执行器未就绪" }.listAlarms(beforeRead)
             "alarms.create" -> {
                 val handler = checkNotNull(alarmHandler) { "定时提醒执行器未就绪" }
-                val parsed =
-                    request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), ZoneId.systemDefault())
                 val alarm =
-                    (parsed?.action as? MobileScopedAction.AlarmCreate)?.alarm
-                        ?: throw IllegalArgumentException("Invalid alarms.create arguments")
-                handler.createAlarm(alarm)
+                    confirmedPlan?.parsedAlarm
+                        ?: run {
+                            val parsed =
+                                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), ZoneId.systemDefault())
+                            (parsed?.action as? MobileScopedAction.AlarmCreate)?.alarm
+                                ?: throw IllegalArgumentException("Invalid alarms.create arguments")
+                        }
+                if (alarm.whenDue.toEpochMilli() <= clockWallMs()) {
+                    throw PreWriteRefusalException("原定提醒时间已过，未创建提醒（不会自动顺延到明天）")
+                }
+                val res = handler.createAlarm(alarm, beforeCommit)
+                onCommitted()
+                res
             }
             "timers.start" -> {
                 val handler = checkNotNull(alarmHandler) { "定时提醒执行器未就绪" }
-                val parsed =
-                    request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), ZoneId.systemDefault())
                 val timer =
-                    (parsed?.action as? MobileScopedAction.TimerStart)?.timer
-                        ?: throw IllegalArgumentException("Invalid timers.start arguments")
-                handler.startTimer(timer)
+                    confirmedPlan?.parsedTimer
+                        ?: run {
+                            val parsed =
+                                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), ZoneId.systemDefault())
+                            (parsed?.action as? MobileScopedAction.TimerStart)?.timer
+                                ?: throw IllegalArgumentException("Invalid timers.start arguments")
+                        }
+                val res = handler.startTimer(timer, beforeCommit)
+                onCommitted()
+                res
             }
             "alarms.cancel" -> {
                 val handler = checkNotNull(alarmHandler) { "定时提醒执行器未就绪" }
                 val id = arguments.optString("id").trim()
                 require(id.isNotEmpty()) { "Alarm id is required" }
-                handler.cancelAlarm(id)
+                val res = handler.cancelAlarm(id, beforeCommit)
+                if (res.optBoolean("cancelled", false)) onCommitted()
+                res
             }
-            "contacts.search" -> contactsExecutor.executeWireSearch(arguments, dataScope.contactFields)
-            "health.summary" -> healthExecutor.executeWireSummary(arguments, dataScope.healthReadMetrics)
-            "health.log" -> healthExecutor.executeWireLog(arguments, dataScope.healthWriteMetrics)
+            "contacts.search" ->
+                contactsExecutor.executeWireSearch(
+                    arguments = arguments,
+                    allowedFields = dataScope.contactFields,
+                    checkActive = beforeRead,
+                )
+            "health.summary" ->
+                healthExecutor.executeWireSummary(
+                    arguments = arguments,
+                    allowedReadMetrics = dataScope.healthReadMetrics,
+                    inBackground = inBackground,
+                    checkActive = beforeRead,
+                    onValidated = onHealthValidated,
+                )
+            "health.log" ->
+                healthExecutor.executeWireLog(
+                    arguments = arguments,
+                    allowedWriteMetrics = dataScope.healthWriteMetrics,
+                    beforeCommit = beforeCommit,
+                    onCommitted = onCommitted,
+                    onValidated = { metrics -> onHealthValidated(metrics, false) },
+                )
             "location.current" -> {
+                val requestedPrec = parseWireLocationPrecision(arguments)?.toPhonePrecision()
                 val osPrec = checkNotNull(locationSource.permission()) { "定位权限未授予" }
                 val grantPrec = checkNotNull(dataScope.locationPrecision.toPhonePrecision()) { "位置共享未授权" }
                 val effective =
-                    if (osPrec == PhoneLocationPrecision.PRECISE && grantPrec == PhoneLocationPrecision.PRECISE) {
+                    if (osPrec == PhoneLocationPrecision.PRECISE &&
+                        grantPrec == PhoneLocationPrecision.PRECISE &&
+                        requestedPrec != PhoneLocationPrecision.APPROXIMATE
+                    ) {
                         PhoneLocationPrecision.PRECISE
                     } else {
                         PhoneLocationPrecision.APPROXIMATE
                     }
+                beforeRead()
                 val place = checkNotNull(locationSource.sample(effective)) { "当前无法获取位置采样" }
+                verifyStillAllowed()
+                check(place.precision == effective) { "位置精度与授权范围不一致" }
+                val fresh = clockElapsedMs?.let { place.current(it(), clockWallMs()) } ?: place.isWallFresh(clockWallMs())
+                check(fresh) { "位置采样已过期" }
                 place.answer().getJSONObject("data")
             }
             else -> throw IllegalArgumentException("Unsupported operation: $opName")
@@ -1890,8 +3074,21 @@ internal class MobileBackgroundRequestDispatcher(
         nowWallMs: Long,
     ): MobileActionAccessRequest {
         val args = request.arguments
+        val normalizedOp = request.operation.trim().lowercase()
         val parsedScoped =
-            if (request.operation.trim().lowercase() in setOf("alarms.create", "timers.start", "alarms.cancel", "alarms.list")) {
+            if (normalizedOp in
+                setOf(
+                    "alarms.create",
+                    "timers.start",
+                    "alarms.cancel",
+                    "alarms.list",
+                    "reminders.list",
+                    "reminders.create",
+                    "reminders.update",
+                    "reminders.complete",
+                    "reminders.delete",
+                )
+            ) {
                 request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(nowWallMs), ZoneId.systemDefault())
             } else {
                 null
@@ -1911,8 +3108,24 @@ internal class MobileBackgroundRequestDispatcher(
                             .trim()
                             .takeIf { it.isNotEmpty() }
                             ?.let { add(it) }
+                        if (isEmpty() && normalizedOp in setOf("calendar.update", "calendar.delete")) {
+                            val eventId = args.optString("id").ifBlank { args.optString("event_id") }.trim()
+                            calendarExecutor.findEventCalendarId(eventId)?.let { add(it) }
+                        }
                     }
                 else -> emptySet()
+            }
+        val writableCalendarIds =
+            if (capability == MobileCapability.CALENDAR && opType == MobileOperationType.CREATE) {
+                if (calendarWritePermitted()) calendarExecutor.writableCalendarIds() else emptySet()
+            } else {
+                null
+            }
+        val reminderListIds =
+            if (capability == MobileCapability.REMINDERS && normalizedOp.startsWith("reminders.")) {
+                remindersExecutor.resolveRequestedListIds(normalizedOp, args)
+            } else {
+                emptySet()
             }
         val contactFields =
             if (capability == MobileCapability.CONTACTS) {
@@ -1954,14 +3167,17 @@ internal class MobileBackgroundRequestDispatcher(
             }
         val requestedPrecision =
             if (capability == MobileCapability.LOCATION) {
-                when (args.optString("precision").trim().lowercase()) {
-                    "precise" -> LocationScopePrecision.PRECISE
-                    "city", "approximate" -> LocationScopePrecision.APPROXIMATE
-                    else -> LocationScopePrecision.APPROXIMATE
-                }
+                parseWireLocationPrecision(args)
             } else {
                 null
             }
+        val requestedRecurring =
+            parsedScoped?.requestedRecurringReminder == true ||
+                (
+                    normalizedOp in setOf("reminders.create", "reminders.update") &&
+                        args.has("recurrence") &&
+                        !args.isNull("recurrence")
+                )
         return MobileActionAccessRequest(
             subject = subject,
             capability = capability,
@@ -1970,14 +3186,16 @@ internal class MobileBackgroundRequestDispatcher(
             requestId = request.id,
             nowWallMs = nowWallMs,
             requestedCalendarIds = calendarIds,
+            writableCalendarIds = writableCalendarIds,
             requestedCalendarDetails =
                 if (capability == MobileCapability.CALENDAR && opType == MobileOperationType.READ) {
                     CalendarDetailLevel.BUSY_ONLY
                 } else {
                     null
                 },
-            requestedRecurringReminder = parsedScoped?.requestedRecurringReminder == true,
+            requestedRecurringReminder = requestedRecurring,
             requestedSystemReminder = parsedScoped?.requestedSystemReminder == true,
+            requestedReminderListIds = reminderListIds,
             requestedContactFields = contactFields,
             requestedHealthMetrics = healthMetrics,
             requestedLocationPrecision = requestedPrecision,
@@ -2044,6 +3262,12 @@ internal class MobileBackgroundRequestDispatcher(
                 availableCalendarIds = availableCalendarIds,
                 clockWallMs = clockWallMs,
                 alarmHandler = AndroidMobileAlarmRequestHandler(app, subject),
+                clockElapsedMs = SystemClock::elapsedRealtime,
+                calendarFingerprintProvider = { calId ->
+                    runCatching {
+                        app.writableMobileCalendars().firstOrNull { it.id.toString() == calId }?.fingerprint
+                    }.getOrNull()
+                },
             )
         }
     }

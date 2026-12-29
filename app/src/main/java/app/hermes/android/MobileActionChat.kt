@@ -88,6 +88,18 @@ internal fun resolveActionWindowPolicy(
     )
 }
 
+internal fun isChatGrantSessionAlive(
+    store: MobileGrantStore?,
+    coordinator: MobileExecutionCoordinator?,
+    subject: MobileGrantSubject?,
+    nowWallMs: Long = System.currentTimeMillis(),
+    screenUnlocked: Boolean? = null,
+): Boolean {
+    if (store == null || subject == null || store.isRetired(subject)) return false
+    if (hasAnyPermittingGrant(store, subject, nowWallMs)) return true
+    return coordinator?.hasValidActiveOrDeliveringForSubject(subject, nowWallMs, screenUnlocked) == true
+}
+
 internal fun hasAnyPermittingGrant(
     store: MobileGrantStore?,
     subject: MobileGrantSubject?,
@@ -434,6 +446,7 @@ internal class MobileActionChat(
         request.consent.Dialog(host, request.plan.profile)
         request.pendingAction?.let { fg ->
             SelfAppControlGuard.ProtectScreen()
+            val detailBody = fg.requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: fg.requireConfirmation.detail
             SettingsConfirmDialog(
                 title = "确认 ${request.plan.profile} 执行「${describeMobileOperation(fg.request.operation)}」？",
                 confirmLabel = "仅允许本次",
@@ -441,7 +454,7 @@ internal class MobileActionChat(
                 properties = secureProps,
                 body = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text("$host · ${request.plan.profile}\n\n${fg.requireConfirmation.detail}")
+                        Text("$host · ${request.plan.profile}\n\n$detailBody")
                     }
                 },
                 onConfirm = { fg.decision.complete(true) },
@@ -528,7 +541,9 @@ internal fun rememberMobileActionChat(
     }
     LaunchedEffect(request, registrationRevision, grantRevision) {
         val subject = currentSubject()
-        val revokedByGrants = request.persistentRegistration && !hasAnyPermittingGrant(grantStore, subject)
+        val revokedByGrants =
+            request.persistentRegistration &&
+                !isChatGrantSessionAlive(grantStore, grantCoordinator, subject, screenUnlocked = phone.unlocked())
         val revokedByWindow = request.entered && !request.window.isActive(SystemClock.elapsedRealtime())
         if (registration.retired ||
             registration.withdrawn ||
@@ -667,7 +682,16 @@ internal fun rememberMobileActionChat(
                             val subject = currentSubject()
                             val revoke =
                                 grantStore.addListener { changed ->
-                                    if (changed == null || changed == subject) prompt.choice.complete(ResultDeliveryChoice.CANCEL)
+                                    if ((changed == null || subject == null || changed.matches(subject)) &&
+                                        !isChatGrantSessionAlive(
+                                            grantStore,
+                                            grantCoordinator,
+                                            subject,
+                                            screenUnlocked = phone.unlocked(),
+                                        )
+                                    ) {
+                                        prompt.choice.complete(ResultDeliveryChoice.CANCEL)
+                                    }
                                 }
                             request.pendingDelivery = prompt
                             try {

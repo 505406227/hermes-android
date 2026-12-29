@@ -661,7 +661,7 @@ class MobileConnectorBackgroundTest {
                         object : ConnectorBackgroundTransport {
                             override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
 
-                            override suspend fun claimPending(): List<MobileClaimedRequest> = listOf(sampleReq)
+                            override suspend fun claimPending(): List<MobileClaimedRequest> = listOf(sampleReq.copy(id = "req_403"))
 
                             override suspend fun executeAndSubmit(
                                 request: MobileClaimedRequest,
@@ -683,7 +683,7 @@ class MobileConnectorBackgroundTest {
                         object : ConnectorBackgroundTransport {
                             override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
 
-                            override suspend fun claimPending(): List<MobileClaimedRequest> = listOf(sampleReq)
+                            override suspend fun claimPending(): List<MobileClaimedRequest> = listOf(sampleReq.copy(id = "req_503"))
 
                             override suspend fun executeAndSubmit(
                                 request: MobileClaimedRequest,

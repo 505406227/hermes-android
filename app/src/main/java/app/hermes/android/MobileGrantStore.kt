@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 private const val GRANT_STORE_SCHEMA_VERSION = 2
 private const val GRANT_STORE_PREF_FEATURE = "mobile_grant_policy_v2"
@@ -217,6 +218,40 @@ internal class MobileGrantStore(
             phoneTextDigest(state.toString())
         }
 
+    fun sessionEpochFor(subject: MobileGrantSubject): Long = runtime.stopEpochs[subject.storageKey()]?.get() ?: 0L
+
+    fun bumpSessionEpoch(subject: MobileGrantSubject): Long =
+        runtime.stopEpochs.computeIfAbsent(subject.storageKey()) { AtomicLong(0L) }.incrementAndGet()
+
+    fun activeSessionScopeCap(subject: MobileGrantSubject): MobileSessionScopeCap? = runtime.sessionCaps[subject.storageKey()]
+
+    internal fun activateSessionScopeCap(
+        subject: MobileGrantSubject,
+        cap: MobileSessionScopeCap,
+    ): MobileSessionScopeCap {
+        val generation = runtime.nextCapGeneration.incrementAndGet()
+        val active = cap.copy(generation = generation)
+        runtime.sessionCaps[subject.storageKey()] = active
+        bumpSessionEpoch(subject)
+        notifyChanged(subject)
+        return active
+    }
+
+    internal fun clearSessionScopeCap(
+        subject: MobileGrantSubject,
+        expectedGeneration: Long,
+    ): Boolean {
+        val key = subject.storageKey()
+        val existing = runtime.sessionCaps[key] ?: return false
+        if (existing.generation != expectedGeneration) return false
+        val removed = runtime.sessionCaps.remove(key, existing)
+        if (removed) {
+            bumpSessionEpoch(subject)
+            notifyChanged(subject)
+        }
+        return removed
+    }
+
     fun subjectGenerationFor(subject: MobileGrantSubject): Long =
         synchronized(lock) {
             loadRecord(subject).subjectGeneration
@@ -368,6 +403,7 @@ internal class MobileGrantStore(
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long = clockWallMs(),
+        onConsumedBeforeNotify: () -> Unit = {},
     ): Boolean {
         val consumed =
             synchronized(lock) {
@@ -386,7 +422,10 @@ internal class MobileGrantStore(
                 saveRecord(subject, record.copy(grants = updated))
                 true
             }
-        if (consumed) notifyChanged(subject)
+        if (consumed) {
+            onConsumedBeforeNotify()
+            notifyChanged(subject)
+        }
         return consumed
     }
 
@@ -395,10 +434,12 @@ internal class MobileGrantStore(
         grantId: String,
         nowWallMs: Long = clockWallMs(),
     ): Long {
+        var clearedLocation = false
         val nextGeneration =
             synchronized(lock) {
                 val record = loadRecord(subject)
                 val target = record.grants.firstOrNull { it.grantId == grantId }
+                clearedLocation = target?.capability == MobileCapability.LOCATION
                 val capGens = record.capabilityGenerations.toMutableMap()
                 val nextGen =
                     if (target != null) {
@@ -423,6 +464,7 @@ internal class MobileGrantStore(
                 )
                 nextGen
             }
+        if (clearedLocation) clearPhoneCityCache()
         notifyChanged(subject)
         return nextGeneration
     }
@@ -455,6 +497,7 @@ internal class MobileGrantStore(
                 )
                 nextGen
             }
+        if (capability == MobileCapability.LOCATION) clearPhoneCityCache()
         notifyChanged(subject)
         return nextGeneration
     }
@@ -575,6 +618,8 @@ internal class MobileGrantStore(
                 runtime.blocked.remove(key)
             }
         } finally {
+            bumpSessionEpoch(subject)
+            clearPhoneCityCache()
             notifyChanged(subject)
         }
     }
@@ -598,6 +643,8 @@ internal class MobileGrantStore(
                 saveRecord(subject, record.copy(subjectGeneration = nextGen, grants = updated))
                 nextGen
             }
+        bumpSessionEpoch(subject)
+        clearPhoneCityCache()
         notifyChanged(subject)
         return nextGeneration
     }
@@ -625,6 +672,11 @@ internal class MobileGrantStore(
                 }
             }
         } finally {
+            runtime.stopEpochs.values.forEach { it.incrementAndGet() }
+            runtime.sessionCaps.keys.forEach { key ->
+                runtime.stopEpochs.computeIfAbsent(key) { AtomicLong(0L) }.incrementAndGet()
+            }
+            clearPhoneCityCache()
             notifyChanged(null)
         }
         firstFailure?.let { throw it }

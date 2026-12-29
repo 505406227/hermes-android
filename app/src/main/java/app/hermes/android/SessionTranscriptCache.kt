@@ -36,8 +36,10 @@ internal class SessionTranscriptCache(
     private class Request(
         val fingerprint: TranscriptFingerprint,
         val result: Deferred<SessionMessagesOutcome>,
-        var foreground: Boolean,
-    )
+        val foregroundWaiters: MutableSet<Any> = mutableSetOf(),
+    ) {
+        val isForeground: Boolean get() = foregroundWaiters.isNotEmpty()
+    }
 
     private data class Attempt(
         val fingerprint: TranscriptFingerprint,
@@ -85,11 +87,13 @@ internal class SessionTranscriptCache(
         manual: Boolean = false,
     ): SessionMessagesOutcome {
         val id = fingerprint.transcriptId
+        val waiter = Any()
         val (request, replaced) =
             synchronized(lock) {
                 val current = requests[id]
                 if (!force && current?.fingerprint == fingerprint) {
-                    current.foreground = true
+                    current.foregroundWaiters.add(waiter)
+                    background.remove(current.result)
                     return@synchronized current to null
                 }
                 val cached = touchPage(id)
@@ -100,10 +104,37 @@ internal class SessionTranscriptCache(
                     candidates[id] = fingerprint
                     attempted[id] = Attempt(fingerprint)
                 }
-                newRequest(fingerprint, foreground = true, manual = manual) to current
+                newRequest(fingerprint, foreground = true, manual = manual, waiter = waiter) to current
             }
         replaced?.result?.cancel()
-        return request.result.await()
+        return try {
+            request.result.await()
+        } finally {
+            val cancelOrphan =
+                synchronized(lock) {
+                    request.foregroundWaiters.remove(waiter)
+                    if (request.foregroundWaiters.isEmpty() && requests[id] === request) {
+                        val keepAsPrefetch =
+                            candidates[id] == request.fingerprint &&
+                                background.size < backgroundLimit
+                        if (keepAsPrefetch) {
+                            background.add(request.result)
+                            false
+                        } else {
+                            requests.remove(id)
+                            if (attempted[id]?.fingerprint == request.fingerprint) attempted.remove(id)
+                            background.remove(request.result)
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                }
+            if (cancelOrphan) {
+                request.result.cancel()
+                pump()
+            }
+        }
     }
 
     /** A successful directory check may retry failed reads, once within that check. */
@@ -122,7 +153,7 @@ internal class SessionTranscriptCache(
                 }
                 removeRequests { request ->
                     val wanted = candidates[request.fingerprint.transcriptId]
-                    if (wanted == null) !request.foreground else wanted != request.fingerprint
+                    if (wanted == null) !request.isForeground else wanted != request.fingerprint
                 }
             }
         obsolete.forEach { it.cancel() }
@@ -134,7 +165,7 @@ internal class SessionTranscriptCache(
         val cancelled =
             synchronized(lock) {
                 candidates.clear()
-                removeRequests { !it.foreground }
+                removeRequests { !it.isForeground }
             }
         cancelled.forEach { it.cancel() }
     }
@@ -212,6 +243,7 @@ internal class SessionTranscriptCache(
         fingerprint: TranscriptFingerprint,
         foreground: Boolean,
         manual: Boolean = false,
+        waiter: Any? = null,
     ): Request {
         val id = fingerprint.transcriptId
         val result =
@@ -227,7 +259,8 @@ internal class SessionTranscriptCache(
                 }
                 outcome
             }
-        val request = Request(fingerprint, result, foreground)
+        val waiters = if (foreground && waiter != null) mutableSetOf(waiter) else mutableSetOf()
+        val request = Request(fingerprint, result, waiters)
         requests[id] = request
         if (!foreground) background.add(result)
         result.invokeOnCompletion {

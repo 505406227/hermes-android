@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.location.Location
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.os.CancellationSignal
 import android.os.SystemClock
 import androidx.annotation.RequiresPermission
@@ -89,17 +90,31 @@ private suspend fun locationText(
     fresh: Boolean,
     minutes: Int,
 ): PhonePlace? {
+    val manager = context.getSystemService(LocationManager::class.java) ?: return null
     val wantFine = precision == PhoneLocationPrecision.PRECISE && context.checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED
     val sample = context.phoneLocationFix(wantFine, fresh, minutes) ?: return null
-    if (wantFine && context.checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED) {
+    if (wantFine &&
+        runCatching { manager.isLocationEnabled }.getOrDefault(false) &&
+        context.checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED
+    ) {
         return sample.coordinates(zone)
     }
     val city = lookupPhoneCity(context, sample) ?: return null
-    return if (context.checkSelfPermission(ACCESS_COARSE_LOCATION) == PERMISSION_GRANTED) sample.city(city, zone) else null
+    return if (runCatching { manager.isLocationEnabled }.getOrDefault(false) &&
+        context.checkSelfPermission(ACCESS_COARSE_LOCATION) == PERMISSION_GRANTED
+    ) {
+        sample.city(city, zone)
+    } else {
+        null
+    }
 }
 
 /** The caller controls foreground lifetime and decides whether a coarser result is allowed. */
-internal suspend fun Context.phoneLocationFix(fine: Boolean, fresh: Boolean = false, minutes: Int = 5): PhoneLocationFix? {
+internal suspend fun Context.phoneLocationFix(
+    fine: Boolean,
+    fresh: Boolean = false,
+    minutes: Int = 5,
+): PhoneLocationFix? {
     if (checkSelfPermission(ACCESS_FINE_LOCATION) != PERMISSION_GRANTED &&
         (fine || checkSelfPermission(ACCESS_COARSE_LOCATION) != PERMISSION_GRANTED)
     ) {
@@ -136,23 +151,30 @@ private suspend fun findLocationFix(
             )
         return fix.takeIf { it.isRecent(SystemClock.elapsedRealtimeNanos(), minutes) }
     }
-    if (fresh) return providers.firstNotNullOfOrNull { usable(currentFix(manager, it)) }
+    if (fresh) return providers.firstNotNullOfOrNull { usable(currentFix(manager, it, fine)) }
+    val candidates = if (fine) providers + LocationManager.PASSIVE_PROVIDER else providers
     val recent =
-        (providers + LocationManager.PASSIVE_PROVIDER)
+        candidates
             .mapNotNull { provider -> usable(runCatching { manager.getLastKnownLocation(provider) }.getOrNull()) }
             .maxByOrNull { it.elapsedNanos }
-    return recent ?: providers.firstOrNull()?.let { usable(currentFix(manager, it)) }
+    return recent ?: providers.firstOrNull()?.let { usable(currentFix(manager, it, fine)) }
 }
 
 @RequiresPermission(anyOf = [ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION])
 private suspend fun currentFix(
     manager: LocationManager,
     provider: String,
+    fine: Boolean,
 ): Location? =
     suspendCancellableCoroutine { continuation ->
         val cancellation = CancellationSignal()
         continuation.invokeOnCancellation { cancellation.cancel() }
-        manager.getCurrentLocation(provider, cancellation, { it.run() }) { location ->
+        val request =
+            LocationRequest
+                .Builder(0L)
+                .setQuality(if (fine) LocationRequest.QUALITY_HIGH_ACCURACY else LocationRequest.QUALITY_LOW_POWER)
+                .build()
+        manager.getCurrentLocation(provider, request, cancellation, { it.run() }) { location ->
             continuation.resume(location)
         }
     }

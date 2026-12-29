@@ -198,9 +198,11 @@ internal object MobileConnectorWakeHandler {
             return ConnectorWakeRunResult.SkippedIneligible
         }
 
+        val claimSessionEpoch = binding.sessionEpochProvider()
+        val claimObservedSec = clockWallMs() / 1_000.0
         val claimed =
             try {
-                binding.transport.claimPending()
+                binding.transport.claimPending().map { it.withClaimedAtIfMissing(claimObservedSec) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: MobileDeviceTokenRequiredException) {
@@ -237,9 +239,18 @@ internal object MobileConnectorWakeHandler {
                 MobileConnectorBackgroundRegistry.endPendingClaim(binding.subject)
             }
 
+        if (!binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+            binding.coordinator.recordRevokedFence(binding.subject, claimed.map { it.id }, clockWallMs())
+            return ConnectorWakeRunResult.SkippedIneligible
+        }
+
+        val remainingIds = claimed.mapTo(linkedSetOf()) { it.id }
         var handled = 0
         for (request in claimed) {
-            if (!binding.current) break
+            if (!binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
+                break
+            }
             val nowUnlocked = binding.phoneLock.unlocked()
             val liveEligibility =
                 evaluateConnectorBackgroundEligibility(
@@ -250,40 +261,80 @@ internal object MobileConnectorWakeHandler {
                     availableCalendarIds = binding.availableCalendarIds(),
                     calendarAliasResolver = binding.calendarAliasResolver,
                 )
-            if (!liveEligibility.canRunNow) break
-            if (request.profile != binding.subject.botProfile || request.deviceId != binding.deviceId) continue
+            if (!liveEligibility.canRunNow) {
+                binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
+                break
+            }
+            if (request.profile != binding.subject.botProfile || request.deviceId != binding.deviceId) {
+                remainingIds.remove(request.id)
+                continue
+            }
+            if (request.isExpiredAt(clockWallMs())) {
+                remainingIds.remove(request.id)
+                continue
+            }
             val requiredCapability = connectorOperationCapability(request.operation)
-            if (requiredCapability == null || requiredCapability !in liveEligibility.eligibleCapabilities) continue
-            if (binding.coordinator.isRequestRevoked(binding.subject, request.id)) continue
+            if (requiredCapability == null || requiredCapability !in liveEligibility.eligibleCapabilities) {
+                remainingIds.remove(request.id)
+                val now = clockWallMs()
+                if (requiredCapability == null ||
+                    !hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now)
+                ) {
+                    binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), now)
+                }
+                continue
+            }
+            if (binding.coordinator.isRequestRevoked(binding.subject, request.id)) {
+                remainingIds.remove(request.id)
+                continue
+            }
             try {
-                val outcome = binding.transport.executeAndSubmit(request, nowUnlocked)
+                val outcome = binding.transport.executeAndSubmit(request, nowUnlocked, claimSessionEpoch)
+                remainingIds.remove(request.id)
                 if (outcome is ConnectorBackgroundExecResult.Completed) {
                     handled++
+                }
+                if (!binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                    binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
+                    break
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: MobileDeviceTokenRequiredException) {
+                binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
                 binding.onAuthExpired()
                 return ConnectorWakeRunResult.TerminalAuthFailure
             } catch (_: MobileDeviceTokenRejectedException) {
+                binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
                 return ConnectorWakeRunResult.TerminalAuthFailure
             } catch (busy: MobileConnectorBusyException) {
+                if (!binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                    binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
+                }
                 return ConnectorWakeRunResult.RetryableFailure(busy.message.orEmpty(), busy.retryAfterMs)
             } catch (protocol: MobileConnectorProtocolException) {
-                return if (protocol.httpCode == 429 || protocol.httpCode in 500..599) {
+                val retryable = protocol.httpCode == 429 || protocol.httpCode in 500..599
+                if (!retryable || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                    binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
+                }
+                return if (retryable) {
                     ConnectorWakeRunResult.RetryableFailure(protocol.message.orEmpty(), protocol.retryAfterMs)
                 } else {
                     ConnectorWakeRunResult.TerminalProtocolFailure(protocol.httpCode, protocol.message.orEmpty())
                 }
             } catch (api: ApiException) {
                 val code = api.httpCode
+                val retryable = code == 0 || code == 429 || code in 500..599
+                if (!retryable || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                    binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
+                }
                 return when {
                     code == 401 -> {
                         binding.onAuthExpired()
                         ConnectorWakeRunResult.TerminalAuthFailure
                     }
                     code == 403 -> ConnectorWakeRunResult.TerminalAuthFailure
-                    code == 0 || code == 429 || code in 500..599 ->
+                    retryable ->
                         ConnectorWakeRunResult.RetryableFailure(
                             api.message.orEmpty(),
                             retryAfterMillis(api.retryAfterHeader, null),
@@ -291,6 +342,9 @@ internal object MobileConnectorWakeHandler {
                     else -> ConnectorWakeRunResult.TerminalProtocolFailure(code, api.message.orEmpty())
                 }
             } catch (io: IOException) {
+                if (!binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                    binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
+                }
                 return ConnectorWakeRunResult.RetryableFailure(io.message.orEmpty())
             }
         }

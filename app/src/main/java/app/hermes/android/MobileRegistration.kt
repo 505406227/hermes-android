@@ -32,6 +32,7 @@ internal class MobileRegistration internal constructor(
     val registered: Boolean get() = prefs.getString("$key:state", null) == "registered"
     val incompletePairing: Boolean get() = !previous && prefs.getString("$key:state", null) == "registration"
     val paused: Boolean get() = !previous && registered && prefs.getBoolean("$key:paused", false)
+    val sessionEpoch: Long get() = if (previous) 0L else prefs.getLong("$key:stop_epoch", 0L)
     val deviceId: String? get() = prefs.getString(key, null)?.takeUnless { retired }
     val activeDeviceId: String? get() = prefs.getString(key, null)?.takeIf { registered }
     val withdrawn: Boolean get() = prefs.getString("$key:state", null) == "withdrawn"
@@ -128,7 +129,11 @@ internal class MobileRegistration internal constructor(
             check(!previous)
             if (!registered) return@synchronized
             if (prefs.getBoolean("$key:paused", false) == value) return@synchronized
-            check(prefs.commitOrRestore(mapOf("$key:paused" to value.takeIf { it })))
+            val updates = mutableMapOf<String, Any?>("$key:paused" to value.takeIf { it })
+            if (value) {
+                updates["$key:stop_epoch"] = sessionEpoch + 1L
+            }
+            check(prefs.commitOrRestore(updates))
             notifyChanged()
         }
 
@@ -151,6 +156,9 @@ internal class MobileRegistration internal constructor(
         if (!previous) {
             if (state in setOf("registered", "withdrawal", "withdrawn")) {
                 updates["$key:paused"] = null
+            }
+            if (state in setOf("withdrawal", "withdrawn", "retired", "repairing", "temporary")) {
+                updates["$key:stop_epoch"] = sessionEpoch + 1L
             }
             if (state == "registered") {
                 updates["$key:retired_unverified"] = null
@@ -179,7 +187,11 @@ internal class MobileRegistration internal constructor(
             synchronized(prefs) {
                 if (prefs.getString("$key:state", null) != "registered") return
                 if (prefs.getBoolean("$key:paused", false) == paused) return
-                check(prefs.commitOrRestore(mapOf("$key:paused" to paused.takeIf { it })))
+                val updates = mutableMapOf<String, Any?>("$key:paused" to paused.takeIf { it })
+                if (paused) {
+                    updates["$key:stop_epoch"] = prefs.getLong("$key:stop_epoch", 0L) + 1L
+                }
+                check(prefs.commitOrRestore(updates))
             }
             notifyChanged()
         }

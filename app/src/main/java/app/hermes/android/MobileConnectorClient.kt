@@ -179,7 +179,13 @@ internal class MobileConnectorClient(
         checkRegisterAllowed(binding)
         val deviceRegistration = registration.toMobileDeviceRegistration(binding, deviceName)
         val previous = lastSyncedFingerprints[binding.id]
-        val next = v2.registerDeviceIfChanged(deviceRegistration, previous)
+        val next =
+            try {
+                v2.registerDeviceIfChanged(deviceRegistration, previous)
+            } catch (failure: Throwable) {
+                lastSyncedFingerprints.remove(binding.id)
+                throw failure
+            }
         lastSyncedFingerprints[binding.id] = next
         return next
     }
@@ -202,7 +208,13 @@ internal class MobileConnectorClient(
                 features = features,
             )
         val previous = lastSyncedFingerprints[binding.id]
-        val next = v2.registerDeviceIfChanged(deviceRegistration, previous)
+        val next =
+            try {
+                v2.registerDeviceIfChanged(deviceRegistration, previous)
+            } catch (failure: Throwable) {
+                lastSyncedFingerprints.remove(binding.id)
+                throw failure
+            }
         lastSyncedFingerprints[binding.id] = next
         return next
     }
@@ -255,7 +267,8 @@ internal class MobileConnectorClient(
         request: MobileClaimedRequest,
         result: MobileDeviceResultPayload,
         recovery: ForegroundResultDelivery? = null,
-    ): MobileRequestRecord = v2.submitResult(binding, request, result, recovery)
+        beforeDeliver: (() -> Unit)? = null,
+    ): MobileRequestRecord = v2.submitResult(binding, request, result, recovery, beforeDeliver)
 
     fun clearSyncedFingerprint(deviceId: String) {
         lastSyncedFingerprints.remove(deviceId)
@@ -266,6 +279,15 @@ internal class MobileConnectorClient(
         binding: MobileBinding,
         deviceName: String = "Hermes Android",
         executor: suspend (MobileClaimedRequest, Boolean) -> ConnectorBackgroundExecResult,
+    ): ConnectorBackgroundTransport =
+        asBackgroundTransportWithEpoch(binding, deviceName) { request, screenUnlocked, _ ->
+            executor(request, screenUnlocked)
+        }
+
+    fun asBackgroundTransportWithEpoch(
+        binding: MobileBinding,
+        deviceName: String = "Hermes Android",
+        executor: suspend (MobileClaimedRequest, Boolean, Long?) -> ConnectorBackgroundExecResult,
     ): ConnectorBackgroundTransport =
         object : ConnectorBackgroundTransport {
             override fun resetRegistrationCache() {
@@ -281,7 +303,13 @@ internal class MobileConnectorClient(
             override suspend fun executeAndSubmit(
                 request: MobileClaimedRequest,
                 screenUnlocked: Boolean,
-            ): ConnectorBackgroundExecResult = executor(request, screenUnlocked)
+            ): ConnectorBackgroundExecResult = executor(request, screenUnlocked, null)
+
+            override suspend fun executeAndSubmit(
+                request: MobileClaimedRequest,
+                screenUnlocked: Boolean,
+                expectedSessionEpoch: Long?,
+            ): ConnectorBackgroundExecResult = executor(request, screenUnlocked, expectedSessionEpoch)
         }
 
     /** The connector's pairing belongs to the server install. Never request its key or change its pairing. */

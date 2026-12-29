@@ -228,6 +228,14 @@ internal interface HealthConnectBackend {
     ): List<HealthWorkoutRecord>
 
     suspend fun writeEntries(entries: List<HealthLogEntry>): List<HealthLoggedRecord>
+
+    suspend fun writeEntries(
+        entries: List<HealthLogEntry>,
+        beforeCommit: () -> Unit,
+    ): List<HealthLoggedRecord> {
+        beforeCommit()
+        return writeEntries(entries)
+    }
 }
 
 @OptIn(ExperimentalMindfulnessSessionApi::class)
@@ -435,6 +443,8 @@ private val healthMetricSpecs: Map<String, HealthMetricSpec> =
         "water" to HealthMetricSpec("ml", HealthMetricCategory.Summed),
     )
 
+internal fun healthMetricUnit(metric: String): String? = healthMetricSpecs[metric.trim().lowercase()]?.unit
+
 private data class HealthTimeBucket(
     val start: OffsetDateTime,
     val end: OffsetDateTime,
@@ -558,8 +568,15 @@ internal class MobileHealthConnectExecutor(
         allowedReadMetrics: Set<String>,
         inBackground: Boolean = false,
         requireHistoryPermission: Boolean = false,
+        checkActive: () -> Unit = {},
+        onValidated: (metrics: Set<String>, usedHistory: Boolean) -> Unit = { _, _ -> },
     ): JSONObject {
         val validated = preflightSummary(arguments, allowedReadMetrics, inBackground, requireHistoryPermission)
+        val usedHistory =
+            requireHistoryPermission &&
+                validated.start.toInstant().isBefore(clock.instant().minus(Duration.ofDays(HEALTH_HISTORY_WINDOW_DAYS)))
+        onValidated(validated.metrics.toSet(), usedHistory)
+        checkActive()
         val start = validated.start
         val end = validated.end
         val startInstant = start.toInstant()
@@ -580,6 +597,7 @@ internal class MobileHealthConnectExecutor(
         val unavailableReasons = JSONObject()
 
         for (metric in requestedMetrics) {
+            checkActive()
             val spec =
                 healthMetricSpecs[metric]
                     ?: throw MobileHealthRequestException("Unknown health metric: $metric")
@@ -731,10 +749,15 @@ internal class MobileHealthConnectExecutor(
     suspend fun executeWireLog(
         arguments: JSONObject,
         allowedWriteMetrics: Set<String>,
+        beforeCommit: () -> Unit = {},
+        onCommitted: () -> Unit = {},
+        onValidated: (metrics: Set<String>) -> Unit = {},
     ): JSONObject {
         val parsedEntries = preflightLog(arguments, allowedWriteMetrics)
+        onValidated(parsedEntries.mapTo(linkedSetOf()) { it.metric })
 
-        val logged = backend.writeEntries(parsedEntries)
+        val logged = backend.writeEntries(parsedEntries, beforeCommit)
+        onCommitted()
         val loggedJson = JSONArray()
         for (item in logged) {
             loggedJson.put(
@@ -1444,7 +1467,12 @@ internal class AndroidHealthConnectBackend(
             }
         }
 
-    override suspend fun writeEntries(entries: List<HealthLogEntry>): List<HealthLoggedRecord> =
+    override suspend fun writeEntries(entries: List<HealthLogEntry>): List<HealthLoggedRecord> = writeEntries(entries) {}
+
+    override suspend fun writeEntries(
+        entries: List<HealthLogEntry>,
+        beforeCommit: () -> Unit,
+    ): List<HealthLoggedRecord> =
         wrapSecurity {
             val granted = grantedPermissions()
             val missing =
@@ -1458,6 +1486,7 @@ internal class AndroidHealthConnectBackend(
                 )
             }
             val records = entries.map(::toHealthConnectRecord)
+            beforeCommit()
             val response = client.insertRecords(records)
             val ids = response.recordIdsList
             entries.mapIndexed { index, entry ->

@@ -12,9 +12,11 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.IBinder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -31,8 +33,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal const val CONNECTOR_BG_CHANNEL_ID = "hermes_mobile_connector_bg"
@@ -41,6 +45,54 @@ internal const val ACTION_CONNECTOR_BG_START = "app.hermes.android.ACTION_CONNEC
 internal const val ACTION_CONNECTOR_BG_STOP = "app.hermes.android.ACTION_CONNECTOR_BG_STOP"
 internal const val ACTION_CONNECTOR_BG_WAKE_POLL = "app.hermes.android.ACTION_CONNECTOR_BG_WAKE_POLL"
 internal const val EXTRA_STARTED_AS_FOREGROUND = "started_as_foreground"
+internal const val EXTRA_STOP_ORIGIN = "stop_origin"
+internal const val EXTRA_STOP_ACCOUNT_IDENTITY = "stop_account_identity"
+internal const val EXTRA_STOP_DEVICE_ID = "stop_device_id"
+internal const val EXTRA_STOP_BOT_PROFILE = "stop_bot_profile"
+internal const val EXTRA_STOP_GENERATION = "stop_generation"
+internal const val EXTRA_STOP_TOKEN = "stop_token"
+
+internal fun buildConnectorBgStopIntent(
+    context: Context,
+    subject: MobileGrantSubject,
+    generation: Long,
+    stopToken: String,
+): Intent =
+    Intent(ACTION_CONNECTOR_BG_STOP)
+        .setComponent(ComponentName(context, MobileConnectorBackgroundService::class.java))
+        .setData(Uri.fromParts("hermes-bg-stop", stopToken, null))
+        .putExtra(EXTRA_STOP_ORIGIN, subject.normalizedOrigin)
+        .putExtra(EXTRA_STOP_ACCOUNT_IDENTITY, subject.accountIdentity)
+        .putExtra(EXTRA_STOP_DEVICE_ID, subject.deviceId)
+        .putExtra(EXTRA_STOP_BOT_PROFILE, subject.botProfile)
+        .putExtra(EXTRA_STOP_GENERATION, generation)
+        .putExtra(EXTRA_STOP_TOKEN, stopToken)
+
+internal fun shouldApplyConnectorBgStop(
+    intentOrigin: String?,
+    intentAccountIdentity: String?,
+    intentDeviceId: String?,
+    intentBotProfile: String?,
+    intentGeneration: Long,
+    activeSubject: MobileGrantSubject?,
+    activeGeneration: Long,
+    intentStopToken: String? = null,
+    activeStopToken: String? = null,
+): Boolean {
+    if (activeSubject == null || activeGeneration <= 0L || intentGeneration != activeGeneration) return false
+    if (activeStopToken != null && intentStopToken != activeStopToken) return false
+    if (intentOrigin.isNullOrBlank() ||
+        intentAccountIdentity.isNullOrBlank() ||
+        intentDeviceId.isNullOrBlank() ||
+        intentBotProfile.isNullOrBlank()
+    ) {
+        return false
+    }
+    return intentOrigin.trim().removeSuffix("/") == activeSubject.normalizedOrigin &&
+        intentAccountIdentity == activeSubject.accountIdentity &&
+        intentDeviceId == activeSubject.deviceId &&
+        intentBotProfile == activeSubject.botProfile
+}
 
 internal data class ConnectorBackgroundEligibility(
     val canRunInBackground: Boolean,
@@ -65,6 +117,16 @@ internal fun evaluateConnectorBackgroundEligibility(
         ConnectorCalendarAlias(id = id, title = id, writable = writable)
     },
 ): ConnectorBackgroundEligibility {
+    val activeCap = store.activeSessionScopeCap(subject)
+    if (activeCap != null && !activeCap.allowBackground) {
+        return ConnectorBackgroundEligibility(
+            canRunInBackground = false,
+            canRunWhileLocked = false,
+            canRunNow = false,
+            eligibleCapabilities = emptySet(),
+            wireRegistration = ConnectorWireRegistration.empty(),
+        )
+    }
     val active = store.activeGrantsFor(subject, nowWallMs)
     val deniedCapabilities =
         active
@@ -104,6 +166,18 @@ internal sealed interface ConnectorBackgroundExecResult {
     ) : ConnectorBackgroundExecResult
 }
 
+internal fun hasForegroundPermittingGrant(
+    store: MobileGrantStore,
+    subject: MobileGrantSubject,
+    capability: MobileCapability,
+    nowWallMs: Long,
+): Boolean {
+    if (store.isRetired(subject)) return false
+    val active = store.activeGrantsFor(subject, nowWallMs)
+    val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
+    return capability !in denied && active.any { it.capability == capability && it.isPermittingAt(nowWallMs) }
+}
+
 internal interface ConnectorBackgroundTransport {
     fun resetRegistrationCache() {}
 
@@ -115,6 +189,12 @@ internal interface ConnectorBackgroundTransport {
         request: MobileClaimedRequest,
         screenUnlocked: Boolean,
     ): ConnectorBackgroundExecResult
+
+    suspend fun executeAndSubmit(
+        request: MobileClaimedRequest,
+        screenUnlocked: Boolean,
+        expectedSessionEpoch: Long?,
+    ): ConnectorBackgroundExecResult = executeAndSubmit(request, screenUnlocked)
 }
 
 internal fun connectorOperationCapability(operation: String): MobileCapability? =
@@ -172,6 +252,7 @@ internal data class ConnectorBackgroundBinding(
     val onAuthExpired: () -> Unit = {},
     val isRegistrationActive: () -> Boolean = { true },
     val isPaused: () -> Boolean = { false },
+    val sessionEpochProvider: () -> Long = { store.sessionEpochFor(subject) },
 ) {
     private val original = MobileProfileSessions.capture(subject.normalizedOrigin, subject.accountIdentity, subject.botProfile)
 
@@ -202,10 +283,15 @@ internal class ConnectorBackgroundRuntime(
     private val stopped = AtomicBoolean(false)
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
     private val inFlightJobs = ConcurrentHashMap<String, Job>()
+    private val claimedBatchIds = ConcurrentHashMap.newKeySet<String>()
+    private val claimedBatchCapabilities = ConcurrentHashMap<String, MobileCapability>()
+    private val stopFenceEpoch = AtomicLong(0L)
 
     private var lastSyncedWire: ConnectorWireRegistration? = null
+    private var lastConfirmedSyncWallMs: Long? = null
     private var everAttemptedSync: Boolean = false
     private var deferredWireSync: Boolean = false
+    private var deferredStopAfterIdle: Boolean = false
     private var tokenRejectedOnce: Boolean = false
     private var retryNotBeforeMs: Long = 0L
     private var pollLoopJob: Job? = null
@@ -271,9 +357,12 @@ internal class ConnectorBackgroundRuntime(
 
         if (stopped.get() || !binding.current) return 0
         if (!MobileConnectorBackgroundRegistry.tryBeginPendingClaim(binding.subject)) return 0
+        val claimEpoch = stopFenceEpoch.get()
+        val claimSessionEpoch = binding.sessionEpochProvider()
+        val claimObservedSec = clockWallMs() / 1_000.0
         val claimed =
             try {
-                binding.transport.claimPending()
+                binding.transport.claimPending().map { it.withClaimedAtIfMissing(claimObservedSec) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: MobileDeviceTokenRequiredException) {
@@ -325,30 +414,82 @@ internal class ConnectorBackgroundRuntime(
             }
         tokenRejectedOnce = false
         synchronized(stateLock) { retryNotBeforeMs = 0L }
+        if (stopped.get() ||
+            !binding.current ||
+            stopFenceEpoch.get() != claimEpoch ||
+            binding.sessionEpochProvider() != claimSessionEpoch
+        ) {
+            binding.coordinator.recordRevokedFence(binding.subject, claimed.map { it.id }, clockWallMs())
+            return 0
+        }
+        claimedBatchIds.addAll(claimed.map { it.id })
+        claimed.forEach { req ->
+            val cap = connectorOperationCapability(req.operation)
+            if (cap != null) claimedBatchCapabilities[req.id] = cap else claimedBatchCapabilities.remove(req.id)
+        }
 
         var processed = 0
         for (request in claimed) {
-            if (stopped.get() || !binding.current) break
+            if (stopped.get() ||
+                !binding.current ||
+                stopFenceEpoch.get() != claimEpoch ||
+                binding.sessionEpochProvider() != claimSessionEpoch
+            ) {
+                fenceRemainingBatch()
+                break
+            }
             val nowUnlocked = binding.phoneLock.unlocked()
             val liveEligibility = currentEligibility(nowUnlocked)
             if (!liveEligibility.canRunNow) {
-                stopAndSyncIfNarrowed(liveEligibility)
+                val validInFlight =
+                    inFlightJobs.keys.filterTo(hashSetOf()) {
+                        binding.coordinator.hasValidActiveRequest(binding.subject, it, clockWallMs(), screenUnlocked = nowUnlocked)
+                    }
+                if (validInFlight.isEmpty()) {
+                    fenceRemainingBatch()
+                    stopAndSyncIfNarrowed(liveEligibility)
+                } else {
+                    synchronized(stateLock) {
+                        deferredStopAfterIdle = true
+                        deferredWireSync = true
+                    }
+                    fenceRemainingBatch(excludeIds = validInFlight)
+                }
                 break
             }
             if (request.profile != binding.subject.botProfile || request.deviceId != binding.deviceId) {
+                claimedBatchIds.remove(request.id)
+                claimedBatchCapabilities.remove(request.id)
+                continue
+            }
+            if (request.isExpiredAt(clockWallMs())) {
+                claimedBatchIds.remove(request.id)
+                claimedBatchCapabilities.remove(request.id)
                 continue
             }
             val requiredCapability = connectorOperationCapability(request.operation)
             if (requiredCapability == null || requiredCapability !in liveEligibility.eligibleCapabilities) {
+                claimedBatchIds.remove(request.id)
+                claimedBatchCapabilities.remove(request.id)
+                val now = clockWallMs()
+                if (requiredCapability == null ||
+                    !hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now)
+                ) {
+                    binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), now)
+                }
                 continue
             }
             if (binding.coordinator.isRequestRevoked(binding.subject, request.id)) {
+                claimedBatchIds.remove(request.id)
+                claimedBatchCapabilities.remove(request.id)
                 continue
             }
             val job =
-                scope.launch {
+                scope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        if (!stopped.get() && binding.current) binding.transport.executeAndSubmit(request, nowUnlocked)
+                        if (!stopped.get() && binding.current && binding.sessionEpochProvider() == claimSessionEpoch) {
+                            binding.transport.executeAndSubmit(request, nowUnlocked, claimSessionEpoch)
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: MobileDeviceTokenRequiredException) {
@@ -357,15 +498,26 @@ internal class ConnectorBackgroundRuntime(
                     } catch (_: Exception) {
                         // Execution errors are surfaced by transport/coordinator; never crash the loop.
                     } finally {
-                        inFlightJobs.remove(request.id)
+                        claimedBatchIds.remove(request.id)
+                        claimedBatchCapabilities.remove(request.id)
                     }
                 }
             inFlightJobs[request.id] = job
             try {
-                job.join()
-                if (!job.isCancelled) processed++
+                if (!stopped.get() &&
+                    binding.current &&
+                    stopFenceEpoch.get() == claimEpoch &&
+                    binding.sessionEpochProvider() == claimSessionEpoch
+                ) {
+                    job.start()
+                    job.join()
+                    if (!job.isCancelled) processed++
+                } else {
+                    job.cancel()
+                    fenceRemainingBatch()
+                }
             } finally {
-                inFlightJobs.remove(request.id)
+                inFlightJobs.remove(request.id, job)
             }
         }
 
@@ -386,7 +538,7 @@ internal class ConnectorBackgroundRuntime(
                 val waitForServer =
                     synchronized(stateLock) { (retryNotBeforeMs - clockWallMs()).coerceAtLeast(0L) }
                 if (waitForServer > 0L) {
-                    withTimeoutOrNull(waitForServer) { wakeChannel.receive() }
+                    withTimeoutOrNull(waitForServer) { wakeChannel.receiveCatching() }
                     continue
                 }
                 val handled = pollOnce()
@@ -401,7 +553,7 @@ internal class ConnectorBackgroundRuntime(
                     synchronized(stateLock) { (retryNotBeforeMs - clockWallMs()).coerceAtLeast(0L) }
                 val sleepMs = maxOf(backoffMs, serverWait)
                 withTimeoutOrNull(sleepMs) {
-                    wakeChannel.receive()
+                    wakeChannel.receiveCatching()
                 }
             }
         } finally {
@@ -418,9 +570,24 @@ internal class ConnectorBackgroundRuntime(
         val eligibility = currentEligibility(screenUnlocked)
         onStatusChanged(eligibility)
         if (!eligibility.canRunNow) {
-            cancelAllInFlight()
-            scope.launch {
-                stopAndSyncIfNarrowed(eligibility)
+            val validInFlight =
+                inFlightJobs.keys.filterTo(hashSetOf()) {
+                    binding.coordinator.hasValidActiveRequest(binding.subject, it, clockWallMs(), screenUnlocked = screenUnlocked)
+                }
+            if (validInFlight.isEmpty()) {
+                fenceRemainingBatch()
+                cancelAllInFlight()
+                scope.launch {
+                    stopAndSyncIfNarrowed(eligibility)
+                }
+            } else {
+                // Keep valid in-flight ONCE request alive; stop polling once it completes.
+                synchronized(stateLock) {
+                    deferredStopAfterIdle = true
+                    deferredWireSync = true
+                }
+                fenceRemainingBatch(excludeIds = validInFlight)
+                cancelAllInFlight(excludeIds = validInFlight)
             }
             return
         }
@@ -443,6 +610,24 @@ internal class ConnectorBackgroundRuntime(
                         prev != null && eligibility.wireRegistration.isNarrowerThan(prev)
                     }
                 if (narrowed) {
+                    val now = clockWallMs()
+                    val validInFlight =
+                        inFlightJobs.keys.filterTo(hashSetOf()) { id ->
+                            if (binding.coordinator.hasTrackedRequest(binding.subject, id)) {
+                                binding.coordinator.hasValidActiveRequest(binding.subject, id, now, screenUnlocked)
+                            } else {
+                                !binding.coordinator.isRequestRevoked(binding.subject, id, now) &&
+                                    claimedBatchCapabilities[id]?.let { it in eligibility.eligibleCapabilities } == true
+                            }
+                        }
+                    // Fence only disallowed capabilities without bumping stopFenceEpoch (#1004):
+                    // unrelated still-authorized requests in the same batch must keep running.
+                    fenceDisallowedCapabilities(eligibility.eligibleCapabilities, excludeIds = validInFlight)
+                    if (validInFlight.isNotEmpty()) {
+                        synchronized(stateLock) { deferredWireSync = true }
+                        cancelAllInFlight(excludeIds = validInFlight)
+                        return
+                    }
                     cancelAllInFlight()
                 }
                 scope.launch {
@@ -455,6 +640,7 @@ internal class ConnectorBackgroundRuntime(
     private suspend fun syncWireRegistrationIfNeeded(): Boolean =
         syncMutex.withLock {
             while (!stopped.get() && binding.current) {
+                val syncStartedAt = clockWallMs()
                 val nextWire = currentEligibility(binding.phoneLock.unlocked()).wireRegistration
                 val action =
                     synchronized(stateLock) {
@@ -476,6 +662,7 @@ internal class ConnectorBackgroundRuntime(
                             val liveAfter = currentEligibility(binding.phoneLock.unlocked()).wireRegistration
                             synchronized(stateLock) {
                                 lastSyncedWire = nextWire
+                                lastConfirmedSyncWallMs = syncStartedAt
                                 deferredWireSync = false
                             }
                             if (liveAfter.isNarrowerThan(nextWire)) {
@@ -489,10 +676,12 @@ internal class ConnectorBackgroundRuntime(
                             stopInternal()
                             return@withLock false
                         } catch (busy: MobileConnectorBusyException) {
+                            invalidateSyncCache()
                             recordRetryAfter(busy.retryAfterMs)
                             return@withLock false
                         } catch (protocol: MobileConnectorProtocolException) {
                             val code = protocol.httpCode
+                            invalidateSyncCache()
                             when {
                                 code == 401 -> {
                                     binding.onAuthExpired()
@@ -504,6 +693,7 @@ internal class ConnectorBackgroundRuntime(
                             return@withLock false
                         } catch (api: ApiException) {
                             val code = api.httpCode
+                            invalidateSyncCache()
                             when {
                                 code == 401 -> {
                                     binding.onAuthExpired()
@@ -515,6 +705,7 @@ internal class ConnectorBackgroundRuntime(
                             }
                             return@withLock false
                         } catch (_: Exception) {
+                            invalidateSyncCache()
                             return@withLock false
                         }
                     }
@@ -523,14 +714,29 @@ internal class ConnectorBackgroundRuntime(
             false
         }
 
+    private fun invalidateSyncCache() {
+        synchronized(stateLock) {
+            lastSyncedWire = null
+            lastConfirmedSyncWallMs = null
+            everAttemptedSync = true
+        }
+        binding.transport.resetRegistrationCache()
+    }
+
     private suspend fun flushDeferredWireSyncIfIdle() {
-        val shouldFlush =
+        val (shouldFlush, shouldStop) =
             synchronized(stateLock) {
-                deferredWireSync && inFlightJobs.isEmpty() && !stopped.get()
+                if (inFlightJobs.isNotEmpty() || stopped.get()) {
+                    false to false
+                } else {
+                    (deferredWireSync || deferredStopAfterIdle) to deferredStopAfterIdle
+                }
             }
         if (!shouldFlush) return
         val eligibility = currentEligibility(binding.phoneLock.unlocked())
-        if (eligibility.canRunNow) {
+        if (shouldStop || !eligibility.canRunNow) {
+            stopAndSyncIfNarrowed(eligibility)
+        } else {
             syncWireRegistrationIfNeeded()
         }
     }
@@ -552,37 +758,80 @@ internal class ConnectorBackgroundRuntime(
 
     private suspend fun stopAndSyncIfNarrowed(eligibility: ConnectorBackgroundEligibility) {
         cancelAllInFlight()
-        syncMutex.withLock {
-            val liveEligibility = currentEligibility(binding.phoneLock.unlocked())
-            val needsNarrowSync =
-                synchronized(stateLock) {
-                    val prev = lastSyncedWire
-                    (prev != null && liveEligibility.wireRegistration.isNarrowerThan(prev)) ||
-                        (prev == null && everAttemptedSync)
-                }
-            if (needsNarrowSync && !stopped.get() && binding.current) {
-                val targetWire = if (!liveEligibility.canRunNow) eligibility.wireRegistration else liveEligibility.wireRegistration
-                try {
-                    binding.transport.syncRegistration(targetWire)
-                    synchronized(stateLock) { lastSyncedWire = targetWire }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Best-effort narrowing sync during shutdown.
+        val onlyNaturalDepletion =
+            synchronized(stateLock) { deferredStopAfterIdle } &&
+                binding.current &&
+                isNaturalOnceDepletionWithoutRevocation(
+                    store = binding.store,
+                    subject = binding.subject,
+                    nowWallMs = clockWallMs(),
+                    lastConfirmedSyncWallMs = synchronized(stateLock) { lastConfirmedSyncWallMs },
+                )
+        if (!onlyNaturalDepletion) {
+            syncMutex.withLock {
+                val liveEligibility = currentEligibility(binding.phoneLock.unlocked())
+                val needsNarrowSync =
+                    synchronized(stateLock) {
+                        val prev = lastSyncedWire
+                        (prev != null && liveEligibility.wireRegistration.isNarrowerThan(prev)) ||
+                            (prev == null && everAttemptedSync)
+                    }
+                if (needsNarrowSync && !stopped.get() && binding.current) {
+                    val targetWire =
+                        if (!liveEligibility.canRunNow) eligibility.wireRegistration else liveEligibility.wireRegistration
+                    try {
+                        binding.transport.syncRegistration(targetWire)
+                        synchronized(stateLock) { lastSyncedWire = targetWire }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Best-effort narrowing sync during shutdown.
+                    }
                 }
             }
         }
         stopInternal()
     }
 
-    private fun cancelAllInFlight() {
-        val jobs = inFlightJobs.values.toList()
-        inFlightJobs.clear()
-        jobs.forEach { it.cancel() }
+    private fun fenceDisallowedCapabilities(
+        allowedCapabilities: Set<MobileCapability>,
+        excludeIds: Set<String> = emptySet(),
+    ) {
+        val now = clockWallMs()
+        val toFence =
+            claimedBatchIds.filter { id ->
+                if (id in excludeIds) return@filter false
+                val cap = claimedBatchCapabilities[id]
+                if (cap == null) return@filter true
+                cap !in allowedCapabilities && !hasForegroundPermittingGrant(binding.store, binding.subject, cap, now)
+            }
+        if (toFence.isNotEmpty()) {
+            val fenceSet = toFence.toSet()
+            claimedBatchIds.removeAll(fenceSet)
+            toFence.forEach { claimedBatchCapabilities.remove(it) }
+            binding.coordinator.recordRevokedFence(binding.subject, toFence, now)
+        }
+    }
+
+    private fun fenceRemainingBatch(excludeIds: Set<String> = emptySet()) {
+        stopFenceEpoch.incrementAndGet()
+        val toFence = claimedBatchIds.filter { it !in excludeIds }
+        if (toFence.isNotEmpty()) {
+            claimedBatchIds.removeAll(toFence.toSet())
+            toFence.forEach { claimedBatchCapabilities.remove(it) }
+            binding.coordinator.recordRevokedFence(binding.subject, toFence, clockWallMs())
+        }
+    }
+
+    private fun cancelAllInFlight(excludeIds: Set<String> = emptySet()) {
+        val entries = inFlightJobs.entries.filter { it.key !in excludeIds }
+        entries.forEach { inFlightJobs.remove(it.key, it.value) }
+        entries.forEach { it.value.cancel() }
     }
 
     private fun stopInternal() {
         if (!stopped.compareAndSet(false, true)) return
+        fenceRemainingBatch()
         cancelAllInFlight()
         pollLoopJob?.cancel()
         pollLoopJob = null
@@ -815,6 +1064,7 @@ internal object MobileConnectorBackgroundRegistry {
     ) {
         val current = bindingRef.get()
         if (subject == null || current?.subject?.matches(subject) == true) {
+            current?.let { it.store.bumpSessionEpoch(it.subject) }
             bindingRef.set(null)
             runtimeRef.getAndSet(null)?.close()
         }
@@ -831,6 +1081,7 @@ internal object MobileConnectorBackgroundRegistry {
 
     @Synchronized
     fun stopActiveRuntime() {
+        bindingRef.get()?.let { it.store.bumpSessionEpoch(it.subject) }
         runtimeRef.getAndSet(null)?.close()
         publishRuntimeSubject()
     }
@@ -865,6 +1116,7 @@ internal object MobileConnectorBackgroundRegistry {
         registrationPaused: Boolean = false,
         isRegistrationActive: () -> Boolean = { !registrationWithdrawnOrPending },
         isPaused: () -> Boolean = { registrationPaused },
+        sessionEpochProvider: (MobileGrantSubject) -> Long = { subject -> grantStore.sessionEpochFor(subject) },
     ): ConnectorBackgroundBinding? {
         val existing = bindingRef.get()
         if (existing != null) {
@@ -934,6 +1186,7 @@ internal object MobileConnectorBackgroundRegistry {
                 },
                 isRegistrationActive = isRegistrationActive,
                 isPaused = isPaused,
+                sessionEpochProvider = { sessionEpochProvider(subject) },
             )
         if (grantStore.isRetired(subject)) return null
         return try {
@@ -987,11 +1240,35 @@ internal object MobileConnectorBackgroundRegistry {
                     coordinator = coordinator,
                     availableCalendarIds = calIds,
                 )
+            val phoneLock = AndroidPhoneLock(app)
+            val isBindingActive = {
+                val live = runCatching { MobileRegistration(app, account.storage, subject.botProfile, false) }.getOrNull()
+                account.api.reminderOwner(account.storage.key) == account.reminderOwner &&
+                    !store.isRetired(subject) &&
+                    live != null &&
+                    live.registered &&
+                    !live.paused &&
+                    !live.withdrawn &&
+                    !live.withdrawalPending &&
+                    live.deviceId == deviceBinding.id
+            }
+            val sessionEpoch = {
+                val regEpoch =
+                    runCatching { MobileRegistration(app, account.storage, subject.botProfile, false).sessionEpoch }.getOrDefault(0L)
+                store.sessionEpochFor(subject) + regEpoch
+            }
             dispatcher.asBackgroundTransport(
-                client = account.api.mobileConnector(subject.botProfile),
+                client =
+                    account.api.mobileConnector(subject.botProfile) {
+                        check(isBindingActive()) { "后台连接绑定已失效" }
+                    },
                 binding = deviceBinding,
                 receipts = MobileReceiptLog(app, account.storage, subject.botProfile),
                 effectLedger = MobileEffectLedger(app, account.storage, subject.botProfile),
+                phoneLock = phoneLock,
+                isBindingActive = isBindingActive,
+                context = app,
+                sessionEpochProvider = sessionEpoch,
             )
         },
         clockWallMs: () -> Long = System::currentTimeMillis,
@@ -1041,7 +1318,21 @@ internal object MobileConnectorBackgroundRegistry {
             isPaused = {
                 runCatching { MobileRegistration(app, account.storage, meta.botProfile, false).paused }.getOrDefault(false)
             },
+            sessionEpochProvider = { resolvedSubject ->
+                val regEpoch =
+                    runCatching { MobileRegistration(app, account.storage, meta.botProfile, false).sessionEpoch }.getOrDefault(0L)
+                grantStore.sessionEpochFor(resolvedSubject) + regEpoch
+            },
         )
+    }
+
+    @Synchronized
+    internal fun detachRuntimeIf(expected: ConnectorBackgroundRuntime?) {
+        if (expected == null) return
+        if (runtimeRef.get() === expected) {
+            runtimeRef.set(null)
+            publishRuntimeSubject()
+        }
     }
 
     @Synchronized
@@ -1099,7 +1390,12 @@ internal object MobileConnectorBackgroundRegistry {
  */
 class MobileConnectorBackgroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceLock = Any()
     private var runtime: ConnectorBackgroundRuntime? = null
+    private var activeSubject: MobileGrantSubject? = null
+    private var activeGeneration: Long = 0L
+    private var activeStopToken: String? = null
+    private var lastNotificationKey: String? = null
     private var routeObserver: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -1112,20 +1408,38 @@ class MobileConnectorBackgroundService : Service() {
         val action = intent?.action ?: ACTION_CONNECTOR_BG_START
         val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
         if (action == ACTION_CONNECTOR_BG_STOP) {
-            val target =
-                MobileConnectorBackgroundRegistry.currentBinding()?.subject
-                    ?: ConnectorBindingMetadataStore.forContext(applicationContext).load()?.toSubject()
-            if (target != null) {
-                runCatching {
-                    MobileRegistration.markPaused(
-                        context = applicationContext,
-                        accountIdentity = target.accountIdentity,
-                        profile = target.botProfile,
-                        paused = true,
-                    )
-                }
+            val stopMatch =
+                synchronized(serviceLock) {
+                    val allowed =
+                        shouldApplyConnectorBgStop(
+                            intentOrigin = intent?.getStringExtra(EXTRA_STOP_ORIGIN),
+                            intentAccountIdentity = intent?.getStringExtra(EXTRA_STOP_ACCOUNT_IDENTITY),
+                            intentDeviceId = intent?.getStringExtra(EXTRA_STOP_DEVICE_ID),
+                            intentBotProfile = intent?.getStringExtra(EXTRA_STOP_BOT_PROFILE),
+                            intentGeneration = intent?.getLongExtra(EXTRA_STOP_GENERATION, 0L) ?: 0L,
+                            activeSubject = activeSubject,
+                            activeGeneration = activeGeneration,
+                            intentStopToken = intent?.getStringExtra(EXTRA_STOP_TOKEN),
+                            activeStopToken = activeStopToken,
+                        )
+                    val subject = activeSubject
+                    if (allowed && subject != null) Triple(subject, activeGeneration, activeStopToken) else null
+                } ?: return START_NOT_STICKY
+            val (targetToPause, targetGeneration, targetToken) = stopMatch
+            runCatching {
+                MobileRegistration.markPaused(
+                    context = applicationContext,
+                    accountIdentity = targetToPause.accountIdentity,
+                    profile = targetToPause.botProfile,
+                    paused = true,
+                )
             }
-            shutdownSelf(startedAsForeground)
+            shutdownSelf(
+                startedAsForeground = startedAsForeground,
+                expectedSubject = targetToPause,
+                expectedGeneration = targetGeneration,
+                expectedStopToken = targetToken,
+            )
             return START_NOT_STICKY
         }
 
@@ -1148,48 +1462,90 @@ class MobileConnectorBackgroundService : Service() {
             return START_NOT_STICKY
         }
 
-        promoteForeground(eligibility)
+        val existingInfo =
+            synchronized(serviceLock) {
+                Triple(runtime, activeGeneration, activeStopToken)
+            }
+        val (existing, existingGen, existingToken) = existingInfo
+        if (existing != null && existing.isRunning && existing.isBoundTo(binding)) {
+            promoteForeground(eligibility, binding.subject, existingGen, existingToken)
+            existing.nudgePoll()
+            return START_NOT_STICKY
+        }
+        val generation = nextGeneration.getAndIncrement()
+        val stopToken = UUID.randomUUID().toString()
+        val previous =
+            synchronized(serviceLock) {
+                val old = runtime
+                runtime = null
+                activeSubject = binding.subject
+                activeGeneration = generation
+                activeStopToken = stopToken
+                old
+            }
+        promoteForeground(eligibility, binding.subject, generation, stopToken)
         if (routeObserver?.isActive != true) {
             // Passive route observation. Only the existing grant-aware poll loop may claim work.
             routeObserver = serviceScope.launch { DeviceNetwork.watch(applicationContext).collect {} }
         }
-        val existing = runtime
-        if (existing != null && existing.isRunning && existing.isBoundTo(binding)) {
-            existing.nudgePoll()
-            return START_NOT_STICKY
-        }
-        if (existing != null) {
-            existing.close()
-            runtime = null
-            MobileConnectorBackgroundRegistry.attachRuntime(null)
+        if (previous != null) {
+            previous.close()
+            MobileConnectorBackgroundRegistry.detachRuntimeIf(previous)
         }
 
+        val createdRef = AtomicReference<ConnectorBackgroundRuntime?>()
         val created =
             ConnectorBackgroundRuntime(
                 binding = binding,
                 scope = serviceScope,
                 onStatusChanged = { updated ->
-                    if (updated.canRunNow) {
-                        updateNotification(updated)
+                    val current = synchronized(serviceLock) { runtime === createdRef.get() }
+                    if (current && updated.canRunNow) {
+                        updateNotification(updated, binding.subject, generation, stopToken)
                     }
                 },
                 onShouldStopSelf = {
-                    shutdownSelf(startedAsForeground = false)
+                    shutdownSelf(
+                        startedAsForeground = false,
+                        expectedRuntime = createdRef.get(),
+                        expectedGeneration = generation,
+                        expectedStopToken = stopToken,
+                    )
                 },
             )
-        runtime = created
+        createdRef.set(created)
+        synchronized(serviceLock) {
+            if (activeGeneration != generation || activeStopToken != stopToken) {
+                created.close()
+                return START_NOT_STICKY
+            }
+            runtime = created
+        }
         if (created.start()) {
             MobileConnectorBackgroundRegistry.attachRuntime(created)
         } else {
-            shutdownSelf(startedAsForeground = false)
+            shutdownSelf(
+                startedAsForeground = false,
+                expectedRuntime = created,
+                expectedGeneration = generation,
+                expectedStopToken = stopToken,
+            )
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        runtime?.close()
-        runtime = null
-        MobileConnectorBackgroundRegistry.attachRuntime(null)
+        val old =
+            synchronized(serviceLock) {
+                val existing = runtime
+                runtime = null
+                activeSubject = null
+                activeGeneration = 0L
+                activeStopToken = null
+                existing
+            }
+        old?.close()
+        MobileConnectorBackgroundRegistry.detachRuntimeIf(old)
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -1202,7 +1558,26 @@ class MobileConnectorBackgroundService : Service() {
         shutdownSelf(startedAsForeground = false)
     }
 
-    private fun shutdownSelf(startedAsForeground: Boolean) {
+    private fun shutdownSelf(
+        startedAsForeground: Boolean,
+        expectedRuntime: ConnectorBackgroundRuntime? = null,
+        expectedSubject: MobileGrantSubject? = null,
+        expectedGeneration: Long? = null,
+        expectedStopToken: String? = null,
+    ) {
+        val toClose =
+            synchronized(serviceLock) {
+                if (expectedRuntime != null && runtime !== expectedRuntime) return
+                if (expectedSubject != null && activeSubject?.matches(expectedSubject) != true) return
+                if (expectedGeneration != null && activeGeneration != expectedGeneration) return
+                if (expectedStopToken != null && activeStopToken != expectedStopToken) return
+                val existing = runtime
+                runtime = null
+                activeSubject = null
+                activeGeneration = 0L
+                activeStopToken = null
+                existing
+            }
         if (startedAsForeground) {
             try {
                 promoteForeground(
@@ -1213,30 +1588,60 @@ class MobileConnectorBackgroundService : Service() {
                         eligibleCapabilities = emptySet(),
                         wireRegistration = ConnectorWireRegistration.empty(),
                     ),
+                    subject = expectedSubject,
+                    generation = 0L,
+                    stopToken = null,
                 )
             } catch (_: Exception) {
                 // Best-effort cleanup.
             }
         }
-        runtime?.close()
-        runtime = null
-        MobileConnectorBackgroundRegistry.attachRuntime(null)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        toClose?.close()
+        MobileConnectorBackgroundRegistry.detachRuntimeIf(toClose ?: expectedRuntime)
+        val stillEmpty = synchronized(serviceLock) { runtime == null && activeGeneration == 0L }
+        if (stillEmpty) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
-    private fun promoteForeground(eligibility: ConnectorBackgroundEligibility) {
+    private fun notificationDedupKey(
+        eligibility: ConnectorBackgroundEligibility,
+        subject: MobileGrantSubject?,
+        generation: Long,
+    ): String =
+        "${subject?.storageKey().orEmpty()}:$generation:" +
+            "${eligibility.eligibleCapabilities.map { it.name }.sorted().joinToString(",")}:${eligibility.canRunWhileLocked}"
+
+    private fun promoteForeground(
+        eligibility: ConnectorBackgroundEligibility,
+        subject: MobileGrantSubject?,
+        generation: Long,
+        stopToken: String?,
+    ) {
         ensureNotificationChannel()
+        val key = notificationDedupKey(eligibility, subject, generation)
+        synchronized(serviceLock) { lastNotificationKey = key }
         startForeground(
             CONNECTOR_BG_NOTIFICATION_ID,
-            buildNotification(eligibility),
+            buildNotification(eligibility, subject, generation, stopToken),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
     }
 
-    private fun updateNotification(eligibility: ConnectorBackgroundEligibility) {
+    private fun updateNotification(
+        eligibility: ConnectorBackgroundEligibility,
+        subject: MobileGrantSubject?,
+        generation: Long,
+        stopToken: String?,
+    ) {
+        val key = notificationDedupKey(eligibility, subject, generation)
+        synchronized(serviceLock) {
+            if (lastNotificationKey == key) return
+            lastNotificationKey = key
+        }
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(CONNECTOR_BG_NOTIFICATION_ID, buildNotification(eligibility))
+        manager.notify(CONNECTOR_BG_NOTIFICATION_ID, buildNotification(eligibility, subject, generation, stopToken))
     }
 
     private fun ensureNotificationChannel() {
@@ -1254,17 +1659,25 @@ class MobileConnectorBackgroundService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(eligibility: ConnectorBackgroundEligibility): Notification {
+    private fun buildNotification(
+        eligibility: ConnectorBackgroundEligibility,
+        subject: MobileGrantSubject?,
+        generation: Long,
+        stopToken: String?,
+    ): Notification {
         val stopIntent =
-            Intent(ACTION_CONNECTOR_BG_STOP).setComponent(
-                ComponentName(this, MobileConnectorBackgroundService::class.java),
-            )
+            if (subject != null && generation > 0L && !stopToken.isNullOrBlank()) {
+                buildConnectorBgStopIntent(this, subject, generation, stopToken)
+            } else {
+                Intent(ACTION_CONNECTOR_BG_STOP)
+                    .setComponent(ComponentName(this, MobileConnectorBackgroundService::class.java))
+            }
         val stopPending =
             PendingIntent.getService(
                 this,
-                CONNECTOR_BG_NOTIFICATION_ID,
+                stopToken?.hashCode() ?: CONNECTOR_BG_NOTIFICATION_ID,
                 stopIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
             )
         val capsSummary =
             if (eligibility.eligibleCapabilities.isEmpty()) {
@@ -1289,8 +1702,19 @@ class MobileConnectorBackgroundService : Service() {
     }
 
     companion object {
-        fun startIfEligible(context: Context): Boolean {
-            val binding = MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(context.applicationContext) ?: return false
+        private val nextGeneration = AtomicLong(1L)
+
+        internal fun startIfEligible(
+            context: Context,
+            expectedSubject: MobileGrantSubject? = null,
+        ): Boolean {
+            val binding =
+                MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(
+                    context = context.applicationContext,
+                    expectedDeviceId = expectedSubject?.deviceId,
+                    expectedProfile = expectedSubject?.botProfile,
+                ) ?: return false
+            if (expectedSubject != null && !binding.subject.matches(expectedSubject)) return false
             val eligibility =
                 evaluateConnectorBackgroundEligibility(
                     store = binding.store,

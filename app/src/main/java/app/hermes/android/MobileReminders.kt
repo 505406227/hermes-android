@@ -15,6 +15,7 @@ import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
@@ -44,6 +45,11 @@ internal class MobileReminder(
     val boot: Int,
     val profile: String? = null,
     val planned: Long? = null,
+    val weekdays: Set<String> = emptySet(),
+    val localTime: String? = null,
+    val zoneId: String? = null,
+    val skipHolidays: Boolean = false,
+    val holidayRegion: String? = null,
 ) {
     fun atMillis(
         now: Long,
@@ -66,7 +72,13 @@ internal class MobileReminder(
             .put("boot", boot)
             .put("profile", profile)
             .put("planned", planned)
-            .toString()
+            .apply {
+                if (weekdays.isNotEmpty()) put("weekdays", JSONArray(weekdays.sorted()))
+                if (!localTime.isNullOrBlank()) put("local_time", localTime)
+                if (!zoneId.isNullOrBlank()) put("zone_id", zoneId)
+                if (skipHolidays) put("skip_holidays", true)
+                if (!holidayRegion.isNullOrBlank()) put("holiday_region", holidayRegion)
+            }.toString()
 
     fun finish(
         outcome: MobileReminderOutcome,
@@ -99,6 +111,9 @@ internal class MobileReminder(
         .put("state", "scheduled")
         .put("fire_at", Instant.ofEpochMilli(atMillis(now, elapsed)).toString())
         .put("delivery", "app_notification")
+        .apply {
+            if (weekdays.isNotEmpty()) put("weekdays", JSONArray(weekdays.sorted()))
+        }
 
     companion object {
         fun decode(
@@ -106,7 +121,7 @@ internal class MobileReminder(
             serialized: String,
         ): MobileReminder? =
             runCatching {
-                val json = StrictJsonReader(serialized, maxDepth = 2, maxKeys = 8).read() as JSONObject
+                val json = StrictJsonReader(serialized, maxDepth = 3, maxKeys = 16).read() as JSONObject
                 val owner = json.nativeText("owner")
                 val id = json.nativeText("id")
                 val label = json.nativeText("label")
@@ -115,13 +130,22 @@ internal class MobileReminder(
                         id == key &&
                         UUID.fromString(id).toString() == id,
                 )
-                require(label.length in 1..100 && label.none(Char::isISOControl))
+                require(label.length in 1..200 && label.none(Char::isISOControl))
                 val profile = if (json.has("profile")) json.get("profile") as String else null
                 require(
                     profile == null ||
                         nativeProfileName.matches(profile) &&
                         profile !in setOf("all", "current"),
                 )
+                val weekdays =
+                    buildSet {
+                        json.optJSONArray("weekdays")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                val day = (arr.opt(i) as? String)?.trim()?.lowercase()
+                                if (!day.isNullOrEmpty()) add(day)
+                            }
+                        }
+                    }
                 MobileReminder(
                     owner,
                     id,
@@ -131,6 +155,11 @@ internal class MobileReminder(
                     json.get("boot") as Int,
                     profile,
                     json.nativeInteger("planned"),
+                    weekdays = weekdays,
+                    localTime = json.optString("local_time").takeIf { it.isNotBlank() },
+                    zoneId = json.optString("zone_id").takeIf { it.isNotBlank() },
+                    skipHolidays = json.optBoolean("skip_holidays", false),
+                    holidayRegion = json.optString("holiday_region").takeIf { it.isNotBlank() },
                 )
             }.getOrNull()
     }
@@ -200,6 +229,32 @@ internal class MobileReminders(
             val clock = System.currentTimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
             val generation = boot
+            val hasBootDrift =
+                generation >= 0 &&
+                    prefs.all.any { (key, data) ->
+                        key.length == 36 &&
+                            (MobileReminder.decode(key, data as? String ?: return@any false) ?: return@any false).boot != generation
+                    }
+            if (hasBootDrift) {
+                rescheduleMobileRemindersAfterBoot(
+                    prefs = prefs,
+                    currentWallMs = clock,
+                    currentElapsedMs = elapsed,
+                    currentBootCount = generation,
+                    canScheduleExactAlarms = exactAllowed(),
+                    scheduler = { id, isAlarm, triggerAt ->
+                        val pending = requireNotNull(intent(id, true))
+                        val type = if (isAlarm) AlarmManager.RTC_WAKEUP else AlarmManager.ELAPSED_REALTIME_WAKEUP
+                        alarms.setExactAndAllowWhileIdle(type, triggerAt, pending)
+                    },
+                    cancelExisting = { id ->
+                        intent(id, false)?.let { pending ->
+                            alarms.cancel(pending)
+                            pending.cancel()
+                        }
+                    },
+                )
+            }
             val active = mutableListOf<MobileReminder>()
             val stale = mutableMapOf<String, Any?>()
             val ended = mutableListOf<MobileReminderRecord>()
@@ -273,16 +328,24 @@ internal class MobileReminders(
                         )
                     is MobileAction.Alarm ->
                         MobileReminder(
-                            owner,
-                            id,
-                            action.label,
-                            true,
-                            action.whenDue.toEpochMilli(),
-                            boot,
-                            profile,
+                            owner = owner,
+                            id = id,
+                            label = action.label,
+                            alarm = true,
+                            due = action.whenDue.toEpochMilli(),
+                            boot = boot,
+                            profile = profile,
+                            weekdays = action.weekdays,
+                            localTime = action.localTime,
+                            zoneId = action.zoneId,
+                            skipHolidays = action.skipHolidays,
+                            holidayRegion = action.holidayRegion,
                         )
                     else -> error("unsupported")
                 }
+            if (!entry.pending(now, elapsed, boot)) {
+                throw PreWriteRefusalException("原定提醒时间已过，未创建提醒（不会自动顺延到明天）")
+            }
             val pending = requireNotNull(intent(id, true))
             try {
                 verify()
@@ -359,6 +422,53 @@ internal class MobileReminders(
                 record.key to entry.finish(result, now, elapsed, generation).encode(),
             ),
         )
+        if (entry.alarm &&
+            entry.weekdays.isNotEmpty() &&
+            !entry.localTime.isNullOrBlank() &&
+            entry.boot == generation &&
+            result != MobileReminderOutcome.Revoked &&
+            exactAllowed()
+        ) {
+            val zone = runCatching { ZoneId.of(entry.zoneId ?: ZoneId.systemDefault().id) }.getOrElse { ZoneId.systemDefault() }
+            val nextDue =
+                runCatching {
+                    nextWeeklyAlarmInstant(
+                        time = entry.localTime,
+                        weekdays = entry.weekdays,
+                        after = Instant.ofEpochMilli(maxOf(entry.due, now)),
+                        zone = zone,
+                        skipHolidays = entry.skipHolidays,
+                        holidayRegion = entry.holidayRegion,
+                    ).instant
+                }.getOrNull()
+            val nextPending = if (nextDue != null) intent(id, true) else null
+            if (nextDue != null && nextPending != null) {
+                val nextEntry =
+                    MobileReminder(
+                        owner = entry.owner,
+                        id = entry.id,
+                        label = entry.label,
+                        alarm = true,
+                        due = nextDue.toEpochMilli(),
+                        boot = generation,
+                        profile = entry.profile,
+                        weekdays = entry.weekdays,
+                        localTime = entry.localTime,
+                        zoneId = zone.id,
+                        skipHolidays = entry.skipHolidays,
+                        holidayRegion = entry.holidayRegion,
+                    )
+                if (prefs.commitOrRestore(mapOf(id to nextEntry.encode()))) {
+                    try {
+                        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextEntry.due, nextPending)
+                    } catch (_: Exception) {
+                        alarms.cancel(nextPending)
+                        nextPending.cancel()
+                        prefs.commitOrRestore(mapOf(id to null))
+                    }
+                }
+            }
+        }
         Unit
     }
 }

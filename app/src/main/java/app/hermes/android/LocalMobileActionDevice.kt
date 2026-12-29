@@ -117,6 +117,15 @@ internal class MobileEffectLedger(
     private val pending = "pending:$profile"
     val unconfirmed: String? get() = prefs.getString(pending, null)
 
+    fun canReserve(
+        binding: MobileBinding,
+        task: MobileTask,
+    ): Boolean =
+        synchronized(prefs) {
+            val key = binding.effectKey(profile, task)
+            unconfirmed == null && !prefs.contains(key)
+        }
+
     fun reserve(
         binding: MobileBinding,
         task: MobileTask,
@@ -136,6 +145,12 @@ internal class MobileEffectLedger(
         }
         prefs.commitOrRestore(updates)
     }
+
+    /** Clears pending slot strictly when an executor definitely failed/refused before any OS/store write. */
+    fun releaseDefinitelyNotWritten(expected: String): Boolean =
+        synchronized(prefs) {
+            expected == unconfirmed && prefs.commitOrRestore(mapOf(pending to null, expected to null))
+        }
 
     fun settle(expected: String) =
         synchronized(prefs) {

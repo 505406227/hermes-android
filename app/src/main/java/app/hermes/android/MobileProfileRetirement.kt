@@ -194,12 +194,29 @@ internal fun Context.stopMobileProfile(
                 ?.let { metadata.clear(it) }
         }
         if (existing != null && target.matches(existing)) {
+            MobileGrantStore.forContext(this).bumpSessionEpoch(existing)
             MobileConnectorBackgroundRegistry.clearBinding(
                 existing,
                 metadataStore = metadata,
                 clearPersisted = clearPersisted,
             )
             MobileConnectorBackgroundService.stop(this)
+        } else {
+            runCatching {
+                val reg = MobileRegistration(this, account.storage, profile, false)
+                val deviceId = reg.activeDeviceId ?: return@runCatching
+                MobileGrantStore.forContext(this).bumpSessionEpoch(
+                    MobileGrantSubject(
+                        serverOrigin =
+                            account.api.origin
+                                .toString()
+                                .removeSuffix("/"),
+                        accountIdentity = account.storage.identity,
+                        deviceId = deviceId,
+                        botProfile = profile,
+                    ),
+                )
+            }
         }
     }
 }

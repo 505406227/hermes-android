@@ -526,8 +526,7 @@ internal class MobileRange(
                     } else {
                         it.calendarId in calendarIds
                     }
-                }
-                .sortedWith(compareBy<MobileCalendarEventDetail> { it.start }.thenBy { it.end }.thenBy { it.id })
+                }.sortedWith(compareBy<MobileCalendarEventDetail> { it.start }.thenBy { it.end }.thenBy { it.id })
         val array = JSONArray()
         var truncated = false
         var estimatedBytes = 512
@@ -548,7 +547,7 @@ internal class MobileRange(
                         if (item.attendees.isNotEmpty()) put("attendees", JSONArray(item.attendees))
                         if (item.reminderMinutes.isNotEmpty()) put("reminder_minutes", JSONArray(item.reminderMinutes))
                     }
-            val itemBytes = obj.toString().encodeToByteArray().size + 2
+            val itemBytes = jsonAsciiEscapedByteSize(obj.toString()) + 2
             if (estimatedBytes + itemBytes > maxResultBytes) {
                 truncated = true
                 break

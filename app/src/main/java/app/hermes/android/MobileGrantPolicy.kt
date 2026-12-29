@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal const val UPSTREAM_CONNECTOR_PROTOCOL_VERSION = 2
 internal const val UPSTREAM_MAX_RESULT_BYTES = 128_000
@@ -663,8 +664,10 @@ internal data class MobileDataScope(
                 return ScopeMatchResult.OutOfScope("未配置允许访问的日历范围")
             }
             if (request.operation.isMutating && request.requestedCalendarIds.isEmpty()) {
+                val effectiveWritable =
+                    request.writableCalendarIds?.let { calendarIds.intersect(it) } ?: calendarIds
                 val singleCalendarCreate =
-                    request.operation == MobileOperationType.CREATE && calendarIds.size == 1
+                    request.operation == MobileOperationType.CREATE && effectiveWritable.size == 1
                 if (!singleCalendarCreate) {
                     return ScopeMatchResult.OutOfScope(
                         if (request.operation == MobileOperationType.CREATE) {
@@ -1075,6 +1078,7 @@ internal data class MobileActionAccessRequest(
     val taskId: String? = null,
     val sessionId: String? = null,
     val requestedCalendarIds: Set<String> = emptySet(),
+    val writableCalendarIds: Set<String>? = null,
     val requestedCalendarDetails: CalendarDetailLevel? = null,
     val requestedWindowDays: Double? = null,
     val requestedFields: Set<String> = emptySet(),
@@ -1123,12 +1127,14 @@ internal sealed interface MobileGrantDecision {
     data class AllowAutonomous(
         val grant: MobileCapabilityGrant,
         val generation: Long,
+        val subjectGeneration: Long = 0L,
     ) : MobileGrantDecision
 
     data class RequireConfirmation(
         val reason: ConfirmationReason,
         val grant: MobileCapabilityGrant?,
         val detail: String,
+        val review: MobileActionReview? = null,
     ) : MobileGrantDecision
 
     data class Deny(
@@ -1284,7 +1290,7 @@ internal class MobileGrantPolicyEngine(
                 }
                 continue
             }
-            return MobileGrantDecision.AllowAutonomous(grant, generation)
+            return MobileGrantDecision.AllowAutonomous(grant, generation, store.subjectGenerationFor(request.subject))
         }
 
         return bestFallback ?: MobileGrantDecision.RequireConfirmation(
@@ -1341,10 +1347,15 @@ internal class MobileExecutionHandle internal constructor(
     val originalRequest: MobileActionAccessRequest,
     val capturedSubjectGeneration: Long,
     val capturedCapabilityGeneration: Long,
+    val capturedSessionCapGeneration: Long = 0L,
     internal val onCancel: () -> Unit,
 ) {
     internal val cancelled = AtomicBoolean(false)
     internal val consumedBySelf = AtomicBoolean(false)
+
+    @Volatile internal var resolvedHealthMetrics: Set<String>? = null
+
+    @Volatile internal var usedHealthHistory: Boolean = false
 
     val isCancelled: Boolean
         get() = cancelled.get()
@@ -1360,7 +1371,11 @@ internal class MobileGrantRuntime private constructor() {
     val listeners = java.util.concurrent.CopyOnWriteArrayList<(MobileGrantSubject?) -> Unit>()
     val blocked = mutableSetOf<String>()
     val active = ConcurrentHashMap<String, MobileExecutionHandle>()
+    val pendingDeliveries = ConcurrentHashMap<String, MobileExecutionHandle>()
     val revokedRequests = ConcurrentHashMap<String, Long>()
+    val stopEpochs = ConcurrentHashMap<String, AtomicLong>()
+    val sessionCaps = ConcurrentHashMap<String, MobileSessionScopeCap>()
+    val nextCapGeneration = AtomicLong(1L)
     val ledgerLock = Any()
     val ledgerEntries = ArrayDeque<MobileExecutionLedgerEntry>()
     val ledger = MutableStateFlow<List<MobileExecutionLedgerEntry>>(emptyList())
@@ -1386,6 +1401,7 @@ internal class MobileExecutionCoordinator(
     private val clockWallMs: () -> Long = System::currentTimeMillis,
 ) {
     private val active = store.runtime.active
+    private val pendingDeliveries = store.runtime.pendingDeliveries
     private val revokedRequests = store.runtime.revokedRequests
     private val ledgerLock = store.runtime.ledgerLock
     private val ledgerEntries = store.runtime.ledgerEntries
@@ -1411,10 +1427,84 @@ internal class MobileExecutionCoordinator(
         return store.isRequestRevoked(subject, requestId, nowWallMs)
     }
 
-    private fun recordRevokedFence(
+    private fun handlePermitsLockState(
+        handle: MobileExecutionHandle,
+        screenUnlocked: Boolean?,
+    ): Boolean {
+        if (screenUnlocked != false) return true
+        val grantId = handle.grantId ?: return true
+        val grant = store.grantById(handle.subject, grantId) ?: return false
+        return if (handle.originalRequest.inForeground) {
+            grant.allowScreenLocked
+        } else {
+            grant.allowBackground && grant.allowScreenLocked
+        }
+    }
+
+    fun beginResultDelivery(
+        handle: MobileExecutionHandle,
+        nowWallMs: Long = clockWallMs(),
+    ): Boolean {
+        if (!isHandleValid(handle, nowWallMs)) return false
+        pendingDeliveries[handle.entryId] = handle
+        return if (isHandleValid(handle, nowWallMs)) {
+            true
+        } else {
+            pendingDeliveries.remove(handle.entryId, handle)
+            false
+        }
+    }
+
+    fun endResultDelivery(handle: MobileExecutionHandle) {
+        pendingDeliveries.remove(handle.entryId, handle)
+    }
+
+    fun hasTrackedRequest(
+        subject: MobileGrantSubject,
+        requestId: String,
+    ): Boolean =
+        active.values.any { it.subject.matches(subject) && it.requestId == requestId } ||
+            pendingDeliveries.values.any { it.subject.matches(subject) && it.requestId == requestId }
+
+    fun hasValidActiveRequest(
+        subject: MobileGrantSubject,
+        requestId: String,
+        nowWallMs: Long = clockWallMs(),
+        screenUnlocked: Boolean? = null,
+    ): Boolean =
+        active.values.any { handle ->
+            handle.subject.matches(subject) &&
+                handle.requestId == requestId &&
+                isHandleValid(handle, nowWallMs) &&
+                handlePermitsLockState(handle, screenUnlocked)
+        } ||
+            pendingDeliveries.values.any { handle ->
+                handle.subject.matches(subject) &&
+                    handle.requestId == requestId &&
+                    isHandleValid(handle, nowWallMs) &&
+                    handlePermitsLockState(handle, screenUnlocked)
+            }
+
+    fun hasValidActiveOrDeliveringForSubject(
+        subject: MobileGrantSubject,
+        nowWallMs: Long = clockWallMs(),
+        screenUnlocked: Boolean? = null,
+    ): Boolean =
+        active.values.any { handle ->
+            handle.subject.matches(subject) &&
+                isHandleValid(handle, nowWallMs) &&
+                handlePermitsLockState(handle, screenUnlocked)
+        } ||
+            pendingDeliveries.values.any { handle ->
+                handle.subject.matches(subject) &&
+                    isHandleValid(handle, nowWallMs) &&
+                    handlePermitsLockState(handle, screenUnlocked)
+            }
+
+    fun recordRevokedFence(
         subject: MobileGrantSubject,
         requestIds: Collection<String>,
-        nowWallMs: Long,
+        nowWallMs: Long = clockWallMs(),
     ) {
         if (requestIds.isEmpty()) return
         for (id in requestIds) {
@@ -1432,6 +1522,9 @@ internal class MobileExecutionCoordinator(
         autonomous: Boolean,
         scopeSummary: String,
         initialStatus: MobileExecutionStatus = MobileExecutionStatus.QUEUED,
+        expectedSubjectGeneration: Long? = null,
+        expectedCapabilityGeneration: Long? = null,
+        expectedGrant: MobileCapabilityGrant? = null,
         onCancel: () -> Unit = {},
     ): MobileExecutionHandle? {
         if (isRequestRevoked(request.subject, request.requestId, request.nowWallMs)) {
@@ -1448,6 +1541,22 @@ internal class MobileExecutionCoordinator(
         }
         val subjectGen = store.subjectGenerationFor(request.subject)
         val capGen = store.capabilityGenerationFor(request.subject, request.capability)
+        val staleVersion =
+            (expectedSubjectGeneration != null && subjectGen != expectedSubjectGeneration) ||
+                (expectedCapabilityGeneration != null && capGen != expectedCapabilityGeneration) ||
+                (expectedGrant != null && store.grantById(request.subject, expectedGrant.grantId) != expectedGrant)
+        if (staleVersion) {
+            recordStandalone(
+                request = request,
+                grantId = grant?.grantId,
+                autonomous = autonomous,
+                scopeSummary = scopeSummary,
+                status = MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                summary = "",
+                error = "授权版本已变更，已放弃旧判定",
+            )
+            return null
+        }
         if (grant != null && !store.isGrantStillActive(request.subject, grant.grantId, request.nowWallMs)) {
             recordRevokedFence(request.subject, listOf(request.requestId), request.nowWallMs)
             recordStandalone(
@@ -1476,6 +1585,7 @@ internal class MobileExecutionCoordinator(
                 originalRequest = request,
                 capturedSubjectGeneration = subjectGen,
                 capturedCapabilityGeneration = capGen,
+                capturedSessionCapGeneration = store.activeSessionScopeCap(request.subject)?.generation ?: 0L,
                 onCancel = onCancel,
             )
         active[entryId] = handle
@@ -1522,6 +1632,8 @@ internal class MobileExecutionCoordinator(
         if (store.capabilityGenerationFor(handle.subject, handle.capability) != handle.capturedCapabilityGeneration) {
             return false
         }
+        val liveCapGen = store.activeSessionScopeCap(handle.subject)?.generation ?: 0L
+        if (liveCapGen != handle.capturedSessionCapGeneration) return false
         val grantId = handle.grantId ?: return true
         if (handle.consumedBySelf.get()) {
             val grant = store.grantById(handle.subject, grantId) ?: return false
@@ -1552,17 +1664,27 @@ internal class MobileExecutionCoordinator(
     ): Boolean {
         if (handle.grantDuration != MobileGrantDuration.ONCE) return true
         val grantId = handle.grantId ?: return false
-        val consumed = store.consumeOnceGrant(handle.subject, grantId, nowWallMs)
-        if (consumed) handle.consumedBySelf.set(true)
-        return consumed
+        return store.consumeOnceGrant(
+            subject = handle.subject,
+            grantId = grantId,
+            nowWallMs = nowWallMs,
+            onConsumedBeforeNotify = { handle.consumedBySelf.set(true) },
+        )
     }
 
     fun completeSucceeded(
         handle: MobileExecutionHandle,
         summary: String,
         nowWallMs: Long = clockWallMs(),
+        awaitingDelivery: Boolean = false,
     ) {
+        if (awaitingDelivery && isHandleValid(handle, nowWallMs)) {
+            pendingDeliveries[handle.entryId] = handle
+        }
         active.remove(handle.entryId, handle)
+        if (awaitingDelivery && !isHandleValid(handle, nowWallMs)) {
+            pendingDeliveries.remove(handle.entryId, handle)
+        }
         updateEntry(handle.entryId) {
             if (it.status.terminal) {
                 it
@@ -1582,8 +1704,15 @@ internal class MobileExecutionCoordinator(
         error: String,
         status: MobileExecutionStatus = MobileExecutionStatus.FAILED,
         nowWallMs: Long = clockWallMs(),
+        awaitingDelivery: Boolean = false,
     ) {
+        if (awaitingDelivery && isHandleValid(handle, nowWallMs)) {
+            pendingDeliveries[handle.entryId] = handle
+        }
         active.remove(handle.entryId, handle)
+        if (awaitingDelivery && !isHandleValid(handle, nowWallMs)) {
+            pendingDeliveries.remove(handle.entryId, handle)
+        }
         updateEntry(handle.entryId) {
             if (it.status.terminal) {
                 it
@@ -1594,6 +1723,24 @@ internal class MobileExecutionCoordinator(
                     error = error,
                 )
             }
+        }
+    }
+
+    /** Preserves truthful local completion metadata even when stop/revocation raced after commit. */
+    fun recordLocalOutcomeAfterRevocation(
+        handle: MobileExecutionHandle,
+        summary: String,
+        nowWallMs: Long = clockWallMs(),
+    ) {
+        active.remove(handle.entryId, handle)
+        pendingDeliveries.remove(handle.entryId, handle)
+        updateEntry(handle.entryId) {
+            it.copy(
+                status = if (it.status.terminal) it.status else MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                finishedAtWallMs = it.finishedAtWallMs ?: nowWallMs,
+                summary = summary,
+                error = "本机操作已完成，但随后因停止或撤权未向服务器回报",
+            )
         }
     }
 
@@ -1631,7 +1778,9 @@ internal class MobileExecutionCoordinator(
         entryId: String,
         nowWallMs: Long = clockWallMs(),
     ): Boolean {
-        val handle = active.remove(entryId) ?: return false
+        val activeHandle = active.remove(entryId)
+        val deliveryHandle = pendingDeliveries.remove(entryId)
+        val handle = activeHandle ?: deliveryHandle ?: return false
         handle.cancelled.set(true)
         recordRevokedFence(handle.subject, listOf(handle.requestId), nowWallMs)
         updateEntry(entryId) {
@@ -1740,6 +1889,30 @@ internal class MobileExecutionCoordinator(
         return cancelMatching(nowWallMs) { true }
     }
 
+    internal fun activateSessionScopeCap(
+        subject: MobileGrantSubject,
+        cap: MobileSessionScopeCap,
+        nowWallMs: Long = clockWallMs(),
+    ): MobileSessionScopeCap {
+        val activeCap = store.activateSessionScopeCap(subject, cap)
+        cancelMatching(nowWallMs) { handle ->
+            handle.subject.matches(subject) && handle.capturedSessionCapGeneration != activeCap.generation
+        }
+        return activeCap
+    }
+
+    internal fun clearSessionScopeCap(
+        subject: MobileGrantSubject,
+        expectedGeneration: Long,
+        nowWallMs: Long = clockWallMs(),
+    ) {
+        if (store.clearSessionScopeCap(subject, expectedGeneration)) {
+            cancelMatching(nowWallMs) { handle ->
+                handle.subject.matches(subject) && handle.capturedSessionCapGeneration == expectedGeneration
+            }
+        }
+    }
+
     fun entriesFor(subject: MobileGrantSubject): List<MobileExecutionLedgerEntry> =
         synchronized(ledgerLock) {
             ledgerEntries.filter { it.subject.matches(subject) }.reversed()
@@ -1756,13 +1929,19 @@ internal class MobileExecutionCoordinator(
         nowWallMs: Long,
         predicate: (MobileExecutionHandle) -> Boolean,
     ): Int {
-        val matched = active.values.filter(predicate)
+        val matched =
+            buildMap {
+                active.values.filter(predicate).forEach { put(it.entryId, it) }
+                pendingDeliveries.values.filter(predicate).forEach { put(it.entryId, it) }
+            }.values
         val bySubject = linkedMapOf<MobileGrantSubject, MutableList<String>>()
         var cancelledCount = 0
         for (handle in matched) {
             handle.cancelled.set(true)
             bySubject.getOrPut(handle.subject) { mutableListOf() }.add(handle.requestId)
-            if (active.remove(handle.entryId, handle)) {
+            val removedActive = active.remove(handle.entryId, handle)
+            val removedDelivery = pendingDeliveries.remove(handle.entryId, handle)
+            if (removedActive || removedDelivery) {
                 cancelledCount++
                 updateEntry(handle.entryId) {
                     if (it.status.terminal) {
@@ -2129,4 +2308,73 @@ private fun JSONObject.optLongOrNull(key: String): Long? {
 private fun JSONObject.optNonBlankString(key: String): String? {
     if (!has(key) || isNull(key)) return null
     return (opt(key) as? String)?.takeIf { it.isNotBlank() }
+}
+
+internal data class MobileSessionScopeCap(
+    val generation: Long = 0L,
+    val allowedOperations: Set<String>,
+    val allowedCapabilities: Set<MobileCapability>,
+    val allowedCalendarIds: Set<String> = emptySet(),
+    val calendarFingerprint: String? = null,
+    val calendarAlias: String? = null,
+    val calendarLabel: String? = null,
+    val maxCalendarDetailLevel: CalendarDetailLevel? = null,
+    val requirePerActionConfirmation: Boolean = true,
+    val allowBackground: Boolean = false,
+) {
+    fun toWireRegistration(): ConnectorWireRegistration {
+        val grants = linkedSetOf<String>()
+        val aliases = mutableListOf<ConnectorCalendarAlias>()
+        val canReadCal = "calendar.events" in allowedOperations && allowedCalendarIds.isNotEmpty()
+        val canWriteCal = "calendar.create" in allowedOperations && allowedCalendarIds.isNotEmpty()
+        if (canReadCal) grants.add("calendar.read")
+        if (canWriteCal) grants.add("calendar.write")
+        if (canReadCal || canWriteCal) {
+            for (calId in allowedCalendarIds.sorted()) {
+                aliases.add(
+                    ConnectorCalendarAlias(
+                        id = if (allowedCalendarIds.size == 1 && !calendarAlias.isNullOrBlank()) calendarAlias else calId,
+                        title = if (canWriteCal) (calendarLabel ?: "指定日历") else "手机忙闲",
+                        writable = canWriteCal,
+                    ),
+                )
+            }
+        }
+        if ("location.current" in allowedOperations) grants.add("location.read")
+        if (allowedOperations.any { it.startsWith("alarms.") || it == "timers.start" }) grants.add("alarms.manage")
+        return ConnectorWireRegistration(
+            grants = grants,
+            calendarAliases = aliases,
+        )
+    }
+}
+
+/**
+ * Returns `true` only when no permitting grants remain solely because a `ONCE` grant was naturally
+ * consumed (never retired, never `DENY`, no revocation at or after consumption, and any earlier
+ * revocation was already confirmed synced before this depletion).
+ */
+internal fun isNaturalOnceDepletionWithoutRevocation(
+    store: MobileGrantStore,
+    subject: MobileGrantSubject,
+    nowWallMs: Long = System.currentTimeMillis(),
+    lastConfirmedSyncWallMs: Long? = null,
+): Boolean {
+    if (store.isRetired(subject) || hasAnyPermittingGrant(store, subject, nowWallMs)) return false
+    val all = store.grantsFor(subject, includeInactive = true, nowWallMs = nowWallMs)
+    if (all.isEmpty() || all.any { !it.isRevoked && it.duration == MobileGrantDuration.DENY }) return false
+    val latestConsumed =
+        all
+            .filter { it.duration == MobileGrantDuration.ONCE && !it.isRevoked && it.consumedAtWallMs != null }
+            .maxOfOrNull { it.consumedAtWallMs ?: Long.MIN_VALUE }
+            ?: return false
+    val latestRevoked =
+        all
+            .filter { it.isRevoked }
+            .maxOfOrNull { it.revokedAtWallMs ?: Long.MAX_VALUE }
+            ?: Long.MIN_VALUE
+    if (latestRevoked != Long.MIN_VALUE) {
+        if (lastConfirmedSyncWallMs == null || latestRevoked >= lastConfirmedSyncWallMs) return false
+    }
+    return latestConsumed > latestRevoked
 }

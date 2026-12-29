@@ -241,9 +241,63 @@ internal interface CalendarProviderBackend {
 
     fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord
 
+    fun createEvent(
+        input: MobileCalendarCreateInput,
+        beforeCommit: () -> Unit,
+    ): MobileCalendarEventRecord {
+        beforeCommit()
+        return createEvent(input)
+    }
+
+    fun createEvent(
+        input: MobileCalendarCreateInput,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): MobileCalendarEventRecord {
+        val created = createEvent(input, beforeCommit)
+        onCommitted()
+        return created
+    }
+
     fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord
 
+    fun updateEvent(
+        input: MobileCalendarUpdateInput,
+        beforeCommit: () -> Unit,
+    ): MobileCalendarEventRecord {
+        beforeCommit()
+        return updateEvent(input)
+    }
+
+    fun updateEvent(
+        input: MobileCalendarUpdateInput,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): MobileCalendarEventRecord {
+        val updated = updateEvent(input, beforeCommit)
+        onCommitted()
+        return updated
+    }
+
     fun deleteEvent(eventId: String): Boolean
+
+    fun deleteEvent(
+        eventId: String,
+        beforeCommit: () -> Unit,
+    ): Boolean {
+        beforeCommit()
+        return deleteEvent(eventId)
+    }
+
+    fun deleteEvent(
+        eventId: String,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): Boolean {
+        val deleted = deleteEvent(eventId, beforeCommit)
+        if (deleted) onCommitted()
+        return deleted
+    }
 }
 
 internal data class ValidatedCalendarReadRequest(
@@ -267,6 +321,21 @@ internal class MobileCalendarExecutor(
         check(backend.hasReadPermission()) { "Calendar read permission not granted" }
         return backend.listCalendars(includeReadOnly)
     }
+
+    fun writableCalendarIds(): Set<String> =
+        if (!backend.hasWritePermission()) {
+            emptySet()
+        } else {
+            runCatching { backend.listCalendars(includeReadOnly = false).mapTo(hashSetOf()) { it.id } }
+                .getOrDefault(emptySet())
+        }
+
+    fun findEventCalendarId(eventId: String): String? =
+        if (eventId.isBlank() || !backend.hasWritePermission()) {
+            null
+        } else {
+            runCatching { backend.getEventById(eventId)?.calendarId }.getOrNull()
+        }
 
     fun preflightWireEvents(
         arguments: JSONObject,
@@ -302,13 +371,16 @@ internal class MobileCalendarExecutor(
         allowedCalendarIds: Set<String>,
         maxEvents: Int? = null,
         maxWindowDays: Int? = null,
+        checkActive: () -> Unit = {},
     ): JSONObject {
         val validated = preflightWireEvents(arguments, allowedCalendarIds, maxWindowDays)
+        checkActive()
         val events =
             backend
                 .queryEvents(validated.calendarIds, validated.start, validated.end, zoneProvider())
                 .filter { it.end.isAfter(validated.start) && it.start.isBefore(validated.end) }
                 .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
+        checkActive()
         val bounded = if (maxEvents != null && maxEvents > 0) events.take(maxEvents) else events
         return JSONObject()
             .put("events", JSONArray(bounded.map { it.toWireJson() }))
@@ -325,8 +397,10 @@ internal class MobileCalendarExecutor(
         allowedCalendarIds: Set<String>,
         maxWindowDays: Int? = null,
         maxIntervals: Int? = null,
+        checkActive: () -> Unit = {},
     ): JSONObject {
         val validated = preflightWireEvents(arguments, allowedCalendarIds, maxWindowDays)
+        checkActive()
         val events =
             backend
                 .queryEvents(validated.calendarIds, validated.start, validated.end, zoneProvider())
@@ -336,6 +410,7 @@ internal class MobileCalendarExecutor(
                         it.end.isAfter(validated.start) &&
                         it.start.isBefore(validated.end)
                 }.sortedBy { it.start }
+        checkActive()
         val merged = mutableListOf<Pair<Instant, Instant>>()
         for (event in events) {
             val from = maxOf(event.start, validated.start)
@@ -434,15 +509,19 @@ internal class MobileCalendarExecutor(
         arguments: JSONObject,
         writableCalendarIds: Set<String>,
         defaultCalendarId: String? = null,
+        beforeCommit: () -> Unit = {},
+        onCommitted: () -> Unit = {},
     ): JSONObject {
         val input = preflightWireCreate(arguments, writableCalendarIds, defaultCalendarId)
-        val created = backend.createEvent(input)
+        val created = backend.createEvent(input, beforeCommit, onCommitted)
         return created.toWireJson().put("created", true)
     }
 
     fun updateEvent(
         input: MobileCalendarUpdateInput,
         writableCalendarIds: Set<String>,
+        beforeCommit: () -> Unit = {},
+        onCommitted: () -> Unit = {},
     ): MobileCalendarEventRecord {
         check(backend.hasWritePermission()) { "Calendar write permission not granted" }
         require(input.eventId.isNotBlank()) { "eventId is required" }
@@ -470,12 +549,14 @@ internal class MobileCalendarExecutor(
         input.reminderMinutes?.forEach { minutes ->
             require(minutes in 0..40_320) { "Reminder minutes out of range: $minutes" }
         }
-        return backend.updateEvent(input)
+        return backend.updateEvent(input, beforeCommit, onCommitted)
     }
 
     fun deleteEvent(
         eventId: String,
         writableCalendarIds: Set<String>,
+        beforeCommit: () -> Unit = {},
+        onCommitted: () -> Unit = {},
     ): Boolean {
         check(backend.hasWritePermission()) { "Calendar write permission not granted" }
         require(eventId.isNotBlank()) { "eventId is required" }
@@ -484,7 +565,7 @@ internal class MobileCalendarExecutor(
         require(existing.calendarId in effectiveWritable) {
             "Calendar ${existing.calendarId} is not shared for deletion"
         }
-        return backend.deleteEvent(eventId)
+        return backend.deleteEvent(eventId, beforeCommit, onCommitted)
     }
 
     /** Finds all overlapping non-canceled busy event pairs. */
@@ -904,7 +985,18 @@ internal class AndroidCalendarProviderBackend(
             }
         }
 
-    override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord {
+    override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord = createEvent(input, {}, {})
+
+    override fun createEvent(
+        input: MobileCalendarCreateInput,
+        beforeCommit: () -> Unit,
+    ): MobileCalendarEventRecord = createEvent(input, beforeCommit) {}
+
+    override fun createEvent(
+        input: MobileCalendarCreateInput,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): MobileCalendarEventRecord {
         check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
         val calId = requireNotNull(input.calendarId?.toLongOrNull()) { "Numeric calendarId required" }
         val (dtStartMs, dtEndMs) =
@@ -929,10 +1021,12 @@ internal class AndroidCalendarProviderBackend(
                     put(Events.DTEND, dtEndMs)
                 }
             }
+        beforeCommit()
         val uri =
             wrapCalendarPermission {
                 checkNotNull(resolver.insert(Events.CONTENT_URI, values)) { "Failed to insert event" }
             }
+        onCommitted()
         val eventId = ContentUris.parseId(uri)
         check(eventId > 0L) { "Invalid inserted event id" }
         wrapCalendarPermission { replaceEventReminders(eventId, input.reminderMinutes) }
@@ -943,7 +1037,18 @@ internal class AndroidCalendarProviderBackend(
         return created
     }
 
-    override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord {
+    override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord = updateEvent(input, {}, {})
+
+    override fun updateEvent(
+        input: MobileCalendarUpdateInput,
+        beforeCommit: () -> Unit,
+    ): MobileCalendarEventRecord = updateEvent(input, beforeCommit) {}
+
+    override fun updateEvent(
+        input: MobileCalendarUpdateInput,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): MobileCalendarEventRecord {
         check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
         val eventId = requireNotNull(input.eventId.toLongOrNull()) { "Numeric eventId required" }
         val existing = requireNotNull(getEventById(input.eventId)) { "Event not found" }
@@ -1002,23 +1107,47 @@ internal class AndroidCalendarProviderBackend(
                     }
                 }
             }
+        var committed = false
         if (values.size() > 0) {
+            beforeCommit()
             val uri = ContentUris.withAppendedId(Events.CONTENT_URI, eventId)
             val updatedRows = wrapCalendarPermission { resolver.update(uri, values, null, null) }
+            if (updatedRows > 0) {
+                committed = true
+                onCommitted()
+            }
             check(updatedRows > 0) { "Calendar provider did not update event $eventId" }
         }
         if (input.reminderMinutes != null) {
+            if (!committed) beforeCommit()
             wrapCalendarPermission { replaceEventReminders(eventId, input.reminderMinutes) }
+            if (!committed) {
+                onCommitted()
+            }
         }
         return checkNotNull(getEventById(input.eventId)) { "Failed to read back updated event" }
     }
 
-    override fun deleteEvent(eventId: String): Boolean =
+    override fun deleteEvent(eventId: String): Boolean = deleteEvent(eventId, {}, {})
+
+    override fun deleteEvent(
+        eventId: String,
+        beforeCommit: () -> Unit,
+    ): Boolean = deleteEvent(eventId, beforeCommit) {}
+
+    override fun deleteEvent(
+        eventId: String,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): Boolean =
         wrapCalendarPermission {
             check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
             val numericId = eventId.toLongOrNull() ?: return@wrapCalendarPermission false
+            beforeCommit()
             val uri = ContentUris.withAppendedId(Events.CONTENT_URI, numericId)
-            resolver.delete(uri, null, null) > 0
+            val deleted = resolver.delete(uri, null, null) > 0
+            if (deleted) onCommitted()
+            deleted
         }
 
     private inline fun <T> wrapCalendarPermission(block: () -> T): T =

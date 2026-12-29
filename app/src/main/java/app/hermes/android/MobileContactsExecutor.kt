@@ -59,6 +59,16 @@ internal interface ContactsProviderBackend {
         limit: Int,
         fields: Set<String>,
     ): List<ContactRecord>
+
+    fun searchContacts(
+        query: String,
+        limit: Int,
+        fields: Set<String>,
+        checkActive: () -> Unit,
+    ): List<ContactRecord> {
+        checkActive()
+        return searchContacts(query, limit, fields)
+    }
 }
 
 internal data class ValidatedContactsSearch(
@@ -100,13 +110,20 @@ internal class MobileContactsExecutor(
     fun executeWireSearch(
         arguments: JSONObject,
         allowedFields: Set<String>,
+        checkActive: () -> Unit = {},
     ): JSONObject {
         val validated = preflightWireSearch(arguments, allowedFields)
+        checkActive()
 
         val matches =
             backend
-                .searchContacts(query = validated.query, limit = validated.limit, fields = validated.fields)
-                .take(validated.limit)
+                .searchContacts(
+                    query = validated.query,
+                    limit = validated.limit,
+                    fields = validated.fields,
+                    checkActive = checkActive,
+                ).take(validated.limit)
+        checkActive()
         return JSONObject()
             .put("contacts", JSONArray(matches.map { it.toScopedWireJson(validated.fields) }))
             .put("count", matches.size)
@@ -173,9 +190,16 @@ internal class AndroidContactsProviderBackend(
         query: String,
         limit: Int,
         fields: Set<String>,
+    ): List<ContactRecord> = searchContacts(query, limit, fields) {}
+
+    override fun searchContacts(
+        query: String,
+        limit: Int,
+        fields: Set<String>,
+        checkActive: () -> Unit,
     ): List<ContactRecord> =
         try {
-            searchContactsUnchecked(query, limit, fields)
+            searchContactsUnchecked(query, limit, fields, checkActive)
         } catch (error: SecurityException) {
             throw IllegalStateException("READ_CONTACTS permission not granted", error)
         }
@@ -184,7 +208,9 @@ internal class AndroidContactsProviderBackend(
         query: String,
         limit: Int,
         fields: Set<String>,
+        checkActive: () -> Unit,
     ): List<ContactRecord> {
+        checkActive()
         check(hasReadPermission()) { "READ_CONTACTS not granted" }
         val trimmed = query.trim()
         if (trimmed.isEmpty() || limit <= 0) return emptyList()
@@ -201,6 +227,7 @@ internal class AndroidContactsProviderBackend(
                 "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} ASC",
             )?.use { cursor ->
                 while (cursor.moveToNext() && matchedIds.size < limit) {
+                    checkActive()
                     val id = cursor.getString(0) ?: continue
                     val name = cursor.getString(1).orEmpty()
                     matchedIds.putIfAbsent(id, name)
@@ -209,6 +236,7 @@ internal class AndroidContactsProviderBackend(
 
         // 2. Match by email address only when "email" is in shared contact_fields (no privacy oracle)
         if (matchedIds.size < limit && "email" in fields) {
+            checkActive()
             resolver
                 .query(
                     CommonDataKinds.Email.CONTENT_URI,
@@ -218,6 +246,7 @@ internal class AndroidContactsProviderBackend(
                     null,
                 )?.use { cursor ->
                     while (cursor.moveToNext() && matchedIds.size < limit) {
+                        checkActive()
                         val id = cursor.getString(0) ?: continue
                         val name = cursor.getString(1).orEmpty()
                         matchedIds.putIfAbsent(id, name)
@@ -228,6 +257,7 @@ internal class AndroidContactsProviderBackend(
         // 3. Match by phone number only when "phone" is in shared contact_fields (no privacy oracle)
         val digits = normalizePhoneDigits(trimmed)
         if (matchedIds.size < limit && "phone" in fields && digits.length >= 3) {
+            checkActive()
             val digitPattern = "%${escapeSqlLikeLiteral(digits)}%"
             resolver
                 .query(
@@ -244,6 +274,7 @@ internal class AndroidContactsProviderBackend(
                     null,
                 )?.use { cursor ->
                     while (cursor.moveToNext() && matchedIds.size < limit) {
+                        checkActive()
                         val id = cursor.getString(0) ?: continue
                         val name = cursor.getString(1).orEmpty()
                         matchedIds.putIfAbsent(id, name)
@@ -252,6 +283,7 @@ internal class AndroidContactsProviderBackend(
         }
 
         return matchedIds.entries.take(limit).map { (contactId, displayName) ->
+            checkActive()
             ContactRecord(
                 id = contactId,
                 displayName = displayName,

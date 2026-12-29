@@ -29,6 +29,8 @@ internal class MobilePlace private constructor(
         wallMs: Long,
     ): Boolean = elapsedMs - elapsed in 0L..300_000L && wallMs - time in -5_000L..300_000L
 
+    fun isWallFresh(wallMs: Long): Boolean = wallMs - time in -5_000L..300_000L
+
     fun answer() = mobileResult("succeeded").put("data", JSONObject(fields))
 
     override fun toString() = "MobilePlace($precision)"

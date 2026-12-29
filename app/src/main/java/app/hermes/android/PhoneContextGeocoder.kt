@@ -4,6 +4,8 @@ import android.content.Context
 import android.location.Address
 import android.location.Geocoder
 import android.os.SystemClock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -18,11 +20,16 @@ private data class CityLookup(
 
 @Volatile private var lastCity: CityLookup? = null
 
+internal fun clearPhoneCityCache() {
+    lastCity = null
+}
+
 internal suspend fun lookupPhoneCity(
     context: Context,
     fix: PhoneLocationFix,
     cityOnly: Boolean = false,
 ): String? {
+    currentCoroutineContext().ensureActive()
     val lat = cityLookupCoordinate(fix.latitude)
     val lon = cityLookupCoordinate(fix.longitude)
     val cached = lastCity
@@ -53,6 +60,7 @@ internal suspend fun lookupPhoneCity(
                 },
             )
         } ?: return null
+    currentCoroutineContext().ensureActive()
     val name = cityName(result.adminArea, result.locality, result.subAdminArea, cityOnly) ?: return null
     lastCity = CityLookup(lat, lon, name, SystemClock.elapsedRealtime(), cityOnly)
     return name
