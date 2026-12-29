@@ -6,6 +6,7 @@ import json
 import sys
 import tarfile
 import unittest
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -216,3 +217,197 @@ class PythonLayerDownloadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "image changed"):
             prepare.python_layers(self.cache, {**self.sources, "ociLayers": self.digests[::-1]})
         self.assertEqual(self.requests(), [self.AUTH, self.metadata])
+
+
+class ConnectorAndAnthropicPackagingTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.work = self.root / "work"
+        self.cache = self.root / "cache"
+        self.cache.mkdir()
+        catalog_dir = self.work / "source/plugin-catalog"
+        catalog_dir.mkdir(parents=True)
+        self.catalog = catalog_dir / f"{prepare.CONNECTOR_NAME}.yaml"
+        self.write_catalog()
+        self.manifest = b"name: hermes-mobile-app-connector\nkind: platform\nversion: \"2.0.4\"\n"
+        self.privacy = b"# synthetic privacy\n"
+        self.dashboard_manifest = json.dumps({
+            "name": prepare.CONNECTOR_NAME,
+            "version": prepare.CONNECTOR_VERSION,
+            "api": "plugin_api.py",
+        }).encode("utf-8")
+        self.dashboard_api = b"router = None\n"
+        self.archive = self.make_zip()
+        self.spec = {
+            prepare.CONNECTOR_SOURCE_KEY: {
+                "length": len(self.archive),
+                "sha256": hashlib.sha256(self.archive).hexdigest(),
+                "url": f"https://codeload.github.com/NousResearch/hermes-official-plugins/zip/{prepare.CONNECTOR_REV}",
+            }
+        }
+        self.archive_file = self.cache / prepare.CONNECTOR_SOURCE_KEY
+        self.archive_file.parent.mkdir(parents=True, exist_ok=True)
+        self.archive_file.write_bytes(self.archive)
+
+    def write_catalog(self, sha=prepare.CONNECTOR_REV, version=prepare.CONNECTOR_VERSION):
+        self.catalog.write_text(
+            f"name: {prepare.CONNECTOR_NAME}\n"
+            f"repo: {prepare.CONNECTOR_REPO}\n"
+            f"sha: {sha}\n"
+            f"subdir: {prepare.CONNECTOR_NAME}\n"
+            f'version: "{version}"\n',
+            encoding="utf-8",
+        )
+
+    def make_zip(self, manifest=None, privacy=None, dashboard_manifest=None, dashboard_api=None,
+                 extra_entries=(), comment=None):
+        buf = io.BytesIO()
+        prefix = f"hermes-official-plugins-{prepare.CONNECTOR_REV}/{prepare.CONNECTOR_NAME}/"
+        with zipfile.ZipFile(buf, "w") as z:
+            z.comment = prepare.CONNECTOR_REV.encode("ascii") if comment is None else comment
+            z.writestr(f"hermes-official-plugins-{prepare.CONNECTOR_REV}/LICENSE", b"MIT License\n")
+            z.writestr(f"hermes-official-plugins-{prepare.CONNECTOR_REV}/other-plugin/skip.py", b"x")
+            z.writestr(prefix + "plugin.yaml", self.manifest if manifest is None else manifest)
+            z.writestr(prefix + "push/privacy.py", self.privacy if privacy is None else privacy)
+            z.writestr(prefix + "__init__.py", b"def register(ctx): pass\n")
+            z.writestr(
+                prefix + "dashboard/manifest.json",
+                self.dashboard_manifest if dashboard_manifest is None else dashboard_manifest,
+            )
+            z.writestr(
+                prefix + "dashboard/plugin_api.py",
+                self.dashboard_api if dashboard_api is None else dashboard_api,
+            )
+            for name, data, attr in extra_entries:
+                info = zipfile.ZipInfo(name)
+                if attr is not None:
+                    info.external_attr = attr
+                z.writestr(info, data)
+        return buf.getvalue()
+
+    def test_export_wheels_requests_anthropic_extra_and_97_wheels(self):
+        calls = []
+
+        def fake_run(cmd, env=None, check=None, stdout=None):
+            calls.append(cmd)
+            if "export" in cmd:
+                Path(cmd[cmd.index("-o") + 1]).write_text("", encoding="utf-8")
+            elif "install" in cmd:
+                target = Path(cmd[cmd.index("--target") + 1])
+                target.mkdir(parents=True, exist_ok=True)
+                for idx in range(97):
+                    (target / f"pkg{idx}-1.0.dist-info").mkdir()
+
+        with patch("prepare.subprocess.run", side_effect=fake_run):
+            prepare.export_wheels(self.work, {"cpTarget": "aarch64-manylinux_2_36"}, self.cache, offline=True)
+        export_cmd = calls[0]
+        extras = [export_cmd[i + 1] for i, token in enumerate(export_cmd) if token == "--extra"]
+        self.assertEqual(extras, ["mcp", "documents", "anthropic"])
+        self.assertIn("--offline", calls[1])
+
+        def fake_run_95(cmd, env=None, check=None, stdout=None):
+            if "install" in cmd:
+                target = Path(cmd[cmd.index("--target") + 1])
+                for existing in target.glob("*.dist-info"):
+                    existing.rmdir()
+                for idx in range(95):
+                    (target / f"pkg{idx}-1.0.dist-info").mkdir()
+
+        with patch("prepare.subprocess.run", side_effect=fake_run_95), \
+                self.assertRaisesRegex(ValueError, "unexpected Python dependency count"):
+            prepare.export_wheels(self.work, {"cpTarget": "aarch64-manylinux_2_36"}, self.cache, offline=True)
+
+    def test_export_connector_extracts_verified_plugin_and_license_offline(self):
+        comp = self.root / "component-sources.json"
+        comp.write_text(json.dumps(self.spec), encoding="utf-8")
+        with patch.object(prepare, "ROOT", self.root), \
+                patch.object(prepare, "CONNECTOR_MANIFEST_SHA256", hashlib.sha256(self.manifest).hexdigest()), \
+                patch.object(prepare, "CONNECTOR_PRIVACY_SHA256", hashlib.sha256(self.privacy).hexdigest()), \
+                patch.object(prepare, "CONNECTOR_DASHBOARD_MANIFEST_SHA256",
+                             hashlib.sha256(self.dashboard_manifest).hexdigest()), \
+                patch.object(prepare, "CONNECTOR_DASHBOARD_API_SHA256",
+                             hashlib.sha256(self.dashboard_api).hexdigest()), \
+                patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network call")):
+            prepare.export_connector(self.work, self.cache, offline=True)
+        dest = self.work / "source/plugins" / prepare.CONNECTOR_NAME
+        self.assertEqual((dest / "plugin.yaml").read_bytes(), self.manifest)
+        self.assertEqual((dest / "push/privacy.py").read_bytes(), self.privacy)
+        self.assertEqual((dest / "dashboard/manifest.json").read_bytes(), self.dashboard_manifest)
+        self.assertEqual((dest / "dashboard/plugin_api.py").read_bytes(), self.dashboard_api)
+        self.assertEqual((dest / "LICENSE").read_bytes(), b"MIT License\n")
+        self.assertFalse((self.work / "source/plugins/other-plugin").exists())
+
+    def test_export_connector_rejects_tampered_manifest_privacy_catalog_and_traversal(self):
+        cases = (
+            ("manifest", self.make_zip(manifest=b"tampered"), prepare.CONNECTOR_REV, prepare.CONNECTOR_VERSION, "manifest"),
+            ("privacy", self.make_zip(privacy=b"tampered"), prepare.CONNECTOR_REV, prepare.CONNECTOR_VERSION, "privacy"),
+            ("dashboard_manifest", self.make_zip(dashboard_manifest=b"{}"), prepare.CONNECTOR_REV,
+             prepare.CONNECTOR_VERSION, "dashboard manifest"),
+            ("dashboard_api", self.make_zip(dashboard_api=b"tampered"), prepare.CONNECTOR_REV,
+             prepare.CONNECTOR_VERSION, "dashboard API"),
+            ("catalog", self.archive, "0" * 40, prepare.CONNECTOR_VERSION, "catalog"),
+            (
+                "traversal",
+                self.make_zip(extra_entries=((
+                    f"hermes-official-plugins-{prepare.CONNECTOR_REV}/{prepare.CONNECTOR_NAME}/../evil.py",
+                    b"x",
+                    None,
+                ),)),
+                prepare.CONNECTOR_REV,
+                prepare.CONNECTOR_VERSION,
+                "unexpected connector path",
+            ),
+            (
+                "symlink",
+                self.make_zip(extra_entries=((
+                    f"hermes-official-plugins-{prepare.CONNECTOR_REV}/{prepare.CONNECTOR_NAME}/link.py",
+                    b"target",
+                    0o120777 << 16,
+                ),)),
+                prepare.CONNECTOR_REV,
+                prepare.CONNECTOR_VERSION,
+                "unexpected connector path",
+            ),
+        )
+        for label, raw, sha, version, pattern in cases:
+            with self.subTest(label=label), TemporaryDirectory(dir=self.root) as tmp:
+                work = Path(tmp) / "work"
+                catalog_dir = work / "source/plugin-catalog"
+                catalog_dir.mkdir(parents=True)
+                (catalog_dir / f"{prepare.CONNECTOR_NAME}.yaml").write_text(
+                    f"name: {prepare.CONNECTOR_NAME}\nrepo: {prepare.CONNECTOR_REPO}\n"
+                    f'sha: {sha}\nsubdir: {prepare.CONNECTOR_NAME}\nversion: "{version}"\n',
+                    encoding="utf-8",
+                )
+                cache = Path(tmp) / "cache"
+                zpath = cache / prepare.CONNECTOR_SOURCE_KEY
+                zpath.parent.mkdir(parents=True)
+                zpath.write_bytes(raw)
+                spec = {
+                    prepare.CONNECTOR_SOURCE_KEY: {
+                        "length": len(raw),
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                        "url": f"https://codeload.github.com/NousResearch/hermes-official-plugins/zip/{prepare.CONNECTOR_REV}",
+                    }
+                }
+                (Path(tmp) / "component-sources.json").write_text(json.dumps(spec), encoding="utf-8")
+                with patch.object(prepare, "ROOT", Path(tmp)), \
+                        patch.object(prepare, "CONNECTOR_MANIFEST_SHA256", hashlib.sha256(self.manifest).hexdigest()), \
+                        patch.object(prepare, "CONNECTOR_PRIVACY_SHA256", hashlib.sha256(self.privacy).hexdigest()), \
+                        patch.object(prepare, "CONNECTOR_DASHBOARD_MANIFEST_SHA256",
+                                     hashlib.sha256(self.dashboard_manifest).hexdigest()), \
+                        patch.object(prepare, "CONNECTOR_DASHBOARD_API_SHA256",
+                                     hashlib.sha256(self.dashboard_api).hexdigest()), \
+                        self.assertRaisesRegex(ValueError, pattern):
+                    prepare.export_connector(work, cache, offline=True)
+
+    def test_export_connector_offline_missing_cache_fails_without_network(self):
+        self.archive_file.unlink()
+        comp = self.root / "component-sources.json"
+        comp.write_text(json.dumps(self.spec), encoding="utf-8")
+        with patch.object(prepare, "ROOT", self.root), \
+                patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network call")), \
+                self.assertRaisesRegex(SystemExit, "Cache missing"):
+            prepare.export_connector(self.work, self.cache, offline=True)

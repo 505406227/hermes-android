@@ -25,7 +25,11 @@ val runtimeFiles = layout.buildDirectory.dir("embedded/$abi")
 val provisionRuntime =
     tasks.register<Exec>("provisionRuntime") {
         onlyIf { prepared == null }
-        inputs.files(rootProject.fileTree("gateway/runtime") { include("**/*.py", "**/plugin.yaml", "sources.json") })
+        inputs.files(
+            rootProject.fileTree("gateway/runtime") {
+                include("**/*.py", "**/plugin.yaml", "sources.json", "component-sources.json")
+            },
+        )
         inputs.property("abi", abi)
         if (prepared == null) {
             outputs.file(archive)

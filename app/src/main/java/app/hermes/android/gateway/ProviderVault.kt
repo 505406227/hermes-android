@@ -1,6 +1,7 @@
 package app.hermes.android.gateway
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -16,32 +17,23 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Android owns all credential access. No preferences from the remote client are shared. */
 internal class ProviderVault(
-    context: Context,
+    private val prefs: SharedPreferences,
+    private val legacyConfig: File,
+    private val keyProvider: (create: Boolean) -> SecretKey = { create -> androidKey(create) },
+    private val deleteKey: () -> Unit = { deleteAndroidKey() },
+    private val encodeBase64: (ByteArray) -> String = { Base64.encodeToString(it, Base64.NO_WRAP) },
+    private val decodeBase64: (String) -> ByteArray = { Base64.decode(it, Base64.NO_WRAP) },
 ) {
-    private val legacyConfig = File(context.noBackupFilesDir, "hermes-home/.hermes/config.yaml")
-    private val prefs = context.getSharedPreferences("gateway", Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        prefs = context.getSharedPreferences("gateway", Context.MODE_PRIVATE),
+        legacyConfig = File(context.noBackupFilesDir, "hermes-home/.hermes/config.yaml"),
+    )
+
     val instance: String =
         prefs.getString("home", null)?.takeIf(PhoneProtocol.instance::matches)
             ?: UUID.randomUUID().toString().replace("-", "").also {
                 check(prefs.edit().putString("home", it).commit())
             }
-
-    private fun key(create: Boolean): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        check(create)
-        val spec =
-            KeyGenParameterSpec
-                .Builder(ALIAS, KeyProperties.PURPOSE_DECRYPT or KeyProperties.PURPOSE_ENCRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build()
-        return KeyGenerator
-            .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-            .apply {
-                init(spec)
-            }.generateKey()
-    }
 
     private val associatedData get() = "providers:2:$instance".toByteArray()
 
@@ -49,9 +41,9 @@ internal class ProviderVault(
         payload: String,
         aad: ByteArray,
     ): String {
-        val data = Base64.decode(payload, Base64.NO_WRAP)
+        val data = decodeBase64(payload)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, data.copyOfRange(0, 12)))
+        cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(128, data.copyOfRange(0, 12)))
         cipher.updateAAD(aad)
         val plain = cipher.doFinal(data, 12, data.size - 12)
         return try {
@@ -85,6 +77,13 @@ internal class ProviderVault(
 
     @Synchronized
     fun store(entries: List<Provider>) {
+        storeInternal(entries, applyModelOnStart = false)
+    }
+
+    private fun storeInternal(
+        entries: List<Provider>,
+        applyModelOnStart: Boolean,
+    ) {
         require(entries.map { it.id }.distinct().size == entries.size)
         val edit =
             prefs
@@ -94,12 +93,12 @@ internal class ProviderVault(
                 .remove("base")
                 .remove("hasKey")
         if (entries.isEmpty()) {
-            check(edit.remove("providers").commit())
-            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+            check(edit.remove("providers").remove(KEY_APPLY_MODEL_ON_START).commit())
+            deleteKey()
             return
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key(true))
+        cipher.init(Cipher.ENCRYPT_MODE, keyProvider(true))
         check(cipher.iv.size == 12)
         cipher.updateAAD(associatedData)
         val bytes = JSONArray(entries.map { it.encode() }).toString().toByteArray()
@@ -109,7 +108,20 @@ internal class ProviderVault(
             } finally {
                 bytes.fill(0)
             }
-        check(edit.putString("providers", Base64.encodeToString(data, Base64.NO_WRAP)).commit())
+        if (applyModelOnStart) {
+            edit.putBoolean(KEY_APPLY_MODEL_ON_START, true)
+        }
+        check(edit.putString("providers", encodeBase64(data)).commit())
+    }
+
+    @Synchronized
+    fun pendingModelApply(): Boolean = prefs.getBoolean(KEY_APPLY_MODEL_ON_START, false)
+
+    @Synchronized
+    fun clearPendingModelApply() {
+        if (prefs.contains(KEY_APPLY_MODEL_ON_START)) {
+            check(prefs.edit().putBoolean(KEY_APPLY_MODEL_ON_START, false).commit())
+        }
     }
 
     fun summary() =
@@ -156,7 +168,7 @@ internal class ProviderVault(
             saved.firstOrNull { it.account == provider }?.let {
                 it.copy(model = model.ifEmpty { it.model })
             } ?: Provider(provider.url, model, "", label = provider.label, account = provider)
-        store(listOf(entry) + saved.filterNot { it.account == provider })
+        storeInternal(listOf(entry) + saved.filterNot { it.account == provider }, applyModelOnStart = true)
         return entry.id
     }
 
@@ -164,16 +176,40 @@ internal class ProviderVault(
         val entry = resolve(config)
         require(PhoneProtocol.modelId.matches(entry.model))
         val rest = read().filterNot { it.id == entry.id }
-        store(listOf(entry) + rest)
+        storeInternal(listOf(entry) + rest, applyModelOnStart = true)
     }
 
     fun forget(id: String) {
         val entries = read()
-        require(entries.any { it.id == id })
-        store(entries.filterNot { it.id == id })
+        val removed = entries.singleOrNull { it.id == id } ?: throw IllegalArgumentException("Unknown provider")
+        val remaining = entries.filterNot { it.id == id }
+        val resetModel = remaining.isNotEmpty() && (entries.first().id == id || removed.account != null)
+        storeInternal(remaining, applyModelOnStart = resetModel)
     }
 
     companion object {
         private const val ALIAS = "hermes.on.device.model.v1"
+        private const val KEY_APPLY_MODEL_ON_START = "apply_model_on_start"
+
+        private fun androidKey(create: Boolean): SecretKey {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+            check(create)
+            val spec =
+                KeyGenParameterSpec
+                    .Builder(ALIAS, KeyProperties.PURPOSE_DECRYPT or KeyProperties.PURPOSE_ENCRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build()
+            return KeyGenerator
+                .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                .apply {
+                    init(spec)
+                }.generateKey()
+        }
+
+        private fun deleteAndroidKey() {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+        }
     }
 }

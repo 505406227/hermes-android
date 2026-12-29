@@ -12,7 +12,20 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from runtime_payload import STAMP, verify_stamp
+from runtime_payload import (
+    CONNECTOR_DASHBOARD_API,
+    CONNECTOR_DASHBOARD_MANIFEST,
+    CONNECTOR_INIT,
+    CONNECTOR_LICENSE,
+    CONNECTOR_MANIFEST,
+    CONNECTOR_PRIVACY,
+    STAMP,
+    verify_connector_dashboard_api,
+    verify_connector_dashboard_manifest,
+    verify_connector_manifest,
+    verify_connector_privacy,
+    verify_stamp,
+)
 
 ANDROID_ARCH = {"arm64-v8a": 183, "x86_64": 62}
 WEBRTC_LIB = "liblkjingle_peerconnection_so.so"
@@ -84,6 +97,9 @@ def verify_webrtc_notices(apk):
 def scan_tar(tf, rows):
     expected = {"runtime/cli.py", "runtime/boot.py", "app/LICENSE", "app/hermes_cli/main.py",
                 STAMP, "app/hermes_sdk/__init__.py", "app/hermes_secret_port/__init__.py",
+                "deps/anthropic/__init__.py", "deps/docstring_parser/__init__.py",
+                CONNECTOR_MANIFEST, CONNECTOR_INIT, CONNECTOR_PRIVACY,
+                CONNECTOR_DASHBOARD_MANIFEST, CONNECTOR_DASHBOARD_API, CONNECTOR_LICENSE,
                 "deps/_quickjs.abi3.so", "usr/local/bin/python3.14"}
     names = set()
     links = set()
@@ -97,6 +113,26 @@ def scan_tar(tf, rows):
             links.add(posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.linkname)))
         if name == STAMP:
             verify_stamp(json.loads(tf.extractfile(entry).read()))
+            continue
+        if name == CONNECTOR_MANIFEST:
+            if not entry.isfile() or entry.size > 65536:
+                raise ValueError("invalid connector manifest " + name)
+            verify_connector_manifest(tf.extractfile(entry).read())
+            continue
+        if name == CONNECTOR_PRIVACY:
+            if not entry.isfile() or entry.size > 32768:
+                raise ValueError("invalid connector privacy module " + name)
+            verify_connector_privacy(tf.extractfile(entry).read())
+            continue
+        if name == CONNECTOR_DASHBOARD_MANIFEST:
+            if not entry.isfile() or entry.size > 16384:
+                raise ValueError("invalid connector dashboard manifest " + name)
+            verify_connector_dashboard_manifest(tf.extractfile(entry).read())
+            continue
+        if name == CONNECTOR_DASHBOARD_API:
+            if not entry.isfile() or entry.size > 32768:
+                raise ValueError("invalid connector dashboard API " + name)
+            verify_connector_dashboard_api(tf.extractfile(entry).read())
             continue
         if not entry.isfile() or entry.size < 64:
             continue

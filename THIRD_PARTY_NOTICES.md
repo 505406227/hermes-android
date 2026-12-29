@@ -10,7 +10,9 @@ Hermes Android 是个人独立维护的 AI 辅助作品，未获上游背书。�
 
 本机模式使用 [Termux](https://github.com/termux/termux-packages/tree/00564e78050100a7d815e82cb7640270845831b1) 提供的 [PRoot](gateway/notices/PRoot.txt)、[talloc](gateway/notices/talloc.txt) 和 [libandroid-shmem](gateway/notices/libandroid-shmem.txt)。PRoot 以独立进程启动。APK 还包含 [CPython](gateway/notices/CPython.txt)、Debian 运行文件和上游锁定的 Python 依赖（含 MIT 许可的 [quickjs-ng](gateway/notices/quickjs-ng.txt)）。
 
-文档工具使用 python-docx、openpyxl 和 python-pptx。打包的文档依赖还包括 et-xmlfile、lxml、XlsxWriter、pypdf 和 ReportLab。订阅读取使用 Hermes 自带的 [RSS 解析器](https://github.com/NousResearch/hermes-agent/blob/d8778557d325ba4ad5c7da02ec9717c7e7b72e66/optional-skills/research/rss-feeds/scripts/feed.py)。[Android 工具代码](gateway/runtime/phone_documents)与上游源码分开存放。
+文档工具使用 python-docx、openpyxl 和 python-pptx。打包的文档依赖还包括 et-xmlfile、lxml、XlsxWriter、pypdf 和 ReportLab。订阅读取使用 Hermes 自带的 [RSS 解析器](https://github.com/NousResearch/hermes-agent/blob/d8778557d325ba4ad5c7da02ec9717c7e7b72e66/optional-skills/research/rss-feeds/scripts/feed.py)。[Android 工具代码](gateway/runtime/phone_documents)与上游源码分开存放。直连 Anthropic Messages 路径另包含上游 `uv.lock` 锁定的纯 Python 依赖 `anthropic` 0.125.0 和 `docstring-parser` 0.18.0（均为 MIT 许可，声明保留于 `deps/*.dist-info`）。
+
+本机运行环境同时内置官方 [hermes-mobile-app-connector 2.0.4](https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector)（MIT License, Copyright (c) 2026 Nous Research），原样打包于 `assets/runtime.tgz` 的 `app/plugins/hermes-mobile-app-connector/` 并附仓库 `LICENSE` 原文。其运行时依赖 `cryptography` 50.0.2 已随上游依赖集打包。
 
 手机文件工具采用 [just-bash 3.6.5](https://github.com/vercel-labs/just-bash/tree/d24d395cb311cf79f074dbe87a8bacffc9b804f9) 浏览器版，配合 diff 8.0.4、sprintf-js 1.1.3 和 turndown 7.2.5。[构建脚本](gateway/phone-shell/prepare.py)校验软件包，替换浏览器入口依赖，在离线 Worker 中运行。许可与版权信息见 APK 中的 PhoneShell.txt 和[依赖声明](gateway/notices/PhoneShellModules.txt)。
 
@@ -72,7 +74,7 @@ OkHttp 的 [Android 域名后缀数据](https://github.com/lysine-dev/okhttp/blo
 
 [通知中继](relay/README.md)由管理员独立部署。基础服务使用 Python 标准库。选择 Firebase 唤醒时，服务端另行安装 [google-auth](https://github.com/googleapis/google-auth-library-python/blob/main/LICENSE) 和 [Requests](https://github.com/psf/requests/blob/main/LICENSE)，两者均采用 Apache 2.0。具体版本要求和登记步骤见[中继说明](relay/README.md#可选的-firebase-唤醒)。
 
-[隔离联验](docs/relay-verification.md)单独读取管理员提供的 Hermes Mobile Connector [2.0.3](https://github.com/NousResearch/hermes-official-plugins/tree/b9edfe2e231aa896917703dc7c968cf51a7ac322/hermes-mobile-app-connector) 或 [2.0.4](https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector) 归档。该测试需要 [cryptography](https://github.com/pyca/cryptography/blob/main/LICENSE)，可按 Apache 2.0 或 BSD 许可使用。中继程序、用于联验的连接器归档和服务器凭据均不随 APK 提供。
+[隔离联验](docs/relay-verification.md)单独读取管理员提供的 Hermes Mobile Connector [2.0.3](https://github.com/NousResearch/hermes-official-plugins/tree/b9edfe2e231aa896917703dc7c968cf51a7ac322/hermes-mobile-app-connector) 或 [2.0.4](https://github.com/NousResearch/hermes-official-plugins/tree/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060/hermes-mobile-app-connector) 归档。该测试需要 [cryptography](https://github.com/pyca/cryptography/blob/main/LICENSE)，可按 Apache 2.0 或 BSD 许可使用。中继程序、隔离联验脚本和服务器凭据不随 APK 提供；`hermes-mobile-app-connector` 2.0.4 源码已随本机运行环境内置于 `assets/runtime.tgz`。
 
 ## 构建与测试
 

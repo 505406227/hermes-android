@@ -397,16 +397,19 @@ jobs:
 
   ci-summary:
     name: CI Summary Gate
-    needs: [python-tests, android-style, android-tests-and-apk, android-lint]
-    if: always()
+    needs: [python-tests, android-style, android-tests-and-apk, android-lint, emulator-api34]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       COMMIT_SHA: ${{ github.sha }}
+      EVENT_NAME: ${{ github.event_name }}
+      RUN_EMULATOR_API34: ${{ inputs.run_emulator_api34 }}
       RESULT_PYTHON_TESTS: ${{ needs.python-tests.result }}
       RESULT_ANDROID_STYLE: ${{ needs.android-style.result }}
       RESULT_ANDROID_TESTS_APK: ${{ needs.android-tests-and-apk.result }}
       RESULT_ANDROID_LINT: ${{ needs.android-lint.result }}
+      RESULT_EMULATOR_API34: ${{ needs.emulator-api34.result }}
     steps:
       - name: Summarize required job results and enforce all-green gate
         shell: bash
@@ -420,6 +423,7 @@ jobs:
             echo "| \`android-style\` | ${RESULT_ANDROID_STYLE} | \`${COMMIT_SHA}\` |"
             echo "| \`android-tests-and-apk\` | ${RESULT_ANDROID_TESTS_APK} | \`${COMMIT_SHA}\` |"
             echo "| \`android-lint\` | ${RESULT_ANDROID_LINT} | \`${COMMIT_SHA}\` |"
+            echo "| \`emulator-api34\` | ${RESULT_EMULATOR_API34} | \`${COMMIT_SHA}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
           failed=0
@@ -435,4 +439,13 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$RUN_EMULATOR_API34" == "true" ]]; then
+            if [[ "$RESULT_EMULATOR_API34" != "success" ]]; then
+              echo "::error::Selected job emulator-api34 finished with result '${RESULT_EMULATOR_API34}' (expected 'success')."
+              failed=1
+            fi
+          elif [[ "$RESULT_EMULATOR_API34" != "skipped" && "$RESULT_EMULATOR_API34" != "success" ]]; then
+            echo "::error::Optional job emulator-api34 finished with unexpected result '${RESULT_EMULATOR_API34}' (expected 'skipped' or 'success')."
+            failed=1
+          fi
           exit "$failed"

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -17,7 +18,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from runtime_payload import REV, VERSION
+from runtime_payload import (
+    CONNECTOR_DASHBOARD_API_SHA256,
+    CONNECTOR_DASHBOARD_MANIFEST_SHA256,
+    CONNECTOR_MANIFEST_SHA256,
+    CONNECTOR_NAME,
+    CONNECTOR_PRIVACY_SHA256,
+    CONNECTOR_REV,
+    CONNECTOR_VERSION,
+    REV,
+    VERSION,
+)
+
+CONNECTOR_REPO = "https://github.com/NousResearch/hermes-official-plugins"
+CONNECTOR_SOURCE_KEY = f"plugins/hermes-official-plugins-{CONNECTOR_REV}.zip"
+CONNECTOR_MAX_BYTES = 48 * 1024 * 1024
 
 SOURCE_DIRS = """acp_adapter agent approval bots browser cron gateway hermes_agent hermes_cli hermes_platform hermes_sdk hermes_secret_port
 locales persistence plugin-catalog plugins pm providers session_rules speech terminal_backends tools tui_gateway utils""".split()
@@ -55,6 +70,7 @@ def read_or_fetch(file, expected, fetch):
     if digest(data) != expected:
         raise ValueError(f"digest mismatch for {file.name}")
     if not file.exists():
+        file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(data)
     return data
 
@@ -184,6 +200,113 @@ def export_hermes(repo, work):
     (work / "source/install-stamp.json").write_bytes(json.dumps(stamp, indent=2).encode() + b"\n")
 
 
+def parse_catalog_fields(text):
+    fields = {}
+    for line in text.splitlines():
+        if not line or line[0].isspace() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r"([a-z_]+):\s*(.*)", line)
+        if not match:
+            continue
+        key, raw = match.group(1), match.group(2).strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+            raw = raw[1:-1]
+        fields[key] = raw
+    return fields
+
+
+def export_connector(work, cache, offline):
+    catalog = work / "source/plugin-catalog" / f"{CONNECTOR_NAME}.yaml"
+    fields = parse_catalog_fields(catalog.read_text(encoding="utf-8"))
+    if (
+        fields.get("name") != CONNECTOR_NAME
+        or fields.get("repo") != CONNECTOR_REPO
+        or fields.get("sha") != CONNECTOR_REV
+        or fields.get("version") != CONNECTOR_VERSION
+        or fields.get("subdir") != CONNECTOR_NAME
+    ):
+        raise ValueError("Unexpected connector catalog pin")
+    spec = json.loads((ROOT / "component-sources.json").read_text(encoding="utf-8"))[CONNECTOR_SOURCE_KEY]
+    expected_url = f"https://codeload.github.com/NousResearch/hermes-official-plugins/zip/{CONNECTOR_REV}"
+    if spec.get("url") != expected_url:
+        raise ValueError("Unexpected connector source URL")
+    archive_path = cache / CONNECTOR_SOURCE_KEY
+    if offline and not archive_path.is_file():
+        raise SystemExit("Cache missing pinned inputs")
+    raw = read_or_fetch(archive_path, spec["sha256"], lambda: get(spec["url"], limit=spec["length"]))
+    if len(raw) != spec["length"]:
+        raise ValueError(f"size mismatch for {archive_path.name}")
+    dest = work / "source/plugins" / CONNECTOR_NAME
+    if dest.exists():
+        raise ValueError("Connector destination already exists")
+    prefix = f"hermes-official-plugins-{CONNECTOR_REV}/{CONNECTOR_NAME}/"
+    root_license = f"hermes-official-plugins-{CONNECTOR_REV}/LICENSE"
+    payload = {}
+    license_bytes = None
+    total = 0
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if z.comment != CONNECTOR_REV.encode("ascii"):
+            raise ValueError("Unexpected connector archive commit")
+        for info in z.infolist():
+            is_symlink = ((info.external_attr >> 16) & 0o170000) == 0o120000
+            if info.filename == root_license and not info.is_dir():
+                if is_symlink or license_bytes is not None or info.file_size > 65536:
+                    raise ValueError("Unexpected connector LICENSE entry")
+                license_bytes = z.read(info)
+                continue
+            if info.is_dir() or not info.filename.startswith(prefix):
+                continue
+            rel = info.filename.removeprefix(prefix)
+            p = Path(rel)
+            if (
+                not rel
+                or rel in payload
+                or is_symlink
+                or p.is_absolute()
+                or p.drive
+                or ".." in p.parts
+                or "\\" in rel
+                or p.name == ".env"
+            ):
+                raise ValueError("unexpected connector path")
+            total += info.file_size
+            if total > CONNECTOR_MAX_BYTES:
+                raise ValueError("oversized connector payload")
+            payload[rel] = z.read(info)
+    if "plugin.yaml" not in payload or digest(payload["plugin.yaml"]) != CONNECTOR_MANIFEST_SHA256:
+        raise ValueError("connector manifest digest mismatch")
+    if "push/privacy.py" not in payload or digest(payload["push/privacy.py"]) != CONNECTOR_PRIVACY_SHA256:
+        raise ValueError("connector privacy digest mismatch")
+    if (
+        "dashboard/manifest.json" not in payload
+        or digest(payload["dashboard/manifest.json"]) != CONNECTOR_DASHBOARD_MANIFEST_SHA256
+    ):
+        raise ValueError("connector dashboard manifest digest mismatch")
+    dashboard_meta = json.loads(payload["dashboard/manifest.json"])
+    if (
+        not isinstance(dashboard_meta, dict)
+        or dashboard_meta.get("name") != CONNECTOR_NAME
+        or dashboard_meta.get("version") != CONNECTOR_VERSION
+        or dashboard_meta.get("api") != "plugin_api.py"
+    ):
+        raise ValueError("unexpected connector dashboard manifest metadata")
+    if (
+        "dashboard/plugin_api.py" not in payload
+        or digest(payload["dashboard/plugin_api.py"]) != CONNECTOR_DASHBOARD_API_SHA256
+    ):
+        raise ValueError("connector dashboard API digest mismatch")
+    if "__init__.py" not in payload:
+        raise ValueError("incomplete connector plugin")
+    if "LICENSE" not in payload:
+        if not license_bytes:
+            raise ValueError("missing connector LICENSE")
+        payload["LICENSE"] = license_bytes
+    for rel, data in payload.items():
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
 def export_wheels(work, sources, cache, offline):
     env = dict(os.environ)
     env.update(
@@ -211,6 +334,8 @@ def export_wheels(work, sources, cache, offline):
         "mcp",
         "--extra",
         "documents",
+        "--extra",
+        "anthropic",
         "--offline",
         "--no-config",
         "-o",
@@ -238,7 +363,7 @@ def export_wheels(work, sources, cache, offline):
         str(dest),
         *(["--offline"] if offline else []),
     )
-    if len(list((work / "wheels").glob("*.dist-info"))) != 95:
+    if len(list((work / "wheels").glob("*.dist-info"))) != 97:
         raise ValueError("unexpected Python dependency count")
 
 
@@ -297,11 +422,13 @@ def build(a, work, cache):
     sources = json.loads((ROOT / "sources.json").read_text())[a.abi]
     if a.offline:
         files = [Path(k).name for k in sources["deb"]] + [k + ".tar.gz" for k in sources["ociLayers"]]
+        files.append(CONNECTOR_SOURCE_KEY)
         if any(not (cache / k).is_file() for k in files):
             raise SystemExit("Cache missing pinned inputs")
     deb_files(work, cache, sources)
     python_layers(cache, sources)
     export_hermes(a.repo.resolve() if a.repo else upstream(cache, a.offline), work)
+    export_connector(work, cache, a.offline)
     export_wheels(work, sources, (a.uv_cache or cache / "uv-cache").resolve(), a.offline)
     subprocess.run(
         [sys.executable, "-I", "-B", str(ROOT / "rootfs.py"), str(work), str(cache), a.abi], check=True

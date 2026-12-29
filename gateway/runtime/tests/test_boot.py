@@ -54,11 +54,22 @@ class ConfigTests(unittest.TestCase):
                 saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
                 self.assertEqual(saved["agent"]["max_turns"], 15)
                 self.assertEqual(saved["model"]["default"], "remote:1214")
-                self.assertEqual(saved["custom_providers"][1]["name"], "备用")
-                self.assertEqual(saved["custom_providers"][0]["api_key"], entry["grant"])
-                self.assertIn("todo", saved["platform_toolsets"]["cli"])
-                self.assertEqual(saved["platform_toolsets"]["cli"].count("computer_use"), 1)
-                self.assertEqual(saved["plugins"]["enabled"].count("phone_documents"), 1)
+                self.assertEqual(saved["custom_providers"][0]["name"], "Cloud")
+                self.assertEqual(saved["custom_providers"][0]["models"], {"remote:1214": {}, "remote:1017": {}})
+                self.assertEqual(saved["custom_providers"][1]["provider_key"], "phone-" + "1"*32)
+                self.assertEqual(saved["custom_providers"][1]["api_key"], entry["grant"])
+                self.assertEqual(saved["custom_providers"][2]["name"], "备用")
+                self.assertEqual(saved["platform_toolsets"]["cli"], ["todo"])
+                self.assertNotIn("plugins", saved)
+            # App-owned phone-* entries keep discovered models when base_url and api_mode match.
+            saved["custom_providers"][1]["models"] = {"remote:1214": {}, "remote:1017": {}}
+            with cfg.open("w", encoding="utf8") as out:
+                boot.profile_yaml().dump(saved, out)
+            rotated = {**entry, "grant": "d"*64}
+            boot.configure({**rotated, "profiles": [rotated, {**entry, "port": 42567, "id": "2"*32, "label": "备用"}]})
+            after = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(after["custom_providers"][1]["api_key"], "d"*64)
+            self.assertEqual(after["custom_providers"][1]["models"], {"remote:1214": {}, "remote:1017": {}})
 
     def test_login_and_api_use_their_own_transport(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
@@ -67,15 +78,19 @@ class ConfigTests(unittest.TestCase):
             cfg = Path(folder) / "config.yaml"
             boot.configure(dict(**entry, profiles=[entry]))
             for provider in ("nous", "xai-oauth", "openai-codex", "minimax-oauth"):
-                boot.configure({**entry, "login": provider, "model": "abc", "profiles": [entry]})
+                boot.configure({**entry, "login": provider, "model": "abc", "profiles": [entry], "apply_model": True})
                 saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
                 self.assertEqual(saved["model"], {"provider": provider, "default": "abc"})
                 self.assertEqual(saved["custom_providers"][0]["api_key"], entry["grant"])
+                # Subsequent cold start preserves the selected OAuth model.
+                boot.configure({**entry, "profiles": [entry]})
+                self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["model"],
+                                 {"provider": provider, "default": "abc"})
             boot.configure(dict(**entry, login="nous", profiles=[]))
             self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["custom_providers"], [])
             with self.assertRaises(ValueError):
                 boot.configure(dict(**entry, login="unknown"))
-            boot.configure(dict(**entry, profiles=[entry]))
+            boot.configure(dict(**entry, profiles=[entry], apply_model=True))
             self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["model"]["provider"], "custom")
 
     def connect_with(self, *responses, clock=None):
@@ -188,12 +203,12 @@ class ConfigTests(unittest.TestCase):
             for mode in ("chat_completions", "anthropic_messages", "codex_responses"):
                 with self.subTest(api_mode=mode):
                     entry = {**base, "api_mode": mode}
-                    boot.configure({**entry, "profiles": [entry]})
+                    boot.configure({**entry, "profiles": [entry], "apply_model": True})
                     saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
                     self.assertEqual(saved["model"]["api_mode"], mode)
                     self.assertEqual(saved["custom_providers"][0]["api_mode"], mode)
             # Omitted or blank api_mode defaults safely to chat_completions.
-            boot.configure({**base, "api_mode": "", "profiles": [base]})
+            boot.configure({**base, "api_mode": "", "profiles": [base], "apply_model": True})
             saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
             self.assertEqual(saved["model"]["api_mode"], "chat_completions")
             self.assertEqual(saved["custom_providers"][0]["api_mode"], "chat_completions")
@@ -203,6 +218,311 @@ class ConfigTests(unittest.TestCase):
                         boot.configure({**base, "api_mode": bad})
                     with self.assertRaises(ValueError):
                         boot.service_profiles(dict(profiles=[{**base, "api_mode": bad}]))
+
+    def test_first_init_enables_default_plugins_toolsets_and_skills(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            entry = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="Provider A")
+            boot.configure({**entry, "profiles": [entry]})
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["plugins"]["enabled"], ["phone_documents", "hermes-mobile-app-connector"])
+            for item in ("phone_documents", "skills", "computer_use"):
+                self.assertIn(item, saved["platform_toolsets"]["cli"])
+            self.assertEqual(saved["skills"]["external_dirs"], ["/app/skills"])
+            self.assertEqual(saved["model"]["default"], "model-a")
+            self.assertEqual(saved["custom_providers"][0]["provider_key"], "phone-" + "1"*32)
+            self.assertEqual(saved["gateway"], {"managed_workers": False, "multiplex_profiles": True})
+            self.assertEqual(saved["webapp"], {"enabled": False})
+
+    def test_cold_start_preserves_disabled_skills_plugins_and_toolsets(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            existing = {
+                "platform_toolsets": {"cli": ["todo", "memory"]},
+                "skills": {"external_dirs": [], "disabled": ["pdf"]},
+                "plugins": {"enabled": [], "disabled": ["hermes-mobile-app-connector", "phone_documents"]},
+                "model": {"provider": "openrouter", "default": "anthropic/claude-sonnet-4.6"},
+                "gateway": {"managed_workers": True, "custom_flag": "keep"},
+                "webapp": {"enabled": True, "port_hint": 9000},
+            }
+            cfg.write_text(json.dumps(existing), encoding="utf8")
+            entry = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="Provider A")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["platform_toolsets"]["cli"], ["todo", "memory"])
+            self.assertEqual(saved["skills"], {"external_dirs": [], "disabled": ["pdf"]})
+            self.assertEqual(saved["plugins"], {"enabled": [], "disabled": ["hermes-mobile-app-connector", "phone_documents"]})
+            self.assertEqual(saved["model"], {"provider": "openrouter", "default": "anthropic/claude-sonnet-4.6"})
+            self.assertEqual(saved["gateway"], {"managed_workers": False, "multiplex_profiles": True, "custom_flag": "keep"})
+            self.assertEqual(saved["webapp"], {"enabled": False, "port_hint": 9000})
+
+    def test_cold_start_preserves_selected_app_provider_b_and_refreshes_transport(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+            b = dict(port=42681, grant="b"*64, model="model-b", id="2"*32, label="B", api_mode="anthropic_messages")
+            for selected, prior_ledger in (
+                (
+                    {"provider": "phone-" + "2"*32, "base_url": "http://127.0.0.1:42999/v1",
+                     "api_key": "0"*64, "default": "claude-custom"},
+                    {"version": 1, "providers": {
+                        "phone-" + "2"*32: {"api_key": "0"*64, "base_url": "http://127.0.0.1:42999/v1"},
+                    }},
+                ),
+                # Port reuse (42680 is A's port) must still match B by api_key before base_url.
+                (
+                    {"provider": "custom", "base_url": "http://127.0.0.1:42680/v1",
+                     "api_key": "b"*64, "default": "claude-custom"},
+                    None,
+                ),
+            ):
+                with self.subTest(provider=selected["provider"]):
+                    if prior_ledger is None:
+                        ledger.unlink(missing_ok=True)
+                    else:
+                        ledger.write_text(json.dumps(prior_ledger), encoding="utf8")
+                    cfg.write_text(json.dumps({"model": selected}), encoding="utf8")
+                    boot.configure({**a, "profiles": [a, b], "apply_model": False})
+                    saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    self.assertEqual(saved["model"]["provider"], selected["provider"])
+                    self.assertEqual(saved["model"]["default"], "claude-custom")
+                    self.assertEqual(saved["model"]["base_url"], "http://127.0.0.1:42681/v1")
+                    self.assertEqual(saved["model"]["api_key"], "b"*64)
+                    self.assertEqual(saved["model"]["api_mode"], "anthropic_messages")
+
+    def test_cold_start_preserves_user_localhost_custom_and_string_shorthand_models(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+            for user_model in (
+                {"provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "api_key": "ollama", "default": "llama3.3"},
+                {"provider": "custom", "base_url": "http://127.0.0.1:8080/v1", "default": "local-gguf"},
+                {"provider": "custom", "base_url": "http://127.0.0.1:42680/v1", "api_key": "e"*64, "default": "vllm-own"},
+                {"provider": "phone-lab", "base_url": "http://127.0.0.1:11434/v1", "api_key": "lab-key", "default": "qwen3"},
+                {"provider": "mobile-550e8400-e29b-41d4-a716-446655440000",
+                 "base_url": "https://example.com/v1", "api_key": "mob-key", "default": "m1"},
+                "openrouter/anthropic/claude-sonnet-4.6",
+            ):
+                with self.subTest(model=user_model):
+                    cfg.write_text(json.dumps({"model": user_model}), encoding="utf8")
+                    boot.configure({**a, "profiles": [a], "apply_model": False})
+                    self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["model"], user_model)
+            # Blank string shorthand or explicit apply_model=True replaces with initial_model.
+            cfg.write_text(json.dumps({"model": "   "}), encoding="utf8")
+            boot.configure({**a, "profiles": [a], "apply_model": False})
+            self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["model"]["default"], "model-a")
+            cfg.write_text(json.dumps({"model": "openrouter/anthropic/claude-sonnet-4.6"}), encoding="utf8")
+            boot.configure({**a, "profiles": [a], "apply_model": True})
+            self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["model"]["default"], "model-a")
+
+    def test_cold_start_preserves_phone_lab_11434_mobile_uuid_and_never_resurrects_deleted_app_account(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            user_entries = [
+                {"provider_key": "phone-lab", "base_url": "http://127.0.0.1:11434/v1", "api_key": "lab-key", "enabled": False},
+                {"provider_key": "local-ollama", "base_url": "http://127.0.0.1:11434/v1", "api_key": "ollama"},
+                {"provider_key": "mobile-550e8400-e29b-41d4-a716-446655440000",
+                 "base_url": "https://example.com/v1", "api_key": "mob-key", "enabled": False},
+                {"provider_key": "phone-" + "8"*32, "base_url": "https://selfhost.example/v1", "api_key": "user-key"},
+            ]
+            cfg.write_text(json.dumps({
+                "custom_providers": user_entries,
+                "plugins": {"enabled": [], "disabled": ["hermes-mobile-app-connector"]},
+                "skills": {"external_dirs": [], "disabled": ["pdf"]},
+                "model": {"provider": "phone-lab", "base_url": "http://127.0.0.1:11434/v1",
+                          "api_key": "lab-key", "default": "qwen3"},
+            }), encoding="utf8")
+            a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+            b = dict(port=42681, grant="b"*64, model="model-b", id="2"*32, label="B")
+            # Start once with A and B so ownership ledger records both actual app-written entries.
+            boot.configure({**a, "profiles": [a, b], "apply_model": False})
+            first = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(first["custom_providers"][:4], user_entries)
+            self.assertEqual([p["provider_key"] for p in first["custom_providers"][4:]], ["phone-" + "1"*32, "phone-" + "2"*32])
+            self.assertEqual(first["plugins"]["disabled"], ["hermes-mobile-app-connector"])
+            self.assertEqual(first["skills"]["disabled"], ["pdf"])
+            # Delete app account B; subsequent cold starts must remove B and never resurrect it.
+            for _ in range(2):
+                boot.configure({**a, "profiles": [a], "apply_model": False})
+                after = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertEqual(after["custom_providers"][:4], user_entries)
+                self.assertEqual([p["provider_key"] for p in after["custom_providers"][4:]], ["phone-" + "1"*32])
+                self.assertEqual(after["model"]["provider"], "phone-lab")
+                self.assertEqual(after["plugins"]["disabled"], ["hermes-mobile-app-connector"])
+                self.assertEqual(after["skills"]["disabled"], ["pdf"])
+
+    def test_cold_start_reconciles_custom_providers_and_replaces_orphaned_app_model(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            user_provider = {"provider_key": "my-openrouter", "base_url": "https://openrouter.ai/api/v1", "name": "Mine"}
+            stale_key = "phone-" + "9"*32
+            stale_app = {"provider_key": stale_key, "base_url": "http://127.0.0.1:49999/v1", "api_key": "9"*64}
+            a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+            for orphan_model in (
+                {"provider": stale_key, "base_url": "http://127.0.0.1:49999/v1", "api_key": "9"*64, "default": "gone-model"},
+                {"provider": "custom", "base_url": "http://127.0.0.1:49999/v1", "api_key": "9"*64, "default": "gone-custom"},
+            ):
+                with self.subTest(orphan=orphan_model["provider"]):
+                    ledger.write_text(json.dumps({
+                        "version": 1,
+                        "providers": {stale_key: {"api_key": "9"*64, "base_url": "http://127.0.0.1:49999/v1"}},
+                    }), encoding="utf8")
+                    existing = {"custom_providers": [user_provider, stale_app], "model": orphan_model}
+                    cfg.write_text(json.dumps(existing), encoding="utf8")
+                    boot.configure({**a, "profiles": [a], "apply_model": False})
+                    saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    self.assertEqual([p["provider_key"] for p in saved["custom_providers"]], ["my-openrouter", "phone-" + "1"*32])
+                    self.assertEqual(saved["model"]["default"], "model-a")
+                    self.assertEqual(saved["model"]["base_url"], "http://127.0.0.1:42680/v1")
+
+    def test_deleted_app_account_never_reroutes_to_reused_port_account_b(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            deleted_key = "phone-" + "a"*32
+            b = dict(port=42680, grant="b"*64, model="model-b", id="b"*32, label="B", api_mode="anthropic_messages")
+            c = dict(port=42681, grant="c"*64, model="model-c", id="c"*32, label="C")
+            for orphan_model in (
+                {"provider": deleted_key, "base_url": "http://127.0.0.1:42680/v1",
+                 "api_key": "a"*64, "default": "model-a-secret"},
+                {"provider": "custom", "base_url": "http://127.0.0.1:42680/v1",
+                 "api_key": "a"*64, "default": "model-a-secret"},
+            ):
+                with self.subTest(provider=orphan_model["provider"]):
+                    ledger.write_text(json.dumps({
+                        "version": 1,
+                        "providers": {
+                            deleted_key: {"api_key": "a"*64, "base_url": "http://127.0.0.1:42680/v1"},
+                            "phone-" + "b"*32: {"api_key": "b"*64, "base_url": "http://127.0.0.1:42680/v1"},
+                            "phone-" + "c"*32: {"api_key": "c"*64, "base_url": "http://127.0.0.1:42681/v1"},
+                        },
+                    }), encoding="utf8")
+                    cfg.write_text(json.dumps({"model": orphan_model}), encoding="utf8")
+                    # initial_model is C (port 42681), while B reuses deleted A's port 42680.
+                    boot.configure({**c, "profiles": [c, b], "apply_model": False})
+                    saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    self.assertEqual(saved["model"]["default"], "model-c")
+                    self.assertEqual(saved["model"]["api_key"], "c"*64)
+                    self.assertEqual(saved["model"]["base_url"], "http://127.0.0.1:42681/v1")
+                    self.assertNotEqual(saved["model"]["api_key"], "b"*64)
+                    self.assertNotEqual(saved["model"]["default"], "model-a-secret")
+
+    def test_ledgerless_upgrade_reconciles_reconfigured_and_deleted_b_with_phone_lab(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            user_entries = [
+                {"provider_key": "phone-lab", "base_url": "http://127.0.0.1:11434/v1", "api_key": "lab-key", "enabled": False},
+                {"provider_key": "mobile-550e8400-e29b-41d4-a716-446655440000",
+                 "base_url": "https://example.com/v1", "api_key": "mob-key"},
+                # Same 32-hex shape without discover_models/loopback/64-hex grant stays user-owned.
+                {"provider_key": "phone-" + "8"*32, "base_url": "https://selfhost.example/v1", "api_key": "user-key"},
+            ]
+            legacy_a = dict(
+                name="A", provider_key="phone-" + "1"*32, base_url="http://127.0.0.1:42680/v1",
+                api_key="1"*64, model="model-a", api_mode="chat_completions", discover_models=True,
+            )
+            legacy_b = dict(
+                name="B", provider_key="phone-" + "2"*32, base_url="http://127.0.0.1:42681/v1",
+                api_key="2"*64, model="model-b", api_mode="chat_completions", discover_models=True,
+            )
+            # Case 1: reconfigure B (new grant & port) before first post-upgrade boot (no ledger yet).
+            ledger.unlink(missing_ok=True)
+            cfg.write_text(json.dumps({
+                "custom_providers": [*user_entries, legacy_a, legacy_b],
+                "model": {"provider": "phone-" + "2"*32, "base_url": "http://127.0.0.1:42681/v1",
+                          "api_key": "2"*64, "default": "model-b-custom"},
+            }), encoding="utf8")
+            a = dict(port=42680, grant="1"*64, model="model-a", id="1"*32, label="A")
+            b_reconf = dict(port=42691, grant="b"*64, model="model-b", id="2"*32, label="B", api_mode="anthropic_messages")
+            boot.configure({**a, "profiles": [a, b_reconf], "apply_model": False})
+            upgraded = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(upgraded["custom_providers"][:3], user_entries)
+            keys = [p["provider_key"] for p in upgraded["custom_providers"][3:]]
+            self.assertEqual(keys, ["phone-" + "1"*32, "phone-" + "2"*32])
+            self.assertEqual(upgraded["custom_providers"][4]["api_key"], "b"*64)
+            self.assertEqual(upgraded["custom_providers"][4]["base_url"], "http://127.0.0.1:42691/v1")
+            self.assertEqual(upgraded["model"]["provider"], "phone-" + "2"*32)
+            self.assertEqual(upgraded["model"]["default"], "model-b-custom")
+            self.assertEqual(upgraded["model"]["api_key"], "b"*64)
+            self.assertTrue(ledger.is_file())
+
+            # Case 2: delete non-default B before first post-upgrade boot (no ledger yet).
+            ledger.unlink(missing_ok=True)
+            cfg.write_text(json.dumps({
+                "custom_providers": [*user_entries, legacy_a, legacy_b],
+                "model": {"provider": "phone-lab", "base_url": "http://127.0.0.1:11434/v1",
+                          "api_key": "lab-key", "default": "qwen3"},
+            }), encoding="utf8")
+            boot.configure({**a, "profiles": [a], "apply_model": False})
+            after_del = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(after_del["custom_providers"][:3], user_entries)
+            self.assertEqual([p["provider_key"] for p in after_del["custom_providers"][3:]], ["phone-" + "1"*32])
+            self.assertEqual(after_del["model"]["provider"], "phone-lab")
+            self.assertTrue(ledger.is_file())
+
+            # Case 3: delete non-default B when model pointed at legacy B -> falls back to A, keeps user entries.
+            ledger.unlink(missing_ok=True)
+            cfg.write_text(json.dumps({
+                "custom_providers": [*user_entries, legacy_a, legacy_b],
+                "model": {"provider": "phone-" + "2"*32, "base_url": "http://127.0.0.1:42681/v1",
+                          "api_key": "2"*64, "default": "model-b-custom"},
+            }), encoding="utf8")
+            boot.configure({**a, "profiles": [a], "apply_model": False})
+            after_orphan = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(after_orphan["custom_providers"][:3], user_entries)
+            self.assertEqual([p["provider_key"] for p in after_orphan["custom_providers"][3:]], ["phone-" + "1"*32])
+            self.assertEqual(after_orphan["model"]["default"], "model-a")
+            self.assertEqual(after_orphan["model"]["api_key"], "1"*64)
+
+    def test_apply_model_true_switches_model_without_reenabling_disabled_skills(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            existing = {
+                "platform_toolsets": {"cli": ["todo"]},
+                "skills": {"external_dirs": [], "disabled": ["pdf"]},
+                "plugins": {"enabled": [], "disabled": ["hermes-mobile-app-connector"]},
+                "custom_providers": [{"provider_key": "user-custom", "base_url": "https://example.com/v1"}],
+                "model": {"provider": "openrouter", "default": "old-model"},
+            }
+            cfg.write_text(json.dumps(existing), encoding="utf8")
+            entry = dict(port=42680, grant="a"*64, model="new-model", id="1"*32, label="A")
+            boot.configure({**entry, "profiles": [entry], "apply_model": True})
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["model"]["default"], "new-model")
+            self.assertEqual(saved["platform_toolsets"]["cli"], ["todo"])
+            self.assertEqual(saved["skills"], {"external_dirs": [], "disabled": ["pdf"]})
+            self.assertEqual(saved["plugins"], {"enabled": [], "disabled": ["hermes-mobile-app-connector"]})
+            self.assertEqual(saved["custom_providers"][0]["provider_key"], "user-custom")
+
+    def test_cold_start_with_empty_profiles_falls_back_orphaned_app_model(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            stale_key = "phone-" + "9"*32
+            (Path(folder) / boot.OWNERSHIP_FILE).write_text(json.dumps({
+                "version": 1,
+                "providers": {stale_key: {"api_key": "9"*64, "base_url": "http://127.0.0.1:49999/v1"}},
+            }), encoding="utf8")
+            cfg.write_text(json.dumps({
+                "model": {"provider": stale_key, "api_key": "9"*64, "default": "stale"},
+            }), encoding="utf8")
+            entry = dict(port=42680, grant="a"*64, model="nous-model", id="1"*32, label="A", login="nous", profiles=[])
+            boot.configure(entry)
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["model"], {"default": "nous-model", "provider": "nous"})
+            self.assertEqual(saved["custom_providers"], [])
 
 
 if __name__ == "__main__":

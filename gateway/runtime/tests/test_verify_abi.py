@@ -2,14 +2,17 @@
 
 import hashlib
 import io
+import json
 from pathlib import Path
 import struct
 import sys
+import tarfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import runtime_payload
 import source_archive
 import verify_abi
 
@@ -96,3 +99,83 @@ class WebRtcAbiTest(unittest.TestCase):
                     check({**notices, name: b"stale"})
         with self.assertRaisesRegex(ValueError, "unexpected"):
             check({**notices, "assets/notices/WebRTC-Old.txt": b"old"})
+
+
+class RuntimeTarGateTest(unittest.TestCase):
+    def setUp(self):
+        self.manifest = b"name: hermes-mobile-app-connector\nkind: platform\nversion: \"2.0.4\"\n"
+        self.privacy = b"# synthetic privacy\n"
+        self.dashboard_manifest = json.dumps({
+            "name": runtime_payload.CONNECTOR_NAME,
+            "version": runtime_payload.CONNECTOR_VERSION,
+            "api": "plugin_api.py",
+        }).encode("utf-8")
+        self.dashboard_api = b"# dashboard api\n"
+        self.stamp = json.dumps({
+            "commit": runtime_payload.REV,
+            "baseVersion": runtime_payload.VERSION,
+            "displayVersion": runtime_payload.VERSION,
+            "dirty": False,
+            "updateMechanism": "external",
+        }).encode()
+        self.entries = {
+            "runtime/cli.py": b"# cli",
+            "runtime/boot.py": b"# boot",
+            "app/LICENSE": b"MIT",
+            "app/hermes_cli/main.py": b"# main",
+            runtime_payload.STAMP: self.stamp,
+            "app/hermes_sdk/__init__.py": b"# sdk",
+            "app/hermes_secret_port/__init__.py": b"# port",
+            "deps/anthropic/__init__.py": b"# anthropic",
+            "deps/docstring_parser/__init__.py": b"# docstring_parser",
+            runtime_payload.CONNECTOR_MANIFEST: self.manifest,
+            runtime_payload.CONNECTOR_INIT: b"# connector",
+            runtime_payload.CONNECTOR_PRIVACY: self.privacy,
+            runtime_payload.CONNECTOR_DASHBOARD_MANIFEST: self.dashboard_manifest,
+            runtime_payload.CONNECTOR_DASHBOARD_API: self.dashboard_api,
+            runtime_payload.CONNECTOR_LICENSE: b"MIT License\n",
+            "deps/_quickjs.abi3.so": b"short",
+            "usr/local/bin/python3.14": b"short",
+        }
+
+    def scan(self, entries):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in entries.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        buf.seek(0)
+        with tarfile.open(fileobj=buf, mode="r:gz") as tf:
+            verify_abi.scan_tar(tf, [])
+
+    def test_requires_anthropic_and_verified_connector_files(self):
+        manifest_sha = hashlib.sha256(self.manifest).hexdigest()
+        privacy_sha = hashlib.sha256(self.privacy).hexdigest()
+        dashboard_manifest_sha = hashlib.sha256(self.dashboard_manifest).hexdigest()
+        dashboard_api_sha = hashlib.sha256(self.dashboard_api).hexdigest()
+        with patch.object(runtime_payload, "CONNECTOR_MANIFEST_SHA256", manifest_sha), \
+                patch.object(runtime_payload, "CONNECTOR_PRIVACY_SHA256", privacy_sha), \
+                patch.object(runtime_payload, "CONNECTOR_DASHBOARD_MANIFEST_SHA256", dashboard_manifest_sha), \
+                patch.object(runtime_payload, "CONNECTOR_DASHBOARD_API_SHA256", dashboard_api_sha):
+            self.scan(self.entries)
+            for required in (
+                "deps/anthropic/__init__.py",
+                "deps/docstring_parser/__init__.py",
+                runtime_payload.CONNECTOR_MANIFEST,
+                runtime_payload.CONNECTOR_INIT,
+                runtime_payload.CONNECTOR_PRIVACY,
+                runtime_payload.CONNECTOR_DASHBOARD_MANIFEST,
+                runtime_payload.CONNECTOR_DASHBOARD_API,
+                runtime_payload.CONNECTOR_LICENSE,
+            ):
+                with self.subTest(missing=required), self.assertRaisesRegex(ValueError, "missing guest files"):
+                    self.scan({k: v for k, v in self.entries.items() if k != required})
+            with self.assertRaisesRegex(ValueError, "Expected hermes-mobile-app-connector.*manifest"):
+                self.scan({**self.entries, runtime_payload.CONNECTOR_MANIFEST: b"tampered"})
+            with self.assertRaisesRegex(ValueError, "Expected hermes-mobile-app-connector.*privacy"):
+                self.scan({**self.entries, runtime_payload.CONNECTOR_PRIVACY: b"tampered"})
+            with self.assertRaisesRegex(ValueError, "Expected hermes-mobile-app-connector.*dashboard manifest"):
+                self.scan({**self.entries, runtime_payload.CONNECTOR_DASHBOARD_MANIFEST: b"tampered"})
+            with self.assertRaisesRegex(ValueError, "Expected hermes-mobile-app-connector.*dashboard API"):
+                self.scan({**self.entries, runtime_payload.CONNECTOR_DASHBOARD_API: b"tampered"})

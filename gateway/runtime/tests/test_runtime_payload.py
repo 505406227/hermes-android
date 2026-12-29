@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import sys
@@ -5,9 +6,25 @@ import tarfile
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime_payload import REV, STAMP, VERSION, mobile_files, verify
+import runtime_payload
+from runtime_payload import (
+    CONNECTOR_DASHBOARD_API,
+    CONNECTOR_DASHBOARD_MANIFEST,
+    CONNECTOR_INIT,
+    CONNECTOR_LICENSE,
+    CONNECTOR_MANIFEST,
+    CONNECTOR_NAME,
+    CONNECTOR_PRIVACY,
+    CONNECTOR_VERSION,
+    REV,
+    STAMP,
+    VERSION,
+    mobile_files,
+    verify,
+)
 
 
 class RuntimePayloadTest(unittest.TestCase):
@@ -17,13 +34,45 @@ class RuntimePayloadTest(unittest.TestCase):
         self.archive = Path(directory.name) / "runtime.tar.gz"
         self.stamp = dict(commit=REV, baseVersion=VERSION, displayVersion=VERSION, dirty=False,
                           updateMechanism="external")
+        self.connector_manifest = b"name: hermes-mobile-app-connector\nkind: platform\nversion: \"2.0.4\"\n"
+        self.connector_privacy = b"# synthetic privacy\n"
+        self.connector_dashboard_manifest = json.dumps({
+            "name": CONNECTOR_NAME,
+            "version": CONNECTOR_VERSION,
+            "api": "plugin_api.py",
+        }).encode("utf-8")
+        self.connector_dashboard_api = b"# dashboard api\n"
         self.files = [
             (STAMP, json.dumps(self.stamp).encode()),
             ("app/hermes_cli/main.py", b"# cli"),
             ("app/hermes_sdk/__init__.py", b"# sdk"),
             ("app/hermes_secret_port/__init__.py", b"# package"),
+            ("deps/anthropic/__init__.py", b"# anthropic"),
+            ("deps/docstring_parser/__init__.py", b"# docstring_parser"),
+            (CONNECTOR_MANIFEST, self.connector_manifest),
+            (CONNECTOR_INIT, b"# connector"),
+            (CONNECTOR_PRIVACY, self.connector_privacy),
+            (CONNECTOR_DASHBOARD_MANIFEST, self.connector_dashboard_manifest),
+            (CONNECTOR_DASHBOARD_API, self.connector_dashboard_api),
+            (CONNECTOR_LICENSE, b"MIT License\n"),
             *((name, source.read_bytes()) for name, source, _ in mobile_files()),
         ]
+        self.enterContext(
+            patch.object(runtime_payload, "CONNECTOR_MANIFEST_SHA256",
+                         hashlib.sha256(self.connector_manifest).hexdigest())
+        )
+        self.enterContext(
+            patch.object(runtime_payload, "CONNECTOR_PRIVACY_SHA256",
+                         hashlib.sha256(self.connector_privacy).hexdigest())
+        )
+        self.enterContext(
+            patch.object(runtime_payload, "CONNECTOR_DASHBOARD_MANIFEST_SHA256",
+                         hashlib.sha256(self.connector_dashboard_manifest).hexdigest())
+        )
+        self.enterContext(
+            patch.object(runtime_payload, "CONNECTOR_DASHBOARD_API_SHA256",
+                         hashlib.sha256(self.connector_dashboard_api).hexdigest())
+        )
 
     def pack(self, rows):
         with tarfile.open(self.archive, "w:gz") as runtime:
@@ -33,7 +82,11 @@ class RuntimePayloadTest(unittest.TestCase):
                 runtime.addfile(entry, io.BytesIO(data))
 
     def test_accepts_current_payload_across_checkout_line_endings(self):
-        self.pack([(name, data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")) for name, data in self.files])
+        pinned = {CONNECTOR_MANIFEST, CONNECTOR_PRIVACY, CONNECTOR_DASHBOARD_MANIFEST, CONNECTOR_DASHBOARD_API}
+        self.pack([
+            (name, data if name in pinned else data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            for name, data in self.files
+        ])
         verify(self.archive)
 
     def test_rejects_stale_boot_even_when_the_upstream_version_matches(self):
@@ -49,14 +102,30 @@ class RuntimePayloadTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Expected Hermes"):
                     verify(self.archive)
 
-    def test_requires_upstream_modules_and_one_install_stamp(self):
-        for i in range(4):
-            self.pack(self.files[:i] + self.files[i + 1:])
-            with self.assertRaisesRegex(ValueError, "Missing"):
-                verify(self.archive)
+    def test_requires_upstream_modules_anthropic_connector_and_one_install_stamp(self):
+        for i in range(12):
+            with self.subTest(missing=self.files[i][0]):
+                self.pack(self.files[:i] + self.files[i + 1:])
+                with self.assertRaisesRegex(ValueError, "Missing"):
+                    verify(self.archive)
         self.pack(self.files + [self.files[0]])
         with self.assertRaisesRegex(ValueError, "Unexpected"):
             verify(self.archive)
+
+    def test_rejects_tampered_connector_files(self):
+        for target, pattern in (
+            (CONNECTOR_MANIFEST, "Expected hermes-mobile-app-connector.*manifest"),
+            (CONNECTOR_PRIVACY, "Expected hermes-mobile-app-connector.*privacy"),
+            (CONNECTOR_DASHBOARD_MANIFEST, "Expected hermes-mobile-app-connector.*dashboard manifest"),
+            (CONNECTOR_DASHBOARD_API, "Expected hermes-mobile-app-connector.*dashboard API"),
+        ):
+            with self.subTest(target=target):
+                self.pack([
+                    (name, b"tampered" if name == target else data)
+                    for name, data in self.files
+                ])
+                with self.assertRaisesRegex(ValueError, pattern):
+                    verify(self.archive)
 
     def test_android_release_tracks_embedded_version(self):
         gradle = Path(__file__).resolve().parents[3] / "app/build.gradle.kts"

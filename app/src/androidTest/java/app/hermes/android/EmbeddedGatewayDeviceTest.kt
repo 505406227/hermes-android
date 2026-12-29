@@ -42,7 +42,15 @@ class EmbeddedGatewayDeviceTest {
     private val received = AtomicBoolean()
     private val firstChunkDelivered = CountDownLatch(1)
     private val latchReleased = AtomicBoolean(false)
-    private val transport = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+
+    // Cold PRoot first-call /api/messaging/platforms loads 3,352 plugin-catalog YAMLs (~28s+ under CPU contention).
+    private val transport =
+        OkHttpClient
+            .Builder()
+            .proxy(Proxy.NO_PROXY)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .build()
     private val model =
         transport
             .newBuilder()
@@ -153,7 +161,8 @@ class EmbeddedGatewayDeviceTest {
                 worker.start(
                     listOf(Provider("https://model.invalid/v1".toHttpUrl(), "sample", "", label = "Sample")),
                     phoneTextDigest("isolated"),
-                ) {}
+                    persist = {},
+                )
                 withTimeout(300_000L) {
                     while (true) {
                         when (val state = JSONObject(worker.status()).getString("state")) {
@@ -249,7 +258,8 @@ class EmbeddedGatewayDeviceTest {
                 worker.start(
                     listOf(Provider("https://model.invalid/v1".toHttpUrl(), "sample", "", label = "Sample")),
                     phoneTextDigest("isolated-coalesce"),
-                ) {}
+                    persist = {},
+                )
                 withTimeout(300_000L) {
                     while (true) {
                         when (val state = JSONObject(worker.status()).getString("state")) {
@@ -749,7 +759,8 @@ class EmbeddedGatewayDeviceTest {
                 worker.start(
                     listOf(Provider("https://model.invalid/v1".toHttpUrl(), "sample", "", label = "Sample")),
                     phoneTextDigest("isolated-persist"),
-                ) {}
+                    persist = {},
+                )
                 withTimeout(300_000L) {
                     while (true) {
                         when (val state = JSONObject(worker.status()).getString("state")) {

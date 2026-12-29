@@ -143,7 +143,16 @@ class GatewayService : Service() {
                     check(current.idle())
                     vault.save(JSONObject(requireNotNull(input)))
                 }
-                PhoneProtocol.START -> if (current.idle()) current.start(vault.read(), phoneTextDigest(vault.instance), vault::store)
+                PhoneProtocol.START ->
+                    if (current.idle()) {
+                        current.start(
+                            vault.read(),
+                            phoneTextDigest(vault.instance),
+                            vault::store,
+                            applyModel = vault.pendingModelApply(),
+                            onStarted = vault::clearPendingModelApply,
+                        )
+                    }
                 PhoneProtocol.STATE -> Unit
                 PhoneProtocol.HTTP, PhoneProtocol.SOCKET -> return@synchronized current.grant(opcode == PhoneProtocol.SOCKET)
                 PhoneProtocol.STOP -> current.stop()

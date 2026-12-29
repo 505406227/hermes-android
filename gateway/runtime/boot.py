@@ -15,6 +15,8 @@ HOME = USER / ".hermes"
 STATE = HOME / "gateway_state.json"
 CLI = [sys.executable, "-I", "-B", "-S", "-u", "-X", "utf8", "/runtime/cli.py", "gateway"]
 VALID_API_MODES = frozenset(("chat_completions", "anthropic_messages", "codex_responses"))
+CONNECTOR_PLUGIN = "hermes-mobile-app-connector"
+OWNERSHIP_FILE = ".phone-app-managed.json"
 sys.path[:0] = ["/runtime", "/deps"]
 
 
@@ -67,6 +69,126 @@ def profile_yaml():
     return yaml
 
 
+def _load_managed_providers():
+    path = HOME / OWNERSHIP_FILE
+    if not path.exists():
+        return {}, False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, True
+    if not isinstance(raw, dict):
+        return {}, True
+    providers = raw.get("providers")
+    if not isinstance(providers, dict):
+        return {}, True
+    cleaned = {}
+    for key, record in providers.items():
+        if isinstance(key, str) and key and isinstance(record, dict):
+            api_key = record.get("api_key")
+            base_url = record.get("base_url")
+            if isinstance(api_key, str) and api_key and isinstance(base_url, str) and base_url:
+                cleaned[key] = dict(api_key=api_key, base_url=base_url)
+    return cleaned, True
+
+
+def _is_legacy_app_entry(entry):
+    """Exact schema written by pre-ledger builds (50/52) into custom_providers."""
+    if not isinstance(entry, dict):
+        return False
+    pk = entry.get("provider_key")
+    base_url = entry.get("base_url")
+    api_key = entry.get("api_key")
+    name = entry.get("name")
+    model = entry.get("model")
+    if not (
+        isinstance(pk, str)
+        and re.fullmatch(r"phone-[a-f0-9]{32}", pk)
+        and isinstance(base_url, str)
+        and re.fullmatch(r"http://127\.0\.0\.1:([0-9]{4,5})/v1", base_url)
+        and isinstance(api_key, str)
+        and re.fullmatch(r"[a-f0-9]{64}", api_key)
+        and entry.get("discover_models") is True
+        and isinstance(name, str)
+        and bool(name.strip())
+        and isinstance(model, str)
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+@~-]{0,191}", model)
+    ):
+        return False
+    port = int(base_url.rsplit(":", 1)[1].split("/", 1)[0])
+    return 1024 <= port <= 65535
+
+
+def _save_managed_providers(app_profiles):
+    path = HOME / OWNERSHIP_FILE
+    payload = {
+        "version": 1,
+        "providers": {
+            entry["provider_key"]: dict(api_key=entry["api_key"], base_url=entry["base_url"])
+            for entry in app_profiles
+        },
+    }
+    tmp = path.with_suffix(".partial")
+    tmp.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def _is_owned_provider_entry(entry, managed_providers, app_by_key, allow_legacy=False):
+    if not isinstance(entry, dict):
+        return False
+    pk = entry.get("provider_key")
+    if not isinstance(pk, str) or not pk:
+        return False
+    api_key = entry.get("api_key")
+    if not isinstance(api_key, str) or not api_key:
+        return False
+    prior_rec = managed_providers.get(pk)
+    if prior_rec is not None and api_key == prior_rec["api_key"]:
+        return True
+    active = app_by_key.get(pk)
+    if active is not None and api_key == active["api_key"]:
+        return True
+    return allow_legacy and _is_legacy_app_entry(entry)
+
+
+def _reconcile_custom_providers(existing_providers, app_profiles, managed_providers, allow_legacy=False):
+    app_by_key = {entry["provider_key"]: entry for entry in app_profiles}
+    user_entries = []
+    existing_app = {}
+    for entry in existing_providers:
+        if _is_owned_provider_entry(entry, managed_providers, app_by_key, allow_legacy):
+            existing_app[entry["provider_key"]] = entry
+        else:
+            user_entries.append(entry)
+    reconciled_app = []
+    for fresh in app_profiles:
+        prior = existing_app.get(fresh["provider_key"])
+        try:
+            same_mode = isinstance(prior, dict) and resolve_api_mode(prior.get("api_mode")) == fresh["api_mode"]
+        except ValueError:
+            same_mode = False
+        if isinstance(prior, dict) and prior.get("base_url") == fresh["base_url"] and same_mode:
+            reconciled_app.append({**prior, **fresh})
+        else:
+            reconciled_app.append(dict(fresh))
+    return user_entries + reconciled_app
+
+
+def _match_app_profile(cur, app_profiles, owned_provider_keys):
+    cur_provider = cur.get("provider")
+    if cur_provider in owned_provider_keys:
+        for entry in app_profiles:
+            if entry["provider_key"] == cur_provider:
+                return entry
+    if cur_provider == "custom":
+        cur_key = cur.get("api_key")
+        if isinstance(cur_key, str) and cur_key:
+            for entry in app_profiles:
+                if entry["api_key"] == cur_key:
+                    return entry
+    return None
+
+
 def configure(data):
     # Only a scoped localhost grant enters Hermes. Existing chats pin its fingerprint across restarts.
     port, grant, name = data["port"], data["grant"], data["model"]
@@ -81,27 +203,6 @@ def configure(data):
     zone = str(data.get("zone", "UTC"))
     os.environ["TZ"] = zone if re.fullmatch("[a-zA-Z0-9+_/-]+", zone) and not zone.startswith("/") else "UTC"
     time.tzset()
-    path = HOME / "config.yaml"
-    if path.exists():
-        cfg = profile_yaml().load(path.read_text(encoding="utf-8"))
-        if not isinstance(cfg, dict):
-            raise ValueError("config")
-    else:
-        # Leave tools.tool_search and auxiliary.title_generation at Hermes's native defaults.
-        cfg = dict(
-            platform_toolsets=dict(cli=["todo", "memory", "session_search"]),
-            terminal=dict(cwd=str(USER)),
-        )
-    plugins = cfg.setdefault("plugins", {}).setdefault("enabled", [])
-    if "phone_documents" not in plugins:
-        plugins.append("phone_documents")
-    toolsets = cfg.setdefault("platform_toolsets", {}).setdefault("cli", [])
-    for item in ("phone_documents", "skills", "computer_use"):
-        if item not in toolsets:
-            toolsets.append(item)
-    roots = cfg.setdefault("skills", {}).setdefault("external_dirs", [])
-    if "/app/skills" not in roots:
-        roots.append("/app/skills")
     login = data.get("login")
     if login is not None:
         from phone_accounts import PROVIDERS
@@ -109,21 +210,93 @@ def configure(data):
             raise ValueError("provider")
         # Hermes selects the native provider adapter and owns token refresh. No relay credential
         # or previous custom endpoint may override the provider's actual transport.
-        model = dict(default=name, provider=login)
+        initial_model = dict(default=name, provider=login)
     else:
         api_mode = resolve_api_mode(data.get("api_mode"))
-        model = dict(default=name, provider="custom", base_url=f"http://127.0.0.1:{port}/v1",
-                     api_key=grant, api_mode=api_mode)
-    cfg.update(
-        custom_providers=service_profiles(data),
-        model=model,
-        gateway=dict(managed_workers=False, multiplex_profiles=True),
-        webapp=dict(enabled=False),
-    )
+        initial_model = dict(default=name, provider="custom", base_url=f"http://127.0.0.1:{port}/v1",
+                             api_key=grant, api_mode=api_mode)
+    app_profiles = service_profiles(data)
+    path = HOME / "config.yaml"
+    first_init = not path.exists()
+    if first_init:
+        # Leave tools.tool_search and auxiliary.title_generation at Hermes's native defaults.
+        cfg = dict(
+            platform_toolsets=dict(cli=["todo", "memory", "session_search", "phone_documents", "skills", "computer_use"]),
+            terminal=dict(cwd=str(USER)),
+            plugins=dict(enabled=["phone_documents", CONNECTOR_PLUGIN]),
+            skills=dict(external_dirs=["/app/skills"]),
+            custom_providers=app_profiles,
+            model=initial_model,
+        )
+    else:
+        cfg = profile_yaml().load(path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("config")
+        # Preserve user edits to platform_toolsets, skills, and plugins across restarts.
+        managed_providers, has_ledger = _load_managed_providers()
+        allow_legacy = not has_ledger
+        existing_raw = cfg.get("custom_providers")
+        existing_providers = existing_raw if isinstance(existing_raw, list) else []
+        app_by_key = {entry["provider_key"]: entry for entry in app_profiles}
+        owned_entries = [
+            entry
+            for entry in existing_providers
+            if _is_owned_provider_entry(entry, managed_providers, app_by_key, allow_legacy)
+        ]
+        owned_provider_keys = {entry["provider_key"] for entry in owned_entries}
+        legacy_by_key = {entry["provider_key"]: entry["api_key"] for entry in owned_entries} if allow_legacy else {}
+        app_keys = {entry["api_key"] for entry in app_profiles if entry.get("api_key")}
+        managed_keys = {record["api_key"] for record in managed_providers.values()}
+        legacy_keys = set(legacy_by_key.values())
+        known_app_keys = app_keys | managed_keys | legacy_keys
+        cfg["custom_providers"] = _reconcile_custom_providers(
+            existing_providers, app_profiles, managed_providers, allow_legacy
+        )
+        cur = cfg.get("model")
+        if data.get("apply_model") is True:
+            cfg["model"] = initial_model
+        elif isinstance(cur, str) and cur.strip():
+            pass
+        elif not isinstance(cur, dict) or not cur.get("default"):
+            cfg["model"] = initial_model
+        else:
+            cur_provider = cur.get("provider")
+            cur_key = cur.get("api_key")
+            prior_rec = managed_providers.get(cur_provider) if isinstance(cur_provider, str) else None
+            active_rec = app_by_key.get(cur_provider) if isinstance(cur_provider, str) else None
+            is_app_model = (
+                (prior_rec is not None and cur_key == prior_rec["api_key"])
+                or (active_rec is not None and cur_key == active_rec["api_key"])
+                or (isinstance(cur_provider, str) and cur_provider in legacy_by_key and cur_key == legacy_by_key[cur_provider])
+                or (cur_provider in owned_provider_keys and not cur_key)
+                or (cur_provider == "custom" and isinstance(cur_key, str) and cur_key in known_app_keys)
+            )
+            if is_app_model:
+                model_owned_keys = set(owned_provider_keys)
+                if prior_rec is not None and cur_key == prior_rec["api_key"]:
+                    model_owned_keys.add(cur_provider)
+                matched = _match_app_profile(cur, app_profiles, model_owned_keys)
+                if matched is not None:
+                    cur["base_url"] = matched["base_url"]
+                    cur["api_key"] = matched["api_key"]
+                    cur["api_mode"] = matched["api_mode"]
+                else:
+                    cfg["model"] = initial_model
+    gateway_cfg = cfg.get("gateway")
+    if not isinstance(gateway_cfg, dict):
+        gateway_cfg = {}
+        cfg["gateway"] = gateway_cfg
+    gateway_cfg.update(managed_workers=False, multiplex_profiles=True)
+    webapp_cfg = cfg.get("webapp")
+    if not isinstance(webapp_cfg, dict):
+        webapp_cfg = {}
+        cfg["webapp"] = webapp_cfg
+    webapp_cfg["enabled"] = False
     tmp = path.with_suffix(".partial")
     with tmp.open("w", encoding="utf-8") as output:
         profile_yaml().dump(cfg, output)
     tmp.replace(path)
+    _save_managed_providers(app_profiles)
 
 
 def connect(gateway, diagnostics):

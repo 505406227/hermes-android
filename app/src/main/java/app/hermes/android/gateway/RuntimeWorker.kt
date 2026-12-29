@@ -89,6 +89,8 @@ internal class RuntimeWorker(
         profiles: List<Provider>,
         exportOwner: String,
         persist: (List<Provider>) -> Unit,
+        applyModel: Boolean = false,
+        onStarted: () -> Unit = {},
     ) {
         require(exportOwner.matches(Regex("[a-f0-9]{64}")))
         val provider = profiles.first()
@@ -151,11 +153,13 @@ internal class RuntimeWorker(
                             .put("login", provider.account?.slug)
                             .put("model", provider.model)
                             .put("api_mode", provider.apiMode.takeIf { provider.account == null })
+                            .put("apply_model", applyModel)
                             .toString(),
                     )
                     port = receive("READY ").toInt().also { require(it in 1..65535) }
                     synchronized(this@RuntimeWorker) {
                         if (cancelled()) return@execute
+                        onStarted()
                         transition(PhoneProtocol.RUNNING)
                         // The new gateway now owns the home lock. Only retire previous
                         // installations after a replacement has actually started.

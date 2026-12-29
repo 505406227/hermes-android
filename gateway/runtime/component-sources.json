@@ -299,6 +299,11 @@
     "sha256": "65834dc9ce7ecceff4334a14796c85960cbf665d09364698bf3196ceed04d677",
     "url": "https://registry.npmjs.org/uint8array-extras/-/uint8array-extras-1.5.0.tgz"
   },
+  "plugins/hermes-official-plugins-104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060.zip": {
+    "length": 13337090,
+    "sha256": "e1e55cd1c2bfabceb099964a6b36bee3e572ee946bff19ed027e55f9999e1fa4",
+    "url": "https://codeload.github.com/NousResearch/hermes-official-plugins/zip/104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060"
+  },
   "python/Python-3.14.11.tar.xz": {
     "length": 24249692,
     "sha256": "700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335",
