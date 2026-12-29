@@ -23,6 +23,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
@@ -33,6 +34,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -917,4 +919,178 @@ class NetworkBackoffBatch3B2aTest {
             followUpHttp.dispatcher.executorService.shutdown()
             followUpHttp.connectionPool.evictAll()
         }
+
+    @Test(timeout = 10_000L)
+    fun migratedAwaitResponseClientsSeparatePreSendBackoffFromPostSendDisconnect() =
+        runBlocking {
+            val origin = "https://synthetic.invalid/".toHttpUrl()
+            val deferred = ServiceReadDeferred(ServiceIssue.SERVER, 12_345L)
+            val backoff = AuthRefreshBackoffException(503, 15_000L, "Hermes 暂时无法续期登录，请稍后重试")
+            val guardCause = IllegalStateException("owner moved")
+
+            // 1. Pre-send backoff / deferred return maybeAccepted=false (AuthRefreshBackoffApiException for 5 API-mapped clients;
+            //    raw AuthRefreshBackoffException for SystemOpsClient and AgentDistributionClient).
+            val apiMappedCases =
+                listOf<Pair<String, suspend (OkHttpClient) -> Any?>>(
+                    "GatewayConnectionClient" to { http -> GatewayConnectionClient(origin, http).deleteConnection("conn-1") },
+                    "GitClient" to { http -> GitClient(origin, http).push("/repo") },
+                    "LocalModelsClient" to { http -> LocalModelsClient(origin, http).pauseDownload("job-1") },
+                    "ScheduledTaskClient" to { http ->
+                        ScheduledTaskClient(origin, http, "default", allowItemWrites = true).create(
+                            JSONObject()
+                                .put("name", "backup")
+                                .put("prompt", "run backup")
+                                .put("schedule", "every 30m")
+                                .put("deliver", "local"),
+                        )
+                    },
+                    "VaultAndConfigClient" to { http ->
+                        VaultAndConfigClient(
+                            origin,
+                            http,
+                            rpc = { _, _, _ -> error("unused") },
+                        ).deleteEnvVar("DEMO_KEY")
+                    },
+                )
+
+            val backoffHttp =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { throw AuthRefreshBackoffIOException(backoff) }
+                    .build()
+            val deferredHttp =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { throw DeferredServiceReadIOException(deferred) }
+                    .build()
+            val disconnectHttp =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { throw IOException("socket reset") }
+                    .build()
+
+            try {
+                for ((name, invoke) in apiMappedCases) {
+                    val backoffErr = runCatching { invoke(backoffHttp) }.exceptionOrNull()
+                    assertTrue(
+                        "$name expected AuthRefreshBackoffApiException, got $backoffErr",
+                        backoffErr is AuthRefreshBackoffApiException,
+                    )
+                    val mapped = backoffErr as AuthRefreshBackoffApiException
+                    assertTrue("$name backoff identity", mapped.backoff === backoff)
+                    assertEquals("$name httpCode", 503, mapped.httpCode)
+                    assertFalse("$name pre-send backoff must have maybeAccepted=false", mapped.maybeAccepted)
+
+                    val deferredErr = runCatching { invoke(deferredHttp) }.exceptionOrNull()
+                    assertTrue("$name expected deferred identity, got $deferredErr", deferredErr === deferred)
+                    assertFalse("$name pre-send deferred must have maybeAccepted=false", (deferredErr as ApiException).maybeAccepted)
+
+                    val disconnectErr = runCatching { invoke(disconnectHttp) }.exceptionOrNull() as? ApiException
+                    assertNotNull("$name disconnect must throw ApiException", disconnectErr)
+                    assertFalse("$name disconnect must not masquerade as backoff", disconnectErr is AuthRefreshBackoffApiException)
+                    if (name != "GatewayConnectionClient") {
+                        assertTrue("$name post-send write disconnect must set maybeAccepted=true", disconnectErr!!.maybeAccepted)
+                    }
+                }
+
+                // SystemOpsClient preserves raw AuthRefreshBackoffException on pre-send backoff,
+                // while post-send disconnect sets maybeAccepted=true.
+                val opsBackoffErr = runCatching { SystemOpsClient(origin, backoffHttp).restartGateway("default") }.exceptionOrNull()
+                assertTrue("SystemOpsClient must preserve raw AuthRefreshBackoffException, got $opsBackoffErr", opsBackoffErr === backoff)
+                val opsDisconnectErr =
+                    runCatching { SystemOpsClient(origin, disconnectHttp).restartGateway("default") }.exceptionOrNull() as? ApiException
+                assertNotNull(opsDisconnectErr)
+                assertTrue(opsDisconnectErr!!.maybeAccepted)
+
+                // AgentDistributionClient preserves BotIdentityOutcome.NotSent + raw AuthRefreshBackoffException /
+                // ServiceReadDeferred / NativeWriteGuardAbortedException when reachedNetwork == false.
+                val plan = planForServer("https://synthetic.invalid")
+                val guardHttp =
+                    OkHttpClient
+                        .Builder()
+                        .addInterceptor { throw NativeWriteGuardAbortedException(guardCause) }
+                        .build()
+                try {
+                    val backoffSub = BotIdentitySubmission(plan)
+                    val distBackoffErr =
+                        runCatching { AgentDistributionClient(origin, backoffHttp).deleteProfile("bot-b", backoffSub) }.exceptionOrNull()
+                    assertTrue(distBackoffErr === backoff)
+                    assertFalse(backoffSub.reachedNetwork)
+                    assertEquals(BotIdentityOutcome.NotSent, backoffSub.outcome)
+
+                    val deferredSub = BotIdentitySubmission(plan)
+                    val distDeferredErr =
+                        runCatching {
+                            AgentDistributionClient(origin, deferredHttp).deleteProfile("bot-b", deferredSub)
+                        }.exceptionOrNull()
+                    assertTrue(distDeferredErr === deferred)
+                    assertFalse(deferredSub.reachedNetwork)
+                    assertEquals(BotIdentityOutcome.NotSent, deferredSub.outcome)
+
+                    val guardSub = BotIdentitySubmission(plan)
+                    val distGuardErr =
+                        runCatching { AgentDistributionClient(origin, guardHttp).deleteProfile("bot-b", guardSub) }.exceptionOrNull()
+                    assertTrue(
+                        "Expected guardCause or coroutine stack-recovery copy, got $distGuardErr",
+                        distGuardErr === guardCause || (distGuardErr is IllegalStateException && distGuardErr.cause === guardCause),
+                    )
+                    assertFalse(guardSub.reachedNetwork)
+                    assertEquals(BotIdentityOutcome.NotSent, guardSub.outcome)
+                } finally {
+                    guardHttp.dispatcher.executorService.shutdown()
+                    guardHttp.connectionPool.evictAll()
+                }
+            } finally {
+                for (client in listOf(backoffHttp, deferredHttp, disconnectHttp)) {
+                    client.dispatcher.executorService.shutdown()
+                    client.connectionPool.evictAll()
+                }
+            }
+
+            // AgentDistributionClient post-send disconnect leaves reachedNetwork=true, outcome=Awaiting, maybeAccepted=true.
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+                val postSub = BotIdentitySubmission(planForServer(server.url("/").toString()))
+                val plainHttp = OkHttpClient()
+                try {
+                    val err =
+                        runCatching {
+                            AgentDistributionClient(server.url("/"), plainHttp).deleteProfile("bot-b", postSub)
+                        }.exceptionOrNull() as? ApiException
+                    assertNotNull(err)
+                    assertTrue(err!!.maybeAccepted)
+                    assertTrue(postSub.reachedNetwork)
+                    assertEquals(BotIdentityOutcome.Awaiting, postSub.outcome)
+                } finally {
+                    plainHttp.dispatcher.executorService.shutdown()
+                    plainHttp.connectionPool.evictAll()
+                }
+            }
+        }
+
+    private fun planForServer(serverOrigin: String): ReviewedBotChange =
+        ReviewedBotChange(
+            owner = TaskOwner(serverOrigin.trimEnd('/'), "test", 1, 2L, "bot-b", 3L, 4L to 5L),
+            original =
+                AgentProfileEntry(
+                    name = "bot-b",
+                    isDefault = false,
+                    model = null,
+                    provider = null,
+                    hasEnv = false,
+                    skillCount = 0,
+                    gatewayRunning = false,
+                    description = "",
+                    descriptionAuto = false,
+                    displayName = "",
+                    botTitle = "",
+                    uiPreferences = BotProfileUiPreferences(),
+                    distributionName = null,
+                    distributionVersion = null,
+                    distributionSource = null,
+                    hasAlias = false,
+                ),
+            change = BotDirectoryChange.Delete,
+            newName = "",
+        )
 }

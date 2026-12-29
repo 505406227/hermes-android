@@ -1,14 +1,10 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -261,6 +257,7 @@ internal class GitClient(
     client: OkHttpClient,
     private val writeGuard: NativeWriteGuard? = null,
     private val readGuard: NativeWriteGuard? = null,
+    private val services: ServiceAvailability? = null,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -614,7 +611,7 @@ internal class GitClient(
         if (statusCode !in 200..299) {
             throw buildGitError(statusCode, body)
         }
-        val obj = parseStrictObject(body)
+        val obj = parseStrictObject(body, isWrite = true)
         return GitWorktreeAddResult.Created(
             path = (obj.opt("path") as? String).orEmpty(),
             branch = (obj.opt("branch") as? String).orEmpty(),
@@ -759,7 +756,7 @@ internal class GitClient(
                 .url(endpoint(route))
                 .apply { if (!path.isNullOrBlank()) tagGitServiceScope(path, file) }
                 .post(body)
-        return parseStrictObject(executeRequest(req, isWrite = isWrite))
+        return parseStrictObject(executeRequest(req, isWrite = isWrite), isWrite = isWrite)
     }
 
     private suspend fun executeRequest(
@@ -785,75 +782,71 @@ internal class GitClient(
             reqBuilder.tag(NativeWriteGuard::class.java, guard)
         }
         val request = reqBuilder.build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        when (e) {
-                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
-                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
-                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
-                            else -> continuation.resumeWith(Result.failure(classifyGitTransportFailure(e, isWrite)))
-                        }
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { resp ->
-                                    val source = resp.body.source()
-                                    val tooLarge =
-                                        resp.body.contentLength() > MAX_GIT_HTTP_BYTES ||
-                                            source.request(MAX_GIT_HTTP_BYTES + 1)
-                                    if (tooLarge) {
-                                        throw ApiException("Git 响应体积超过 4 MiB 上限", 503, retryable = true)
-                                    }
-                                    val text =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    resp.code to text
-                                }
-                            }.recoverCatching { err ->
-                                when (err) {
-                                    is ApiException -> throw err
-                                    is CharacterCodingException -> throw ApiException("Git 返回内容编码无效", 502)
-                                    is IOException ->
-                                        throw ApiException(
-                                            "读取 Git 响应失败",
-                                            503,
-                                            retryable = !isWrite,
-                                            maybeAccepted = isWrite,
-                                        )
-                                    else -> throw err
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+        services?.let { it.requireRead(it.requestTarget(request), manual = true) }
+        return http.newCall(request).awaitResponse(
+            onFailure = { error ->
+                if (error is AuthRefreshBackoffException) {
+                    AuthRefreshBackoffApiException(error)
+                } else {
+                    classifyGitTransportFailure(error, isWrite)
+                }
+            },
+        ) { resp ->
+            try {
+                val unconfirmedWrite = isWrite && resp.code in 200..299
+                val source = resp.body.source()
+                val tooLarge =
+                    resp.body.contentLength() > MAX_GIT_HTTP_BYTES ||
+                        source.request(MAX_GIT_HTTP_BYTES + 1)
+                if (tooLarge) {
+                    throw ApiException(
+                        "Git 响应体积超过 4 MiB 上限",
+                        503,
+                        retryable = !isWrite,
+                        maybeAccepted = unconfirmedWrite,
+                    )
+                }
+                val text =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                resp.code to text
+            } catch (err: Exception) {
+                when (err) {
+                    is ApiException -> throw err
+                    is CharacterCodingException ->
+                        throw ApiException(
+                            "Git 返回内容编码无效",
+                            502,
+                            maybeAccepted = isWrite && resp.code in 200..299,
+                        )
+                    is IOException ->
+                        throw ApiException(
+                            "读取 Git 响应失败",
+                            503,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
+                    else -> throw err
+                }
+            }
         }
     }
 
-    private fun parseStrictObject(raw: String): JSONObject =
+    private fun parseStrictObject(
+        raw: String,
+        isWrite: Boolean = false,
+    ): JSONObject =
         try {
             StrictJsonReader(raw).read() as? JSONObject
-                ?: throw ApiException("Git 返回数据格式无效", 502)
+                ?: throw ApiException("Git 返回数据格式无效", 502, maybeAccepted = isWrite)
         } catch (err: ApiException) {
             throw err
         } catch (_: JSONException) {
-            throw ApiException("Git 返回数据格式无效", 502)
+            throw ApiException("Git 返回数据格式无效", 502, maybeAccepted = isWrite)
         } catch (_: IllegalArgumentException) {
-            throw ApiException("Git 返回数据格式无效", 502)
+            throw ApiException("Git 返回数据格式无效", 502, maybeAccepted = isWrite)
         }
 
     private fun buildGitError(

@@ -1,9 +1,6 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -769,85 +766,65 @@ internal class GatewayConnectionClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        when (e) {
-                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
-                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
-                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
-                            else ->
-                                continuation.resumeWith(Result.failure(ApiException("无法连接 Gateway 管理服务", retryable = true)))
+        return http.newCall(request).awaitResponse(
+            onFailure = { error ->
+                if (error is AuthRefreshBackoffException) {
+                    AuthRefreshBackoffApiException(error)
+                } else {
+                    ApiException("无法连接 Gateway 管理服务", retryable = true)
+                }
+            },
+        ) { response ->
+            try {
+                if (!response.isSuccessful) {
+                    if (response.code == 501) {
+                        throw GatewaySurfaceUnsupportedException()
+                    }
+                    if (response.code == 404) {
+                        if (collectionRoute) {
+                            throw GatewaySurfaceUnsupportedException()
                         }
+                        val detail = readErrorDetailSnippet(response)
+                        if (isMissingConnectionDetail(detail)) {
+                            throw ApiException("未找到指定的 Gateway 连接", httpCode = 404)
+                        }
+                        throw GatewaySurfaceUnsupportedException()
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        if (it.code == 501) {
-                                            throw GatewaySurfaceUnsupportedException()
-                                        }
-                                        if (it.code == 404) {
-                                            if (collectionRoute) {
-                                                throw GatewaySurfaceUnsupportedException()
-                                            }
-                                            val detail = readErrorDetailSnippet(it)
-                                            if (isMissingConnectionDetail(detail)) {
-                                                throw ApiException("未找到指定的 Gateway 连接", httpCode = 404)
-                                            }
-                                            throw GatewaySurfaceUnsupportedException()
-                                        }
-                                        throw ApiException(
-                                            httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                        )
-                                    }
-                                    if (method == "DELETE" && it.code == 204) {
-                                        return@use JSONObject().put("ok", true)
-                                    }
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_GATEWAY_HTTP_BYTES ||
-                                        source.request(MAX_GATEWAY_HTTP_BYTES + 1)
-                                    ) {
-                                        throw ApiException("Gateway 响应超过 1 MiB 上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (method == "DELETE" && raw.isBlank()) {
-                                        return@use JSONObject().put("ok", true)
-                                    }
-                                    StrictJsonReader(raw, skipKeys = gatewaySkippedResponseKeys).read()
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("Gateway 响应格式无效", 502)
-                                    is IOException -> throw ApiException("读取 Gateway 响应失败", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                    throw ApiException(
+                        httpMessage(response.code),
+                        httpCode = response.code,
+                        retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                    )
+                }
+                if (method == "DELETE" && response.code == 204) {
+                    return@awaitResponse JSONObject().put("ok", true)
+                }
+                val source = response.body.source()
+                if (response.body.contentLength() > MAX_GATEWAY_HTTP_BYTES ||
+                    source.request(MAX_GATEWAY_HTTP_BYTES + 1)
+                ) {
+                    throw ApiException("Gateway 响应超过 1 MiB 上限", 503, retryable = true)
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                if (method == "DELETE" && raw.isBlank()) {
+                    return@awaitResponse JSONObject().put("ok", true)
+                }
+                StrictJsonReader(raw, skipKeys = gatewaySkippedResponseKeys).read()
+            } catch (error: Exception) {
+                when (error) {
+                    is ApiException -> throw error
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw ApiException("Gateway 响应格式无效", 502)
+                    is IOException -> throw ApiException("读取 Gateway 响应失败", 503, retryable = true)
+                    else -> throw error
+                }
+            }
         }
     }
 }

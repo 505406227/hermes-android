@@ -33,6 +33,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -802,6 +803,102 @@ class SystemOpsTest {
                 )
                 val missingPid = client.pollActionStatus("backup", profile = "work")
                 assertFalse(missingPid.matchesReceipt(pidOnlyReceipt))
+            }
+        }
+
+    @Test
+    fun awaitGatewayRecoveryRespectsRetryAfterCooldownOnHealthAndStatusWithSingleRestartPost() =
+        runTest {
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val nowMs = AtomicLong(1_000L)
+            val services = ServiceAvailability(loopback = true, elapsed = nowMs::get)
+            val restartPosts = AtomicInteger(0)
+            val healthGets = AtomicInteger(0)
+            val statusGets = AtomicInteger(0)
+            MockWebServer().use { server ->
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when {
+                                request.method == "POST" && request.path == "/api/gateway/restart?profile=default" -> {
+                                    restartPosts.incrementAndGet()
+                                    MockResponse().setBody("""{"ok":true,"pid":101,"name":"gateway-restart"}""")
+                                }
+                                request.method == "GET" && request.path == "/api/health" ->
+                                    if (healthGets.incrementAndGet() == 1) {
+                                        MockResponse().setResponseCode(503).setHeader("Retry-After", "60")
+                                    } else {
+                                        MockResponse().setBody(
+                                            """{"ok":true,"version":"1.0.8","displayVersion":"v1.0.8",""" +
+                                                """"commit":"abc","auth_required":true}""",
+                                        )
+                                    }
+                                request.method == "GET" && request.path == "/api/status?profile=default" ->
+                                    if (statusGets.incrementAndGet() == 1) {
+                                        MockResponse().setResponseCode(429).setHeader("Retry-After", "60")
+                                    } else {
+                                        MockResponse().setBody(
+                                            """{"version":"1.0.8","release_date":"2026-12-19",""" +
+                                                """"overall":"ok","gateway_running":true,"gateway_state":"running"}""",
+                                        )
+                                    }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    }
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build()
+                val http =
+                    OkHttpClient
+                        .Builder()
+                        .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                        .proxy(Proxy.NO_PROXY)
+                        .dns(
+                            object : Dns {
+                                override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                            },
+                        ).addInterceptor { chain -> services.observeHermes(chain, origin) }
+                        .build()
+                val client = SystemOpsClient(origin, http, services = services)
+                try {
+                    assertEquals("gateway-restart", client.restartGateway("default").name)
+                    assertEquals(1, restartPosts.get())
+
+                    // Health 503 + Retry-After: 60 pauses polling after 1 GET (0 status GETs, 1 restart POST).
+                    val first = client.awaitGatewayRecovery(profile = "default", maxAttempts = 3, pollIntervalMs = 0L)
+                    assertTrue(first is GatewayRecoveryState.TimedOut)
+                    assertEquals(1, healthGets.get())
+                    assertEquals(0, statusGets.get())
+                    assertEquals(1, restartPosts.get())
+
+                    // After cooldown expires, health=200 then status=429 + Retry-After: 60 pauses further GETs until next expiry.
+                    nowMs.addAndGet(60_000L)
+                    val second = client.awaitGatewayRecovery(profile = "default", maxAttempts = 3, pollIntervalMs = 0L)
+                    assertTrue(second is GatewayRecoveryState.TimedOut)
+                    assertEquals(2, healthGets.get())
+                    assertEquals(1, statusGets.get())
+                    assertEquals(1, restartPosts.get())
+
+                    // After status cooldown expires, recovery completes cleanly with zero extra restart POSTs.
+                    nowMs.addAndGet(60_000L)
+                    val third = client.awaitGatewayRecovery(profile = "default", maxAttempts = 3, pollIntervalMs = 0L)
+                    assertTrue(third is GatewayRecoveryState.Recovered)
+                    assertEquals(3, healthGets.get())
+                    assertEquals(2, statusGets.get())
+                    assertEquals(1, restartPosts.get())
+                } finally {
+                    services.retire()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
             }
         }
 }

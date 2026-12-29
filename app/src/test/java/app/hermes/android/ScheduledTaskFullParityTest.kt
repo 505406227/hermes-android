@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -16,6 +17,7 @@ import java.net.InetAddress
 import java.time.LocalDate
 import java.time.LocalTime
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class ScheduledTaskFullParityTest {
     private val jobId = "aabbccddeeff"
@@ -1316,4 +1318,90 @@ class ScheduledTaskFullParityTest {
         assertTrue(splitStore.clearPendingAction("rose", job.id))
         assertTrue(mainStore.pendingBlueprints(setOf("rose")).isEmpty())
     }
+
+    @Test(timeout = 10_000L)
+    fun cancelRunRejectsPreSendBackoffAndDeferredWhilePostSend503OrDisconnectIsUncertain() =
+        runBlocking {
+            val runningPayload =
+                JSONArray()
+                    .put(
+                        fullJobJson()
+                            .put("state", "running")
+                            .put("live_execution", JSONObject().put("id", "exec-A").put("status", "running")),
+                    ).toString()
+
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                var preSendPostError: java.io.IOException? = null
+                val interceptedHttp =
+                    OkHttpClient
+                        .Builder()
+                        .addInterceptor { chain ->
+                            val error = preSendPostError
+                            if (error != null && chain.request().method == "POST") {
+                                throw error
+                            }
+                            chain.proceed(chain.request())
+                        }.build()
+                val interceptedClient = ScheduledTaskClient(server.url("/"), interceptedHttp, "rose", allowItemWrites = true)
+
+                // Pre-send refresh 503 backoff on POST -> Rejected (definitely NOT sent, never Uncertain).
+                preSendPostError = AuthRefreshBackoffIOException(AuthRefreshBackoffException(503, 15_000L))
+                server.enqueue(json(runningPayload))
+                val backoffOutcome = interceptedClient.cancelRun(jobId, expectedExecutionId = "exec-A")
+                assertTrue("Expected Rejected on pre-send 503 backoff, got $backoffOutcome", backoffOutcome is CronCancelOutcome.Rejected)
+                assertEquals(1, server.requestCount)
+                val backoffListReq = server.takeRequest(5, TimeUnit.SECONDS)
+                assertNotNull(backoffListReq)
+                assertEquals("GET", backoffListReq!!.method)
+                assertEquals("/api/cron/jobs?profile=rose", backoffListReq.path)
+
+                // Pre-send ServiceReadDeferred (httpCode=0) on POST -> Rejected (definitely NOT sent, never Uncertain).
+                preSendPostError = DeferredServiceReadIOException(ServiceReadDeferred(ServiceIssue.SERVER, 12_345L))
+                server.enqueue(json(runningPayload))
+                val deferredOutcome = interceptedClient.cancelRun(jobId, expectedExecutionId = "exec-A")
+                assertTrue("Expected Rejected on pre-send deferred, got $deferredOutcome", deferredOutcome is CronCancelOutcome.Rejected)
+                assertEquals(2, server.requestCount)
+                val deferredListReq = server.takeRequest(5, TimeUnit.SECONDS)
+                assertNotNull(deferredListReq)
+                assertEquals("GET", deferredListReq!!.method)
+                assertEquals("/api/cron/jobs?profile=rose", deferredListReq.path)
+
+                interceptedHttp.dispatcher.executorService.shutdown()
+                interceptedHttp.connectionPool.evictAll()
+
+                // Post-send HTTP 503 -> Uncertain.
+                val plainClient = ScheduledTaskClient(server.url("/"), OkHttpClient(), "rose", allowItemWrites = true)
+                server.enqueue(json(runningPayload))
+                server.enqueue(MockResponse().setResponseCode(503))
+                val http503Outcome = plainClient.cancelRun(jobId, expectedExecutionId = "exec-A")
+                assertTrue("Expected Uncertain on post-send HTTP 503, got $http503Outcome", http503Outcome is CronCancelOutcome.Uncertain)
+                val list503Req = server.takeRequest(5, TimeUnit.SECONDS)
+                assertNotNull(list503Req)
+                assertEquals("GET", list503Req!!.method)
+                assertEquals("/api/cron/jobs?profile=rose", list503Req.path)
+                val cancel503Req = server.takeRequest(5, TimeUnit.SECONDS)
+                assertNotNull(cancel503Req)
+                assertEquals("POST", cancel503Req!!.method)
+                assertEquals("/api/cron/jobs/$jobId/cancel?profile=rose", cancel503Req.path)
+
+                // Post-send disconnect -> Uncertain (single write, no retry).
+                server.enqueue(json(runningPayload))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                val disconnectOutcome = plainClient.cancelRun(jobId, expectedExecutionId = "exec-A")
+                assertTrue(
+                    "Expected Uncertain on post-send disconnect, got $disconnectOutcome",
+                    disconnectOutcome is CronCancelOutcome.Uncertain,
+                )
+                val listDisconnectReq = server.takeRequest(5, TimeUnit.SECONDS)
+                assertNotNull(listDisconnectReq)
+                assertEquals("GET", listDisconnectReq!!.method)
+                assertEquals("/api/cron/jobs?profile=rose", listDisconnectReq.path)
+                val cancelDisconnectReq = server.takeRequest(5, TimeUnit.SECONDS)
+                assertNotNull(cancelDisconnectReq)
+                assertEquals("POST", cancelDisconnectReq!!.method)
+                assertEquals("/api/cron/jobs/$jobId/cancel?profile=rose", cancelDisconnectReq.path)
+                assertNull("Expected single cancel POST after disconnect", server.takeRequest(100, TimeUnit.MILLISECONDS))
+            }
+        }
 }

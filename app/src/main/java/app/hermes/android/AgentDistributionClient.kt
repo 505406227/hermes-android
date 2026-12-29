@@ -5,16 +5,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -1808,104 +1804,83 @@ internal class AgentDistributionClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite))
                 .build()
         checkOwner()
-        val reply =
-            suspendCancellableCoroutine<Any> { cont ->
-                val transport =
-                    if (submission == null) {
-                        http
-                    } else {
-                        http
-                            .newBuilder()
-                            .addNetworkInterceptor { chain ->
-                                // Downstream of the native send guards. A second guard failure
-                                // cannot undo a previous attempt on this same call.
-                                submission.reachedNetwork = true
-                                chain.proceed(chain.request())
-                            }.build()
-                    }
-                val call = transport.newCall(request)
-                cont.invokeOnCancellation { call.cancel() }
-                submission?.outcome = BotIdentityOutcome.Awaiting
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) {
-                            if (e is NativeWriteGuardAbortedException) {
-                                if (submission != null && !submission.reachedNetwork) {
-                                    submission.outcome = BotIdentityOutcome.NotSent
-                                }
-                                cont.resumeWith(Result.failure(e.originalCause))
-                                return
+        val transport =
+            if (submission == null) {
+                http
+            } else {
+                http
+                    .newBuilder()
+                    .addNetworkInterceptor { chain ->
+                        // Downstream of the native send guards. A second guard failure
+                        // cannot undo a previous attempt on this same call.
+                        submission.reachedNetwork = true
+                        chain.proceed(chain.request())
+                    }.build()
+            }
+        submission?.outcome = BotIdentityOutcome.Awaiting
+        val reply: Any =
+            try {
+                transport.newCall(request).awaitResponse(
+                    onFailure = { error ->
+                        if (error is AuthRefreshBackoffException) {
+                            if (submission != null && !submission.reachedNetwork) {
+                                submission.outcome = BotIdentityOutcome.NotSent
                             }
-                            if (e is DeferredServiceReadIOException) {
-                                if (submission != null && !submission.reachedNetwork) {
-                                    submission.outcome = BotIdentityOutcome.NotSent
-                                }
-                                cont.resumeWith(Result.failure(e.deferred))
-                                return
-                            }
-                            if (e is AuthRefreshBackoffIOException) {
-                                if (submission != null && !submission.reachedNetwork) {
-                                    submission.outcome = BotIdentityOutcome.NotSent
-                                }
-                                cont.resumeWith(Result.failure(e.backoff))
-                                return
-                            }
-                            cont.resumeWith(Result.failure(ApiException("网络或服务暂不可用", retryable = true, maybeAccepted = write)))
-                        }
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            val result =
-                                runCatching {
-                                    response.use { res ->
-                                        if (!res.isSuccessful) {
-                                            if (submission != null && method == "PATCH" && res.code == 400) {
-                                                val error =
-                                                    runCatching {
-                                                        val bytes = res.peekBody(2049L).bytes()
-                                                        require(bytes.size <= 2048)
-                                                        StrictJsonReader(
-                                                            bytes.decodeToString(throwOnInvalidSequence = true),
-                                                        ).read() as? JSONObject
-                                                    }.getOrNull()
-                                                val detail = error?.takeIf { it.length() == 1 }?.opt("detail") as? String
-                                                if (detail != null && submission.refusedMove(detail)) {
-                                                    submission.outcome = BotIdentityOutcome.Rejected
-                                                }
-                                            }
-                                            throw ApiException(
-                                                httpMessage(res.code),
-                                                httpCode = res.code,
-                                                retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
-                                                maybeAccepted =
-                                                    submission?.outcome == BotIdentityOutcome.Awaiting ||
-                                                        write &&
-                                                        (res.code == 408 || (res.code in 500..599 && res.code != 501)),
-                                            )
-                                        }
-                                        val source = res.body.source()
-                                        if (res.body.contentLength() > MAX_PROFILE_HTTP_BYTES ||
-                                            source.request(MAX_PROFILE_HTTP_BYTES + 1)
-                                        ) {
-                                            throw ApiException("服务器返回数据超出大小限制", 503, retryable = true)
-                                        }
-                                        val raw =
-                                            Charsets.UTF_8
-                                                .newDecoder()
-                                                .decode(ByteBuffer.wrap(source.readByteArray()))
-                                                .toString()
-                                        if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
-                                    }
-                                }
-                            cont.resumeWith(result)
+                            error
+                        } else {
+                            ApiException("网络或服务暂不可用", retryable = true, maybeAccepted = write)
                         }
                     },
-                )
+                    onGuardAborted = { aborted ->
+                        if (submission != null && !submission.reachedNetwork) {
+                            submission.outcome = BotIdentityOutcome.NotSent
+                        }
+                        aborted.originalCause
+                    },
+                ) { res ->
+                    if (!res.isSuccessful) {
+                        if (submission != null && method == "PATCH" && res.code == 400) {
+                            val error =
+                                runCatching {
+                                    val bytes = res.peekBody(2049L).bytes()
+                                    require(bytes.size <= 2048)
+                                    StrictJsonReader(
+                                        bytes.decodeToString(throwOnInvalidSequence = true),
+                                    ).read() as? JSONObject
+                                }.getOrNull()
+                            val detail = error?.takeIf { it.length() == 1 }?.opt("detail") as? String
+                            if (detail != null && submission.refusedMove(detail)) {
+                                submission.outcome = BotIdentityOutcome.Rejected
+                            }
+                        }
+                        throw ApiException(
+                            httpMessage(res.code),
+                            httpCode = res.code,
+                            retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
+                            maybeAccepted =
+                                submission?.outcome == BotIdentityOutcome.Awaiting ||
+                                    write &&
+                                    (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                        )
+                    }
+                    val source = res.body.source()
+                    if (res.body.contentLength() > MAX_PROFILE_HTTP_BYTES ||
+                        source.request(MAX_PROFILE_HTTP_BYTES + 1)
+                    ) {
+                        throw ApiException("服务器返回数据超出大小限制", 503, retryable = true)
+                    }
+                    val raw =
+                        Charsets.UTF_8
+                            .newDecoder()
+                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                            .toString()
+                    if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
+                }
+            } catch (deferred: ServiceReadDeferred) {
+                if (submission != null && !submission.reachedNetwork) {
+                    submission.outcome = BotIdentityOutcome.NotSent
+                }
+                throw deferred
             }
         if (!roster) checkOwner()
         return reply

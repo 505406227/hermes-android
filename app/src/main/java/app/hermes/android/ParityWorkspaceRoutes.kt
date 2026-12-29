@@ -3671,6 +3671,7 @@ private fun ParityGitReviewRoute(
                         client = api.authenticatedHttpClient,
                         writeGuard = writeGuard,
                         readGuard = readGuard,
+                        services = api.services,
                     )
                 }.getOrNull() ?: return@remember null
             GitReviewController(
@@ -4306,7 +4307,7 @@ private fun ParitySystemDiagnosticsRoute(
     val scope = rememberCoroutineScope()
     val client =
         remember(api) {
-            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
+            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient, services = api.services) }.getOrNull()
         }
     if (client == null) {
         ParityOriginNoticeScreen("系统状态与诊断", onBack)
@@ -4725,7 +4726,7 @@ private fun ParityLogsViewerRoute(
     val scope = rememberCoroutineScope()
     val client =
         remember(api) {
-            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
+            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient, services = api.services) }.getOrNull()
         }
     if (client == null) {
         ParityOriginNoticeScreen("运行日志查看器", onBack)
@@ -4741,6 +4742,10 @@ private fun ParityLogsViewerRoute(
         if (uiState.queryRevision != query.queryRevision || (silent && (!uiState.liveFollow || uiState.loading))) return
         val result =
             try {
+                if (!query.selectedFile.isLocal) {
+                    val cleanProfile = profile.trim().takeIf(String::isNotEmpty)
+                    api.services.requireRead(api.services.rest("/api/logs", "GET", cleanProfile), manual = !silent)
+                }
                 Result.success(
                     client.fetchLogs(
                         file = query.selectedFile,

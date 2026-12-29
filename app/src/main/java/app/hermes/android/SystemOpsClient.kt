@@ -12,9 +12,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,7 +20,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONException
@@ -470,6 +466,7 @@ internal class SystemOpsClient(
     client: OkHttpClient,
     private val localLogs: LocalAndroidLogBuffer = LocalAndroidLogBuffer(),
     private val writeGuard: NativeWriteGuard? = null,
+    private val services: ServiceAvailability? = null,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -559,11 +556,23 @@ internal class SystemOpsClient(
         pollIntervalMs: Long = 1000L,
         onState: (GatewayRecoveryState) -> Unit = {},
     ): GatewayRecoveryState {
+        val cleanProfile = profile?.trim()?.takeIf(String::isNotEmpty)
+        val healthTarget = services?.rest("/api/health", "GET")
+        val statusTarget = services?.rest("/api/status", "GET", cleanProfile)
         onState(GatewayRecoveryState.Restarting)
         for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
             onState(GatewayRecoveryState.WaitingForHealth(attempt))
+            if (services != null && statusTarget != null && services.isServerDelayed(statusTarget)) {
+                if (attempt < maxAttempts && pollIntervalMs > 0L) {
+                    delay(pollIntervalMs)
+                }
+                continue
+            }
             val health =
                 try {
+                    if (services != null && healthTarget != null) {
+                        services.requireRead(healthTarget, manual = false)
+                    }
                     getHealth()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -580,7 +589,10 @@ internal class SystemOpsClient(
             if (health?.ok == true) {
                 val status =
                     try {
-                        getStatus(profile)
+                        if (services != null && statusTarget != null) {
+                            services.requireRead(statusTarget, manual = false)
+                        }
+                        getStatus(cleanProfile)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (err: ApiException) {
@@ -1174,85 +1186,61 @@ internal class SystemOpsClient(
             reqBuilder.tag(NativeWriteGuard::class.java, guard)
         }
         val request = reqBuilder.build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        when (e) {
-                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
-                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
-                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.backoff))
-                            else ->
-                                continuation.resumeWith(
-                                    Result.failure(
-                                        ApiException(
-                                            "系统管理服务暂不可用",
-                                            retryable = !isWrite,
-                                            maybeAccepted = isWrite,
-                                        ),
-                                    ),
-                                )
-                        }
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { resp ->
-                                    val source = resp.body.source()
-                                    val tooLarge =
-                                        resp.body.contentLength() > MAX_SYSTEM_OPS_HTTP_BYTES ||
-                                            source.request(MAX_SYSTEM_OPS_HTTP_BYTES + 1)
-                                    if (tooLarge) {
-                                        throw ApiException("响应数据超过 4 MiB 上限", 503, retryable = true)
-                                    }
-                                    val text =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (!resp.isSuccessful) {
-                                        val detail = extractFastApiDetail(text)?.let(::sanitizeOpsErrorText)
-                                        throw ApiException(
-                                            detail?.takeIf { it.isNotBlank() } ?: httpMessage(resp.code),
-                                            httpCode = resp.code,
-                                            retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
-                                        )
-                                    }
-                                    text
-                                }
-                            }.recoverCatching { err ->
-                                // A failed body read cannot turn a confirmed access denial into a transient error.
-                                if ((response.code == 401 || response.code == 403) &&
-                                    (err is IOException || err is ApiException && err.httpCode != response.code)
-                                ) {
-                                    throw ApiException(httpMessage(response.code), response.code)
-                                }
-                                when (err) {
-                                    is ApiException -> throw err
-                                    is CharacterCodingException -> throw ApiException("响应编码无效", 502)
-                                    is IOException ->
-                                        throw ApiException(
-                                            "读取响应失败",
-                                            503,
-                                            retryable = !isWrite,
-                                            maybeAccepted = isWrite,
-                                        )
-                                    else -> throw err
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+        return http.newCall(request).awaitResponse(
+            onFailure = { error ->
+                if (error is AuthRefreshBackoffException) {
+                    error
+                } else {
+                    ApiException(
+                        "系统管理服务暂不可用",
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
+                }
+            },
+        ) { resp ->
+            try {
+                val source = resp.body.source()
+                val tooLarge =
+                    resp.body.contentLength() > MAX_SYSTEM_OPS_HTTP_BYTES ||
+                        source.request(MAX_SYSTEM_OPS_HTTP_BYTES + 1)
+                if (tooLarge) {
+                    throw ApiException("响应数据超过 4 MiB 上限", 503, retryable = true)
+                }
+                val text =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                if (!resp.isSuccessful) {
+                    val detail = extractFastApiDetail(text)?.let(::sanitizeOpsErrorText)
+                    throw ApiException(
+                        detail?.takeIf { it.isNotBlank() } ?: httpMessage(resp.code),
+                        httpCode = resp.code,
+                        retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                    )
+                }
+                text
+            } catch (err: Exception) {
+                // A failed body read cannot turn a confirmed access denial into a transient error.
+                if ((resp.code == 401 || resp.code == 403) &&
+                    (err is IOException || err is ApiException && err.httpCode != resp.code)
+                ) {
+                    throw ApiException(httpMessage(resp.code), resp.code)
+                }
+                when (err) {
+                    is ApiException -> throw err
+                    is CharacterCodingException -> throw ApiException("响应编码无效", 502)
+                    is IOException ->
+                        throw ApiException(
+                            "读取响应失败",
+                            503,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
+                    else -> throw err
+                }
+            }
         }
     }
 

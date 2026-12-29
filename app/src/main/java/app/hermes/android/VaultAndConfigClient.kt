@@ -1,14 +1,10 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -1271,90 +1267,66 @@ internal class VaultAndConfigClient(
                 .build()
         val isWrite = request.method in setOf("POST", "PUT", "DELETE", "PATCH")
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        when (e) {
-                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
-                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
-                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
-                            else ->
-                                continuation.resumeWith(
-                                    Result.failure(
-                                        ApiException(
-                                            message = if (isWrite) "配置或密钥变更结果尚未确认，请刷新核对" else "配置与密钥服务暂不可用",
-                                            retryable = !isWrite,
-                                            maybeAccepted = isWrite,
-                                        ),
-                                    ),
-                                )
-                        }
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { resp ->
-                                    if (!resp.isSuccessful) {
-                                        val errText = runCatching { resp.peekBody(8192L).string() }.getOrDefault("")
-                                        val detail =
-                                            runCatching {
-                                                val errObj = StrictJsonReader(errText).read() as? JSONObject
-                                                errObj?.vcString("detail") ?: errObj?.vcString("error") ?: errObj?.vcString("message")
-                                            }.getOrNull()
-                                        throw ApiException(
-                                            message =
-                                                detail
-                                                    ?.let(::sanitizeFreeTextHostPaths)
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?.take(240)
-                                                    ?: httpMessage(resp.code),
-                                            httpCode = resp.code,
-                                            retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
-                                        )
-                                    }
-                                    val source = resp.body.source()
-                                    if (resp.body.contentLength() > MAX_VAULT_CONFIG_HTTP_BYTES ||
-                                        source.request(MAX_VAULT_CONFIG_HTTP_BYTES + 1)
-                                    ) {
-                                        throw ApiException("配置响应超出 4 MiB 上限", 502)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (raw.isBlank()) {
-                                        JSONObject().put("ok", true)
-                                    } else {
-                                        StrictJsonReader(raw).read() as? JSONObject
-                                            ?: throw ApiException("配置服务返回格式无效", 502)
-                                    }
-                                }
-                            }.recoverCatching { err ->
-                                when (err) {
-                                    is ApiException -> throw err
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("配置服务返回格式无效", 502)
-                                    is IOException -> throw ApiException("读取配置服务响应失败", 503, retryable = true)
-                                    else -> throw err
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+        return http.newCall(request).awaitResponse(
+            onFailure = { error ->
+                if (error is AuthRefreshBackoffException) {
+                    AuthRefreshBackoffApiException(error)
+                } else {
+                    ApiException(
+                        message = if (isWrite) "配置或密钥变更结果尚未确认，请刷新核对" else "配置与密钥服务暂不可用",
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
+                }
+            },
+        ) { resp ->
+            try {
+                if (!resp.isSuccessful) {
+                    val errText = runCatching { resp.peekBody(8192L).string() }.getOrDefault("")
+                    val detail =
+                        runCatching {
+                            val errObj = StrictJsonReader(errText).read() as? JSONObject
+                            errObj?.vcString("detail") ?: errObj?.vcString("error") ?: errObj?.vcString("message")
+                        }.getOrNull()
+                    throw ApiException(
+                        message =
+                            detail
+                                ?.let(::sanitizeFreeTextHostPaths)
+                                ?.takeIf { it.isNotBlank() }
+                                ?.take(240)
+                                ?: httpMessage(resp.code),
+                        httpCode = resp.code,
+                        retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                    )
+                }
+                val source = resp.body.source()
+                if (resp.body.contentLength() > MAX_VAULT_CONFIG_HTTP_BYTES ||
+                    source.request(MAX_VAULT_CONFIG_HTTP_BYTES + 1)
+                ) {
+                    throw ApiException("配置响应超出 4 MiB 上限", 502)
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                if (raw.isBlank()) {
+                    JSONObject().put("ok", true)
+                } else {
+                    StrictJsonReader(raw).read() as? JSONObject
+                        ?: throw ApiException("配置服务返回格式无效", 502)
+                }
+            } catch (err: Exception) {
+                when (err) {
+                    is ApiException -> throw err
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw ApiException("配置服务返回格式无效", 502)
+                    is IOException -> throw ApiException("读取配置服务响应失败", 503, retryable = true)
+                    else -> throw err
+                }
+            }
         }
     }
 }

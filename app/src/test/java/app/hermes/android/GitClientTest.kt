@@ -7,6 +7,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +19,8 @@ import java.io.EOFException
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 
 class GitClientTest {
@@ -614,4 +617,120 @@ class GitClientTest {
                 .contains("截断"),
         )
     }
+
+    @Test
+    fun write2xxMalformedInvalidUtf8AndOversizedBodiesMarkMaybeAcceptedTrue() =
+        runTest {
+            withGitServer { server, client ->
+                // 1. Write 200 with malformed JSON -> maybeAccepted=true, single POST.
+                server.enqueue(MockResponse().setResponseCode(200).setBody("{not-json"))
+                val malformedErr = runCatching { client.commit("/repo", "feat: demo") }.exceptionOrNull() as? ApiException
+                assertNotNull(malformedErr)
+                assertEquals(502, malformedErr!!.httpCode)
+                assertTrue(malformedErr.maybeAccepted)
+                val req1 = server.takeRequest(5, TimeUnit.SECONDS)
+                assertEquals("POST", req1?.method)
+                assertEquals("/api/git/review/commit", req1?.path)
+
+                // 2. Write 200 with invalid UTF-8 -> maybeAccepted=true, single POST.
+                server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(byteArrayOf(0xFF.toByte(), 0xFE.toByte()))))
+                val utf8Err = runCatching { client.commit("/repo", "feat: demo") }.exceptionOrNull() as? ApiException
+                assertNotNull(utf8Err)
+                assertEquals(502, utf8Err!!.httpCode)
+                assertTrue(utf8Err.maybeAccepted)
+                val req2 = server.takeRequest(5, TimeUnit.SECONDS)
+                assertEquals("POST", req2?.method)
+                assertEquals("/api/git/review/commit", req2?.path)
+
+                // 3. Write 200 with oversized body (> 4 MiB) -> retryable=false, maybeAccepted=true, single POST.
+                val oversized = Buffer().write(ByteArray(4 * 1024 * 1024 + 1) { 'x'.code.toByte() })
+                server.enqueue(MockResponse().setResponseCode(200).setBody(oversized))
+                val oversizedErr = runCatching { client.commit("/repo", "feat: demo") }.exceptionOrNull() as? ApiException
+                assertNotNull(oversizedErr)
+                assertEquals(503, oversizedErr!!.httpCode)
+                assertFalse(oversizedErr.retryable)
+                assertTrue(oversizedErr.maybeAccepted)
+                val req3 = server.takeRequest(5, TimeUnit.SECONDS)
+                assertEquals("POST", req3?.method)
+                assertEquals("/api/git/review/commit", req3?.path)
+
+                // 4. Read 200 with malformed JSON keeps maybeAccepted=false.
+                server.enqueue(MockResponse().setResponseCode(200).setBody("{not-json"))
+                val readErr = runCatching { client.getStatus("/repo") }.exceptionOrNull() as? ApiException
+                assertNotNull(readErr)
+                assertFalse(readErr!!.maybeAccepted)
+                val req4 = server.takeRequest(5, TimeUnit.SECONDS)
+                assertEquals("GET", req4?.method)
+                assertTrue(req4?.path?.startsWith("/api/git/status?") == true)
+                assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+            }
+        }
+
+    @Test
+    fun commitAndStatusReadsRespectRetryAfterCooldownWithScopedTarget() =
+        runTest {
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val nowMs = AtomicLong(1_000L)
+            val services = ServiceAvailability(loopback = true, elapsed = nowMs::get)
+            val statusJson =
+                """{"branch":"main","defaultBranch":"main","detached":false,"ahead":0,"behind":0,
+                "staged":0,"unstaged":0,"untracked":0,"conflicted":0,"changed":0,"added":0,"removed":0,"files":[]}"""
+            MockWebServer().use { server ->
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build()
+                val http =
+                    OkHttpClient
+                        .Builder()
+                        .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                        .proxy(Proxy.NO_PROXY)
+                        .dns(
+                            object : Dns {
+                                override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                            },
+                        ).addInterceptor { chain -> services.observeHermes(chain, origin) }
+                        .build()
+                val client = GitClient(origin, http, services = services)
+                try {
+                    server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "60"))
+                    server.enqueue(MockResponse().setBody(statusJson))
+                    server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "60"))
+                    server.enqueue(MockResponse().setBody(statusJson))
+                    server.enqueue(MockResponse().setBody("""{"available":true,"authenticated":true}"""))
+
+                    // First scoped status read triggers 429 + Retry-After: 60.
+                    val errA1 = runCatching { client.getStatus("/repo-a") }.exceptionOrNull() as? GitOperationException
+                    assertEquals(429, errA1?.httpCode)
+                    // Second read on the same repo fails closed locally without a second HTTP request.
+                    val errA2 = runCatching { client.getStatus("/repo-a") }.exceptionOrNull()
+                    assertTrue(errA2 is ServiceReadDeferred)
+                    // Sibling repo remains unblocked.
+                    assertEquals("main", client.getStatus("/repo-b")?.branch)
+                    // Unscoped gh-auth read tracks its own Retry-After cooldown.
+                    val ghErr1 = runCatching { client.getGhAuthStatus(refresh = true) }.exceptionOrNull() as? GitOperationException
+                    assertEquals(503, ghErr1?.httpCode)
+                    val ghErr2 = runCatching { client.getGhAuthStatus(refresh = true) }.exceptionOrNull()
+                    assertTrue(ghErr2 is ServiceReadDeferred)
+                    assertEquals(3, server.requestCount)
+
+                    // Advancing past Retry-After allows both routes again.
+                    nowMs.addAndGet(60_000L)
+                    assertEquals("main", client.getStatus("/repo-a")?.branch)
+                    assertTrue(client.getGhAuthStatus(refresh = true).authenticated)
+                    assertEquals(5, server.requestCount)
+                } finally {
+                    services.retire()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
 }

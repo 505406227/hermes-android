@@ -4,9 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -903,6 +901,8 @@ internal class ScheduledTaskClient(
         } catch (error: ApiException) {
             when {
                 error.httpCode == 401 -> throw error
+                error is AuthRefreshBackoffApiException || error is ServiceReadDeferred ->
+                    CronCancelOutcome.Rejected(error.message.orEmpty().ifBlank { "服务暂时冷却中，尚未发送取消请求，请稍后重试" })
                 error.httpCode in setOf(404, 405) -> CronCancelOutcome.Unsupported
                 error.maybeAccepted || error.httpCode in setOf(0, 408, 500, 502, 503, 504) ->
                     CronCancelOutcome.Uncertain(error.message.orEmpty().ifBlank { "无法确认是否取消，请刷新后查看" })
@@ -1177,59 +1177,39 @@ internal class ScheduledTaskClient(
                 .method(method, body)
                 .apply { if ((write || guardRead) && writeGuard != null) tag(NativeWriteGuard::class.java, writeGuard) }
                 .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = newCall(req)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        val failure =
-                            when (e) {
-                                is NativeWriteGuardAbortedException -> taskOwnerChanged()
-                                is DeferredServiceReadIOException -> e.deferred
-                                is AuthRefreshBackoffIOException -> e.toApiException()
-                                else -> taskNetworkError(write)
-                            }
-                        continuation.resumeWith(Result.failure(failure))
+        return newCall(req).awaitResponse(
+            onFailure = { error ->
+                if (error is AuthRefreshBackoffException) {
+                    AuthRefreshBackoffApiException(error)
+                } else {
+                    taskNetworkError(write)
+                }
+            },
+            onGuardAborted = { taskOwnerChanged() },
+        ) { response ->
+            try {
+                automaticReadAccess?.verify()
+                if (!response.isSuccessful) throw responseError(response, write, creating = creating)
+                val source = response.body.source()
+                require(!source.request(8L * 1024 * 1024 + 1))
+                val raw = source.readUtf8()
+                if (method == "DELETE" && response.code != 204 && raw.isBlank()) throw taskNetworkError(true)
+                decode(raw).also { automaticReadAccess?.verify() }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (error is ApiException) {
+                    if (write && response.isSuccessful) {
+                        throw ApiException(
+                            error.message.orEmpty().ifBlank { taskNetworkError(true).message.orEmpty() },
+                            error.httpCode,
+                            retryable = false,
+                            maybeAccepted = true,
+                        )
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    automaticReadAccess?.verify()
-                                    if (!it.isSuccessful) throw responseError(it, write, creating = creating)
-                                    val source = it.body.source()
-                                    require(!source.request(8L * 1024 * 1024 + 1))
-                                    val raw = source.readUtf8()
-                                    if (method == "DELETE" && it.code != 204 && raw.isBlank()) throw taskNetworkError(true)
-                                    decode(raw).also { automaticReadAccess?.verify() }
-                                }
-                            }.recoverCatching { error ->
-                                if (error is CancellationException) throw error
-                                if (error is ApiException) {
-                                    if (write && response.isSuccessful) {
-                                        throw ApiException(
-                                            error.message.orEmpty().ifBlank { taskNetworkError(true).message.orEmpty() },
-                                            error.httpCode,
-                                            retryable = false,
-                                            maybeAccepted = true,
-                                        )
-                                    }
-                                    throw error
-                                }
-                                throw if (write) taskNetworkError(true) else ApiException("无法读取任务数据，请刷新")
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                    throw error
+                }
+                throw if (write) taskNetworkError(true) else ApiException("无法读取任务数据，请刷新")
+            }
         }
     }
 
@@ -1302,62 +1282,42 @@ internal class ScheduledTaskClient(
                 .method(method, body)
                 .apply { if (write && writeGuard != null) tag(NativeWriteGuard::class.java, writeGuard) }
                 .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = newCall(req)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        val failure =
-                            when (e) {
-                                is NativeWriteGuardAbortedException -> taskOwnerChanged()
-                                is DeferredServiceReadIOException -> e.deferred
-                                is AuthRefreshBackoffIOException -> e.toApiException()
-                                else -> taskNetworkError(write)
-                            }
-                        continuation.resumeWith(Result.failure(failure))
+        return newCall(req).awaitResponse(
+            onFailure = { error ->
+                if (error is AuthRefreshBackoffException) {
+                    AuthRefreshBackoffApiException(error)
+                } else {
+                    taskNetworkError(write)
+                }
+            },
+            onGuardAborted = { taskOwnerChanged() },
+        ) { response ->
+            try {
+                if (!response.isSuccessful) throw responseError(response, write, creating = false)
+                val source = response.body.source()
+                if (response.body.contentLength() > MAX_CRON_AUX_BYTES || source.request(MAX_CRON_AUX_BYTES + 1)) {
+                    throw ApiException("服务器返回的任务辅助数据超过 1 MiB 上限", 503, retryable = true)
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                decode(raw)
+            } catch (error: Exception) {
+                when (error) {
+                    is ApiException -> {
+                        if (write && response.isSuccessful) throw taskNetworkError(true)
+                        throw error
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) throw responseError(it, write, creating = false)
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_CRON_AUX_BYTES || source.request(MAX_CRON_AUX_BYTES + 1)) {
-                                        throw ApiException("服务器返回的任务辅助数据超过 1 MiB 上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    decode(raw)
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> {
-                                        if (write && response.isSuccessful) throw taskNetworkError(true)
-                                        throw error
-                                    }
-                                    is IOException -> throw taskNetworkError(write)
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw if (write) taskNetworkError(true) else ApiException("无法读取任务数据，请刷新", 502)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                    is IOException -> throw taskNetworkError(write)
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    -> throw if (write) taskNetworkError(true) else ApiException("无法读取任务数据，请刷新", 502)
+                    else -> throw error
+                }
+            }
         }
     }
 }

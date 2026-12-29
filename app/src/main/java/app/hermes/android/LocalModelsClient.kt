@@ -1,9 +1,6 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -817,81 +814,58 @@ internal class LocalModelsClient(
         access?.beforeRequest(request)
         beforeSend()
         return access.withAccess {
-            suspendCancellableCoroutine { continuation ->
-                val call = http.newCall(request)
-                continuation.invokeOnCancellation { call.cancel() }
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) {
-                            when (e) {
-                                is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
-                                is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
-                                is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
-                                else ->
-                                    continuation.resumeWith(
-                                        Result.failure(
-                                            ApiException(
-                                                message = "无法连接本地模型服务",
-                                                retryable = readOnly,
-                                                maybeAccepted = !readOnly,
-                                            ),
-                                        ),
-                                    )
+            http.newCall(request).awaitResponse(
+                onFailure = { error ->
+                    if (error is AuthRefreshBackoffException) {
+                        AuthRefreshBackoffApiException(error)
+                    } else {
+                        ApiException(
+                            message = "无法连接本地模型服务",
+                            retryable = readOnly,
+                            maybeAccepted = !readOnly,
+                        )
+                    }
+                },
+            ) { res ->
+                try {
+                    val rawText = readBoundedUtf8(res)
+                    if (!res.isSuccessful) {
+                        val detail = extractLocalModelsErrorDetail(rawText)
+                        throw ApiException(
+                            message = detail ?: localModelsHttpErrorMessage(res.code),
+                            httpCode = res.code,
+                            retryable = readOnly && (res.code == 429 || res.code in 500..599),
+                            maybeAccepted = !readOnly && (res.code == 408 || res.code in 500..599),
+                            retryAfterHeader = res.header("Retry-After"),
+                        )
+                    }
+                    if (res.code == 204 && method == "DELETE") {
+                        return@awaitResponse JSONObject().put("ok", true)
+                    }
+                    StrictJsonReader(rawText, skipKeys = localModelsSkippedKeys).read() as? JSONObject
+                        ?: throw ApiException("本地模型响应格式无效", 502)
+                } catch (error: Exception) {
+                    when (error) {
+                        is ApiException ->
+                            if (method != "GET" && error.httpCode >= 500) {
+                                missingLocalReceipt()
+                            } else {
+                                throw error
                             }
-                        }
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            val result =
-                                runCatching {
-                                    response.use { res ->
-                                        val rawText = readBoundedUtf8(res)
-                                        if (!res.isSuccessful) {
-                                            val detail = extractLocalModelsErrorDetail(rawText)
-                                            throw ApiException(
-                                                message = detail ?: localModelsHttpErrorMessage(res.code),
-                                                httpCode = res.code,
-                                                retryable = readOnly && (res.code == 429 || res.code in 500..599),
-                                                maybeAccepted = !readOnly && (res.code == 408 || res.code in 500..599),
-                                                retryAfterHeader = res.header("Retry-After"),
-                                            )
-                                        }
-                                        if (res.code == 204 && method == "DELETE") {
-                                            return@use JSONObject().put("ok", true)
-                                        }
-                                        StrictJsonReader(rawText, skipKeys = localModelsSkippedKeys).read() as? JSONObject
-                                            ?: throw ApiException("本地模型响应格式无效", 502)
-                                    }
-                                }.recoverCatching { error ->
-                                    when (error) {
-                                        is ApiException ->
-                                            if (method != "GET" && error.httpCode >= 500) {
-                                                missingLocalReceipt()
-                                            } else {
-                                                throw error
-                                            }
-                                        is JSONException,
-                                        is IllegalArgumentException,
-                                        is CharacterCodingException,
-                                        -> throw ApiException("本地模型响应格式无效", 502, maybeAccepted = !readOnly)
-                                        is IOException -> throw ApiException(
-                                            "读取本地模型响应失败",
-                                            503,
-                                            retryable = readOnly,
-                                            maybeAccepted = !readOnly,
-                                        )
-                                        else -> throw error
-                                    }
-                                }
-                            continuation.resumeWith(result)
-                        }
-                    },
-                )
+                        is JSONException,
+                        is IllegalArgumentException,
+                        is CharacterCodingException,
+                        -> throw ApiException("本地模型响应格式无效", 502, maybeAccepted = !readOnly)
+                        is IOException ->
+                            throw ApiException(
+                                "读取本地模型响应失败",
+                                503,
+                                retryable = readOnly,
+                                maybeAccepted = !readOnly,
+                            )
+                        else -> throw error
+                    }
+                }
             }
         }
     }
