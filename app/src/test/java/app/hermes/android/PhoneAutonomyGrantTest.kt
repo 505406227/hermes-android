@@ -492,11 +492,19 @@ class PhoneAutonomyGrantTest {
         assertEquals(setOf(MobileOperationType.READ), approvedOperationsForAccess("search_files", folderEditable = true))
         assertEquals(setOf(MobileOperationType.EXECUTE), approvedOperationsForAccess("terminal", folderEditable = true))
         assertEquals(
-            setOf(MobileOperationType.CREATE, MobileOperationType.UPDATE),
-            approvedOperationsForAccess("write_file", folderEditable = true),
+            setOf(MobileOperationType.CREATE),
+            approvedOperationsForAccess("write_file", folderEditable = true, targetExists = false),
         )
         assertEquals(
-            setOf(MobileOperationType.CREATE, MobileOperationType.UPDATE),
+            setOf(MobileOperationType.UPDATE),
+            approvedOperationsForAccess("write_file", folderEditable = true, targetExists = true),
+        )
+        assertEquals(
+            emptySet<MobileOperationType>(),
+            approvedOperationsForAccess("write_file", folderEditable = true, targetExists = null),
+        )
+        assertEquals(
+            setOf(MobileOperationType.UPDATE),
             approvedOperationsForAccess("patch", folderEditable = true),
         )
 

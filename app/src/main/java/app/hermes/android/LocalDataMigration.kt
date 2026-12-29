@@ -213,6 +213,7 @@ internal class LocalDataMigration(
                 copySearchIndex(app, searches, destination.search)
                 val expectedIds =
                     retainedComposerAttachmentIds(expected["chat"].orEmpty()) +
+                        retainedPendingCameraCaptureAttachmentIds(expected["chat"].orEmpty()) +
                         groupAttachmentIds(expected["groups"].orEmpty()) +
                         workroomAttachmentIds(expected["workrooms"].orEmpty()) +
                         rewindAttachmentIds(expected["rewind_recovery"].orEmpty())
@@ -234,7 +235,9 @@ internal class LocalDataMigration(
         synchronized(index) {
             buildSet {
                 addAll(retainedComposerAttachmentIds(prefs(SHARE_INBOX).all))
+                addAll(retainedPendingCameraCaptureAttachmentIds(prefs(SHARE_INBOX).all))
                 addAll(retainedComposerAttachmentIds(prefs("mo_prefs").all))
+                addAll(retainedPendingCameraCaptureAttachmentIds(prefs("mo_prefs").all))
                 for (id in index.all.keys) {
                     if (!id.startsWith("account-")) continue
                     val primary = AccountStorageScope.registered(id)
@@ -248,7 +251,11 @@ internal class LocalDataMigration(
                 // Protect unidentified historical feature files too, even when their owner cannot be claimed.
                 for (name in preferenceNames()) {
                     when {
-                        name.startsWith("mo.chat.") -> addAll(retainedComposerAttachmentIds(prefs(name).all))
+                        name.startsWith("mo.chat.") -> {
+                            val chatAll = prefs(name).all
+                            addAll(retainedComposerAttachmentIds(chatAll))
+                            addAll(retainedPendingCameraCaptureAttachmentIds(chatAll))
+                        }
                         GROUP_FILE.matches(name) -> addAll(groupAttachmentIds(prefs(name).all))
                         WORKROOM_FILE.matches(name) -> addAll(workroomAttachmentIds(prefs(name).all))
                         REWIND_FILE.matches(name) -> addAll(rewindAttachmentIds(prefs(name).all))
@@ -257,11 +264,14 @@ internal class LocalDataMigration(
             }
         }
 
-    private fun attachmentIds(portal: PortalFiles): Set<String> =
-        retainedComposerAttachmentIds(prefs(portal.chat).all) +
+    private fun attachmentIds(portal: PortalFiles): Set<String> {
+        val chatAll = prefs(portal.chat).all
+        return retainedComposerAttachmentIds(chatAll) +
+            retainedPendingCameraCaptureAttachmentIds(chatAll) +
             groupAttachmentIds(prefs(portal.file("groups")).all) +
             workroomAttachmentIds(prefs(portal.file("workrooms")).all) +
             rewindAttachmentIds(prefs(portal.file("rewind_recovery")).all)
+    }
 
     private fun preferenceNames(): Set<String> {
         val directory = File(app.dataDir, "shared_prefs")
@@ -532,12 +542,14 @@ internal object LegacySessionData {
         val index = readSavedSessionIndex(prefs, now = 0)
         if (!index.hasLegacyKeys && index.legacyArchiveDraftSlots.isEmpty()) return values
         val records = values.toMutableMap()
-        val run = records.remove(LAST_RUN) as? String
-        records.remove(SESSION)
         if (index.source == SavedSessionSource.LEGACY) {
+            val run = records.remove(LAST_RUN) as? String
+            records.remove(SESSION)
             val row = encodeSavedSession(index.entries.single())
             if (!run.isNullOrBlank()) row.put("rid", run)
-            records[KEY_SESSIONS] = JSONArray().put(row).toString()
+            val arr = JSONArray().put(row)
+            index.preservedUnparsedV2Rows.forEach { arr.put(it) }
+            records[KEY_SESSIONS] = arr.toString()
         }
         // Split in the original namespace: an archive must never move the other source's native draft on first open.
         for ((from, to) in index.legacyArchiveDraftSlots) {

@@ -2733,7 +2733,12 @@ class MainActivity : ComponentActivity() {
             resolveWindowAppearance(this, visibleAppearance(), systemDark()),
             force = true,
         )
-        receiveSharedContent(intent, savedInstanceState?.getString("mo.shareDelivery"), savedInstanceState?.getString("mo.shareRecipient"))
+        receiveSharedContent(
+            intent = intent,
+            restoredId = savedInstanceState?.getString("mo.shareDelivery"),
+            restoredRecipient = savedInstanceState?.getString("mo.shareRecipient"),
+            restoring = savedInstanceState != null,
+        )
         if (dashboard.account == null) {
             ResultReminders.take(intent, null)
             RelayNotifications.consume(intent)
@@ -2882,7 +2887,7 @@ class MainActivity : ComponentActivity() {
         // A task-only return contains no authorization data. Preserve any pending share and its delivery ID.
         if (intent.action == LOGIN_TAB_RETURN) return
         setIntent(intent)
-        receiveSharedContent(intent, null, null)
+        receiveSharedContent(intent, null, null, restoring = false)
         if (dashboard.account == null) {
             ResultReminders.take(intent, null)
             RelayNotifications.consume(intent)
@@ -2948,17 +2953,27 @@ class MainActivity : ComponentActivity() {
         intent: Intent?,
         restoredId: String?,
         restoredRecipient: String?,
+        restoring: Boolean = restoredId != null,
     ) {
-        shareDeliveryId = null
-        if (intent == null || (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE)) return
-        if (restoredId == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val current = currentWorkspace()
         val recipient = current?.account?.storage?.identity ?: LocalDataMigration.SHARE_INBOX
-        if (restoredId != null && restoredRecipient != recipient) return
-        val id = restoredId ?: Api.newIdempotencyKey()
-        shareDeliveryId = id
-        shareRecipient = recipient
-        (current?.inbox ?: unassigned).receive(intent, id)
+        val decision =
+            resolveSharedIntentDelivery(
+                isSendAction =
+                    intent != null &&
+                        (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE),
+                launchedFromHistory =
+                    intent != null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0,
+                restoring = restoring,
+                restoredId = restoredId,
+                restoredRecipient = restoredRecipient,
+                currentRecipient = recipient,
+                newDeliveryId = { Api.newIdempotencyKey() },
+            )
+        shareDeliveryId = decision.nextState.deliveryId
+        shareRecipient = decision.nextState.recipient
+        val id = decision.ingestDeliveryId ?: return
+        if (intent != null) (current?.inbox ?: unassigned).receive(intent, id)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -3623,6 +3638,7 @@ internal fun Root(
                     try {
                         LocalDataMigration(ctx).retainedAttachmentIds() +
                             retainedComposerAttachmentIds(prefs.all) +
+                            retainedPendingCameraCaptureAttachmentIds(prefs.all) +
                             groups.attachmentIds() +
                             workgroupStore.attachmentIds()
                     } catch (cancelled: CancellationException) {

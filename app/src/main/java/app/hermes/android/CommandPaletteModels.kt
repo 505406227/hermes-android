@@ -84,6 +84,11 @@ internal enum class CommandPaletteSettingRoute(
         "Session Maintenance & Auto-Archive",
         ConsolidatedSettingsSection.SESSION_MAINTENANCE,
     ),
+    STORAGE_USAGE(
+        "存储空间占用",
+        "Storage Usage",
+        ConsolidatedSettingsSection.SESSION_MAINTENANCE,
+    ),
     DEVELOPER_GIT_WORKTREE("Git 与 Worktree", "Git & Worktree"),
     DEVELOPER_TERMINAL("内置终端", "Built-in Terminal"),
     DEVELOPER_WEBHOOKS("Webhooks", "Webhooks"),

@@ -86,7 +86,7 @@ internal fun AttachmentTray(
     }
     if (copies) {
         Text(
-            PROCESSED_PHOTO_NOTICE,
+            processedPhotoNoticeFor(session.draftAttachments),
             Modifier.padding(horizontal = 12.dp),
             style = typography.labelSmall,
             color = scheme.primary,

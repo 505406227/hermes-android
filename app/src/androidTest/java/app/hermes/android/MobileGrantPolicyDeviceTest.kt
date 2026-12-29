@@ -309,7 +309,7 @@ class MobileGrantPolicyDeviceTest {
         // Calendar: DURING_TASK disabled, read-only badge visible, turning off background clears lockscreen.
         ui.onNodeWithText(MobileCapability.CALENDAR.label).performScrollTo().performClick()
         ui.onNodeWithText(MobileGrantDuration.DURING_TASK.label).performScrollTo().assertIsNotEnabled()
-        ui.onNodeWithText("节假日（只读）").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("节假日（本机日历 · #ro-1）（只读）").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("需先开启「允许在后台继续执行」", substring = true).performScrollTo().assertIsDisplayed()
 
         // Enable background -> enable lockscreen -> disable background -> re-enable background -> lockscreen stays OFF!

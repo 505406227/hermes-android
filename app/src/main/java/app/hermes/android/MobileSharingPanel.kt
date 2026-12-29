@@ -348,9 +348,10 @@ internal fun MobileSharingControls(
     val activeGrants = remember(pairedSubject, grantRevision) { pairedSubject?.let { grantStore.activeGrantsFor(it) }.orEmpty() }
     val activeCapabilities =
         remember(activeGrants) {
+            val now = System.currentTimeMillis()
             val denied = activeGrants.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
             activeGrants
-                .filter { it.duration != MobileGrantDuration.DENY && it.capability !in denied }
+                .filter { it.isPermittingAt(now) && it.capability !in denied }
                 .map { it.capability }
                 .distinct()
         }
@@ -412,23 +413,53 @@ internal fun MobileSharingControls(
             if (uri != null && (valid == null || !valid())) {
                 folderStatus = "原 Bot 的授权已变化，请重新选择。"
             } else if (uri != null && valid != null) {
-                val label = formatSafFolderLabel(uri.toString())
-                runCatching {
-                    folderManager.grantFolder(
-                        owner = folderOwner,
-                        profile = profile,
-                        treeUri = uri.toString(),
-                        label = label,
-                        writable = true,
-                        siteKey = folderSiteKey,
-                        valid = valid,
-                    )
-                }.onSuccess {
-                    grantedFolders = folderManager.listFolders(folderOwner, profile)
-                    folderStatus = "已授权文件夹「${it.label}」（可读写）"
-                }.onFailure {
-                    folderStatus = "无法持久化该文件夹权限，请重新选择。"
+                if (!isSafeSharedFolderTreeUri(context, uri)) {
+                    folderStatus = "不允许选择应用私有目录，请选择外部共享文件夹。"
+                    return@rememberLauncherForActivityResult
                 }
+                val label = formatSafFolderLabel(uri.toString())
+                val folders = PhoneFolders(context)
+                val synced =
+                    runCatching {
+                        val added =
+                            runCatching {
+                                folderManager.grantFolder(
+                                    owner = folderOwner,
+                                    profile = profile,
+                                    treeUri = uri.toString(),
+                                    label = label,
+                                    writable = true,
+                                    siteKey = folderSiteKey,
+                                    allowBatchWrites = false,
+                                    valid = valid,
+                                )
+                            }.getOrElse {
+                                folderManager.grantFolder(
+                                    owner = folderOwner,
+                                    profile = profile,
+                                    treeUri = uri.toString(),
+                                    label = label,
+                                    writable = false,
+                                    siteKey = folderSiteKey,
+                                    allowBatchWrites = false,
+                                    valid = valid,
+                                )
+                            }
+                        val existing = folders.folder(folderOwner, profile, folderSiteKey)
+                        if (existing == null || existing.uri == uri) {
+                            folders.choose(folderOwner, profile, uri, edit = added.writable, site = folderSiteKey, valid = valid)
+                        }
+                        added
+                    }
+                synced
+                    .onSuccess {
+                        runCatching { account.api.nativeGateway.forgetPhoneAccess(profile) }
+                        grantedFolders = folderManager.listFolders(folderOwner, profile)
+                        val modeText = if (it.writable) "可读写" else "只读"
+                        folderStatus = "已授权文件夹「${it.label}」（$modeText）"
+                    }.onFailure {
+                        folderStatus = "无法持久化该文件夹权限，请重新选择。"
+                    }
             }
         }
 
@@ -1004,6 +1035,7 @@ internal fun MobileSharingControls(
                                     store = grantStore,
                                     subject = pairedSubject,
                                     screenUnlocked = phoneLock.unlocked(),
+                                    writableCalendarIds = readAndroidWritableCalendarIds(context),
                                 )
                             val currentOtherBg = activeBgSubject
                             val otherBgRunning = currentOtherBg != null && !currentOtherBg.matches(pairedSubject)
@@ -1174,7 +1206,13 @@ internal fun MobileSharingControls(
                 if (folder.writable) {
                     TextButton(
                         onClick = {
+                            val folders = PhoneFolders(context)
+                            folders.folder(folderOwner, profile)?.takeIf { it.uri.toString() == folder.treeUri }?.let {
+                                PhonePermissions.dismiss(it)
+                                runCatching { folders.revokeWrites(it) }
+                            }
                             folderManager.downgradeFolderToReadOnly(folder.id)
+                            runCatching { account.api.nativeGateway.forgetPhoneAccess(profile) }
                             val remaining = folderManager.listFolders(folderOwner, profile)
                             grantedFolders = remaining
                             syncFolderChangeToGrants(remainingFolders = remaining)
@@ -1188,7 +1226,13 @@ internal fun MobileSharingControls(
                 }
                 TextButton(
                     onClick = {
+                        val folders = PhoneFolders(context)
+                        folders.folder(folderOwner, profile)?.takeIf { it.uri.toString() == folder.treeUri }?.let {
+                            PhonePermissions.dismiss(it)
+                            runCatching { folders.remove(it) }
+                        }
                         folderManager.revokeFolder(folder.id)
+                        runCatching { account.api.nativeGateway.forgetPhoneAccess(profile) }
                         val remaining = folderManager.listFolders(folderOwner, profile)
                         grantedFolders = remaining
                         syncFolderChangeToGrants(removedTreeUri = folder.treeUri, remainingFolders = remaining)

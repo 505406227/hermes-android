@@ -214,6 +214,7 @@ internal fun evaluateCapabilityPermissionItems(
     allowBackground: Boolean,
     snapshot: MobileGrantOsPermissionSnapshot,
     availableFolderRootsCount: Int = 0,
+    selectedFolderWritable: Boolean = true,
 ): List<GrantPermissionItem> =
     when (capability) {
         MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot)
@@ -221,7 +222,8 @@ internal fun evaluateCapabilityPermissionItems(
         MobileCapability.LOCATION -> evaluateLocationPermissions(dataScope, snapshot)
         MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot)
         MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot)
-        MobileCapability.FILES -> evaluateFilesPermissions(dataScope, snapshot, availableFolderRootsCount)
+        MobileCapability.FILES ->
+            evaluateFilesPermissions(selectedOperations, dataScope, snapshot, availableFolderRootsCount, selectedFolderWritable)
         MobileCapability.DEVICE_EXECUTION -> evaluateScreenControlPermissions(snapshot)
         MobileCapability.NOTIFICATIONS -> emptyList()
     }
@@ -329,7 +331,7 @@ private fun evaluateCalendarPermissions(
                             RuntimePermissionState.GRANTED -> "已获系统许可，可向所选可写日历创建日程。"
                             RuntimePermissionState.PERMANENTLY_DENIED -> "日历写入权限已被永久拒绝，请在应用系统设置中手动开启日历权限后返回。"
                             RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许日历写入，可重新按需申请。"
-                            else -> "创建或修改日程需要 Android 日历读写权限。"
+                            else -> "创建日程需要 Android 日历读写权限。"
                         },
                     actionLabel =
                         when (writeState) {
@@ -923,9 +925,11 @@ private fun evaluateHealthPermissions(
 }
 
 private fun evaluateFilesPermissions(
+    selectedOperations: Set<MobileOperationType>,
     dataScope: MobileDataScope,
     snapshot: MobileGrantOsPermissionSnapshot,
     availableFolderRootsCount: Int,
+    selectedFolderWritable: Boolean,
 ): List<GrantPermissionItem> =
     when (dataScope.fileAccessTier) {
         FileAccessTier.ALL_FILES ->
@@ -942,7 +946,7 @@ private fun evaluateFilesPermissions(
                     statusLabel = if (snapshot.allFilesAccessGranted) "已授予" else "未开启",
                     detail =
                         if (snapshot.allFilesAccessGranted) {
-                            "系统已开启所有文件访问；远端文件桥仍遵循当前共享文件夹与锁屏即停约束。"
+                            "系统已开启所有文件访问；远端文件桥仅访问已选共享文件夹，并遵循锁屏即停约束。"
                         } else {
                             "需在 Android 系统「所有文件访问」页手动开启，返回后将自动刷新状态。"
                         },
@@ -959,27 +963,44 @@ private fun evaluateFilesPermissions(
                         if (snapshot.allFilesAccessGranted) {
                             null
                         } else {
-                            "替代方式：推荐使用「指定文件夹」，仅向此伙伴开放单个或多个明确目录。"
+                            "替代方式：推荐使用「指定文件夹」，仅向此伙伴开放明确目录。"
                         },
                 ),
             )
-        FileAccessTier.SPECIFIC_FOLDERS ->
-            if (availableFolderRootsCount == 0 && dataScope.fileRoots.isEmpty()) {
-                listOf(
-                    GrantPermissionItem(
-                        id = "files.folders",
-                        title = "指定共享文件夹",
-                        state = RuntimePermissionState.NOT_REQUESTED,
-                        statusLabel = "尚未选择文件夹",
-                        detail = "点击下方按钮直接选择要共享给此 Bot 的文件夹，选择后自动加入授权范围。",
-                        actionLabel = "选择共享文件夹",
-                        action = GrantPermissionActionKind.PickSharedFolder,
-                        fallbackGuidance = "替代方式：也可在对话附件面板中按次主动发送单个文件。",
-                    ),
-                )
-            } else {
-                emptyList()
+        FileAccessTier.SPECIFIC_FOLDERS -> {
+            val wantsWrite =
+                MobileOperationType.CREATE in selectedOperations ||
+                    MobileOperationType.UPDATE in selectedOperations
+            when {
+                availableFolderRootsCount == 0 && dataScope.fileRoots.isEmpty() ->
+                    listOf(
+                        GrantPermissionItem(
+                            id = "files.folders",
+                            title = "指定共享文件夹",
+                            state = RuntimePermissionState.NOT_REQUESTED,
+                            statusLabel = "尚未选择文件夹",
+                            detail = "点击下方按钮直接选择要共享给此 Bot 的文件夹，选择后自动加入授权范围。",
+                            actionLabel = "选择共享文件夹",
+                            action = GrantPermissionActionKind.PickSharedFolder,
+                            fallbackGuidance = "替代方式：也可在对话附件面板中按次主动发送单个文件。",
+                        ),
+                    )
+                wantsWrite && !selectedFolderWritable && dataScope.fileRoots.isNotEmpty() ->
+                    listOf(
+                        GrantPermissionItem(
+                            id = "files.folders.write",
+                            title = "文件夹写入权限",
+                            state = RuntimePermissionState.DENIED_RETRYABLE,
+                            statusLabel = "当前仅只读",
+                            detail = "当前共享文件夹只有只读权限；如需新建或修改文件，请重新选择并授予写入权限。",
+                            actionLabel = "重新选择并授予写入权限",
+                            action = GrantPermissionActionKind.PickSharedFolder,
+                            fallbackGuidance = "替代方式：保留只读权限，仅勾选「读取」或「执行」。",
+                        ),
+                    )
+                else -> emptyList()
             }
+        }
         FileAccessTier.DENIED -> emptyList()
     }
 
@@ -1176,6 +1197,7 @@ internal fun rememberMobileGrantPermissionController(
     folderOwner: String? = null,
     folderProfile: String? = null,
     folderSiteKey: String? = null,
+    persistOnPick: Boolean = true,
     onFolderPicked: ((String) -> Unit)? = null,
 ): MobileGrantPermissionController {
     val context = LocalContext.current
@@ -1209,6 +1231,10 @@ internal fun rememberMobileGrantPermissionController(
     val folderPickerLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
+            if (!isSafeSharedFolderTreeUri(context, uri)) {
+                lastNotice = "不允许选择应用私有目录，请选择外部共享文件夹。"
+                return@rememberLauncherForActivityResult
+            }
             val account = DashboardSessions.get(context).account
             val owner = folderOwner ?: account?.storage?.identity
             val profile = folderProfile ?: account?.api?.nativeGateway?.currentProfile
@@ -1219,24 +1245,70 @@ internal fun rememberMobileGrantPermissionController(
                     ?.toString()
                     ?.removeSuffix("/")
             val label = formatSafFolderLabel(uri.toString())
-            if (owner != null && profile != null && siteKey != null) {
-                runCatching {
-                    val manager = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
-                    manager.grantFolder(
-                        owner = owner,
-                        profile = profile,
-                        treeUri = uri.toString(),
-                        label = label,
-                        writable = true,
-                        siteKey = siteKey,
-                    )
-                }.onSuccess { granted ->
-                    lastNotice = "已授权文件夹「${granted.label}」。"
-                    onFolderPicked?.invoke(granted.treeUri)
-                    refreshTick++
-                }.onFailure {
+            if (!persistOnPick) {
+                val flagsReadWrite =
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                val writable =
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(uri, flagsReadWrite)
+                        true
+                    }.getOrElse {
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            false
+                        }.getOrNull()
+                    }
+                if (writable == null) {
                     lastNotice = "无法持久化该文件夹权限，请重新选择。"
+                } else {
+                    val modeText = if (writable) "可读写" else "只读"
+                    lastNotice = "已暂存文件夹「$label」（$modeText），保存授权后生效。"
+                    onFolderPicked?.invoke(uri.toString())
+                    refreshTick++
                 }
+            } else if (owner != null && profile != null && siteKey != null) {
+                val manager = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                val folders = PhoneFolders(context)
+                val synced =
+                    runCatching {
+                        val added =
+                            runCatching {
+                                manager.grantFolder(
+                                    owner = owner,
+                                    profile = profile,
+                                    treeUri = uri.toString(),
+                                    label = label,
+                                    writable = true,
+                                    siteKey = siteKey,
+                                    allowBatchWrites = false,
+                                )
+                            }.getOrElse {
+                                manager.grantFolder(
+                                    owner = owner,
+                                    profile = profile,
+                                    treeUri = uri.toString(),
+                                    label = label,
+                                    writable = false,
+                                    siteKey = siteKey,
+                                    allowBatchWrites = false,
+                                )
+                            }
+                        val existing = folders.folder(owner, profile, siteKey)
+                        if (existing == null || existing.uri == uri) {
+                            folders.choose(owner, profile, uri, edit = added.writable, site = siteKey) { true }
+                        }
+                        added
+                    }
+                synced
+                    .onSuccess { granted ->
+                        runCatching { account?.api?.nativeGateway?.forgetPhoneAccess(profile) }
+                        val modeText = if (granted.writable) "可读写" else "只读"
+                        lastNotice = "已授权文件夹「${granted.label}」（$modeText）。"
+                        onFolderPicked?.invoke(granted.treeUri)
+                        refreshTick++
+                    }.onFailure {
+                        lastNotice = "无法持久化该文件夹权限，请重新选择。"
+                    }
             } else {
                 lastNotice = "已选择文件夹「$label」。"
                 onFolderPicked?.invoke(uri.toString())

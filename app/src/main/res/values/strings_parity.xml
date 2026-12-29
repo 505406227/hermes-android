@@ -563,6 +563,10 @@
     <string name="parity_setup_other_channels_hint">WhatsApp、Slack、Discord 等</string>
     <string name="parity_setup_storage">数据与存储</string>
     <string name="parity_setup_storage_hint">缓存、清理空间与数据导出</string>
+    <string name="parity_setup_storage_usage">存储空间占用</string>
+    <string name="parity_setup_storage_usage_hint">临时文件、离线缓存与空间统计</string>
+    <string name="parity_setup_legacy_records">清理旧记录</string>
+    <string name="parity_setup_legacy_records_hint">查看并手动清理已迁移的本机旧记录</string>
     <string name="parity_setup_diagnostics">系统健康诊断</string>
     <string name="parity_setup_diagnostics_hint">服务启停、健康检查与备份恢复</string>
     <string name="parity_setup_logs">运行日志</string>

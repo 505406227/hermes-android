@@ -9,6 +9,48 @@ internal const val MAX_COMPOSER_IMAGES = 10
 internal val composerImageMimes = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
 internal val composerBlobId = Regex("[A-Za-z0-9_-]{1,96}")
 internal const val PROCESSED_PHOTO_NOTICE = "将发送处理后的副本，原图不变"
+internal const val PROCESSED_PHOTO_UNKNOWN_ORIGINAL_NOTICE = "将发送处理后的图片副本"
+internal const val PROCESSED_PHOTO_NO_ORIGINAL_NOTICE = "将发送处理后的压缩副本（未保留原图）"
+internal const val PROCESSED_PHOTO_MIXED_ORIGINAL_NOTICE = "将发送处理后的图片副本（部分原图未保留）"
+
+internal enum class ProcessedPhotoOriginalState {
+    EXTERNAL_SOURCE,
+    UNKNOWN,
+    IN_APP_DELETED,
+}
+
+internal fun classifyProcessedPhotoOriginal(sourceUri: String?): ProcessedPhotoOriginalState {
+    if (sourceUri.isNullOrBlank()) return ProcessedPhotoOriginalState.UNKNOWN
+    val trimmed = sourceUri.trim()
+    if (!trimmed.startsWith("content://")) return ProcessedPhotoOriginalState.UNKNOWN
+    val withoutScheme = trimmed.removePrefix("content://")
+    val authority = withoutScheme.substringBefore('/')
+    val path = withoutScheme.substringAfter('/', "")
+    return if (authority.endsWith(".composer") && path.startsWith("camera/")) {
+        ProcessedPhotoOriginalState.IN_APP_DELETED
+    } else {
+        ProcessedPhotoOriginalState.EXTERNAL_SOURCE
+    }
+}
+
+internal fun processedPhotoNoticeFor(item: ComposerAttachment): String =
+    when (classifyProcessedPhotoOriginal(item.sourceUri)) {
+        ProcessedPhotoOriginalState.EXTERNAL_SOURCE -> PROCESSED_PHOTO_NOTICE
+        ProcessedPhotoOriginalState.UNKNOWN -> PROCESSED_PHOTO_UNKNOWN_ORIGINAL_NOTICE
+        ProcessedPhotoOriginalState.IN_APP_DELETED -> PROCESSED_PHOTO_NO_ORIGINAL_NOTICE
+    }
+
+internal fun processedPhotoNoticeFor(items: Collection<ComposerAttachment>): String {
+    val processed = items.filter { it.processedCopy && it.isImage }
+    if (processed.isEmpty()) return PROCESSED_PHOTO_NOTICE
+    val states = processed.map { classifyProcessedPhotoOriginal(it.sourceUri) }.toSet()
+    return when {
+        states == setOf(ProcessedPhotoOriginalState.EXTERNAL_SOURCE) -> PROCESSED_PHOTO_NOTICE
+        states == setOf(ProcessedPhotoOriginalState.IN_APP_DELETED) -> PROCESSED_PHOTO_NO_ORIGINAL_NOTICE
+        ProcessedPhotoOriginalState.IN_APP_DELETED in states -> PROCESSED_PHOTO_MIXED_ORIGINAL_NOTICE
+        else -> PROCESSED_PHOTO_UNKNOWN_ORIGINAL_NOTICE
+    }
+}
 
 internal data class ComposerAttachment(
     val id: String,

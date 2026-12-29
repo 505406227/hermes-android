@@ -200,6 +200,8 @@ internal fun mapCommandPaletteSettingRoute(route: CommandPaletteSettingRoute): P
         CommandPaletteSettingRoute.NOTIFICATIONS_AND_RELAY,
         -> ParityRoute.MobileGrants
         CommandPaletteSettingRoute.SESSION_MAINTENANCE_AND_AUTO_ARCHIVE -> ParityRoute.AutoArchive
+        // Local storage usage page is dispatched directly before this fallback.
+        CommandPaletteSettingRoute.STORAGE_USAGE -> ParityRoute.SystemDiagnostics
         CommandPaletteSettingRoute.DEVELOPER_GIT_WORKTREE -> ParityRoute.GitReview
         CommandPaletteSettingRoute.DEVELOPER_TERMINAL -> ParityRoute.Terminal
         CommandPaletteSettingRoute.DEVELOPER_WEBHOOKS -> ParityRoute.VaultAndConfig(VaultConfigTab.WEBHOOKS)
@@ -1739,6 +1741,12 @@ internal fun ParityRootOverlaysHost(
                 onSwitchServer = onSwitchServer,
                 onSignOut = onSignOut,
                 onUnauthorized = onUnauthorized,
+                onOpenStorageUsage = {
+                    if (isCurrentPage()) {
+                        closePage()
+                        onOpenManagementPage(STORAGE_USAGE_PAGE, null)
+                    }
+                },
                 artifactTracker = parity.artifactTracker,
             )
         }
@@ -2039,6 +2047,7 @@ internal fun dispatchParityCommandPaletteTarget(
                 CommandPaletteSettingRoute.CURRENT_MODEL -> onSessionModel(null)
                 CommandPaletteSettingRoute.ABOUT_AND_UPDATES -> onManagementPage("about", null)
                 CommandPaletteSettingRoute.INTERFACE_PRESET -> onManagementPage("preset", null)
+                CommandPaletteSettingRoute.STORAGE_USAGE -> onManagementPage(STORAGE_USAGE_PAGE, null)
                 CommandPaletteSettingRoute.VOICE_AND_SPEECH ->
                     if (owner != null) onManagementPage("voice", owner) else stale()
                 CommandPaletteSettingRoute.NOTIFICATIONS_AND_RELAY ->

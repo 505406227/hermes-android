@@ -19,6 +19,8 @@ internal fun mergeAccountPreference(
                     mergeRows(JSONArray(old as String), JSONArray(current as String), "updatedAt") {
                         requireNotNull(decodeSavedSession(it)).localSlot
                     }.toString()
+                key.startsWith(KEY_SESSIONS_CORRUPT_BACKUP_PREFIX) -> current
+                key == KEY_PENDING_CAMERA_CAPTURES -> mergePendingCameraCaptures(old as String, current as String)
                 key == KEY_DRAFT -> mergeDraftTables(JSONObject(old as String), JSONObject(current as String)).toString()
                 key.startsWith("mo_composer_queue:") -> mergeQueues(JSONObject(old as String), JSONObject(current as String))
                 key.startsWith("mo_composer_attachments:") -> mergeRows(JSONArray(old as String), JSONArray(current as String)).toString()
@@ -128,4 +130,27 @@ private fun mergeShares(
     val consumed = (earlier.handled - earlier.batches.map { it.id }.toSet()) + (active.handled - active.batches.map { it.id }.toSet())
     val pending = (active.batches + earlier.batches).distinctBy { it.id }.filterNot { it.id in consumed }
     return SharedContentLedger(pending, handled, maxOf(earlier.generation, active.generation)).encode()
+}
+
+private fun mergePendingCameraCaptures(
+    old: String,
+    current: String,
+): String {
+    val rows = linkedMapOf<String, JSONObject>()
+    for (source in listOf(JSONArray(current), JSONArray(old))) {
+        for (row in groupObjects(source)) {
+            val requestId = row.optString("requestId")
+            require(requestId.isNotBlank())
+            val previous = rows[requestId]
+            val replace =
+                previous == null ||
+                    (row.has("stagedAttachment") && !previous.has("stagedAttachment")) ||
+                    (
+                        row.has("stagedAttachment") == previous.has("stagedAttachment") &&
+                            row.optLong("createdAtMs") > previous.optLong("createdAtMs")
+                    )
+            if (replace) rows[requestId] = row
+        }
+    }
+    return JSONArray(rows.values.toList()).toString()
 }

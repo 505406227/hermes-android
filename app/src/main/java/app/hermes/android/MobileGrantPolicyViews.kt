@@ -94,10 +94,42 @@ internal fun formatOperationSummary(operations: Set<MobileOperationType>): Strin
         .joinToString(" / ") { it.label }
 }
 
-private fun formatCompactOperations(operations: Set<MobileOperationType>): String =
+internal fun operationLabelFor(
+    capability: MobileCapability,
+    op: MobileOperationType,
+): String =
+    if (capability == MobileCapability.REMINDERS && op == MobileOperationType.DELETE) {
+        "取消应用闹钟或倒计时"
+    } else {
+        op.label
+    }
+
+internal fun defaultInitialCalendarSelection(calendars: List<MobileCalendarInfo>): Set<String> {
+    if (calendars.isEmpty()) return emptySet()
+    val hasDuplicateName =
+        calendars
+            .groupingBy {
+                it.title
+                    .ifBlank { "未命名日历" }
+                    .trim()
+                    .lowercase()
+            }.eachCount()
+            .any { it.value > 1 }
+    if (hasDuplicateName) return emptySet()
+    val preferred =
+        reliableSinglePrimaryCalendar(calendars.filter { it.writable })
+            ?: calendars.firstOrNull { it.writable }
+            ?: calendars.firstOrNull()
+    return preferred?.id?.let(::setOf).orEmpty()
+}
+
+private fun formatCompactOperations(
+    capability: MobileCapability,
+    operations: Set<MobileOperationType>,
+): String =
     MobileOperationType.entries
         .filter { it in operations }
-        .joinToString("、") { it.label }
+        .joinToString("、") { operationLabelFor(capability, it) }
 
 internal fun formatCompactGrantedSummary(
     capability: MobileCapability,
@@ -105,11 +137,13 @@ internal fun formatCompactGrantedSummary(
     nowWallMs: Long,
 ): String {
     if (grant.duration == MobileGrantDuration.DENY) return "已禁止"
-    if (capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD) {
+    if (capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ||
+        grant.hasLegacyUnsupportedOperationsOnly()
+    ) {
         return "旧规则 · 点此撤销"
     }
     val mode = if (grant.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE) "自动执行" else "每次确认"
-    val ops = formatCompactOperations(grant.allowedOperations)
+    val ops = formatCompactOperations(capability, grant.effectiveSupportedOperations())
     val durationTag =
         when (grant.duration) {
             MobileGrantDuration.ONCE -> "仅本次"
@@ -163,12 +197,8 @@ internal fun formatScopeSummary(
         MobileCapability.FILES ->
             when (scope.fileAccessTier) {
                 FileAccessTier.DENIED -> "不允许访问"
-                FileAccessTier.SPECIFIC_FOLDERS -> {
-                    val base = "指定文件夹（${scope.fileRoots.size} 个）"
-                    if (scope.allowMultiFileWrite) "$base · 批量修改" else base
-                }
-                FileAccessTier.ALL_FILES ->
-                    if (scope.allowMultiFileWrite) "所有文件 · 批量修改" else "所有文件"
+                FileAccessTier.SPECIFIC_FOLDERS -> "指定文件夹（${scope.fileRoots.size} 个）"
+                FileAccessTier.ALL_FILES -> "所有文件"
             }
         MobileCapability.DEVICE_EXECUTION -> {
             val parts =
@@ -245,36 +275,7 @@ private val visibleCapabilitiesOrder =
         MobileCapability.FILES,
     )
 
-private fun defaultOperationsFor(capability: MobileCapability): List<MobileOperationType> =
-    when (capability) {
-        MobileCapability.CALENDAR ->
-            listOf(
-                MobileOperationType.READ,
-                MobileOperationType.CREATE,
-                MobileOperationType.UPDATE,
-                MobileOperationType.DELETE,
-            )
-        MobileCapability.REMINDERS ->
-            listOf(
-                MobileOperationType.READ,
-                MobileOperationType.CREATE,
-                MobileOperationType.UPDATE,
-                MobileOperationType.DELETE,
-            )
-        MobileCapability.LOCATION -> listOf(MobileOperationType.READ)
-        MobileCapability.CONTACTS -> listOf(MobileOperationType.READ)
-        MobileCapability.HEALTH -> listOf(MobileOperationType.READ, MobileOperationType.CREATE)
-        MobileCapability.FILES ->
-            listOf(
-                MobileOperationType.READ,
-                MobileOperationType.CREATE,
-                MobileOperationType.UPDATE,
-                MobileOperationType.DELETE,
-                MobileOperationType.EXECUTE,
-            )
-        MobileCapability.DEVICE_EXECUTION -> listOf(MobileOperationType.READ, MobileOperationType.EXECUTE)
-        MobileCapability.NOTIFICATIONS -> listOf(MobileOperationType.READ, MobileOperationType.SEND)
-    }
+private fun defaultOperationsFor(capability: MobileCapability): List<MobileOperationType> = supportedOperationsFor(capability)
 
 private enum class LedgerFilter(
     val label: String,
@@ -401,10 +402,9 @@ internal fun MobileGrantPolicyOverview(
             folderOwner = subject.accountIdentity,
             folderProfile = subject.botProfile,
             folderSiteKey = subject.normalizedOrigin,
+            persistOnPick = false,
             onFolderPicked = { pickedUri ->
                 pickedFolderRoots = (pickedFolderRoots + pickedUri).distinct()
-                revision++
-                onPolicyChanged()
             },
         )
 
@@ -462,6 +462,29 @@ internal fun MobileGrantPolicyOverview(
         remember(grantsByCapability) {
             visibleCapabilitiesOrder.filter { cap -> grantsByCapability[cap].isNullOrEmpty() }
         }
+
+    fun clearAndReleaseStagedFolderRoots(
+        now: Long,
+        savedGrant: MobileCapabilityGrant? = null,
+    ) {
+        val staged = pickedFolderRoots
+        if (staged.isNotEmpty()) {
+            val toRelease =
+                stagedFolderRootsToReleaseAfterSave(
+                    stagedRoots = staged,
+                    savedGrant = savedGrant,
+                    store = store,
+                    subject = subject,
+                    nowWallMs = now,
+                    saveAndSyncSucceeded = true,
+                )
+            val folders = PhoneFolders(context)
+            toRelease.forEach { uriStr ->
+                runCatching { folders.releaseUnused(android.net.Uri.parse(uriStr)) }
+            }
+            pickedFolderRoots = emptyList()
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -537,14 +560,29 @@ internal fun MobileGrantPolicyOverview(
                         val primary = capGrants.firstOrNull { it.duration == MobileGrantDuration.DENY } ?: capGrants.first()
                         val isDenied = primary.duration == MobileGrantDuration.DENY
                         val requiredMissingItem =
-                            if (!isDenied && capability.channel() != MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD) {
+                            if (!isDenied &&
+                                capability.channel() != MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD &&
+                                !primary.hasLegacyUnsupportedOperationsOnly()
+                            ) {
+                                val selectedWritable =
+                                    if (capability == MobileCapability.FILES && primary.dataScope.fileRoots.isNotEmpty()) {
+                                        val target = primary.dataScope.fileRoots.first()
+                                        runCatching {
+                                            context.contentResolver.persistedUriPermissions.any {
+                                                it.uri.toString() == target && it.isReadPermission && it.isWritePermission
+                                            }
+                                        }.getOrDefault(false)
+                                    } else {
+                                        true
+                                    }
                                 evaluateCapabilityPermissionItems(
                                     capability = capability,
-                                    selectedOperations = primary.allowedOperations,
+                                    selectedOperations = primary.effectiveSupportedOperations(),
                                     dataScope = primary.dataScope,
                                     allowBackground = primary.allowBackground,
                                     snapshot = permissionController.snapshot,
                                     availableFolderRootsCount = effectiveFolderRoots.size,
+                                    selectedFolderWritable = selectedWritable,
                                 ).firstOrNull { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED }
                             } else {
                                 null
@@ -552,7 +590,8 @@ internal fun MobileGrantPolicyOverview(
                         val statusBadge =
                             when {
                                 isDenied -> "已禁止" to HermesBadgeTone.Danger
-                                capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ->
+                                capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ||
+                                    primary.hasLegacyUnsupportedOperationsOnly() ->
                                     "旧规则" to HermesBadgeTone.Warning
                                 requiredMissingItem != null ->
                                     (if (capability == MobileCapability.DEVICE_EXECUTION) "开启无障碍" else "去授权") to
@@ -636,10 +675,19 @@ internal fun MobileGrantPolicyOverview(
                 entries = subjectLedger,
                 onStopEntry = { entryId -> coordinator.stopExecution(entryId, nowWallMs()) },
                 onRevokeEntryGrant = { entry ->
+                    val now = nowWallMs()
                     if (entry.grantId != null) {
-                        coordinator.revokeGrant(subject, entry.grantId, nowWallMs())
+                        coordinator.revokeGrant(subject, entry.grantId, now)
                     } else {
-                        coordinator.revokeCapability(subject, entry.capability, nowWallMs())
+                        coordinator.revokeCapability(subject, entry.capability, now)
+                    }
+                    if (entry.capability == MobileCapability.FILES) {
+                        val remaining = selectEffectiveFilesGrantForSync(store, subject, now)
+                        val syncRes = syncPhoneFolderWithFilesGrant(context, subject, remaining)
+                        if (syncRes.isFailure) {
+                            changeIssue = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
+                        }
+                        clearAndReleaseStagedFolderRoots(now, remaining)
                     }
                     revision++
                 },
@@ -663,7 +711,13 @@ internal fun MobileGrantPolicyOverview(
                     onClick = {
                         if (confirmRevokeAll) {
                             confirmRevokeAll = false
-                            coordinator.revokeSubject(subject, nowWallMs())
+                            val now = nowWallMs()
+                            coordinator.revokeSubject(subject, now)
+                            val syncRes = syncPhoneFolderWithFilesGrant(context, subject, null)
+                            if (syncRes.isFailure) {
+                                changeIssue = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
+                            }
+                            clearAndReleaseStagedFolderRoots(now, savedGrant = null)
                             revision++
                         } else {
                             confirmRevokeAll = true
@@ -681,7 +735,9 @@ internal fun MobileGrantPolicyOverview(
             editingTarget = null
             return@let
         }
-        val original = remember(subject, capability, targetGrant) { store.subjectGenerationFor(subject) }
+        var commitState by remember(subject, capability, targetGrant) {
+            mutableStateOf(GrantEditorCommitState(expectedGeneration = store.subjectGenerationFor(subject)))
+        }
         MobileGrantEditorDialog(
             subject = subject,
             capability = capability,
@@ -691,24 +747,101 @@ internal fun MobileGrantPolicyOverview(
             activeTaskId = activeTaskId,
             activeSessionId = activeSessionId,
             nowWallMs = nowWallMs(),
-            onDismiss = { editingTarget = null },
-            onSave = { updated ->
-                changeIssue =
-                    try {
-                        coordinator.updateGrant(updated, nowWallMs(), original)
-                        null
-                    } catch (_: Exception) {
-                        "未能保存，请核对配对和访问权限后重试。"
+            onDismiss = {
+                val now = nowWallMs()
+                val rollbackResult = runCatching { rollbackUnmodifiedFirstTimeGrant(store, coordinator, subject, commitState, now) }
+                val rolledBack = rollbackResult.getOrDefault(false)
+                if (rollbackResult.isFailure) {
+                    changeIssue = "未能自动撤回刚才保存的授权规则，请前往能力列表核对或撤销。"
+                } else if (commitState.committedGrantId != null && !rolledBack) {
+                    changeIssue = commitState.lastError ?: "授权规则已保存，但文件夹同步失败，请前往能力列表核对或重试。"
+                } else if (rolledBack) {
+                    val preIds = commitState.preExistingMultiIds
+                    if (capability == MobileCapability.FILES && preIds != null) {
+                        val multi = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                        val folders = PhoneFolders(context)
+                        cleanupNewlyAddedMultiEntriesOnRollback(
+                            multi = multi,
+                            store = store,
+                            owner = subject.accountIdentity,
+                            profile = subject.botProfile,
+                            serverOrigin = subject.normalizedOrigin,
+                            preExistingIds = preIds,
+                            nowWallMs = now,
+                            releaseUnusedUri = { uriStr ->
+                                runCatching { folders.releaseUnused(android.net.Uri.parse(uriStr)) }
+                            },
+                        )
                     }
+                    changeIssue = null
+                    revision++
+                    onPolicyChanged()
+                }
+                clearAndReleaseStagedFolderRoots(now, savedGrant = null)
+                commitState = GrantEditorCommitState()
                 editingTarget = null
-                revision++
+            },
+            onSave = { updated ->
+                val staged = pickedFolderRoots
+                val now = nowWallMs()
+                val outcome =
+                    commitGrantSaveWithSync(
+                        store = store,
+                        coordinator = coordinator,
+                        subject = subject,
+                        capability = capability,
+                        updated = updated,
+                        priorState = commitState,
+                        hadExistingGrant = targetGrant != null,
+                        nowWallMs = now,
+                        snapshotMultiIds = {
+                            MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                                .listFolders(subject.accountIdentity, subject.botProfile)
+                                .filter { rawSiteMatchesOrigin(it.siteKey, subject.normalizedOrigin) }
+                                .mapTo(mutableSetOf()) { it.id }
+                        },
+                        syncFolder = { effective ->
+                            syncPhoneFolderWithFilesGrant(
+                                context = context,
+                                subject = subject,
+                                grant = effective,
+                                regrantedWritableRoots = staged.toSet(),
+                            )
+                        },
+                    )
+                commitState = outcome.state
+                if (!outcome.succeeded) {
+                    changeIssue = outcome.state.lastError
+                    if (outcome.grantSaved) {
+                        revision++
+                        onPolicyChanged()
+                    }
+                } else {
+                    clearAndReleaseStagedFolderRoots(now, outcome.state.committedGrantSnapshot ?: updated)
+                    changeIssue = null
+                    commitState = GrantEditorCommitState()
+                    editingTarget = null
+                    revision++
+                    onPolicyChanged()
+                }
             },
             onRevoke = {
-                if (targetGrant != null) {
-                    coordinator.revokeGrant(subject, targetGrant.grantId, nowWallMs())
+                val now = nowWallMs()
+                val revokeId = commitState.committedGrantId ?: targetGrant?.grantId
+                if (revokeId != null) {
+                    coordinator.revokeGrant(subject, revokeId, now)
                 } else {
-                    coordinator.revokeCapability(subject, capability, nowWallMs())
+                    coordinator.revokeCapability(subject, capability, now)
                 }
+                if (capability == MobileCapability.FILES) {
+                    val remaining = selectEffectiveFilesGrantForSync(store, subject, now)
+                    val syncRes = syncPhoneFolderWithFilesGrant(context, subject, remaining)
+                    if (syncRes.isFailure) {
+                        changeIssue = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
+                    }
+                    clearAndReleaseStagedFolderRoots(now, remaining)
+                }
+                commitState = GrantEditorCommitState()
                 editingTarget = null
                 revision++
             },
@@ -720,9 +853,8 @@ internal fun MobileGrantPolicyOverview(
             permissionNotice = permissionController.lastNotice,
             onFolderPicked = { pickedUri ->
                 pickedFolderRoots = (pickedFolderRoots + pickedUri).distinct()
-                revision++
-                onPolicyChanged()
             },
+            saveError = commitState.lastError,
         )
     }
 }
@@ -969,6 +1101,10 @@ private fun GrantPolicyToggleRow(
     }
 }
 
+/**
+ * Grant editor bottom sheet.
+ * Standalone callers own syncing and releasing any newly picked `localPickedRoots` after `onSave`.
+ */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun MobileGrantEditorDialog(
@@ -990,6 +1126,7 @@ internal fun MobileGrantEditorDialog(
     onRequestPermissionAction: ((GrantPermissionItem) -> Unit)? = null,
     permissionNotice: String? = null,
     onFolderPicked: ((String) -> Unit)? = null,
+    saveError: String? = null,
 ) {
     // Anti-self-escalation guard: protect capability grant editor from automated self-app UI clicks.
     SelfAppControlGuard.ProtectScreen()
@@ -1064,11 +1201,12 @@ internal fun MobileGrantEditorDialog(
         mutableStateOf(seed?.confirmationMode ?: MobileConfirmationMode.ALWAYS_ASK)
     }
     var selectedOps by remember(seed, capability) {
-        mutableStateOf(seed?.allowedOperations ?: setOf(MobileOperationType.READ))
+        mutableStateOf(seed?.effectiveSupportedOperations() ?: setOf(MobileOperationType.READ))
     }
     var deleteAlwaysAskOverride by remember(seed, capability) {
         mutableStateOf(
-            seed?.operationConfirmationOverrides?.get(MobileOperationType.DELETE) == MobileConfirmationMode.ALWAYS_ASK,
+            MobileOperationType.DELETE in supportedOps &&
+                seed?.operationConfirmationOverrides?.get(MobileOperationType.DELETE) == MobileConfirmationMode.ALWAYS_ASK,
         )
     }
     var allowBackground by remember(seed, bgPolicy) {
@@ -1085,14 +1223,21 @@ internal fun MobileGrantEditorDialog(
 
     // Capability-specific data scope state (initialized cleanly from seed, never from DENY)
     var allCalendars by remember(seed) { mutableStateOf(seed?.dataScope?.allCalendars == true) }
-    var selectedCalendarIds by remember(seed, resolvedCalendars) {
+    var calendarSelectionTouched by remember(seed) { mutableStateOf(false) }
+    var selectedCalendarIds by remember(seed) {
         mutableStateOf(
             seed?.dataScope?.calendarIds?.takeIf { it.isNotEmpty() }
-                ?: (resolvedCalendars.firstOrNull { it.writable } ?: resolvedCalendars.firstOrNull())
-                    ?.id
-                    ?.let(::setOf)
-                    .orEmpty(),
+                ?: defaultInitialCalendarSelection(resolvedCalendars),
         )
+    }
+    LaunchedEffect(seed, resolvedCalendars) {
+        if (seed?.dataScope?.calendarIds.isNullOrEmpty() &&
+            !calendarSelectionTouched &&
+            selectedCalendarIds.isEmpty()
+        ) {
+            val defaults = defaultInitialCalendarSelection(resolvedCalendars)
+            if (defaults.isNotEmpty()) selectedCalendarIds = defaults
+        }
     }
     var calendarDetail by remember(seed) {
         mutableStateOf(seed?.dataScope?.calendarDetailLevel ?: CalendarDetailLevel.BUSY_ONLY)
@@ -1141,17 +1286,23 @@ internal fun MobileGrantEditorDialog(
         remember(availableFolderRoots, localPickedRoots) {
             (availableFolderRoots + localPickedRoots).distinct()
         }
-    var fileTier by remember(seed, availableFolderRoots) {
+    var seenFolderRoots by remember(seed) { mutableStateOf(availableFolderRoots.toSet()) }
+    var fileTier by remember(seed) {
         mutableStateOf(
             seed?.dataScope?.fileAccessTier
                 ?: if (availableFolderRoots.isNotEmpty()) FileAccessTier.SPECIFIC_FOLDERS else FileAccessTier.DENIED,
         )
     }
-    var selectedFileRoots by remember(seed, availableFolderRoots) {
+    var selectedFileRoots by remember(seed) {
         mutableStateOf(seed?.dataScope?.fileRoots?.takeIf { it.isNotEmpty() } ?: availableFolderRoots.toSet())
     }
-    var allowMultiFileWrite by remember(seed) {
-        mutableStateOf(seed?.dataScope?.allowMultiFileWrite == true)
+    LaunchedEffect(availableFolderRoots) {
+        val added = availableFolderRoots.filterNot { it in seenFolderRoots }
+        if (added.isNotEmpty()) {
+            seenFolderRoots = seenFolderRoots + added
+            selectedFileRoots = selectedFileRoots + added
+            fileTier = FileAccessTier.SPECIFIC_FOLDERS
+        }
     }
 
     // Screen & UI control scope (DEVICE_EXECUTION)
@@ -1179,11 +1330,8 @@ internal fun MobileGrantEditorDialog(
         allowBackground = false
         allowScreenLocked = false
         allCalendars = false
-        selectedCalendarIds =
-            (resolvedCalendars.firstOrNull { it.writable } ?: resolvedCalendars.firstOrNull())
-                ?.id
-                ?.let(::setOf)
-                .orEmpty()
+        calendarSelectionTouched = false
+        selectedCalendarIds = defaultInitialCalendarSelection(resolvedCalendars)
         calendarDetail = CalendarDetailLevel.BUSY_ONLY
         locationPrecision = LocationScopePrecision.APPROXIMATE
         allowRecurringReminders = false
@@ -1192,7 +1340,6 @@ internal fun MobileGrantEditorDialog(
         selectedHealthWrite = setOf("water", "weight")
         fileTier = if (availableFolderRoots.isNotEmpty()) FileAccessTier.SPECIFIC_FOLDERS else FileAccessTier.DENIED
         selectedFileRoots = availableFolderRoots.toSet()
-        allowMultiFileWrite = false
         screenReadAll = true
         screenAllowedApps = emptySet()
         allowSelfAppControl = false
@@ -1210,6 +1357,7 @@ internal fun MobileGrantEditorDialog(
                 folderOwner = subject.accountIdentity,
                 folderProfile = subject.botProfile,
                 folderSiteKey = subject.normalizedOrigin,
+                persistOnPick = false,
                 onFolderPicked = { pickedUri ->
                     localPickedRoots = (localPickedRoots + pickedUri).distinct()
                     selectedFileRoots = selectedFileRoots + pickedUri
@@ -1242,7 +1390,7 @@ internal fun MobileGrantEditorDialog(
             healthWriteMetrics = selectedHealthWrite,
             fileAccessTier = fileTier,
             fileRoots = selectedFileRoots,
-            allowMultiFileWrite = allowMultiFileWrite,
+            allowMultiFileWrite = false,
             screenReadAll = screenReadAll,
             screenControlAll = screenReadAll && MobileOperationType.EXECUTE in selectedOps,
             screenAllowedApps = if (screenReadAll) emptySet() else screenAllowedApps,
@@ -1251,6 +1399,33 @@ internal fun MobileGrantEditorDialog(
             screenAllowTextInput = screenAllowTextInput,
         )
 
+    val permissionDialogContext = LocalContext.current
+    val releaseLocalPickedRoots = {
+        if (localPickedRoots.isNotEmpty()) {
+            val folders = PhoneFolders(permissionDialogContext)
+            localPickedRoots.forEach { uriStr ->
+                runCatching { folders.releaseUnused(android.net.Uri.parse(uriStr)) }
+            }
+            localPickedRoots = emptyList()
+        }
+    }
+    val handleDismiss = {
+        releaseLocalPickedRoots()
+        onDismiss()
+    }
+    val selectedFolderWritable =
+        remember(capability, selectedFileRoots, activePermissionSnapshot) {
+            if (capability == MobileCapability.FILES && selectedFileRoots.isNotEmpty()) {
+                val target = selectedFileRoots.first()
+                runCatching {
+                    permissionDialogContext.contentResolver.persistedUriPermissions.any {
+                        it.uri.toString() == target && it.isReadPermission && it.isWritePermission
+                    }
+                }.getOrDefault(false)
+            } else {
+                true
+            }
+        }
     val permissionItems =
         remember(
             capability,
@@ -1259,7 +1434,8 @@ internal fun MobileGrantEditorDialog(
             workingScope,
             allowBackground,
             activePermissionSnapshot,
-            availableFolderRoots.size,
+            allAvailableFolderRoots.size,
+            selectedFolderWritable,
         ) {
             if (isUnavailableInBuild || duration == MobileGrantDuration.DENY) {
                 emptyList()
@@ -1271,6 +1447,7 @@ internal fun MobileGrantEditorDialog(
                     allowBackground = bgPolicy.supportsBackground && allowBackground,
                     snapshot = activePermissionSnapshot,
                     availableFolderRootsCount = allAvailableFolderRoots.size,
+                    selectedFolderWritable = selectedFolderWritable,
                 )
             }
         }
@@ -1305,6 +1482,7 @@ internal fun MobileGrantEditorDialog(
             }
         }
 
+    val stableGrantId = remember(subject, capability, existing?.grantId) { existing?.grantId ?: UUID.randomUUID().toString() }
     val previewGrant =
         if (!canSave) {
             null
@@ -1324,7 +1502,7 @@ internal fun MobileGrantEditorDialog(
                     preservedOverrides
                 }
             buildSanitizedEditorGrant(
-                grantId = existing?.grantId ?: UUID.randomUUID().toString(),
+                grantId = stableGrantId,
                 subject = subject,
                 capability = capability,
                 duration = duration,
@@ -1346,7 +1524,7 @@ internal fun MobileGrantEditorDialog(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = handleDismiss,
         sheetState = sheetState,
         containerColor = scheme.surfaceContainer,
         dragHandle = { HermesBottomSheetHandle() },
@@ -1375,6 +1553,9 @@ internal fun MobileGrantEditorDialog(
                         .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (!saveError.isNullOrBlank()) {
+                    SettingsNoticeCard(text = saveError, tone = HermesBadgeTone.Warning)
+                }
                 if (isUnavailableInBuild) {
                     SettingsNoticeCard(
                         text = "当前版本暂未开放此能力。如有旧规则，请点击下方「撤销」清理。",
@@ -1498,7 +1679,7 @@ internal fun MobileGrantEditorDialog(
                             for (op in supportedOps) {
                                 val checked = op in selectedOps
                                 HermesFilterChip(
-                                    label = op.label,
+                                    label = operationLabelFor(capability, op),
                                     selected = checked,
                                     onClick = {
                                         selectedOps = if (checked) selectedOps - op else selectedOps + op
@@ -1507,17 +1688,30 @@ internal fun MobileGrantEditorDialog(
                             }
                         }
 
+                        if (seed?.hasLegacyUnsupportedOperationsOnly() == true && selectedOps.isEmpty()) {
+                            SettingsNoticeCard(
+                                text = "当前规则仅包含已移除的旧操作，不会继续接收请求；可重新勾选操作或点击下方「撤销」。",
+                                tone = HermesBadgeTone.Warning,
+                            )
+                        }
+
                         if (confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE &&
                             MobileOperationType.DELETE in selectedOps
                         ) {
+                            val isReminderCancel = capability == MobileCapability.REMINDERS
                             ProfileSettingSwitch(
-                                title = "删除操作单独确认",
+                                title = if (isReminderCancel) "取消应用闹钟或倒计时单独确认" else "删除操作单独确认",
                                 checked = deleteAlwaysAskOverride,
                                 onCheckedChange = { deleteAlwaysAskOverride = it },
                             )
                             if (!deleteAlwaysAskOverride) {
                                 SettingsNoticeCard(
-                                    text = "已开启自动删除：范围内删除将直接执行，随时可撤权停止。",
+                                    text =
+                                        if (isReminderCancel) {
+                                            "已开启自动取消应用闹钟或倒计时：范围内取消将直接执行，随时可撤权停止。"
+                                        } else {
+                                            "已开启自动删除：范围内删除将直接执行，随时可撤权停止。"
+                                        },
                                     tone = HermesBadgeTone.Warning,
                                 )
                             }
@@ -1539,11 +1733,13 @@ internal fun MobileGrantEditorDialog(
                                         ) {
                                             for (cal in resolvedCalendars) {
                                                 val id = cal.id
-                                                val chipLabel = if (cal.writable) cal.title else "${cal.title}（只读）"
+                                                val baseLabel = formatCalendarTargetDisplayLabelZh(cal, resolvedCalendars)
+                                                val chipLabel = if (cal.writable) baseLabel else "$baseLabel（只读）"
                                                 HermesFilterChip(
                                                     label = chipLabel,
                                                     selected = id in selectedCalendarIds,
                                                     onClick = {
+                                                        calendarSelectionTouched = true
                                                         selectedCalendarIds =
                                                             if (id in selectedCalendarIds) {
                                                                 selectedCalendarIds - id
@@ -1576,6 +1772,25 @@ internal fun MobileGrantEditorDialog(
                                         text = "当前所选日历均为只读，无法创建日程。",
                                         tone = HermesBadgeTone.Warning,
                                     )
+                                    val firstWritable = resolvedCalendars.firstOrNull { it.writable }
+                                    if (firstWritable != null) {
+                                        val label = formatCalendarTargetDisplayLabelZh(firstWritable, resolvedCalendars)
+                                        HermesButton(
+                                            text = "改选可写日历「$label」",
+                                            onClick = {
+                                                calendarSelectionTouched = true
+                                                allCalendars = false
+                                                selectedCalendarIds = setOf(firstWritable.id)
+                                            },
+                                            style = HermesButtonStyle.Tonal,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    } else {
+                                        SettingsNoticeCard(
+                                            text = "当前设备没有可写日历；可仅保留「读取」权限，或在系统日历中添加可写账号后返回。",
+                                            tone = HermesBadgeTone.Neutral,
+                                        )
+                                    }
                                 }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1717,11 +1932,21 @@ internal fun MobileGrantEditorDialog(
                                 }
                             }
                             MobileCapability.FILES -> {
+                                val dialogContext = LocalContext.current
+                                val persistedWrites =
+                                    remember(activePermissionSnapshot, allAvailableFolderRoots) {
+                                        runCatching {
+                                            dialogContext.contentResolver.persistedUriPermissions
+                                                .filter { it.isReadPermission && it.isWritePermission }
+                                                .mapTo(mutableSetOf()) { it.uri.toString() }
+                                        }.getOrDefault(emptySet())
+                                    }
+                                val fileTiers = listOf(FileAccessTier.DENIED, FileAccessTier.SPECIFIC_FOLDERS)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    for (tier in FileAccessTier.entries) {
+                                    for (tier in fileTiers) {
                                         HermesFilterChip(
                                             label = tier.label,
                                             selected = fileTier == tier,
@@ -1729,32 +1954,49 @@ internal fun MobileGrantEditorDialog(
                                         )
                                     }
                                 }
-                                if (fileTier == FileAccessTier.SPECIFIC_FOLDERS && allAvailableFolderRoots.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        for (root in allAvailableFolderRoots) {
-                                            HermesFilterChip(
-                                                label = formatSafFolderLabel(root),
-                                                selected = root in selectedFileRoots,
-                                                onClick = {
-                                                    selectedFileRoots =
-                                                        if (root in selectedFileRoots) {
-                                                            selectedFileRoots - root
-                                                        } else {
-                                                            selectedFileRoots + root
-                                                        }
-                                                },
-                                            )
+                                if (fileTier == FileAccessTier.SPECIFIC_FOLDERS) {
+                                    if (allAvailableFolderRoots.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            for (root in allAvailableFolderRoots) {
+                                                val baseName = formatSafFolderLabel(root)
+                                                val chipLabel = if (root in persistedWrites) baseName else "$baseName（只读）"
+                                                HermesFilterChip(
+                                                    label = chipLabel,
+                                                    selected = root in selectedFileRoots,
+                                                    onClick = {
+                                                        selectedFileRoots =
+                                                            if (root in selectedFileRoots) {
+                                                                selectedFileRoots - root
+                                                            } else {
+                                                                selectedFileRoots + root
+                                                            }
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
+                                    HermesButton(
+                                        text = "添加 / 更换共享文件夹",
+                                        onClick = {
+                                            dispatchPermissionAction(
+                                                GrantPermissionItem(
+                                                    id = "files.pick_folder",
+                                                    title = "指定共享文件夹",
+                                                    state = RuntimePermissionState.NOT_REQUESTED,
+                                                    statusLabel = "选择目录",
+                                                    detail = "选择要共享给此 Bot 的外部文件夹。",
+                                                    actionLabel = "添加 / 更换共享文件夹",
+                                                    action = GrantPermissionActionKind.PickSharedFolder,
+                                                ),
+                                            )
+                                        },
+                                        style = HermesButtonStyle.Tonal,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                 }
-                                ProfileSettingSwitch(
-                                    title = "允许单次任务批量修改文件",
-                                    checked = allowMultiFileWrite,
-                                    onCheckedChange = { allowMultiFileWrite = it },
-                                )
                             }
                             MobileCapability.DEVICE_EXECUTION -> Unit
                             MobileCapability.NOTIFICATIONS -> Unit
@@ -1820,7 +2062,7 @@ internal fun MobileGrantEditorDialog(
                 }
                 HermesButton(
                     text = "取消",
-                    onClick = onDismiss,
+                    onClick = handleDismiss,
                     style = HermesButtonStyle.Tonal,
                     modifier = Modifier.weight(1f),
                 )
@@ -1829,6 +2071,7 @@ internal fun MobileGrantEditorDialog(
                     onClick = {
                         val saved = previewGrant ?: return@HermesButton
                         onSave(saved)
+                        localPickedRoots = emptyList()
                     },
                     style = HermesButtonStyle.Primary,
                     enabled = canSave && previewGrant != null,

@@ -21,6 +21,8 @@ class ComposerFileProvider : FileProvider() {
 
 private val composerMime = Regex("[a-z0-9!#$&^_.+-]{1,96}/[a-z0-9!#$&^_.+-]{1,96}")
 
+internal fun isNonEmptyExistingFile(file: File): Boolean = file.isFile && file.length() > 0L
+
 internal class ComposerAttachmentStore(
     context: Context,
 ) {
@@ -87,6 +89,13 @@ internal class ComposerAttachmentStore(
         synchronized(guard) {
             val file = File(camera, uri.lastPathSegment!!)
             file.delete()
+        }
+    }
+
+    fun hasNonEmptyCaptureFile(uri: Uri?): Boolean {
+        if (uri == null || !isCapture(uri)) return false
+        return synchronized(guard) {
+            isNonEmptyExistingFile(File(camera, uri.lastPathSegment!!))
         }
     }
 

@@ -182,10 +182,12 @@ internal fun ComposerPhotoViewer(
                 key = { photos[it].attachmentId ?: photos[it].uri.toString() },
             ) { index ->
                 val picture = photos[index]
-                val changed = session.draftAttachments.any { it.id == picture.attachmentId && it.processedCopy }
+                val changedItem = session.draftAttachments.firstOrNull { it.id == picture.attachmentId && it.processedCopy }
                 Column(Modifier.fillMaxSize()) {
                     LocalPhotoReader(picture.uri, picture.name, Modifier.fillMaxWidth().weight(1f))
-                    if (changed) Text(PROCESSED_PHOTO_NOTICE, color = Color.White, modifier = Modifier.padding(8.dp))
+                    if (changedItem != null) {
+                        Text(processedPhotoNoticeFor(changedItem), color = Color.White, modifier = Modifier.padding(8.dp))
+                    }
                 }
             }
         }

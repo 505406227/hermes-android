@@ -159,7 +159,7 @@ internal enum class MobileCapability(
     val label: String,
     val description: String,
 ) {
-    CALENDAR("calendar", "日历", "查询、创建、修改与删除日程"),
+    CALENDAR("calendar", "日历", "查询与创建日程"),
     REMINDERS("reminders", "提醒与倒计时", "管理提醒事项、定时闹钟与倒计时"),
     LOCATION("location", "位置", "按授权精度提供城市或精确位置"),
     CONTACTS("contacts", "联系人", "按指定字段查询联系人信息"),
@@ -326,6 +326,30 @@ internal fun resolveCapabilityAvailability(
  *   `PERSISTENT_UNTIL_REVOKED`).
  * - Enforces `allowScreenLocked` strictly requires `allowBackground` AND capability support.
  */
+internal fun supportedOperationsFor(capability: MobileCapability): List<MobileOperationType> =
+    when (capability) {
+        MobileCapability.CALENDAR -> listOf(MobileOperationType.READ, MobileOperationType.CREATE)
+        MobileCapability.REMINDERS ->
+            listOf(
+                MobileOperationType.READ,
+                MobileOperationType.CREATE,
+                MobileOperationType.UPDATE,
+                MobileOperationType.DELETE,
+            )
+        MobileCapability.LOCATION -> listOf(MobileOperationType.READ)
+        MobileCapability.CONTACTS -> listOf(MobileOperationType.READ)
+        MobileCapability.HEALTH -> listOf(MobileOperationType.READ, MobileOperationType.CREATE)
+        MobileCapability.FILES ->
+            listOf(
+                MobileOperationType.READ,
+                MobileOperationType.CREATE,
+                MobileOperationType.UPDATE,
+                MobileOperationType.EXECUTE,
+            )
+        MobileCapability.DEVICE_EXECUTION -> listOf(MobileOperationType.READ, MobileOperationType.EXECUTE)
+        MobileCapability.NOTIFICATIONS -> emptyList()
+    }
+
 internal fun buildSanitizedEditorGrant(
     grantId: String = UUID.randomUUID().toString(),
     subject: MobileGrantSubject,
@@ -365,7 +389,8 @@ internal fun buildSanitizedEditorGrant(
             boundSessionId = null,
         )
     }
-    if (selectedOperations.isEmpty()) return null
+    val validOps = selectedOperations.intersect(supportedOperationsFor(capability).toSet())
+    if (validOps.isEmpty()) return null
     if (capability == MobileCapability.DEVICE_EXECUTION && duration == MobileGrantDuration.ONCE) {
         return null
     }
@@ -401,13 +426,13 @@ internal fun buildSanitizedEditorGrant(
             MobileCapability.HEALTH ->
                 dataScope.copy(
                     healthReadMetrics =
-                        if (MobileOperationType.READ in selectedOperations) {
+                        if (MobileOperationType.READ in validOps) {
                             dataScope.healthReadMetrics.intersect(ANDROID_HEALTH_CONNECT_METRICS)
                         } else {
                             emptySet()
                         },
                     healthWriteMetrics =
-                        if (MobileOperationType.CREATE in selectedOperations) {
+                        if (MobileOperationType.CREATE in validOps) {
                             dataScope.healthWriteMetrics.intersect(UPSTREAM_HEALTH_WRITE_METRICS)
                         } else {
                             emptySet()
@@ -421,9 +446,10 @@ internal fun buildSanitizedEditorGrant(
                         } else {
                             emptySet()
                         },
+                    allowMultiFileWrite = false,
                 )
             MobileCapability.DEVICE_EXECUTION -> {
-                val hasExecute = MobileOperationType.EXECUTE in selectedOperations
+                val hasExecute = MobileOperationType.EXECUTE in validOps
                 val cleanedApps =
                     dataScope.screenAllowedApps
                         .map(String::trim)
@@ -459,7 +485,7 @@ internal fun buildSanitizedEditorGrant(
     val expiresAt = effectiveCustomDurationMs?.let { nowWallMs + it }
     val effectiveOverrides =
         if (confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE) {
-            operationConfirmationOverrides.filterKeys { it in selectedOperations }
+            operationConfirmationOverrides.filterKeys { it in validOps }
         } else {
             emptyMap()
         }
@@ -467,7 +493,7 @@ internal fun buildSanitizedEditorGrant(
         grantId = grantId,
         subject = subject,
         capability = capability,
-        allowedOperations = selectedOperations,
+        allowedOperations = validOps,
         dataScope = sanitizedScope,
         confirmationMode = confirmationMode,
         operationConfirmationOverrides = effectiveOverrides,
@@ -960,18 +986,28 @@ internal data class MobileCapabilityGrant(
         duration == MobileGrantDuration.TIMED_CUSTOM &&
             (expiresAtWallMs == null || nowWallMs >= expiresAtWallMs)
 
+    fun effectiveSupportedOperations(): Set<MobileOperationType> = allowedOperations.intersect(supportedOperationsFor(capability).toSet())
+
+    fun hasLegacyUnsupportedOperationsOnly(): Boolean =
+        duration != MobileGrantDuration.DENY &&
+            allowedOperations.isNotEmpty() &&
+            effectiveSupportedOperations().isEmpty()
+
     /** True if this policy entry is currently in force (including active explicit DENY rules). */
     fun isActiveAt(nowWallMs: Long): Boolean = !isRevoked && !isConsumed && !isExpired(nowWallMs)
 
-    /** True ONLY if this entry actively permits execution (explicitly excludes DENY). */
-    fun isPermittingAt(nowWallMs: Long): Boolean = duration != MobileGrantDuration.DENY && isActiveAt(nowWallMs)
+    /** True ONLY if this entry actively permits execution (explicitly excludes DENY and legacy-only rules). */
+    fun isPermittingAt(nowWallMs: Long): Boolean =
+        duration != MobileGrantDuration.DENY &&
+            isActiveAt(nowWallMs) &&
+            effectiveSupportedOperations().isNotEmpty()
 
     internal fun coversRequestAt(
         request: MobileActionAccessRequest,
         nowWallMs: Long,
     ): Boolean =
         isPermittingAt(nowWallMs) &&
-            request.operation in allowedOperations &&
+            request.operation in effectiveSupportedOperations() &&
             dataScope.matches(request) is ScopeMatchResult.InScope &&
             matchesTask(request.taskId, request.sessionId) &&
             (request.inForeground || allowBackground) &&
@@ -982,7 +1018,7 @@ internal data class MobileCapabilityGrant(
 
     fun hasAnyAlwaysAskOperation(): Boolean =
         confirmationMode == MobileConfirmationMode.ALWAYS_ASK ||
-            allowedOperations.any { effectiveConfirmationMode(it) == MobileConfirmationMode.ALWAYS_ASK }
+            effectiveSupportedOperations().any { effectiveConfirmationMode(it) == MobileConfirmationMode.ALWAYS_ASK }
 
     fun matchesTask(
         taskId: String?,
@@ -1168,6 +1204,12 @@ internal class MobileGrantPolicyEngine(
                 "缺少 Android 系统权限，请先在系统授权页授予后再操作。",
             )
         }
+        if (request.operation !in supportedOperationsFor(request.capability)) {
+            return MobileGrantDecision.Deny(
+                DenialReason.EXPLICITLY_DENIED,
+                "当前版本不支持「${request.capability.label} · ${request.operation.label}」操作",
+            )
+        }
         val activeForCapability =
             store
                 .activeGrantsFor(request.subject, request.nowWallMs)
@@ -1199,7 +1241,7 @@ internal class MobileGrantPolicyEngine(
             )
         }
 
-        val operationGrants = matchingTaskGrants.filter { request.operation in it.allowedOperations }
+        val operationGrants = matchingTaskGrants.filter { request.operation in it.effectiveSupportedOperations() }
         if (operationGrants.isEmpty()) {
             return MobileGrantDecision.RequireConfirmation(
                 ConfirmationReason.OPERATION_NOT_GRANTED,
@@ -2278,7 +2320,7 @@ internal data class ConnectorWireRegistration(
             val features = linkedSetOf<String>()
 
             for (grant in active) {
-                val effectiveOps = grant.allowedOperations.filterNot { isDenied(grant.capability, it) }.toSet()
+                val effectiveOps = grant.effectiveSupportedOperations().filterNot { isDenied(grant.capability, it) }.toSet()
                 if (effectiveOps.isEmpty()) continue
                 when (grant.capability) {
                     MobileCapability.CALENDAR -> {
@@ -2296,7 +2338,7 @@ internal data class ConnectorWireRegistration(
                         for (calId in targetCalendars) {
                             if (calId !in calendarMap && calendarMap.size >= 128) break
                             val existing = calendarMap[calId]
-                            val osAllowsWrite = writableCalendarIds == null || calId in writableCalendarIds
+                            val osAllowsWrite = writableCalendarIds != null && calId in writableCalendarIds
                             val requestedWritable = (existing?.writable == true) || (canWrite && osAllowsWrite)
                             val resolved = calendarAliasResolver(calId, requestedWritable)
                             val effectiveAlias =

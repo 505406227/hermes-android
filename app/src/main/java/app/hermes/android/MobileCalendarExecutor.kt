@@ -133,15 +133,13 @@ internal data class CalendarRecurrenceRule(
     }
 }
 
+internal val UPSTREAM_CALENDAR_CREATE_FIELDS = setOf("title", "start", "end", "notes", "calendar_id")
+
 internal data class ParsedCalendarCreateFields(
     val title: String,
     val start: Instant,
     val end: Instant,
     val notes: String?,
-    val location: String?,
-    val allDay: Boolean,
-    val rrule: String?,
-    val reminderMinutes: List<Int>,
     val requestedCalendarId: String?,
 )
 
@@ -160,33 +158,14 @@ private fun parseCalendarOptionalStringField(
     return raw
 }
 
-private fun parseCalendarReminderMinutes(
-    arguments: JSONObject,
-    key: String = "reminder_minutes",
-): List<Int> {
-    if (!arguments.has(key) || arguments.isNull(key)) return emptyList()
-
-    fun parseIntMinutes(value: Any?): Int {
-        require(value is Number && value !is Boolean) {
-            "$key must be an integer or list of integers"
-        }
-        val dbl = value.toDouble()
-        require(dbl.isFinite() && dbl == dbl.toInt().toDouble() && dbl.toInt() in 0..40_320) {
-            "$key must be whole numbers between 0 and 40320"
-        }
-        return dbl.toInt()
-    }
-    val raw = arguments.get(key)
-    val list =
-        when (raw) {
-            is Number -> listOf(parseIntMinutes(raw))
-            is JSONArray -> List(raw.length()) { idx -> parseIntMinutes(raw.opt(idx)) }
-            else -> throw IllegalArgumentException("$key must be an integer or list of integers")
-        }
-    return list.distinct().sorted()
-}
-
 internal fun parseCalendarCreateArguments(arguments: JSONObject): ParsedCalendarCreateFields {
+    val keys = arguments.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        if (key !in UPSTREAM_CALENDAR_CREATE_FIELDS && !arguments.isNull(key)) {
+            throw IllegalArgumentException("Unsupported calendar.create field: $key")
+        }
+    }
     val titleRaw =
         arguments.opt("title") as? String
             ?: throw IllegalArgumentException("Event title is required (1..1000 chars)")
@@ -204,29 +183,6 @@ internal fun parseCalendarCreateArguments(arguments: JSONObject): ParsedCalendar
     val end = parseIsoInstantWithTimezone(endRaw, "end")
     require(end.isAfter(start)) { "end must be after start" }
     val notes = parseCalendarOptionalStringField(arguments, "notes", allowNewline = true)
-    val location = parseCalendarOptionalStringField(arguments, "location", allowNewline = false)
-    val allDay =
-        if (!arguments.has("all_day") || arguments.isNull("all_day")) {
-            false
-        } else {
-            val rawAllDay = arguments.opt("all_day")
-            require(rawAllDay is Boolean) { "all_day must be true or false" }
-            rawAllDay
-        }
-    val rruleKey = if (arguments.has("rrule") && !arguments.isNull("rrule")) "rrule" else "recurrence"
-    val rrule =
-        parseCalendarOptionalStringField(arguments, rruleKey, allowNewline = false)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.also { CalendarRecurrenceRule.parse(it) }
-    val reminders =
-        if (arguments.has("reminder_minutes") && !arguments.isNull("reminder_minutes")) {
-            parseCalendarReminderMinutes(arguments, "reminder_minutes")
-        } else if (arguments.has("alarms") && !arguments.isNull("alarms")) {
-            parseCalendarReminderMinutes(arguments, "alarms")
-        } else {
-            emptyList()
-        }
     val requestedCalendarId =
         parseCalendarOptionalStringField(arguments, "calendar_id", allowNewline = false)
             ?.trim()
@@ -236,10 +192,6 @@ internal fun parseCalendarCreateArguments(arguments: JSONObject): ParsedCalendar
         start = start,
         end = end,
         notes = notes,
-        location = location,
-        allDay = allDay,
-        rrule = rrule,
-        reminderMinutes = reminders,
         requestedCalendarId = requestedCalendarId,
     )
 }
@@ -712,16 +664,12 @@ internal class MobileCalendarExecutor(
             start = fields.start,
             end = fields.end,
             notes = fields.notes,
-            location = fields.location,
             calendarId = targetCalendarId,
-            allDay = fields.allDay,
             timezone = zoneProvider(),
-            rrule = fields.rrule,
-            reminderMinutes = fields.reminderMinutes,
         )
     }
 
-    /** Executes v2.0.4 `calendar.create` (plus optional location, reminder_minutes, rrule, all_day). */
+    /** Executes upstream v2.0.4 `calendar.create` with only declared wire fields. */
     fun executeWireCreate(
         arguments: JSONObject,
         writableCalendarIds: Set<String>,
@@ -844,8 +792,6 @@ internal class MobileCalendarExecutor(
         key: String,
         allowNewline: Boolean,
     ): String? = parseCalendarOptionalStringField(arguments, key, allowNewline)
-
-    private fun parseReminderMinutes(arguments: JSONObject): List<Int> = parseCalendarReminderMinutes(arguments, "reminder_minutes")
 
     private fun parseRequestedCalendarIds(
         arguments: JSONObject,

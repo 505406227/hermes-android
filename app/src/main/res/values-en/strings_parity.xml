@@ -563,6 +563,10 @@
     <string name="parity_setup_other_channels_hint">WhatsApp, Slack, Discord and more</string>
     <string name="parity_setup_storage">Data and storage</string>
     <string name="parity_setup_storage_hint">Cache, storage cleanup and data export</string>
+    <string name="parity_setup_storage_usage">Storage usage</string>
+    <string name="parity_setup_storage_usage_hint">Temporary files, offline cache and space</string>
+    <string name="parity_setup_legacy_records">Clean legacy records</string>
+    <string name="parity_setup_legacy_records_hint">Preview and clean migrated local legacy records</string>
     <string name="parity_setup_diagnostics">System diagnostics</string>
     <string name="parity_setup_diagnostics_hint">Start or stop services, check health and restore backups</string>
     <string name="parity_setup_logs">Logs</string>

@@ -22,12 +22,15 @@ internal fun JSONObject.editableAttachments(): List<ComposerAttachment> =
 internal class ComposerDraftStore(
     preferences: SharedPreferences,
     private val delivery: DeliveryEvidence? = null,
+    internal val accountKey: String? = null,
 ) {
     private val prefs = ChatPreferences.of(preferences)
+    internal val preferences: ChatPreferences get() = prefs
 
     constructor(context: Context, account: AccountStorageScope) : this(
         account.chatPreferences(context),
         DeliveryEvidence(context, account.key, "waiting"),
+        account.key,
     )
 
     val initialProfile: String? get() = prefs.getString("mo_composer_initial_bot", null)

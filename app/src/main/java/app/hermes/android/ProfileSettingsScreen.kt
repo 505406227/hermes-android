@@ -581,10 +581,16 @@ internal fun ProfileSettingsScreen(
             }
         }
         "voice" -> ProfileVoiceSettings(voiceOwner, store, serverTtsSupported) { page = "" }
-        "storage", "about-storage" -> {
+        "storage", "about-storage", STORAGE_USAGE_PAGE, STORAGE_LEGACY_PAGE -> {
             val parent = if (page == "about-storage") "about" else ""
+            val initialSection =
+                when (page) {
+                    STORAGE_USAGE_PAGE -> StorageSection.STORAGE_USAGE
+                    STORAGE_LEGACY_PAGE -> StorageSection.LEGACY_RECORDS
+                    else -> null
+                }
             if (storage != null) {
-                key(storage.owner) { DataAndStorage(storage) { page = parent } }
+                key(storage.owner) { DataAndStorage(storage, initialSection = initialSection) { page = parent } }
             } else {
                 LaunchedEffect(Unit) { page = parent }
             }
@@ -645,6 +651,7 @@ internal fun ProfileSettingsScreen(
             ProfileSettingsAppearance(
                 onBack = { page = "" },
                 preferences = themePreferences,
+                onOpenStorageUsage = { page = STORAGE_USAGE_PAGE },
             )
         "bots" ->
             childStates.SaveableStateProvider("bots") {

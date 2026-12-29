@@ -20,7 +20,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.UUID
@@ -32,34 +31,54 @@ internal class PhoneShell(
     private val folder: PhoneFolder,
     request: PhoneFileRequest,
     private val allowed: () -> Boolean,
+    private val mountedRoots: List<PhoneMountedRoot> = emptyList(),
     private val approve: suspend (PhoneWrite) -> Boolean,
 ) {
     private val app = context.applicationContext
     private val closed = AtomicBoolean()
     private val messages = Channel<String>(64)
     private val mutex = Mutex()
-    private val tree = PhoneTree(app.contentResolver, folder, request, PhoneBackupRecords(app)) { !closed.get() && allowed() }
+    private val tree =
+        PhoneTree(app.contentResolver, folder, request, PhoneBackupRecords(app), mountedRoots) {
+            !closed.get() && allowed()
+        }
     private var view: WebView? = null
     private var port: WebMessagePort? = null
 
-    suspend fun exec(command: String, cwd: String?, stdin: String?, seconds: Int): JSONObject =
+    suspend fun exec(
+        command: String,
+        cwd: String?,
+        stdin: String?,
+        seconds: Int,
+    ): JSONObject =
         mutex.withLock {
             require(command.length <= 2 * 1024 * 1024 && (stdin?.length ?: 0) <= 2 * 1024 * 1024)
             withContext(Dispatchers.IO) {
                 try {
-                    val result = withTimeout(seconds.coerceIn(1, 90) * 1000L) {
-                        guard()
-                        val job = JSONObject().put("command", command).put("cwd", cwd).put("stdin", stdin)
-                        if (view == null) {
-                            val script = app.assets.open("phone-shell/worker.js").bufferedReader().use { it.readText() }
-                            job.put("arch", android.system.Os.uname().machine).put("files", runInterruptible { tree.manifest() })
+                    val result =
+                        withTimeout(seconds.coerceIn(1, 90) * 1000L) {
                             guard()
-                            withContext(Dispatchers.Main.immediate) { start(script) }
-                            check(messages.receive() == "ready")
+                            val job = JSONObject().put("command", command).put("cwd", cwd).put("stdin", stdin)
+                            if (view == null) {
+                                val script =
+                                    app.assets
+                                        .open("phone-shell/worker.js")
+                                        .bufferedReader()
+                                        .use { it.readText() }
+                                job
+                                    .put(
+                                        "arch",
+                                        android.system.Os
+                                            .uname()
+                                            .machine,
+                                    ).put("files", runInterruptible { tree.manifest() })
+                                guard()
+                                withContext(Dispatchers.Main.immediate) { start(script) }
+                                check(messages.receive() == "ready")
+                            }
+                            send(job)
+                            readResult()
                         }
-                        send(job)
-                        readResult()
-                    }
                     guard()
                     val writes = result.optJSONArray("writes") ?: error("Missing change set")
                     if (writes.length() > 0) {
@@ -125,28 +144,46 @@ internal class PhoneShell(
             javaScriptCanOpenWindowsAutomatically = false
             javaScriptEnabled = true
         }
-        browser.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+        browser.webViewClient =
+            object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ) = true
 
-            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                messages.close()
-                return true
-            }
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ) = WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 
-            override fun onPageFinished(view: WebView, url: String?) {
-                if (port != null || closed.get() || url != "$origin/") return
-                val ports = view.createWebMessageChannel()
-                port = ports[0]
-                ports[0].setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
-                    override fun onMessage(port: WebMessagePort, message: WebMessage) {
-                        if (messages.trySend(message.data.orEmpty()).isFailure) messages.close()
-                    }
-                })
-                view.postWebMessage(WebMessage(script, arrayOf(ports[1])), origin)
+                override fun onRenderProcessGone(
+                    view: WebView,
+                    detail: RenderProcessGoneDetail,
+                ): Boolean {
+                    messages.close()
+                    return true
+                }
+
+                override fun onPageFinished(
+                    view: WebView,
+                    url: String?,
+                ) {
+                    if (port != null || closed.get() || url != "$origin/") return
+                    val ports = view.createWebMessageChannel()
+                    port = ports[0]
+                    ports[0].setWebMessageCallback(
+                        object : WebMessagePort.WebMessageCallback() {
+                            override fun onMessage(
+                                port: WebMessagePort,
+                                message: WebMessage,
+                            ) {
+                                if (messages.trySend(message.data.orEmpty()).isFailure) messages.close()
+                            }
+                        },
+                    )
+                    view.postWebMessage(WebMessage(script, arrayOf(ports[1])), origin)
+                }
             }
-        }
         browser.loadDataWithBaseURL("$origin/", HOST, "text/html", "UTF-8", null)
     }
 
@@ -182,10 +219,16 @@ internal class PhoneShell(
     }
 }
 
-internal fun deviceOutput(text: String, code: Int, truncated: Boolean): JSONObject {
+internal fun deviceOutput(
+    text: String,
+    code: Int,
+    truncated: Boolean,
+): JSONObject {
     val bytes = text.toByteArray()
     var offset = (bytes.size - 1_048_576).coerceAtLeast(0)
     while (offset in 1 until bytes.size && bytes[offset].toInt() and 0xc0 == 0x80) offset++
-    return JSONObject().put("output", if (offset > 0) bytes.decodeToString(offset) else text)
-        .put("exit_code", code).put("truncated", truncated || offset > 0)
+    return JSONObject()
+        .put("output", if (offset > 0) bytes.decodeToString(offset) else text)
+        .put("exit_code", code)
+        .put("truncated", truncated || offset > 0)
 }

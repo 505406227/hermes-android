@@ -699,6 +699,29 @@ internal object CommandPaletteIndexBuilder {
             )
         items +=
             settingItem(
+                id = "setting:storage_usage",
+                route = CommandPaletteSettingRoute.STORAGE_USAGE,
+                subtitle = "临时文件、离线缓存与空间统计",
+                aliases =
+                    listOf(
+                        "storage",
+                        "storage usage",
+                        "cache",
+                        "存储",
+                        "存储空间",
+                        "存储空间占用",
+                        "空间占用",
+                        "临时文件",
+                        "离线缓存",
+                        "清理空间",
+                        "清空旧记录",
+                        "清理旧记录",
+                    ),
+                icon = AppIconName.Archive,
+                scope = scope,
+            )
+        items +=
+            settingItem(
                 id = "setting:developer_git",
                 route = CommandPaletteSettingRoute.DEVELOPER_GIT_WORKTREE,
                 subtitle = "仓库状态、最近改动对比、分支与独立工作副本管理",

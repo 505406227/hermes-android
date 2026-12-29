@@ -165,17 +165,27 @@ class MobileCalendarExecutorTest {
                         .put("title", "Q3 Planning")
                         .put("start", "2026-05-10T10:00:00+08:00")
                         .put("end", "2026-05-10T11:30:00+08:00")
-                        .put("notes", "Bring roadmap")
-                        .put("location", "HQ Floor 5")
-                        .put("rrule", "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=6")
-                        .put("reminder_minutes", JSONArray(listOf(30, 10, 10))),
+                        .put("notes", "Bring roadmap"),
                 writableCalendarIds = setOf("1"),
             )
         assertTrue(created.getBoolean("created"))
         val eventId = created.getString("id")
         assertEquals("1", created.getString("calendar_id"))
-        assertEquals("HQ Floor 5", created.getString("location"))
-        assertEquals(2, created.getJSONArray("reminder_minutes").length())
+        assertEquals("Bring roadmap", created.getString("notes"))
+
+        for (unsupported in listOf("location", "rrule", "recurrence", "all_day", "reminder_minutes", "alarms")) {
+            val badArgs =
+                JSONObject()
+                    .put("title", "Q3 Planning")
+                    .put("start", "2026-05-10T10:00:00+08:00")
+                    .put("end", "2026-05-10T11:30:00+08:00")
+                    .put(unsupported, if (unsupported == "all_day") true else "x")
+            try {
+                executor.executeWireCreate(badArgs, writableCalendarIds = setOf("1"))
+                fail("Expected $unsupported to be rejected by upstream calendar.create")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
 
         // Update partial fields and clear location & rrule.
         val updated =

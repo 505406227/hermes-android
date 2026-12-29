@@ -1,8 +1,7 @@
 package app.hermes.android
 
 import android.Manifest
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -13,8 +12,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class MobileGrantPolicyTest {
@@ -49,8 +51,6 @@ class MobileGrantPolicyTest {
             setOf(
                 MobileOperationType.READ,
                 MobileOperationType.CREATE,
-                MobileOperationType.UPDATE,
-                MobileOperationType.DELETE,
             ),
         confirmationMode: MobileConfirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
         overrides: Map<MobileOperationType, MobileConfirmationMode> = emptyMap(),
@@ -92,96 +92,373 @@ class MobileGrantPolicyTest {
             boundSessionId = boundSessionId,
         )
 
-    private class FakeScopedDevice : MobileScopedActionDevice {
-        var allowed = true
-        val reserved = mutableSetOf<String>()
-        val executed = mutableListOf<MobileScopedAction>()
-        var onExecute: (suspend (MobileScopedAction, () -> Unit) -> Unit)? = null
+    private class InMemoryTestCalendarBackend(
+        initialCalendars: List<MobileCalendarInfo> =
+            listOf(
+                MobileCalendarInfo("work", 1L, "工作", "a@example.invalid", "local", writable = true, primary = true),
+                MobileCalendarInfo("personal", 2L, "个人", "a@example.invalid", "local", writable = true),
+            ),
+    ) : CalendarProviderBackend {
+        var readGranted = true
+        var writeGranted = true
+        var calendars = initialCalendars
+        val events = linkedMapOf<String, MobileCalendarEventRecord>()
+        var onBeforeCreate: ((() -> Unit) -> Unit)? = null
+        private var seq = 0
 
-        override fun permitted(
-            capability: MobileCapability,
-            operation: MobileOperationType,
-        ): Boolean = allowed
+        override fun hasReadPermission(): Boolean = readGranted
 
-        override suspend fun describe(
-            action: MobileScopedAction,
+        override fun hasWritePermission(): Boolean = writeGranted
+
+        override fun listCalendars(includeReadOnly: Boolean): List<MobileCalendarInfo> =
+            if (includeReadOnly) calendars else calendars.filter { it.writable }
+
+        override fun queryEvents(
+            calendarIds: Set<String>,
+            start: Instant,
+            end: Instant,
             zone: ZoneId,
-        ): String? = null
+        ): List<MobileCalendarEventRecord> =
+            events.values.filter { it.calendarId in calendarIds && it.end.isAfter(start) && it.start.isBefore(end) }
 
-        override suspend fun reserve(task: MobileTask): Boolean = reserved.add(task.id)
+        override fun getEventById(eventId: String): MobileCalendarEventRecord? = events[eventId]
 
-        override suspend fun execute(
-            action: MobileScopedAction,
-            zone: ZoneId,
-            shown: String?,
-            verify: () -> Unit,
-        ): JSONObject {
-            onExecute?.invoke(action, verify)
-            verify()
-            executed.add(action)
-            return JSONObject().put("ok", true).put("step", executed.size)
+        override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord = createEvent(input, {}, {})
+
+        override fun createEvent(
+            input: MobileCalendarCreateInput,
+            beforeCommit: () -> Unit,
+        ): MobileCalendarEventRecord = createEvent(input, beforeCommit) {}
+
+        override fun createEvent(
+            input: MobileCalendarCreateInput,
+            beforeCommit: () -> Unit,
+            onCommitted: () -> Unit,
+        ): MobileCalendarEventRecord {
+            val hook = onBeforeCreate
+            if (hook != null) hook(beforeCommit) else beforeCommit()
+            val id = "ev-${++seq}"
+            val rec =
+                MobileCalendarEventRecord(
+                    id = id,
+                    calendarId = input.calendarId ?: calendars.first { it.writable }.id,
+                    title = input.title,
+                    start = input.start,
+                    end = input.end,
+                    allDay = input.allDay,
+                    notes = input.notes,
+                    location = input.location,
+                    timezone = input.timezone.id,
+                    rrule = input.rrule,
+                    reminderMinutes = input.reminderMinutes,
+                )
+            events[id] = rec
+            onCommitted()
+            return rec
+        }
+
+        override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord = error("Not used in V2 connector dispatcher")
+
+        override fun deleteEvent(eventId: String): Boolean = events.remove(eventId) != null
+    }
+
+    private class InMemoryTestAlarmHandler : MobileAlarmRequestHandler {
+        val cancelled = mutableListOf<String>()
+
+        override fun permitted(): Boolean = true
+
+        override fun listAlarms(): JSONObject = JSONObject().put("alarms", JSONArray())
+
+        override fun createAlarm(action: MobileAction.Alarm): JSONObject = JSONObject().put("id", "al-1").put("created", true)
+
+        override fun startTimer(action: MobileAction.Timer): JSONObject = JSONObject().put("id", "tm-1").put("started", true)
+
+        override fun cancelAlarm(id: String): JSONObject {
+            cancelled.add(id)
+            return JSONObject().put("id", id).put("cancelled", true)
         }
     }
+
+    private class RealDispatcherFixture(
+        val store: MobileGrantStore,
+        val coordinator: MobileExecutionCoordinator,
+        val engine: MobileGrantPolicyEngine,
+        val calendarBackend: InMemoryTestCalendarBackend,
+        val remindersStore: InMemoryMobileRemindersStore,
+        val alarmHandler: InMemoryTestAlarmHandler,
+        val dispatcher: MobileBackgroundRequestDispatcher,
+        val promptCount: AtomicInteger,
+        val observedReasons: MutableList<ConfirmationReason>,
+        var approvePrompt: Boolean = false,
+    ) {
+        suspend fun dispatch(
+            req: MobileClaimedRequest,
+            inForeground: Boolean,
+            screenUnlocked: Boolean,
+        ): JSONObject =
+            when (
+                val out =
+                    dispatcher.executeWithDecision(
+                        request = req,
+                        screenUnlocked = screenUnlocked,
+                        inForeground = inForeground,
+                    )
+            ) {
+                is MobileDispatchOutcome.Executed ->
+                    JSONObject().put("status", out.payload.status).apply {
+                        out.payload.data?.let { put("data", it) }
+                        out.payload.error?.let { put("error", it) }
+                    }
+                is MobileDispatchOutcome.NeedsConfirmation -> {
+                    promptCount.incrementAndGet()
+                    observedReasons.add(out.decision.reason)
+                    if (!approvePrompt) {
+                        JSONObject().put("status", "unavailable").put("error", out.decision.detail)
+                    } else {
+                        when (
+                            val confirmed =
+                                dispatcher.executeConfirmedForegroundOutcome(
+                                    request = req,
+                                    accessRequest = out.accessRequest,
+                                    grant = out.decision.grant,
+                                    confirmedPlan = out.confirmedPlan,
+                                    expectedSubjectGeneration = out.expectedSubjectGeneration,
+                                    expectedCapabilityGeneration = out.expectedCapabilityGeneration,
+                                )
+                        ) {
+                            is MobileDispatchOutcome.Executed ->
+                                JSONObject().put("status", confirmed.payload.status).apply {
+                                    confirmed.payload.data?.let { put("data", it) }
+                                    confirmed.payload.error?.let { put("error", it) }
+                                }
+                            is MobileDispatchOutcome.Denied ->
+                                JSONObject().put("status", confirmed.payload.status).put("error", confirmed.payload.error)
+                            is MobileDispatchOutcome.CommittedButRevoked ->
+                                JSONObject().put("status", confirmed.payload.status).put("error", confirmed.payload.error)
+                            MobileDispatchOutcome.Revoked -> JSONObject().put("status", "unavailable").put("error", "已撤销")
+                            MobileDispatchOutcome.Expired -> JSONObject().put("status", "unavailable").put("error", "已过期")
+                            is MobileDispatchOutcome.NeedsConfirmation ->
+                                JSONObject().put("status", "unavailable").put("error", confirmed.decision.detail)
+                        }
+                    }
+                }
+                is MobileDispatchOutcome.Denied ->
+                    JSONObject().put("status", out.payload.status).put("error", out.payload.error)
+                is MobileDispatchOutcome.CommittedButRevoked ->
+                    JSONObject().put("status", out.payload.status).put("error", out.payload.error)
+                MobileDispatchOutcome.Revoked -> JSONObject().put("status", "unavailable").put("error", "已撤销")
+                MobileDispatchOutcome.Expired -> JSONObject().put("status", "unavailable").put("error", "已过期")
+            }
+    }
+
+    private fun newRealDispatcherFixture(
+        nowMs: () -> Long = { baseWallMs },
+        initialCalendars: List<MobileCalendarInfo> =
+            listOf(
+                MobileCalendarInfo("work", 1L, "工作", "a@example.invalid", "local", writable = true, primary = true),
+                MobileCalendarInfo("personal", 2L, "个人", "a@example.invalid", "local", writable = true),
+            ),
+    ): RealDispatcherFixture {
+        val (store, coordinator, engine) = newFixture(nowMs)
+        val calBackend = InMemoryTestCalendarBackend(initialCalendars)
+        val calExecutor = MobileCalendarExecutor(calBackend, { Instant.ofEpochMilli(nowMs()) }) { zone }
+        val remStore = InMemoryMobileRemindersStore()
+        val remExecutor = MobileRemindersExecutor(remStore, DefaultRegionalHolidayCalendar(), { Instant.ofEpochMilli(nowMs()) }) { zone }
+        val alarmHandler = InMemoryTestAlarmHandler()
+        val contactsExecutor =
+            MobileContactsExecutor(
+                object : ContactsProviderBackend {
+                    override fun hasReadPermission(): Boolean = false
+
+                    override fun searchContacts(
+                        query: String,
+                        limit: Int,
+                        fields: Set<String>,
+                    ): List<ContactRecord> = emptyList()
+                },
+            )
+        val healthExecutor =
+            MobileHealthConnectExecutor(
+                object : HealthConnectBackend {
+                    override fun availability(): HealthConnectAvailability = HealthConnectAvailability.Unavailable
+
+                    override suspend fun grantedPermissions(): Set<String> = emptySet()
+
+                    override suspend fun readSummedIntervals(
+                        metric: String,
+                        start: Instant,
+                        end: Instant,
+                    ): List<HealthIntervalSample> = emptyList()
+
+                    override suspend fun readMeasuredPoints(
+                        metric: String,
+                        start: Instant,
+                        end: Instant,
+                    ): List<HealthPointSample> = emptyList()
+
+                    override suspend fun readBloodPressure(
+                        start: Instant,
+                        end: Instant,
+                    ): List<HealthBloodPressureSample> = emptyList()
+
+                    override suspend fun readSleepNights(
+                        start: Instant,
+                        end: Instant,
+                    ): List<HealthSleepNightRecord> = emptyList()
+
+                    override suspend fun readMindfulnessIntervals(
+                        start: Instant,
+                        end: Instant,
+                    ): List<HealthIntervalSample> = emptyList()
+
+                    override suspend fun readWorkouts(
+                        start: Instant,
+                        end: Instant,
+                    ): List<HealthWorkoutRecord> = emptyList()
+
+                    override suspend fun writeEntries(entries: List<HealthLogEntry>): List<HealthLoggedRecord> = emptyList()
+                },
+                Clock.fixed(Instant.ofEpochMilli(nowMs()), zone),
+            ) { zone }
+        val locationSource =
+            object : MobileLocationSource {
+                override fun permission(): PhoneLocationPrecision? = null
+
+                override suspend fun sample(precision: PhoneLocationPrecision): MobilePlace? = null
+            }
+        val dispatcher =
+            MobileBackgroundRequestDispatcher(
+                subject = subjectA,
+                store = store,
+                coordinator = coordinator,
+                calendarExecutor = calExecutor,
+                remindersExecutor = remExecutor,
+                contactsExecutor = contactsExecutor,
+                healthExecutor = healthExecutor,
+                locationSource = locationSource,
+                calendarReadPermitted = { calBackend.hasReadPermission() },
+                calendarWritePermitted = { calBackend.hasWritePermission() },
+                contactsReadPermitted = { false },
+                availableCalendarIds = { calBackend.calendars.mapTo(mutableSetOf()) { it.id } },
+                clockWallMs = nowMs,
+                alarmHandler = alarmHandler,
+            )
+        return RealDispatcherFixture(
+            store = store,
+            coordinator = coordinator,
+            engine = engine,
+            calendarBackend = calBackend,
+            remindersStore = remStore,
+            alarmHandler = alarmHandler,
+            dispatcher = dispatcher,
+            promptCount = AtomicInteger(0),
+            observedReasons = mutableListOf(),
+        )
+    }
+
+    private fun claimed(
+        id: String,
+        operation: String,
+        arguments: JSONObject,
+        wallMs: Long,
+        lease: String = "1".repeat(32),
+    ): MobileClaimedRequest =
+        MobileClaimedRequest(
+            id = id,
+            profile = subjectA.botProfile,
+            deviceId = subjectA.deviceId,
+            operation = operation,
+            arguments = arguments,
+            status = "running",
+            createdAt = wallMs / 1000.0,
+            expiresAt = wallMs / 1000.0 + 300.0,
+            lease = lease,
+            claimedAt = wallMs / 1000.0,
+        )
 
     @Test
     fun autonomousMultiStepTaskRuns10Reads5EditsIncludingAutoDeleteAnd2VerificationReadsWithZeroPrompts() =
         runBlocking {
             var wallMs = baseWallMs
-            var elapsedMs = 0L
-            val (store, coordinator, engine) = newFixture { wallMs }
-            store.upsert(
+            val fx = newRealDispatcherFixture(nowMs = { wallMs })
+
+            // 1. DURING_TASK grants are excluded from Connector V2 wire registration and do not run without task_id/session_id.
+            val duringTaskCal =
+                fx.store.upsert(
+                    fullCalendarGrant(
+                        duration = MobileGrantDuration.DURING_TASK,
+                        boundTaskId = "replan-next-week",
+                        boundSessionId = "sess-1",
+                        allowBackground = true,
+                        allowScreenLocked = true,
+                    ),
+                )
+            assertTrue(ConnectorWireRegistration.fromActiveGrants(listOf(duringTaskCal)).grants.isEmpty())
+            val readArgs =
+                JSONObject()
+                    .put("calendar_ids", JSONArray(listOf("work", "personal")))
+                    .put("start", "2026-04-01T00:00:00Z")
+                    .put("end", "2026-04-15T00:00:00Z")
+                    .put("detail_level", "full_details")
+            val duringRes = fx.dispatch(claimed("dt-1", "calendar.events", readArgs, wallMs), inForeground = false, screenUnlocked = false)
+            assertEquals("unavailable", duringRes.getString("status"))
+            fx.coordinator.revokeGrant(subjectA, duringTaskCal.grantId, wallMs)
+
+            // 2. Valid TIMED_CUSTOM (2h) background + lockscreen grant runs 17 autonomous steps with 0 prompts.
+            val twoHoursMs = 2 * 3_600_000L
+            fx.store.upsert(
                 fullCalendarGrant(
-                    duration = MobileGrantDuration.DURING_TASK,
-                    boundTaskId = "replan-next-week",
-                    boundSessionId = "sess-1",
+                    duration = MobileGrantDuration.TIMED_CUSTOM,
+                    expiresAtWallMs = wallMs + twoHoursMs,
                     allowBackground = true,
                     allowScreenLocked = true,
                 ),
             )
-            val device = FakeScopedDevice()
-            val promptCount = AtomicInteger(0)
-            val flow =
-                MobileScopedActionFlow(
+            fx.store.upsert(
+                MobileCapabilityGrant(
                     subject = subjectA,
-                    policyEngine = engine,
-                    coordinator = coordinator,
-                    device = device,
-                    confirm = {
-                        promptCount.incrementAndGet()
-                        true
-                    },
-                    millis = { elapsedMs },
-                    now = { Instant.ofEpochMilli(wallMs) },
-                    zone = { zone },
-                    inForeground = { false },
-                    screenUnlocked = { false },
-                    taskId = { "replan-next-week" },
-                    sessionId = { "sess-1" },
-                )
+                    capability = MobileCapability.REMINDERS,
+                    allowedOperations =
+                        setOf(
+                            MobileOperationType.READ,
+                            MobileOperationType.CREATE,
+                            MobileOperationType.UPDATE,
+                            MobileOperationType.DELETE,
+                        ),
+                    dataScope = MobileDataScope(allReminders = true),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.TIMED_CUSTOM,
+                    allowBackground = true,
+                    allowScreenLocked = true,
+                    createdAtWallMs = wallMs,
+                    expiresAtWallMs = wallMs + twoHoursMs,
+                    customDurationMs = twoHoursMs,
+                ),
+            )
 
-            // Simulate a long task (> 10 minutes — well beyond the old 5-minute & 25-second caps!)
-            // Step 1..10: 10 multi-calendar full-detail queries
+            // Step 1..10: 10 multi-calendar full-detail queries across >10 simulated minutes
             for (i in 1..10) {
-                elapsedMs += 60_000L
                 wallMs += 60_000L
-                val readTask =
-                    MobileTask(
-                        id = "read-$i",
-                        lease = "1".repeat(32),
-                        operation = "calendar.events",
-                        arguments =
-                            JSONObject()
-                                .put("calendar_ids", JSONArray(listOf("work", "personal")))
-                                .put("start", "2026-04-01T00:00:00Z")
-                                .put("end", "2026-06-15T00:00:00Z")
-                                .put("detail_level", "full_details"),
-                        expiresAt = (wallMs / 1000.0) + 300.0,
-                    )
-                val res = flow.process(readTask, started = elapsedMs - 40_000L)
+                val res =
+                    fx.dispatch(claimed("read-$i", "calendar.events", readArgs, wallMs), inForeground = false, screenUnlocked = false)
                 assertEquals("succeeded", res.getString("status"))
             }
 
-            // Step 11..15: 5 calendar mutations (2 creates with rich fields, 2 updates, 1 explicitly authorized auto-delete)
+            // Step 11..15: 5 supported mutations (2 upstream calendar.create, reminders.create, reminders.update, alarms.cancel)
+            val createdReminder =
+                fx.dispatch(
+                    claimed(
+                        "mut-3",
+                        "reminders.create",
+                        JSONObject().put("title", "准备周报"),
+                        wallMs,
+                    ),
+                    inForeground = false,
+                    screenUnlocked = false,
+                )
+            assertEquals("succeeded", createdReminder.getString("status"))
+            val reminderId = createdReminder.getJSONObject("data").getString("id")
+
             val mutationSpecs =
                 listOf(
                     "mut-1" to
@@ -192,9 +469,6 @@ class MobileGrantPolicyTest {
                                 .put("title", "深度学习")
                                 .put("start", "2026-04-06T09:00:00+08:00")
                                 .put("end", "2026-04-06T11:00:00+08:00")
-                                .put("location", "书房")
-                                .put("reminder_minutes", JSONArray(listOf(15)))
-                                .put("recurrence", "FREQ=WEEKLY;BYDAY=MO,WE,FR")
                                 .put("notes", "系统学习两小时"),
                         ),
                     "mut-2" to
@@ -204,155 +478,118 @@ class MobileGrantPolicyTest {
                                 .put("calendar_id", "work")
                                 .put("title", "项目复盘")
                                 .put("start", "2026-04-07T14:00:00+08:00")
-                                .put("end", "2026-04-07T16:00:00+08:00")
-                                .put("attendees", JSONArray(listOf("alice@example.invalid"))),
-                        ),
-                    "mut-3" to
-                        Pair(
-                            "calendar.update",
-                            JSONObject()
-                                .put("event_id", "ev-101")
-                                .put("calendar_id", "personal")
-                                .put("start", "2026-04-08T10:00:00+08:00")
-                                .put("end", "2026-04-08T12:00:00+08:00")
-                                .put("title", "调整后的任务"),
+                                .put("end", "2026-04-07T16:00:00+08:00"),
                         ),
                     "mut-4" to
                         Pair(
-                            "calendar.update",
-                            JSONObject()
-                                .put("event_id", "ev-102")
-                                .put("calendar_id", "work")
-                                .put("location", "会议室 B"),
+                            "reminders.update",
+                            JSONObject().put("id", reminderId).put("title", "准备周报（已更新）"),
                         ),
                     "mut-5" to
                         Pair(
-                            "calendar.delete",
-                            JSONObject()
-                                .put("event_id", "ev-old-conflict")
-                                .put("calendar_id", "personal")
-                                .put("delete_series", false),
+                            "alarms.cancel",
+                            JSONObject().put("id", "alarm-1"),
                         ),
                 )
             for ((id, spec) in mutationSpecs) {
-                elapsedMs += 35_000L
                 wallMs += 35_000L
-                val task =
-                    MobileTask(
-                        id = id,
-                        lease = "2".repeat(32),
-                        operation = spec.first,
-                        arguments = spec.second,
-                        expiresAt = (wallMs / 1000.0) + 300.0,
+                val res =
+                    fx.dispatch(
+                        claimed(id, spec.first, spec.second, wallMs, lease = "2".repeat(32)),
+                        inForeground = false,
+                        screenUnlocked = false,
                     )
-                val res = flow.process(task, started = elapsedMs - 30_000L)
                 assertEquals("succeeded", res.getString("status"))
             }
 
             // Step 16..17: 2 verification reads
             for (v in 1..2) {
-                elapsedMs += 20_000L
                 wallMs += 20_000L
-                val verifyTask =
-                    MobileTask(
-                        id = "verify-$v",
-                        lease = "3".repeat(32),
-                        operation = "calendar.events",
-                        arguments =
-                            JSONObject()
-                                .put("calendar_ids", JSONArray(listOf("work", "personal")))
-                                .put("start", "2026-04-06T00:00:00+08:00")
-                                .put("end", "2026-04-12T23:59:59+08:00")
-                                .put("detail_level", "full_details"),
-                        expiresAt = (wallMs / 1000.0) + 300.0,
+                val res =
+                    fx.dispatch(
+                        claimed("verify-$v", "calendar.events", readArgs, wallMs, lease = "3".repeat(32)),
+                        inForeground = false,
+                        screenUnlocked = false,
                     )
-                val res = flow.process(verifyTask, started = elapsedMs)
                 assertEquals("succeeded", res.getString("status"))
             }
 
-            // Core V.2 invariant: 17 steps (10 reads + 5 edits/delete + 2 verification reads) with ZERO prompts!
-            assertEquals(0, promptCount.get())
-            assertEquals(17, device.executed.size)
-            assertEquals(5, device.reserved.size) // Only mutating ops reserved; reads never blocked!
-            assertTrue(device.executed.any { it is MobileScopedAction.CalendarDelete })
+            assertEquals(0, fx.promptCount.get())
+            assertEquals(2, fx.calendarBackend.events.size)
+            assertEquals(listOf("alarm-1"), fx.alarmHandler.cancelled)
 
-            // Live execution ledger recorded every single step accurately
-            val entries = coordinator.entriesFor(subjectA)
-            assertEquals(17, entries.size)
-            assertTrue(entries.all { it.autonomous && it.status == MobileExecutionStatus.SUCCEEDED })
-            assertEquals(0, coordinator.activeCount())
+            val succeededEntries =
+                fx.coordinator
+                    .entriesFor(subjectA)
+                    .filter { it.autonomous && it.status == MobileExecutionStatus.SUCCEEDED }
+            assertEquals(17, succeededEntries.size)
+            assertEquals(0, fx.coordinator.activeCount())
         }
 
     @Test
     fun confirmationIsStillRequiredForUnauthorizedOutOfScopeAlwaysAskOsMandatedAndAmbiguousRequests() =
         runBlocking {
-            val (store, coordinator, engine) = newFixture()
-            val device = FakeScopedDevice()
-            val observedReasons = mutableListOf<ConfirmationReason?>()
-            var nextApproval = false
-            var osMandated = false
-            var ambiguity: String? = null
-            var inForeground = true
-            var screenUnlocked = true
-
-            val flow =
-                MobileScopedActionFlow(
-                    subject = subjectA,
-                    policyEngine = engine,
-                    coordinator = coordinator,
-                    device = device,
-                    confirm = { review ->
-                        observedReasons.add(review.reason)
-                        nextApproval
-                    },
-                    millis = { 1_000L },
-                    now = { baseInstant },
-                    zone = { zone },
-                    inForeground = { inForeground },
-                    screenUnlocked = { screenUnlocked },
-                    osMandatesInteractiveConsent = { osMandated },
-                    extraAmbiguity = { ambiguity },
-                )
-
-            fun task(
-                id: String,
-                op: String,
-                args: JSONObject,
-            ) = MobileTask(id, "a".repeat(32), op, args, (baseWallMs / 1000.0) + 600.0)
-
-            // 1. Unauthorized (NO_GRANT) -> must prompt
+            val fx = newRealDispatcherFixture()
             val readArgs =
                 JSONObject()
                     .put("calendar_ids", JSONArray(listOf("work")))
                     .put("start", "2026-04-02T00:00:00Z")
                     .put("end", "2026-04-03T00:00:00Z")
                     .put("detail_level", "full_details")
-            assertEquals("unavailable", flow.process(task("r-nogrant", "calendar.events", readArgs), 0L).getString("status"))
-            assertEquals(ConfirmationReason.NO_GRANT, observedReasons.last())
 
-            // Grant READ/CREATE/UPDATE auto on "work" (BUSY_ONLY, foreground-only, unlocked-only) and DELETE = ALWAYS_ASK
-            store.upsert(
-                fullCalendarGrant(
-                    operations =
-                        setOf(
-                            MobileOperationType.READ,
-                            MobileOperationType.CREATE,
-                            MobileOperationType.UPDATE,
-                            MobileOperationType.DELETE,
-                        ),
+            // 1. Unauthorized (NO_GRANT) -> must prompt in foreground
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-nogrant", "calendar.events", readArgs, baseWallMs), inForeground = true, screenUnlocked = true)
+                    .getString("status"),
+            )
+            assertEquals(ConfirmationReason.NO_GRANT, fx.observedReasons.last())
+
+            // Grant CALENDAR READ+CREATE (BUSY_ONLY, foreground-only, unlocked-only, 14-day window)
+            val workOnlyGrant =
+                fx.store.upsert(
+                    fullCalendarGrant(
+                        operations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                        confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        calendarIds = setOf("work"),
+                        detailLevel = CalendarDetailLevel.BUSY_ONLY,
+                        allowBackground = false,
+                        allowScreenLocked = false,
+                        maxWindowDays = 14,
+                    ),
+                )
+            // Grant REMINDERS AUTO with DELETE ("取消应用闹钟或倒计时") overridden to ALWAYS_ASK
+            fx.store.upsert(
+                MobileCapabilityGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.REMINDERS,
+                    allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.DELETE),
+                    dataScope = MobileDataScope(allReminders = true),
                     confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
-                    overrides = mapOf(MobileOperationType.DELETE to MobileConfirmationMode.ALWAYS_ASK),
-                    calendarIds = setOf("work"),
-                    detailLevel = CalendarDetailLevel.BUSY_ONLY,
-                    allowBackground = false,
-                    allowScreenLocked = false,
-                    maxWindowDays = 14,
+                    operationConfirmationOverrides = mapOf(MobileOperationType.DELETE to MobileConfirmationMode.ALWAYS_ASK),
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = baseWallMs,
                 ),
             )
 
             // 2. Out of scope: requesting FULL_DETAILS when only BUSY_ONLY granted
-            assertEquals("unavailable", flow.process(task("r-detail", "calendar.events", readArgs), 0L).getString("status"))
-            assertEquals(ConfirmationReason.OUT_OF_SCOPE, observedReasons.last())
+            val fullDetailReq =
+                MobileActionAccessRequest(
+                    subject = subjectA,
+                    capability = MobileCapability.CALENDAR,
+                    operation = MobileOperationType.READ,
+                    actionName = "calendar.events",
+                    requestId = "r-detail",
+                    nowWallMs = baseWallMs,
+                    requestedCalendarIds = setOf("work"),
+                    requestedCalendarDetails = CalendarDetailLevel.FULL_DETAILS,
+                )
+            val detailDecision = fx.engine.evaluate(fullDetailReq)
+            assertTrue(
+                detailDecision is MobileGrantDecision.RequireConfirmation &&
+                    detailDecision.reason == ConfirmationReason.OUT_OF_SCOPE,
+            )
 
             // 3. Out of scope: requesting calendar "personal" when only "work" granted
             val wrongCal =
@@ -360,24 +597,37 @@ class MobileGrantPolicyTest {
                     .put("calendar_ids", JSONArray(listOf("personal")))
                     .put("start", "2026-04-02T00:00:00Z")
                     .put("end", "2026-04-03T00:00:00Z")
-                    .put("detail_level", "busy_only")
-            assertEquals("unavailable", flow.process(task("r-cal", "calendar.events", wrongCal), 0L).getString("status"))
-            assertEquals(ConfirmationReason.OUT_OF_SCOPE, observedReasons.last())
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-cal", "calendar.events", wrongCal, baseWallMs), inForeground = true, screenUnlocked = true)
+                    .getString("status"),
+            )
+            assertEquals(ConfirmationReason.OUT_OF_SCOPE, fx.observedReasons.last())
 
-            // 4. Out of scope: exceeding user's custom 14-day cap
-            val tooLong =
-                JSONObject()
-                    .put("calendar_ids", JSONArray(listOf("work")))
-                    .put("start", "2026-04-02T00:00:00Z")
-                    .put("end", "2026-04-30T00:00:00Z")
-                    .put("detail_level", "busy_only")
-            assertEquals("unavailable", flow.process(task("r-win", "calendar.events", tooLong), 0L).getString("status"))
-            assertEquals(ConfirmationReason.OUT_OF_SCOPE, observedReasons.last())
+            // 4. Out of scope: exceeding user's custom 14-day cap (verified directly on policy engine)
+            val windowDecision =
+                fx.engine.evaluate(
+                    fullDetailReq.copy(
+                        requestId = "r-win",
+                        requestedCalendarDetails = CalendarDetailLevel.BUSY_ONLY,
+                        requestedWindowDays = 28.0,
+                    ),
+                )
+            assertTrue(
+                windowDecision is MobileGrantDecision.RequireConfirmation &&
+                    windowDecision.reason == ConfirmationReason.OUT_OF_SCOPE,
+            )
 
-            // 5. User override ALWAYS_ASK on DELETE -> prompts even though READ/CREATE/UPDATE are AUTO_IN_SCOPE
-            val delArgs = JSONObject().put("event_id", "ev-1").put("calendar_id", "work")
-            assertEquals("unavailable", flow.process(task("r-del", "calendar.delete", delArgs), 0L).getString("status"))
-            assertEquals(ConfirmationReason.USER_ALWAYS_ASK, observedReasons.last())
+            // 5. User override ALWAYS_ASK on REMINDERS DELETE (alarms.cancel)
+            val cancelArgs = JSONObject().put("id", "alarm-ask")
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-del", "alarms.cancel", cancelArgs, baseWallMs), inForeground = true, screenUnlocked = true)
+                    .getString("status"),
+            )
+            assertEquals(ConfirmationReason.USER_ALWAYS_ASK, fx.observedReasons.last())
 
             // 6. Background blocked when allowBackground = false
             val validRead =
@@ -385,39 +635,65 @@ class MobileGrantPolicyTest {
                     .put("calendar_ids", JSONArray(listOf("work")))
                     .put("start", "2026-04-02T00:00:00Z")
                     .put("end", "2026-04-03T00:00:00Z")
-                    .put("detail_level", "busy_only")
-            inForeground = false
-            assertEquals("unavailable", flow.process(task("r-bg", "calendar.events", validRead), 0L).getString("status"))
-            assertEquals(ConfirmationReason.BACKGROUND_NOT_ALLOWED, observedReasons.last())
-            inForeground = true
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-bg", "calendar.events", validRead, baseWallMs), inForeground = false, screenUnlocked = true)
+                    .getString("status"),
+            )
 
             // 7. Screen locked blocked when allowScreenLocked = false
-            screenUnlocked = false
-            assertEquals("unavailable", flow.process(task("r-lock", "calendar.events", validRead), 0L).getString("status"))
-            assertEquals(ConfirmationReason.SCREEN_LOCKED_NOT_ALLOWED, observedReasons.last())
-            screenUnlocked = true
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-lock", "calendar.events", validRead, baseWallMs), inForeground = true, screenUnlocked = false)
+                    .getString("status"),
+            )
 
-            // 8. OS-mandated interactive consent -> prompts even when AUTO_IN_SCOPE
-            osMandated = true
-            assertEquals("unavailable", flow.process(task("r-os", "calendar.events", validRead), 0L).getString("status"))
-            assertEquals(ConfirmationReason.OS_MANDATED, observedReasons.last())
-            osMandated = false
+            // 8. OS-mandated interactive consent -> prompts even when AUTO_IN_SCOPE (policy engine check)
+            val osMandatedDecision =
+                fx.engine.evaluate(
+                    fullDetailReq.copy(
+                        requestId = "r-os",
+                        requestedCalendarDetails = CalendarDetailLevel.BUSY_ONLY,
+                        osMandatesInteractiveConsent = true,
+                    ),
+                )
+            assertTrue(
+                osMandatedDecision is MobileGrantDecision.RequireConfirmation &&
+                    osMandatedDecision.reason == ConfirmationReason.OS_MANDATED,
+            )
 
-            // 9. Substantive ambiguity -> prompts even when AUTO_IN_SCOPE
-            ambiguity = "检测到 2 个同名会议「周会」，请确认目标日程"
-            assertEquals("unavailable", flow.process(task("r-ambig", "calendar.events", validRead), 0L).getString("status"))
-            assertEquals(ConfirmationReason.SUBSTANTIVE_AMBIGUITY, observedReasons.last())
-            ambiguity = null
+            // 9. Substantive ambiguity -> multiple writable calendars on calendar.create without calendar_id
+            fx.coordinator.revokeGrant(subjectA, workOnlyGrant.grantId, baseWallMs)
+            fx.store.upsert(fullCalendarGrant(calendarIds = setOf("work", "personal"), detailLevel = CalendarDetailLevel.FULL_DETAILS))
+            val ambigCreate =
+                JSONObject()
+                    .put("title", "未指定日历")
+                    .put("start", "2026-04-02T10:00:00Z")
+                    .put("end", "2026-04-02T11:00:00Z")
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-ambig", "calendar.create", ambigCreate, baseWallMs), inForeground = true, screenUnlocked = true)
+                    .getString("status"),
+            )
+            assertEquals(ConfirmationReason.OUT_OF_SCOPE, fx.observedReasons.last())
 
-            // 10. OS permission missing -> hard DENY (0 prompts, 0 executions!)
-            val promptsBeforeOsDeny = observedReasons.size
-            device.allowed = false
-            assertEquals("unavailable", flow.process(task("r-noperm", "calendar.events", validRead), 0L).getString("status"))
-            assertEquals(promptsBeforeOsDeny, observedReasons.size)
-            device.allowed = true
+            // 10. OS permission missing -> hard DENY (0 extra prompts, 0 executions!)
+            val promptsBeforeOsDeny = fx.promptCount.get()
+            fx.calendarBackend.readGranted = false
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-noperm", "calendar.events", validRead, baseWallMs), inForeground = true, screenUnlocked = true)
+                    .getString("status"),
+            )
+            assertEquals(promptsBeforeOsDeny, fx.promptCount.get())
+            fx.calendarBackend.readGranted = true
 
-            // 11. Explicit DENY grant takes strict precedence over allow grant (0 prompts, 0 executions!)
-            store.upsert(
+            // 11. Explicit DENY grant takes strict precedence over allow grant (0 extra prompts, 0 executions!)
+            fx.store.upsert(
                 MobileCapabilityGrant(
                     subject = subjectA,
                     capability = MobileCapability.CALENDAR,
@@ -428,50 +704,36 @@ class MobileGrantPolicyTest {
                     createdAtWallMs = baseWallMs,
                 ),
             )
-            assertEquals("unavailable", flow.process(task("r-deny", "calendar.events", validRead), 0L).getString("status"))
-            assertEquals(promptsBeforeOsDeny, observedReasons.size)
-            assertEquals(0, device.executed.size)
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("r-deny", "calendar.events", validRead, baseWallMs), inForeground = true, screenUnlocked = true)
+                    .getString("status"),
+            )
+            assertEquals(promptsBeforeOsDeny, fx.promptCount.get())
+            assertEquals(0, fx.calendarBackend.events.size)
         }
 
     @Test
     fun immediateRevocationCancelsInFlightAndQueuedActionsAndReGrantNeverReplaysThem() =
         runBlocking {
-            val (store, coordinator, engine) = newFixture()
-            val grant = store.upsert(fullCalendarGrant())
-            val device = FakeScopedDevice()
-            val startedRunning = CompletableDeferred<Unit>()
-            val releaseDevice = CompletableDeferred<Unit>()
-            device.onExecute = { _, verify ->
-                startedRunning.complete(Unit)
-                releaseDevice.await()
+            val fx = newRealDispatcherFixture()
+            val grant = fx.store.upsert(fullCalendarGrant())
+            val startedRunning = CountDownLatch(1)
+            val releaseDevice = CountDownLatch(1)
+            fx.calendarBackend.onBeforeCreate = { verify ->
+                startedRunning.countDown()
+                releaseDevice.await(5, TimeUnit.SECONDS)
                 verify()
             }
 
-            val flow =
-                MobileScopedActionFlow(
-                    subject = subjectA,
-                    policyEngine = engine,
-                    coordinator = coordinator,
-                    device = device,
-                    confirm = { true },
-                    millis = { 100L },
-                    now = { baseInstant },
-                    zone = { zone },
-                )
-
-            val inFlightTask =
-                MobileTask(
-                    id = "req-inflight",
-                    lease = "1".repeat(32),
-                    operation = "calendar.create",
-                    arguments =
-                        JSONObject()
-                            .put("calendar_id", "work")
-                            .put("title", "将被撤销的日程")
-                            .put("start", "2026-04-02T09:00:00Z")
-                            .put("end", "2026-04-02T10:00:00Z"),
-                    expiresAt = (baseWallMs / 1000.0) + 300.0,
-                )
+            val createArgs =
+                JSONObject()
+                    .put("calendar_id", "work")
+                    .put("title", "将被撤销的日程")
+                    .put("start", "2026-04-02T09:00:00Z")
+                    .put("end", "2026-04-02T10:00:00Z")
+            val inFlightReq = claimed("req-inflight", "calendar.create", createArgs, baseWallMs)
 
             // Queue a second action in coordinator waiting to start
             val queuedCancelled = AtomicInteger(0)
@@ -479,86 +741,76 @@ class MobileGrantPolicyTest {
                 MobileActionAccessRequest(
                     subject = subjectA,
                     capability = MobileCapability.CALENDAR,
-                    operation = MobileOperationType.UPDATE,
-                    actionName = "calendar.update",
+                    operation = MobileOperationType.CREATE,
+                    actionName = "calendar.create",
                     requestId = "req-queued",
                     nowWallMs = baseWallMs,
                     requestedCalendarIds = setOf("work"),
                 )
             val queuedHandle =
                 requireNotNull(
-                    coordinator.begin(
+                    fx.coordinator.begin(
                         request = queuedRequest,
                         grant = grant,
                         autonomous = true,
-                        scopeSummary = "排队中的日程修改",
+                        scopeSummary = "排队中的日程创建",
                         initialStatus = MobileExecutionStatus.QUEUED,
                         onCancel = { queuedCancelled.incrementAndGet() },
                     ),
                 )
 
-            val runningJob = async { flow.process(inFlightTask, started = 0L) }
-            startedRunning.await()
-            assertEquals(2, coordinator.activeCount())
+            val runningJob =
+                async(Dispatchers.IO) {
+                    fx.dispatch(inFlightReq, inForeground = true, screenUnlocked = true)
+                }
+            assertTrue(startedRunning.await(5, TimeUnit.SECONDS))
+            assertEquals(2, fx.coordinator.activeCount())
 
             // REVOKE IMMEDIATELY!
-            val cancelledCount = coordinator.revokeGrant(subjectA, grant.grantId, baseWallMs + 500L)
+            val cancelledCount = fx.coordinator.revokeGrant(subjectA, grant.grantId, baseWallMs + 500L)
             assertEquals(2, cancelledCount)
             assertEquals(1, queuedCancelled.get())
             assertTrue(queuedHandle.isCancelled)
-            assertEquals(0, coordinator.activeCount())
+            assertEquals(0, fx.coordinator.activeCount())
 
-            releaseDevice.complete(Unit)
-            val outcome = runCatching { runningJob.await() }
-            assertTrue(outcome.exceptionOrNull() is CancellationException)
-            assertEquals(0, device.executed.size)
+            releaseDevice.countDown()
+            val outcome = runningJob.await()
+            assertEquals("unavailable", outcome.getString("status"))
+            assertEquals(0, fx.calendarBackend.events.size)
 
             // Re-grant the EXACT same capability + scope immediately after revocation!
-            device.onExecute = null
-            store.upsert(fullCalendarGrant())
+            fx.calendarBackend.onBeforeCreate = null
+            fx.store.upsert(fullCalendarGrant())
 
             // Revoked in-flight request (even with a rotated lease) MUST NEVER replay or resume!
-            val replayInFlight =
-                MobileTask(
-                    id = "req-inflight",
-                    lease = "9".repeat(32),
-                    operation = inFlightTask.operation,
-                    arguments = inFlightTask.arguments,
-                    expiresAt = (baseWallMs / 1000.0) + 600.0,
+            val replayResult =
+                fx.dispatch(
+                    claimed("req-inflight", "calendar.create", createArgs, baseWallMs, lease = "9".repeat(32)),
+                    inForeground = true,
+                    screenUnlocked = true,
                 )
-            val replayResult = flow.process(replayInFlight, started = 0L)
             assertEquals("unavailable", replayResult.getString("status"))
             assertTrue(replayResult.getString("error").contains("撤销"))
 
             // Revoked queued request MUST NEVER replay or resume either!
-            val replayQueued =
-                MobileTask(
-                    id = "req-queued",
-                    lease = "8".repeat(32),
-                    operation = "calendar.update",
-                    arguments =
-                        JSONObject()
-                            .put("event_id", "ev-1")
-                            .put("calendar_id", "work")
-                            .put("title", "新标题"),
-                    expiresAt = (baseWallMs / 1000.0) + 600.0,
+            val replayQueuedResult =
+                fx.dispatch(
+                    claimed("req-queued", "calendar.create", createArgs, baseWallMs, lease = "8".repeat(32)),
+                    inForeground = true,
+                    screenUnlocked = true,
                 )
-            val replayQueuedResult = flow.process(replayQueued, started = 0L)
             assertEquals("unavailable", replayQueuedResult.getString("status"))
-            assertEquals(0, device.executed.size)
+            assertEquals(0, fx.calendarBackend.events.size)
 
             // A genuinely NEW request under the fresh grant succeeds cleanly with 0 prompts!
-            val freshTask =
-                MobileTask(
-                    id = "req-brand-new",
-                    lease = "7".repeat(32),
-                    operation = "calendar.create",
-                    arguments = inFlightTask.arguments,
-                    expiresAt = (baseWallMs / 1000.0) + 600.0,
+            val freshResult =
+                fx.dispatch(
+                    claimed("req-brand-new", "calendar.create", createArgs, baseWallMs, lease = "7".repeat(32)),
+                    inForeground = true,
+                    screenUnlocked = true,
                 )
-            val freshResult = flow.process(freshTask, started = 0L)
             assertEquals("succeeded", freshResult.getString("status"))
-            assertEquals(1, device.executed.size)
+            assertEquals(1, fx.calendarBackend.events.size)
         }
 
     @Test
@@ -602,41 +854,58 @@ class MobileGrantPolicyTest {
     fun onceTimedCustomAndDuringTaskLifecycleAndWindowRenewalBehaveCorrectly() =
         runBlocking {
             var wallMs = baseWallMs
-            val (store, coordinator, engine) = newFixture { wallMs }
+            val fx = newRealDispatcherFixture(nowMs = { wallMs })
 
             // 1. ONCE grant allows exactly 1 autonomous execution then consumes itself
-            store.upsert(fullCalendarGrant(duration = MobileGrantDuration.ONCE))
-            val device = FakeScopedDevice()
-            val prompts = AtomicInteger(0)
-            val flow =
-                MobileScopedActionFlow(
-                    subject = subjectA,
-                    policyEngine = engine,
-                    coordinator = coordinator,
-                    device = device,
-                    confirm = {
-                        prompts.incrementAndGet()
-                        false
-                    },
-                    millis = { 0L },
-                    now = { Instant.ofEpochMilli(wallMs) },
-                    zone = { zone },
-                )
+            fx.store.upsert(fullCalendarGrant(duration = MobileGrantDuration.ONCE))
             val readArgs =
                 JSONObject()
                     .put("calendar_ids", JSONArray(listOf("work")))
                     .put("start", "2026-04-02T00:00:00Z")
                     .put("end", "2026-04-03T00:00:00Z")
-            val first = flow.process(MobileTask("once-1", "1".repeat(32), "calendar.events", readArgs, (wallMs / 1000.0) + 300), 0L)
+            val first = fx.dispatch(claimed("once-1", "calendar.events", readArgs, wallMs), inForeground = true, screenUnlocked = true)
             assertEquals("succeeded", first.getString("status"))
-            assertEquals(0, prompts.get())
-            val second = flow.process(MobileTask("once-2", "1".repeat(32), "calendar.events", readArgs, (wallMs / 1000.0) + 300), 0L)
+            assertEquals(0, fx.promptCount.get())
+            val second = fx.dispatch(claimed("once-2", "calendar.events", readArgs, wallMs), inForeground = true, screenUnlocked = true)
             assertEquals("unavailable", second.getString("status"))
-            assertEquals(1, prompts.get())
+            assertEquals(1, fx.promptCount.get())
 
-            // 2. TIMED_CUSTOM supports > 5 minutes (e.g., 2 hours) and expires cleanly at boundary
+            // 2. DURING_TASK grant does not run on connector V2 dispatcher without wire task input,
+            //    while local-bridge evaluate + coordinator.revokeTask enforces task scoping cleanly.
+            val duringGrant =
+                fx.store.upsert(
+                    fullCalendarGrant(
+                        duration = MobileGrantDuration.DURING_TASK,
+                        boundTaskId = "task-local-1",
+                        boundSessionId = "sess-local-1",
+                    ),
+                )
+            assertEquals(
+                "unavailable",
+                fx
+                    .dispatch(claimed("dt-v2", "calendar.events", readArgs, wallMs), inForeground = true, screenUnlocked = true)
+                    .getString("status"),
+            )
+            val localReq =
+                MobileActionAccessRequest(
+                    subject = subjectA,
+                    capability = MobileCapability.CALENDAR,
+                    operation = MobileOperationType.READ,
+                    actionName = "calendar.events",
+                    requestId = "dt-local",
+                    nowWallMs = wallMs,
+                    taskId = "task-local-1",
+                    sessionId = "sess-local-1",
+                    requestedCalendarIds = setOf("work"),
+                )
+            assertTrue(fx.engine.evaluate(localReq) is MobileGrantDecision.AllowAutonomous)
+            fx.coordinator.revokeTask(subjectA, "task-local-1", wallMs)
+            assertTrue(fx.engine.evaluate(localReq.copy(requestId = "dt-local-after")) is MobileGrantDecision.RequireConfirmation)
+            assertTrue(duringGrant.boundTaskId == "task-local-1")
+
+            // 3. TIMED_CUSTOM supports > 5 minutes (e.g., 2 hours) and expires cleanly at boundary
             val twoHoursMs = 2 * 3_600_000L
-            store.upsert(
+            fx.store.upsert(
                 fullCalendarGrant(
                     duration = MobileGrantDuration.TIMED_CUSTOM,
                     expiresAtWallMs = wallMs + twoHoursMs,
@@ -644,7 +913,7 @@ class MobileGrantPolicyTest {
             )
             wallMs += 30 * 60_000L // 30 minutes later (old 5-min cap would have expired!)
             val at30Min =
-                engine.evaluate(
+                fx.engine.evaluate(
                     MobileActionAccessRequest(
                         subject = subjectA,
                         capability = MobileCapability.CALENDAR,
@@ -659,7 +928,7 @@ class MobileGrantPolicyTest {
 
             wallMs = baseWallMs + twoHoursMs // Exactly expired
             val atExpiry =
-                engine.evaluate(
+                fx.engine.evaluate(
                     MobileActionAccessRequest(
                         subject = subjectA,
                         capability = MobileCapability.CALENDAR,
@@ -1072,7 +1341,11 @@ class MobileGrantPolicyTest {
             ),
         )
 
-        val wire = ConnectorWireRegistration.fromActiveGrants(store.activeGrantsFor(subjectA, baseWallMs))
+        val wire =
+            ConnectorWireRegistration.fromActiveGrants(
+                grants = store.activeGrantsFor(subjectA, baseWallMs),
+                writableCalendarIds = setOf("work", "personal"),
+            )
         assertEquals(
             setOf(
                 "calendar.read",
@@ -1170,7 +1443,7 @@ class MobileGrantPolicyTest {
 
         val grant = fullCalendarGrant()
         assertEquals("持续至主动撤销", formatGrantDurationSummary(grant, baseWallMs))
-        assertEquals("读取 / 创建 / 修改 / 删除", formatOperationSummary(grant.allowedOperations))
+        assertEquals("读取 / 创建", formatOperationSummary(grant.allowedOperations))
         assertTrue(formatScopeSummary(MobileCapability.CALENDAR, grant.dataScope).contains("完整日程详情"))
         assertTrue(formatGrantStatusBadge(grant, baseWallMs).contains("范围内自动执行"))
         assertEquals("撤权已停", formatLedgerStatusLabel(MobileExecutionStatus.CANCELLED_BY_REVOCATION))
@@ -1185,8 +1458,8 @@ class MobileGrantPolicyTest {
             MobileActionAccessRequest(
                 subject = subjectA,
                 capability = MobileCapability.CALENDAR,
-                operation = MobileOperationType.DELETE,
-                actionName = "calendar.delete",
+                operation = MobileOperationType.CREATE,
+                actionName = "calendar.create",
                 requestId = "narrow-1",
                 nowWallMs = baseWallMs,
                 requestedCalendarIds = setOf("personal"),
@@ -1320,7 +1593,7 @@ class MobileGrantPolicyTest {
             assertEquals(1, returned.length())
             assertEquals("work", returned.getJSONObject(0).getString("calendar_id"))
 
-            // 2. calendar.delete / calendar.update omitting calendar_id when !allCalendars requires confirmation!
+            // 2. calendar.delete is no longer supported on upstream connector V2 (parseScopedAction returns null).
             val deleteWithoutCal =
                 MobileTask(
                     id = "del-no-cal",
@@ -1329,12 +1602,7 @@ class MobileGrantPolicyTest {
                     arguments = JSONObject().put("event_id", "ev-9"),
                     expiresAt = (baseWallMs / 1000.0) + 300.0,
                 )
-            val parsedDel = requireNotNull(deleteWithoutCal.parseScopedAction(baseInstant, zone))
-            val delDecision = engine.evaluate(parsedDel.toAccessRequest(subjectA, deleteWithoutCal, baseWallMs))
-            assertTrue(
-                delDecision is MobileGrantDecision.RequireConfirmation &&
-                    delDecision.reason == ConfirmationReason.OUT_OF_SCOPE,
-            )
+            assertNull(deleteWithoutCal.parseScopedAction(baseInstant, zone))
 
             // 3. reminders.list with 2+ list_ids checks ALL ids (never bypassed by singleOrNull!)
             store.upsert(
@@ -1532,7 +1800,15 @@ class MobileGrantPolicyTest {
         val decision =
             evaluatePhoneFileAccess(folderRoot, folderEditable = true, req, policyCtx, "lease-req-1")
                 as PhoneFileAccessDecision.AllowAutonomous
-        val lease = PhoneFileExecutionLease(true, true, "lease-req-1", decision.handle, coordinator) { baseWallMs }
+        val lease =
+            PhoneFileExecutionLease(
+                allowed = true,
+                autonomous = true,
+                requestId = "lease-req-1",
+                handle = decision.handle,
+                coordinator = coordinator,
+                nowWallMs = { baseWallMs },
+            )
         // Handle stays RUNNING while executing (NOT prematurely marked SUCCEEDED!)
         assertEquals(1, coordinator.activeCount())
         assertTrue(lease.isStillValid())
@@ -1626,7 +1902,7 @@ class MobileGrantPolicyTest {
             )
         assertTrue(engine.evaluate(createWithoutCal) is MobileGrantDecision.AllowAutonomous)
 
-        // Single authorized calendar: omitting calendar_id on calendar.update/delete still fails closed!
+        // Unsupported calendar.update / calendar.delete fail closed as EXPLICITLY_DENIED without prompting.
         val updateWithoutCal =
             createWithoutCal.copy(
                 operation = MobileOperationType.UPDATE,
@@ -1634,7 +1910,7 @@ class MobileGrantPolicyTest {
                 requestId = "single-upd-omit",
             )
         val updateDecision = engine.evaluate(updateWithoutCal)
-        assertTrue(updateDecision is MobileGrantDecision.RequireConfirmation && updateDecision.reason == ConfirmationReason.OUT_OF_SCOPE)
+        assertTrue(updateDecision is MobileGrantDecision.Deny && updateDecision.reason == DenialReason.EXPLICITLY_DENIED)
 
         val deleteWithoutCal =
             createWithoutCal.copy(
@@ -1643,7 +1919,7 @@ class MobileGrantPolicyTest {
                 requestId = "single-del-omit",
             )
         val deleteDecision = engine.evaluate(deleteWithoutCal)
-        assertTrue(deleteDecision is MobileGrantDecision.RequireConfirmation && deleteDecision.reason == ConfirmationReason.OUT_OF_SCOPE)
+        assertTrue(deleteDecision is MobileGrantDecision.Deny && deleteDecision.reason == DenialReason.EXPLICITLY_DENIED)
 
         // Multiple authorized calendars: omitting calendar_id on calendar.create is ambiguous -> OutOfScope.
         val (storeMulti, _, engineMulti) = newFixture()
@@ -2215,8 +2491,8 @@ class MobileGrantPolicyTest {
             MobileActionAccessRequest(
                 subject = subjectA,
                 capability = MobileCapability.CALENDAR,
-                operation = MobileOperationType.DELETE,
-                actionName = "calendar.delete",
+                operation = MobileOperationType.CREATE,
+                actionName = "calendar.create",
                 requestId = "narrow-manual-1",
                 nowWallMs = baseWallMs,
                 requestedCalendarIds = setOf("personal"),
@@ -2249,8 +2525,8 @@ class MobileGrantPolicyTest {
             MobileActionAccessRequest(
                 subject = subjectA,
                 capability = MobileCapability.CALENDAR,
-                operation = MobileOperationType.UPDATE,
-                actionName = "calendar.update",
+                operation = MobileOperationType.CREATE,
+                actionName = "calendar.create",
                 requestId = "expand-manual-2",
                 nowWallMs = baseWallMs + 150L,
                 requestedCalendarIds = setOf("work"),

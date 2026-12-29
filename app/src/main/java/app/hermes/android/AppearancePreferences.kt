@@ -102,6 +102,12 @@ class HermesThemePreferences(
         return runCatching { localSpec(readThemeManifest(raw)) }.getOrNull()
     }
 
+    internal fun hasCorruptStoredManifest(): Boolean =
+        listOf(KEY_ACTIVE, KEY_FAVORITE).any { key ->
+            val raw = storage.getString(key, null) ?: return@any false
+            runCatching { localSpec(readThemeManifest(raw)) }.isFailure
+        }
+
     internal fun localSpec(manifest: JSONObject): HermesThemePackSpec {
         val spec = decodeThemeManifest(manifest, local = true)
         val photo = spec.wallpaperSha256
@@ -251,33 +257,44 @@ internal class ThemeLibrary(
         }
     }
 
+    private fun decodeInstalledEntry(obj: JSONObject): InstalledThemeEntry {
+        val scope =
+            if (obj.has("applyScope")) {
+                requireNotNull(ThemeApplyScope.fromTokenKey(obj.opt("applyScope") as? String))
+            } else {
+                ThemeApplyScope.FullPack
+            }
+        val originKind =
+            if (obj.has("originKind")) {
+                requireNotNull(ThemeOriginKind.fromTokenKey(obj.opt("originKind") as? String))
+            } else {
+                ThemeOriginKind.LocalPack
+            }
+        val originDetail =
+            (obj.opt("originDetail") as? String)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it.length <= 128 }
+        val spec = preferences.localSpec(obj).forInstallation(scope)
+        return InstalledThemeEntry(spec, scope, ThemeOrigin(originKind, originDetail))
+    }
+
+    internal fun hasCorruptInstalledManifest(): Boolean {
+        val raw = preferences.storage.getString(KEY_INSTALLED, null) ?: return false
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return true
+        for (index in 0 until array.length()) {
+            val obj = runCatching { array.getJSONObject(index) }.getOrNull() ?: return true
+            if (runCatching { decodeInstalledEntry(obj) }.isFailure) return true
+        }
+        return false
+    }
+
     private fun loadInstalledEntries(): List<InstalledThemeEntry> {
         val raw = preferences.storage.getString(KEY_INSTALLED, null) ?: return emptyList()
         val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val byKey = LinkedHashMap<String, InstalledThemeEntry>()
         for (index in 0 until array.length()) {
             val obj = runCatching { array.getJSONObject(index) }.getOrNull() ?: continue
-            val entry =
-                runCatching {
-                    val scope =
-                        if (obj.has("applyScope")) {
-                            requireNotNull(ThemeApplyScope.fromTokenKey(obj.opt("applyScope") as? String))
-                        } else {
-                            ThemeApplyScope.FullPack
-                        }
-                    val originKind =
-                        if (obj.has("originKind")) {
-                            requireNotNull(ThemeOriginKind.fromTokenKey(obj.opt("originKind") as? String))
-                        } else {
-                            ThemeOriginKind.LocalPack
-                        }
-                    val originDetail =
-                        (obj.opt("originDetail") as? String)
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() && it.length <= 128 }
-                    val spec = preferences.localSpec(obj).forInstallation(scope)
-                    InstalledThemeEntry(spec, scope, ThemeOrigin(originKind, originDetail))
-                }.getOrNull() ?: continue
+            val entry = runCatching { decodeInstalledEntry(obj) }.getOrNull() ?: continue
             byKey.putIfAbsent(entry.key, entry)
         }
         return byKey.values.toList()

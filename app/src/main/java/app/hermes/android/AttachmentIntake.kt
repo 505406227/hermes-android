@@ -79,6 +79,8 @@ internal class AttachmentIntake(
     internal var pickerOwner: AttachmentOwner? = null
     var photoAccessRevision by mutableIntStateOf(0)
         internal set
+    var cameraRecoveryRevision by mutableIntStateOf(0)
+        internal set
     var recentPhotos by mutableStateOf<List<RecentComposerPhoto>?>(null)
         private set
     private val recentPhotoRead = Mutex()
@@ -148,6 +150,55 @@ internal class AttachmentIntake(
         } finally {
             copy?.let { withContext(NonCancellable + Dispatchers.IO) { store.discard(it) } }
         }
+    }
+
+    internal val activeAccountKey: String?
+        get() = state.drafts?.accountKey
+
+    fun pendingCameraCaptures(session: SessionState): List<PendingCameraCapture> {
+        val drafts = state.drafts ?: return emptyList()
+        return PendingCameraCaptureStore.pendingForDraft(
+            prefs = drafts.preferences,
+            target = session,
+            expectedAccountKey = drafts.accountKey,
+            hasNonEmptyCapture = { store.hasNonEmptyCaptureFile(Uri.parse(it)) },
+            hasStagedBlob = store::hasFile,
+        )
+    }
+
+    fun retryPendingCameraCapture(
+        session: SessionState,
+        capture: PendingCameraCapture,
+    ): Boolean {
+        val drafts = state.drafts ?: return false
+        if (!capture.matchesAccount(drafts.accountKey) || !capture.matchesDraft(session)) return false
+        val owner = ownerFor(session)
+        if (!owns(owner)) return false
+        return deliverCapturedPhoto(
+            requestId = capture.requestId,
+            owner = owner,
+            uri = Uri.parse(capture.captureUri),
+            expectedAccountKey = drafts.accountKey,
+        )
+    }
+
+    fun discardPendingCameraCapture(
+        session: SessionState,
+        capture: PendingCameraCapture,
+    ): Boolean {
+        val drafts = state.drafts ?: return false
+        if (!capture.matchesAccount(drafts.accountKey) || !capture.matchesDraft(session)) return false
+        val removed =
+            PendingCameraCaptureStore.discardByUser(
+                prefs = drafts.preferences,
+                requestId = capture.requestId,
+                store = store,
+                expectedAccountKey = drafts.accountKey,
+            )
+        if (removed) {
+            cameraRecoveryRevision++
+        }
+        return removed
     }
 
     fun openCamera(session: SessionState) = open(session, AttachmentSource.Camera)
@@ -356,6 +407,91 @@ internal class AttachmentIntake(
         return true
     }
 
+    internal fun deliverCapturedPhoto(
+        requestId: String,
+        owner: AttachmentOwner,
+        uri: Uri,
+        expectedAccountKey: String? = null,
+    ): Boolean {
+        val prefs = state.drafts?.preferences ?: return accept(owner, listOf(uri), photoOnly = true, captured = true)
+        if (!owns(owner)) return false
+        val session = owner.session
+        val key = AttachmentSourceKey(owner, uri)
+        if (key in pending) return false
+        val reservation = DraftImport(key, photoOnly = true)
+        pending[key] = reservation
+        state.appScope.launch {
+            try {
+                order.withLock {
+                    val existing = PendingCameraCaptureStore.allPending(prefs).firstOrNull { it.requestId == requestId }
+                    if (existing == null) return@withLock
+                    if (!existing.matchesAccount(expectedAccountKey)) return@withLock
+                    val staged =
+                        existing.stagedAttachment?.takeIf(store::hasFile)
+                            ?: run {
+                                val imported =
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { store.importUri(uri, photoOnly = true, captured = true) }
+                                    }
+                                val file =
+                                    imported.getOrElse { error ->
+                                        if (error is CancellationException) throw error
+                                        val msg = error.message?.takeIf { it.isNotBlank() } ?: "照片读取失败，已保留原图，可重试。"
+                                        PendingCameraCaptureStore.markFailedRetryable(prefs, requestId, msg)
+                                        session.queueNotice = msg
+                                        session.feedback.report(SessionIssue.Attachments, msg)
+                                        return@withLock
+                                    }
+                                val saved = PendingCameraCaptureStore.attachStagedBlob(prefs, requestId, file)
+                                if (saved == null) {
+                                    withContext(NonCancellable + Dispatchers.IO) { store.discard(file) }
+                                    val msg = "照片暂无法登记，已保留原图，请重试。"
+                                    PendingCameraCaptureStore.markFailedRetryable(prefs, requestId, msg)
+                                    session.queueNotice = msg
+                                    session.feedback.report(SessionIssue.Attachments, msg)
+                                    return@withLock
+                                }
+                                file
+                            }
+                    if (!owns(owner)) {
+                        PendingCameraCaptureStore.markFailedRetryable(prefs, requestId, "原会话已切换，照片已保留。")
+                        return@withLock
+                    }
+                    when (
+                        val result =
+                            PendingCameraCaptureStore.handOffToTargetDraft(
+                                prefs = prefs,
+                                requestId = requestId,
+                                target = session,
+                                store = store,
+                                canEdit = { canEdit(it) && owns(owner) },
+                                expectedAccountKey = expectedAccountKey,
+                                expectedRequestId = requestId,
+                            )
+                    ) {
+                        is CaptureHandoffResult.Succeeded -> {
+                            session.queueNotice = null
+                            session.feedback.resolve(SessionIssue.Attachments)
+                        }
+                        is CaptureHandoffResult.RetryableFailure -> {
+                            session.queueNotice = result.reason
+                            session.feedback.report(SessionIssue.Attachments, result.reason)
+                        }
+                        CaptureHandoffResult.NotFoundOrMismatch -> {
+                            if (staged.id.isNotBlank()) {
+                                session.queueNotice = "照片已保留，返回原会话后可重试加入草稿。"
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (pending[key] === reservation) pending.remove(key)
+                cameraRecoveryRevision++
+            }
+        }
+        return true
+    }
+
     internal fun accept(
         owner: AttachmentOwner?,
         uris: List<Uri>,
@@ -363,7 +499,6 @@ internal class AttachmentIntake(
         captured: Boolean = false,
     ): Boolean {
         if (owner == null || !owns(owner)) {
-            if (captured) uris.forEach(store::discardCapture)
             return false
         }
         val session = owner.session
@@ -374,7 +509,6 @@ internal class AttachmentIntake(
         // Resolve a URI once per picker result. A later result can contain a new version.
         val unique = uris.distinct().filter { uri -> AttachmentSourceKey(owner, uri) !in pending }
         if (group && unique.count { it.toString() !in selected } > available) {
-            if (captured) unique.forEach(store::discardCapture)
             session.queueNotice = GROUP_ATTACHMENT_NOTICE
             return false
         }
@@ -383,7 +517,6 @@ internal class AttachmentIntake(
             val reserve = photoOnly && uri.toString() !in selected
             if (reserve && available == 0) {
                 session.queueNotice = PHOTO_LIMIT_NOTICE
-                if (captured) store.discardCapture(uri)
                 continue
             }
             val request = DraftImport(key, reserve)
@@ -394,6 +527,7 @@ internal class AttachmentIntake(
         if (requests.isEmpty()) return false
         state.appScope.launch {
             val imported = mutableMapOf<DraftImport, ComposerAttachment>()
+            var deliveredToDraft = false
             try {
                 order.withLock {
                     val failures = mutableSetOf<String>()
@@ -423,6 +557,7 @@ internal class AttachmentIntake(
                     if (ready.isEmpty() || onAdd(session, ready)) {
                         val kept = session.draftAttachments.toSet()
                         imported.values.removeAll(kept)
+                        deliveredToDraft = ready.isNotEmpty() && kept.containsAll(ready)
                         if (failures.isNotEmpty()) {
                             session.feedback.report(SessionIssue.Attachments, failures.joinToString("。"))
                         } else if (ready.isNotEmpty()) {
@@ -438,7 +573,7 @@ internal class AttachmentIntake(
                 }
                 withContext(NonCancellable + Dispatchers.IO) {
                     imported.values.forEach(store::discard)
-                    if (captured) requests.forEach { store.discardCapture(it.key.uri) }
+                    if (captured && deliveredToDraft) requests.forEach { store.discardCapture(it.key.uri) }
                 }
             }
         }

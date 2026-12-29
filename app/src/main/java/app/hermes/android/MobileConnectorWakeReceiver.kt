@@ -149,6 +149,7 @@ internal object MobileConnectorWakeHandler {
                 nowWallMs = clockWallMs(),
                 availableCalendarIds = binding.availableCalendarIds(),
                 calendarAliasResolver = binding.calendarAliasResolver,
+                writableCalendarIds = binding.writableCalendarIds(),
             )
         if (!eligibility.canRunNow) {
             return ConnectorWakeDispatchOutcome.IgnoredNotEligible
@@ -192,6 +193,7 @@ internal object MobileConnectorWakeHandler {
                 nowWallMs = clockWallMs(),
                 availableCalendarIds = binding.availableCalendarIds(),
                 calendarAliasResolver = binding.calendarAliasResolver,
+                writableCalendarIds = binding.writableCalendarIds(),
             )
         if (!eligibility.canRunNow) return ConnectorWakeRunResult.SkippedIneligible
         if (MobileConnectorBackgroundRegistry.isForegroundReceiverActiveFor(binding.subject)) {
@@ -269,6 +271,7 @@ internal object MobileConnectorWakeHandler {
                     nowWallMs = clockWallMs(),
                     availableCalendarIds = binding.availableCalendarIds(),
                     calendarAliasResolver = binding.calendarAliasResolver,
+                    writableCalendarIds = binding.writableCalendarIds(),
                 )
             if (!liveEligibility.canRunNow) {
                 binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())

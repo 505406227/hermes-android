@@ -87,7 +87,6 @@ internal class MobileRemindersExecutor(
                 }
             }
             "reminders.complete",
-            "reminders.delete",
             -> {
                 val itemId = (arguments.opt("id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 if (itemId != null) {

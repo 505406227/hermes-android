@@ -75,11 +75,15 @@ internal class PhoneFileExecutionLease(
     val requestId: String,
     val handle: MobileExecutionHandle?,
     private val coordinator: MobileExecutionCoordinator?,
+    private val childLeases: List<PhoneFileExecutionLease> = emptyList(),
     private val nowWallMs: () -> Long = System::currentTimeMillis,
     private val onFinish: () -> Unit = {},
 ) {
     fun isStillValid(): Boolean {
         if (!allowed) return false
+        if (childLeases.isNotEmpty()) {
+            return childLeases.all { it.isStillValid() }
+        }
         val activeHandle = handle ?: return true
         val coord = coordinator ?: return !activeHandle.isCancelled
         return coord.isHandleValid(activeHandle, nowWallMs())
@@ -91,6 +95,10 @@ internal class PhoneFileExecutionLease(
         error: String? = null,
     ) {
         onFinish()
+        if (childLeases.isNotEmpty()) {
+            childLeases.forEach { it.finish(succeeded, summary, error) }
+            return
+        }
         val activeHandle = handle ?: return
         val coord = coordinator ?: return
         if (succeeded) {
@@ -127,10 +135,19 @@ internal sealed interface PhoneFileAccessDecision {
     ) : PhoneFileAccessDecision
 }
 
-internal fun phoneToolOperation(tool: String): MobileOperationType? =
+internal fun phoneToolOperation(
+    tool: String,
+    targetExists: Boolean? = null,
+): MobileOperationType? =
     when (tool) {
         "read_file", "search_files" -> MobileOperationType.READ
-        "write_file", "patch" -> MobileOperationType.UPDATE
+        "patch" -> MobileOperationType.UPDATE
+        "write_file" ->
+            when (targetExists) {
+                false -> MobileOperationType.CREATE
+                true -> MobileOperationType.UPDATE
+                null -> MobileOperationType.UPDATE
+            }
         "terminal" -> MobileOperationType.EXECUTE
         else -> null
     }
@@ -143,9 +160,10 @@ internal fun evaluatePhoneFileAccess(
     requestId: String = UUID.randomUUID().toString(),
     onCancel: () -> Unit = {},
     sessionIdOverride: String? = null,
+    targetExists: Boolean? = null,
 ): PhoneFileAccessDecision {
     val operation =
-        phoneToolOperation(access.tool)
+        phoneToolOperation(access.tool, targetExists)
             ?: return PhoneFileAccessDecision.Deny(DenialReason.EXPLICITLY_DENIED, "不支持的文件操作：${access.tool}")
     val nowWall = policyContext.nowWallMs()
     val effectiveSessionId = sessionIdOverride ?: policyContext.sessionId()
@@ -306,14 +324,17 @@ internal fun evaluatePhoneFileSave(
 internal fun approvedOperationsForAccess(
     tool: String,
     folderEditable: Boolean,
+    targetExists: Boolean? = null,
 ): Set<MobileOperationType> =
     when (tool) {
         "read_file", "search_files" -> setOf(MobileOperationType.READ)
-        "write_file", "patch" ->
-            if (folderEditable) {
-                setOf(MobileOperationType.CREATE, MobileOperationType.UPDATE)
-            } else {
-                emptySet()
+        "patch" -> if (folderEditable) setOf(MobileOperationType.UPDATE) else emptySet()
+        "write_file" ->
+            when {
+                !folderEditable -> emptySet()
+                targetExists == false -> setOf(MobileOperationType.CREATE)
+                targetExists == true -> setOf(MobileOperationType.UPDATE)
+                else -> emptySet()
             }
         "terminal" -> setOf(MobileOperationType.EXECUTE)
         else -> emptySet()
@@ -337,13 +358,28 @@ internal fun approvedOperationsForSave(
  * Preserves existing per-operation confirmation overrides for untouched operations and never
  * silently enables `allowMultiFileWrite` or unrelated operations (such as `EXECUTE`/`DELETE`).
  */
-internal fun persistFilesGrantFromPrompt(
+internal fun resolveMultiRootPersistOps(
+    roots: List<Pair<String, Boolean>>,
+    access: PhoneFileRequest,
+): Set<MobileOperationType> {
+    if (roots.isEmpty()) return emptySet()
+    val perRoot =
+        roots.map { (_, editable) ->
+            val scoped = if (editable) access else access.withWritable(false)
+            approvedOperationsForAccess(scoped.tool, editable, targetExists = null)
+        }
+    return perRoot.reduce { acc, set -> acc.intersect(set) }
+}
+
+internal fun persistFilesGrantForRoots(
     policyContext: PhoneFilePolicyContext,
-    folder: PhoneFolder,
+    targetRoots: Set<String>,
+    allEditable: Boolean,
     decision: PhonePromptDecision,
     sessionId: String?,
     approvedOperations: Set<MobileOperationType>,
 ): MobileCapabilityGrant? {
+    if (targetRoots.isEmpty()) return null
     if (decision != PhonePromptDecision.ALLOW_SESSION && decision != PhonePromptDecision.ALLOW_PERSISTENT) {
         return null
     }
@@ -351,87 +387,41 @@ internal fun persistFilesGrantFromPrompt(
         return null
     }
     val effectiveOps =
-        if (folder.edit) {
+        if (allEditable) {
             approvedOperations
         } else {
             approvedOperations.filterNot { it.isMutating && it != MobileOperationType.EXECUTE }.toSet()
         }
     if (effectiveOps.isEmpty()) return null
 
+    val normalizedTargetRoots = targetRoots.mapTo(linkedSetOf()) { it.trim() }.also { it.removeAll(String::isEmpty) }
+    if (normalizedTargetRoots.isEmpty()) return null
     val nowWall = policyContext.nowWallMs()
-    val folderRoot = policyContext.rootOverride ?: folder.uri.toString()
     val existingActive =
         policyContext.store
             ?.activeGrantsFor(policyContext.subject, nowWall)
             ?.filter { it.capability == MobileCapability.FILES && it.duration != MobileGrantDuration.DENY }
             .orEmpty()
 
+    fun MobileCapabilityGrant.hasExactRoots(expected: Set<String>): Boolean =
+        dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
+            dataScope.fileRoots.mapTo(mutableSetOf()) { it.trim() }.apply { removeAll(String::isEmpty) } == expected
+
     val grant =
         when (decision) {
             PhonePromptDecision.ALLOW_PERSISTENT -> {
-                val prior = existingActive.firstOrNull { it.duration == MobileGrantDuration.PERSISTENT_UNTIL_REVOKED }
-                val mergedTier =
-                    if (prior?.dataScope?.fileAccessTier == FileAccessTier.ALL_FILES) {
-                        FileAccessTier.ALL_FILES
-                    } else {
-                        FileAccessTier.SPECIFIC_FOLDERS
-                    }
-                val mergedRoots =
-                    if (mergedTier == FileAccessTier.ALL_FILES) {
-                        emptySet()
-                    } else {
-                        prior?.dataScope?.fileRoots.orEmpty() + folderRoot
-                    }
-                val preservedOverrides =
-                    buildMap {
-                        if (prior != null && prior.confirmationMode == MobileConfirmationMode.ALWAYS_ASK) {
-                            for (op in prior.allowedOperations) {
-                                put(op, MobileConfirmationMode.ALWAYS_ASK)
-                            }
-                        }
-                        putAll(prior?.operationConfirmationOverrides.orEmpty())
-                        for (op in effectiveOps) {
-                            remove(op)
-                        }
-                    }
-                MobileCapabilityGrant(
-                    grantId = prior?.grantId ?: UUID.randomUUID().toString(),
-                    subject = policyContext.subject,
-                    capability = MobileCapability.FILES,
-                    allowedOperations = prior?.allowedOperations.orEmpty() + effectiveOps,
-                    dataScope =
-                        (prior?.dataScope ?: MobileDataScope()).copy(
-                            fileAccessTier = mergedTier,
-                            fileRoots = mergedRoots,
-                            allowMultiFileWrite = prior?.dataScope?.allowMultiFileWrite == true,
-                        ),
-                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
-                    operationConfirmationOverrides = preservedOverrides,
-                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
-                    allowBackground = false,
-                    allowScreenLocked = false,
-                    createdAtWallMs = nowWall,
-                )
-            }
-            PhonePromptDecision.ALLOW_SESSION -> {
-                val effectiveSession =
-                    sessionId?.takeIf(String::isNotBlank)
-                        ?: policyContext.sessionId()?.takeIf(String::isNotBlank)
-                        ?: return null
-                val sessionTaskId = "$SESSION_BOUND_TASK_PREFIX$effectiveSession"
+                // Only merge into an existing AUTO_IN_SCOPE grant with the exact same root set.
+                // Never mutate an explicit ALWAYS_ASK grant in-place, never widen a subset (A -> A+B),
+                // and never drop confirmation on unshown roots (A+B -> A).
                 val prior =
-                    existingActive.firstOrNull {
-                        it.duration == MobileGrantDuration.DURING_TASK &&
-                            it.boundTaskId == sessionTaskId &&
-                            it.boundSessionId == effectiveSession
-                    }
+                    existingActive
+                        .filter {
+                            it.duration == MobileGrantDuration.PERSISTENT_UNTIL_REVOKED &&
+                                it.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE &&
+                                it.hasExactRoots(normalizedTargetRoots)
+                        }.maxByOrNull { it.createdAtWallMs }
                 val preservedOverrides =
                     buildMap {
-                        if (prior != null && prior.confirmationMode == MobileConfirmationMode.ALWAYS_ASK) {
-                            for (op in prior.allowedOperations) {
-                                put(op, MobileConfirmationMode.ALWAYS_ASK)
-                            }
-                        }
                         putAll(prior?.operationConfirmationOverrides.orEmpty())
                         for (op in effectiveOps) {
                             remove(op)
@@ -445,14 +435,56 @@ internal fun persistFilesGrantFromPrompt(
                     dataScope =
                         (prior?.dataScope ?: MobileDataScope()).copy(
                             fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS,
-                            fileRoots = prior?.dataScope?.fileRoots.orEmpty() + folderRoot,
+                            fileRoots = normalizedTargetRoots,
+                            allowMultiFileWrite = prior?.dataScope?.allowMultiFileWrite == true,
+                        ),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    operationConfirmationOverrides = preservedOverrides,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    allowBackground = prior?.allowBackground ?: false,
+                    allowScreenLocked = prior?.allowScreenLocked ?: false,
+                    createdAtWallMs = nowWall,
+                )
+            }
+            PhonePromptDecision.ALLOW_SESSION -> {
+                val effectiveSession =
+                    sessionId?.takeIf(String::isNotBlank)
+                        ?: policyContext.sessionId()?.takeIf(String::isNotBlank)
+                        ?: return null
+                val sessionTaskId = "$SESSION_BOUND_TASK_PREFIX$effectiveSession"
+                // Exact root-set AUTO_IN_SCOPE match only: never mutate ALWAYS_ASK in-place or widen across roots.
+                val prior =
+                    existingActive
+                        .filter {
+                            it.duration == MobileGrantDuration.DURING_TASK &&
+                                it.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE &&
+                                it.boundTaskId == sessionTaskId &&
+                                it.boundSessionId == effectiveSession &&
+                                it.hasExactRoots(normalizedTargetRoots)
+                        }.maxByOrNull { it.createdAtWallMs }
+                val preservedOverrides =
+                    buildMap {
+                        putAll(prior?.operationConfirmationOverrides.orEmpty())
+                        for (op in effectiveOps) {
+                            remove(op)
+                        }
+                    }
+                MobileCapabilityGrant(
+                    grantId = prior?.grantId ?: UUID.randomUUID().toString(),
+                    subject = policyContext.subject,
+                    capability = MobileCapability.FILES,
+                    allowedOperations = prior?.allowedOperations.orEmpty() + effectiveOps,
+                    dataScope =
+                        (prior?.dataScope ?: MobileDataScope()).copy(
+                            fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS,
+                            fileRoots = normalizedTargetRoots,
                             allowMultiFileWrite = prior?.dataScope?.allowMultiFileWrite == true,
                         ),
                     confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
                     operationConfirmationOverrides = preservedOverrides,
                     duration = MobileGrantDuration.DURING_TASK,
-                    allowBackground = false,
-                    allowScreenLocked = false,
+                    allowBackground = prior?.allowBackground ?: false,
+                    allowScreenLocked = prior?.allowScreenLocked ?: false,
                     createdAtWallMs = nowWall,
                     boundTaskId = sessionTaskId,
                     boundSessionId = effectiveSession,
@@ -461,6 +493,131 @@ internal fun persistFilesGrantFromPrompt(
             else -> return null
         }
     return policyContext.coordinator.updateGrant(grant, nowWall).first
+}
+
+internal fun persistFilesGrantFromPrompt(
+    policyContext: PhoneFilePolicyContext,
+    folder: PhoneFolder,
+    decision: PhonePromptDecision,
+    sessionId: String?,
+    approvedOperations: Set<MobileOperationType>,
+): MobileCapabilityGrant? =
+    persistFilesGrantForRoots(
+        policyContext = policyContext,
+        targetRoots = setOf(policyContext.rootOverride ?: folder.uri.toString()),
+        allEditable = folder.edit,
+        decision = decision,
+        sessionId = sessionId,
+        approvedOperations = approvedOperations,
+    )
+
+internal suspend fun executeMultiRootAcquisition(
+    roots: List<Pair<String, Boolean>>,
+    requestId: String,
+    activeLeases: ConcurrentHashMap<String, PhoneFileExecutionLease>,
+    onRevoked: () -> Unit,
+    acquireOne: suspend (
+        idx: Int,
+        rootUri: String,
+        editable: Boolean,
+        childId: String,
+        onChildRevoked: () -> Unit,
+    ) -> PhoneFileExecutionLease,
+    deniedFallback: () -> PhoneFileExecutionLease,
+): PhoneFileExecutionLease {
+    val childLock = Any()
+    val revoked = AtomicBoolean(false)
+    val granted = mutableListOf<PhoneFileExecutionLease>()
+    val childIds = mutableListOf<String>()
+
+    fun cleanupChildren(error: String) {
+        val (idsSnapshot, leasesSnapshot) =
+            synchronized(childLock) {
+                val ids = childIds.toList()
+                val leases = granted.toList()
+                childIds.clear()
+                granted.clear()
+                ids to leases
+            }
+        val leasesById = leasesSnapshot.associateBy { it.requestId }
+        val handledIds = mutableSetOf<String>()
+        idsSnapshot.forEach { childId ->
+            handledIds.add(childId)
+            val target = activeLeases.remove(childId) ?: leasesById[childId]
+            target?.finish(succeeded = false, error = error)
+        }
+        leasesSnapshot.forEach { child ->
+            if (child.requestId !in handledIds) {
+                activeLeases.remove(child.requestId)
+                child.finish(succeeded = false, error = error)
+            }
+        }
+    }
+    try {
+        for ((idx, rootPair) in roots.withIndex()) {
+            if (revoked.get()) {
+                cleanupChildren("文件授权已撤销，操作已停止")
+                return deniedFallback()
+            }
+            val (rootUri, editable) = rootPair
+            val childId = "$requestId:$idx"
+            val lease =
+                acquireOne(idx, rootUri, editable, childId) {
+                    revoked.set(true)
+                    activeLeases.remove(requestId)
+                    cleanupChildren("文件授权已撤销，操作已停止")
+                    onRevoked()
+                }
+            if (!lease.allowed) {
+                cleanupChildren("未通过全部目录授权")
+                return deniedFallback()
+            }
+            val invalidMidLoop =
+                synchronized(childLock) {
+                    childIds.add(childId)
+                    granted.add(lease)
+                    revoked.get() || !lease.isStillValid() || granted.any { !it.isStillValid() }
+                }
+            if (invalidMidLoop) {
+                cleanupChildren("文件授权已撤销，操作已停止")
+                return deniedFallback()
+            }
+        }
+    } catch (t: Throwable) {
+        cleanupChildren("文件授权已取消")
+        throw t
+    }
+    val (finalIds, finalGranted) =
+        synchronized(childLock) {
+            if (revoked.get() || granted.any { !it.isStillValid() }) {
+                null
+            } else {
+                childIds.toList() to granted.toList()
+            }
+        } ?: run {
+            cleanupChildren("文件授权已撤销，操作已停止")
+            return deniedFallback()
+        }
+    val composite =
+        PhoneFileExecutionLease(
+            allowed = true,
+            autonomous = finalGranted.all { it.autonomous },
+            requestId = requestId,
+            handle = null,
+            coordinator = null,
+            childLeases = finalGranted,
+            onFinish = {
+                activeLeases.remove(requestId)
+                finalIds.forEach { activeLeases.remove(it) }
+            },
+        )
+    activeLeases[requestId] = composite
+    if (revoked.get() || !composite.isStillValid()) {
+        activeLeases.remove(requestId)
+        cleanupChildren("文件授权已撤销，操作已停止")
+        return deniedFallback()
+    }
+    return composite
 }
 
 internal object PhonePermissions {
@@ -545,6 +702,7 @@ internal object PhonePermissions {
         val reasonNote: String? = null,
         val canPersistSession: Boolean = true,
         val canPersistPersistent: Boolean = false,
+        val rootSummary: String? = null,
     ) {
         val answerBy: Long =
             run {
@@ -558,6 +716,9 @@ internal object PhonePermissions {
 
     private val pending = mutableStateListOf<Choice>()
     private val activeLeases = ConcurrentHashMap<String, PhoneFileExecutionLease>()
+
+    @Volatile
+    internal var existsResolver: ((PhoneFolder, String) -> Boolean?)? = null
     private val fallbackSessionAllowances = ConcurrentHashMap<String, Boolean>()
 
     private fun fallbackSessionKey(
@@ -729,13 +890,20 @@ internal object PhonePermissions {
         requestId: String = UUID.randomUUID().toString(),
         onRevoked: () -> Unit = {},
         sessionId: String? = null,
+        targetExists: Boolean? = null,
     ): PhoneFileExecutionLease {
         val policyContext = policyProvider?.invoke(folder)
+        val resolvedExists =
+            targetExists ?: if (access.tool == "write_file" && access.path != null) {
+                existsResolver?.invoke(folder, access.path)
+            } else {
+                null
+            }
         val operation =
-            phoneToolOperation(access.tool)
+            phoneToolOperation(access.tool, resolvedExists)
                 ?: return deniedLease(requestId, null, policyContext)
         val effectiveSessionId = sessionId?.takeIf(String::isNotBlank) ?: policyContext?.sessionId()?.takeIf(String::isNotBlank)
-        val approvedOps = approvedOperationsForAccess(access.tool, folder.edit)
+        val approvedOps = approvedOperationsForAccess(access.tool, folder.edit, resolvedExists)
         var allowLocked = false
         var reasonNote: String? = null
         var promptInfo: PhoneFileAccessDecision.PromptUser? = null
@@ -754,6 +922,7 @@ internal object PhonePermissions {
                             onRevoked()
                         },
                         sessionIdOverride = effectiveSessionId,
+                        targetExists = resolvedExists,
                     )
             ) {
                 is PhoneFileAccessDecision.AllowAutonomous -> {
@@ -828,7 +997,8 @@ internal object PhonePermissions {
                 "terminal" -> "在这台手机上运行命令？"
                 "search_files" -> "搜索这台手机上的文件？"
                 "read_file" -> "读取这台手机上的文件？"
-                "write_file", "patch" -> "准备修改手机文件？"
+                "write_file" -> if (resolvedExists == false) "准备在手机上新建文件？" else "准备修改手机上的文件？"
+                "patch" -> "准备修改手机上的文件？"
                 else -> return deniedLease(requestId, null, policyContext)
             }
         val canPersistSession =
@@ -1057,13 +1227,256 @@ internal object PhonePermissions {
         )
     }
 
+    suspend fun beginMultiRootAccess(
+        roots: List<PhoneMountedRoot>,
+        access: PhoneFileRequest,
+        deadline: Long,
+        requestId: String = UUID.randomUUID().toString(),
+        onRevoked: () -> Unit = {},
+        sessionId: String? = null,
+    ): PhoneFileExecutionLease {
+        if (roots.isEmpty()) return deniedLease(requestId, null, null)
+        // Pure preflight across all mounted roots: fail closed on DENY and batch prompts into a single decision.
+        val needsPrompt = mutableListOf<Triple<PhoneMountedRoot, PhoneFilePolicyContext, MobileGrantDecision.RequireConfirmation>>()
+        var fallbackWithoutPolicy = false
+        for ((idx, mount) in roots.withIndex()) {
+            val policyContext = policyProvider?.invoke(mount.folder)
+            if (policyContext == null) {
+                fallbackWithoutPolicy = true
+                continue
+            }
+            val mountAccess = if (mount.folder.edit) access else access.withWritable(false)
+            val operation = phoneToolOperation(mountAccess.tool, targetExists = null) ?: return deniedLease(requestId, null, policyContext)
+            val effectiveSessionId = sessionId?.takeIf(String::isNotBlank) ?: policyContext.sessionId()?.takeIf(String::isNotBlank)
+            val effectiveTaskId = policyContext.taskId() ?: effectiveSessionId?.let { "$SESSION_BOUND_TASK_PREFIX$it" }
+            val preflightReq =
+                MobileActionAccessRequest(
+                    subject = policyContext.subject,
+                    capability = MobileCapability.FILES,
+                    operation = operation,
+                    actionName = mountAccess.tool,
+                    requestId = "$requestId:$idx",
+                    nowWallMs = policyContext.nowWallMs(),
+                    taskId = effectiveTaskId,
+                    sessionId = effectiveSessionId,
+                    requestedFileRoot = policyContext.rootOverride ?: mount.folder.uri.toString(),
+                    requestedFileCount = 1,
+                    inForeground = policyContext.inForeground(),
+                    screenUnlocked = policyContext.screenUnlocked(),
+                    osPermissionGranted = !operation.isMutating || mountAccess.tool == "terminal" || mount.folder.edit,
+                )
+            when (val preDecision = policyContext.policyEngine.evaluate(preflightReq)) {
+                is MobileGrantDecision.Deny -> return deniedLease(requestId, null, policyContext)
+                is MobileGrantDecision.RequireConfirmation -> needsPrompt.add(Triple(mount, policyContext, preDecision))
+                is MobileGrantDecision.AllowAutonomous -> Unit
+            }
+        }
+        var approvedOnce = false
+        if (needsPrompt.isNotEmpty() || fallbackWithoutPolicy) {
+            val rootPairs = roots.map { it.folder.uri.toString() to it.folder.edit }
+            val allTargetRoots = rootPairs.mapTo(linkedSetOf()) { it.first }
+            val safePersistOps = resolveMultiRootPersistOps(rootPairs, access)
+            val firstPromptCtx = needsPrompt.firstOrNull()?.second
+            val firstPromptInfo = needsPrompt.firstOrNull()?.third
+            val resolvedSession =
+                sessionId?.takeIf(String::isNotBlank)
+                    ?: firstPromptCtx?.sessionId()?.takeIf(String::isNotBlank)
+            val canPersistSession =
+                resolvedSession != null &&
+                    safePersistOps.isNotEmpty() &&
+                    roots.all { mount ->
+                        val ctx = policyProvider?.invoke(mount.folder)
+                        ctx == null || (ctx.sessionId() ?: resolvedSession).isNotBlank()
+                    }
+            val canPersistPersistent =
+                safePersistOps.isNotEmpty() &&
+                    needsPrompt.isNotEmpty() &&
+                    roots.all { mount ->
+                        val ctx = policyProvider?.invoke(mount.folder)
+                        ctx == null || ctx.allowPersistentPrompt
+                    }
+            val rootSummaryText =
+                "文件夹范围（共 ${roots.size} 个）：" +
+                    roots.joinToString("、") { "${it.mountName}（${if (it.folder.edit) "可写" else "只读"}）" }
+            val title =
+                when (access.tool) {
+                    "search_files" -> "允许搜索这些文件夹吗？"
+                    "terminal" -> "允许在这些文件夹中运行命令吗？"
+                    else -> "允许操作这些文件夹吗？"
+                }
+            val choiceResult =
+                request(
+                    Choice(
+                        folder = roots.first().folder,
+                        title = title,
+                        detail = access.detail,
+                        deadline = deadline,
+                        whole = access.tool == "search_files",
+                        writing = false,
+                        allowScreenLocked = firstPromptInfo?.grant?.allowScreenLocked == true,
+                        reasonNote = firstPromptInfo?.detail,
+                        canPersistSession = canPersistSession,
+                        canPersistPersistent = canPersistPersistent,
+                        rootSummary = rootSummaryText,
+                    ),
+                )
+            if (choiceResult == PhonePromptDecision.DENY) {
+                return deniedLease(requestId, null, firstPromptCtx)
+            }
+            when (choiceResult) {
+                PhonePromptDecision.ALLOW_PERSISTENT, PhonePromptDecision.ALLOW_SESSION -> {
+                    if (firstPromptCtx != null) {
+                        val saved =
+                            persistFilesGrantForRoots(
+                                policyContext = firstPromptCtx,
+                                targetRoots = allTargetRoots,
+                                allEditable = roots.all { it.folder.edit },
+                                decision = choiceResult,
+                                sessionId = resolvedSession,
+                                approvedOperations = safePersistOps,
+                            )
+                        if (saved == null) return deniedLease(requestId, null, firstPromptCtx)
+                    } else if (choiceResult == PhonePromptDecision.ALLOW_SESSION && resolvedSession != null) {
+                        val op = phoneToolOperation(access.tool, targetExists = null)
+                        if (op != null) {
+                            roots.forEach { mount ->
+                                fallbackSessionAllowances[fallbackSessionKey(mount.folder, resolvedSession, op)] = true
+                            }
+                        }
+                    }
+                }
+                PhonePromptDecision.ALLOW_ONCE -> approvedOnce = true
+                PhonePromptDecision.DENY -> return deniedLease(requestId, null, firstPromptCtx)
+            }
+        }
+        return executeMultiRootAcquisition(
+            roots = roots.map { it.folder.uri.toString() to it.folder.edit },
+            requestId = requestId,
+            activeLeases = activeLeases,
+            onRevoked = onRevoked,
+            acquireOne = { idx, _, _, childId, onChildRevoked ->
+                val mount = roots[idx]
+                val mountAccess = if (mount.folder.edit) access else access.withWritable(false)
+                if (approvedOnce) {
+                    val ctx = policyProvider?.invoke(mount.folder)
+                    val op = phoneToolOperation(mountAccess.tool, targetExists = null)
+                    if (ctx == null || op == null) {
+                        PhoneFileExecutionLease(
+                            allowed = true,
+                            autonomous = false,
+                            requestId = childId,
+                            handle = null,
+                            coordinator = null,
+                            onFinish = { activeLeases.remove(childId) },
+                        ).also { activeLeases[childId] = it }
+                    } else {
+                        val effectiveSessionId = sessionId?.takeIf(String::isNotBlank) ?: ctx.sessionId()?.takeIf(String::isNotBlank)
+                        val effectiveTaskId = ctx.taskId() ?: effectiveSessionId?.let { "$SESSION_BOUND_TASK_PREFIX$it" }
+                        val req =
+                            MobileActionAccessRequest(
+                                subject = ctx.subject,
+                                capability = MobileCapability.FILES,
+                                operation = op,
+                                actionName = mountAccess.tool,
+                                requestId = childId,
+                                nowWallMs = ctx.nowWallMs(),
+                                taskId = effectiveTaskId,
+                                sessionId = effectiveSessionId,
+                                requestedFileRoot = ctx.rootOverride ?: mount.folder.uri.toString(),
+                                requestedFileCount = 1,
+                                inForeground = ctx.inForeground(),
+                                screenUnlocked = ctx.screenUnlocked(),
+                                osPermissionGranted = !op.isMutating || mountAccess.tool == "terminal" || mount.folder.edit,
+                            )
+                        val decision = ctx.policyEngine.evaluate(req)
+                        if (decision is MobileGrantDecision.Deny) {
+                            deniedLease(childId, null, ctx)
+                        } else {
+                            val grant =
+                                when (decision) {
+                                    is MobileGrantDecision.AllowAutonomous -> decision.grant
+                                    is MobileGrantDecision.RequireConfirmation -> decision.grant
+                                    is MobileGrantDecision.Deny -> null
+                                }
+                            val handle =
+                                ctx.coordinator.begin(
+                                    request = req,
+                                    grant = grant,
+                                    autonomous = decision is MobileGrantDecision.AllowAutonomous,
+                                    scopeSummary = "${mountAccess.tool} · ${mount.mountName}",
+                                    initialStatus = MobileExecutionStatus.RUNNING,
+                                    onCancel = {
+                                        activeLeases.remove(childId)
+                                        dismiss(mount.folder)
+                                        ctx.onCancelActive?.invoke(childId)
+                                        onChildRevoked()
+                                    },
+                                )
+                            if (handle == null) {
+                                deniedLease(childId, null, ctx)
+                            } else {
+                                PhoneFileExecutionLease(
+                                    allowed = true,
+                                    autonomous = decision is MobileGrantDecision.AllowAutonomous,
+                                    requestId = childId,
+                                    handle = handle,
+                                    coordinator = ctx.coordinator,
+                                    nowWallMs = ctx.nowWallMs,
+                                    onFinish = { activeLeases.remove(childId) },
+                                ).also { activeLeases[childId] = it }
+                            }
+                        }
+                    }
+                } else {
+                    beginAccess(
+                        folder = mount.folder,
+                        access = mountAccess,
+                        deadline = deadline,
+                        requestId = childId,
+                        onRevoked = onChildRevoked,
+                        sessionId = sessionId,
+                        targetExists = null,
+                    )
+                }
+            },
+            deniedFallback = { deniedLease(requestId, null, null) },
+        )
+    }
+
+    suspend fun askMultiRoot(
+        roots: List<PhoneMountedRoot>,
+        access: PhoneFileRequest,
+        deadline: Long,
+        requestId: String = UUID.randomUUID().toString(),
+        sessionId: String? = null,
+    ): Boolean {
+        val lease =
+            beginMultiRootAccess(
+                roots = roots,
+                access = access,
+                deadline = deadline,
+                requestId = requestId,
+                sessionId = sessionId,
+            )
+        return lease.allowed
+    }
+
     suspend fun ask(
         folder: PhoneFolder,
         access: PhoneFileRequest,
         deadline: Long,
         requestId: String = UUID.randomUUID().toString(),
         sessionId: String? = null,
-    ): Boolean = beginAccess(folder, access, deadline, requestId, sessionId = sessionId).allowed
+        targetExists: Boolean? = null,
+    ): Boolean =
+        beginAccess(
+            folder = folder,
+            access = access,
+            deadline = deadline,
+            requestId = requestId,
+            sessionId = sessionId,
+            targetExists = targetExists,
+        ).allowed
 
     suspend fun save(
         folder: PhoneFolder,
@@ -1165,7 +1578,10 @@ internal object PhonePermissions {
                 body = {
                     Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                         Text("${folder.profile} · $host", style = MaterialTheme.typography.labelLarge)
-                        Text("文件夹「${folder.label}」", color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            choice.rootSummary ?: "文件夹「${folder.label}」",
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         val answerSeconds = ((choice.answerBy - now) / 1000L).coerceAtLeast(0)
                         val remainingText =
                             if (choice.deadline == Long.MAX_VALUE) {
@@ -1178,6 +1594,7 @@ internal object PhonePermissions {
                         val scope =
                             when {
                                 choice.writing -> "只保存下方这份文件"
+                                choice.rootSummary != null -> "本次工具调用作用于上方全部已挂载目录，各目录按各自只读/可写授权执行"
                                 folder.edit -> "本次工具调用可含多个步骤，按当前写入授权执行"
                                 else -> "本次工具调用可含多个步骤，只能读取"
                             }
@@ -1235,10 +1652,22 @@ internal fun PhoneFolderPanel(
     val context = LocalContext.current.applicationContext
     val sessions = DashboardSessions.get(context)
     val owner = account.storage.identity
+    val siteOrigin =
+        remember(account) {
+            account.api.origin
+                .toString()
+                .trim()
+                .removeSuffix("/")
+        }
     val store = remember(context) { PhoneFolders(context) }
+    val grantStore = remember(context) { MobileGrantStore.forContext(context) }
     val gateway = account.api.nativeGateway
     val scope = rememberCoroutineScope()
     var folder by remember(account, profile) { mutableStateOf(store.folder(owner, profile)) }
+    var effectiveBinding by remember(account, profile) {
+        mutableStateOf(store.resolveBridgeBinding(owner, profile, siteOrigin, grantStore))
+    }
+    var grantRevision by remember(account, profile) { mutableIntStateOf(0) }
     var busy by remember(account, profile) { mutableStateOf(false) }
     var issue by remember(account, profile) { mutableStateOf<String?>(null) }
     var missingPermission by remember(account, profile) { mutableStateOf(false) }
@@ -1285,10 +1714,21 @@ internal fun PhoneFolderPanel(
                 }
                 if (!current()) return@launch
                 folder = store.folder(owner, profile)
+                effectiveBinding = store.resolveBridgeBinding(owner, profile, siteOrigin, grantStore)
                 if (remote) syncRevision++
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: IllegalStateException) {
+                if (current()) {
+                    folder = store.folder(owner, profile)
+                    effectiveBinding = store.resolveBridgeBinding(owner, profile, siteOrigin, grantStore)
+                }
+                issue = e.message?.takeIf(String::isNotBlank) ?: "请重新选择文件夹"
             } catch (_: Exception) {
+                if (current()) {
+                    folder = store.folder(owner, profile)
+                    effectiveBinding = store.resolveBridgeBinding(owner, profile, siteOrigin, grantStore)
+                }
                 issue = "请重新选择文件夹"
             } finally {
                 busy = false
@@ -1312,7 +1752,13 @@ internal fun PhoneFolderPanel(
                         else -> return@rememberLauncherForActivityResult
                     }
                 update(granting = true) { old ->
-                    store.choose(owner, profile, uri, edit, account.api.origin.toString()) { unchanged(old) && source.authorized() }
+                    store.syncSelection(
+                        owner = owner,
+                        profile = profile,
+                        tree = uri,
+                        edit = edit,
+                        site = account.api.origin.toString(),
+                    ) { unchanged(old) && source.authorized() }
                 }
             }
         }
@@ -1325,10 +1771,26 @@ internal fun PhoneFolderPanel(
             issue = "无法打开文件选择器"
         }
     }
-    LaunchedEffect(account, profile, resume, busy) {
+    androidx.compose.runtime.DisposableEffect(grantStore, owner, profile, siteOrigin) {
+        val handle =
+            grantStore.addListener { changed ->
+                if (changed == null ||
+                    (changed.accountIdentity == owner && changed.botProfile == profile && changed.normalizedOrigin == siteOrigin)
+                ) {
+                    grantRevision++
+                }
+            }
+        onDispose { handle.close() }
+    }
+    LaunchedEffect(account, profile, resume, busy, grantRevision, syncRevision) {
         if (busy || !current()) return@LaunchedEffect
         val old = store.folder(owner, profile)
+        val binding =
+            withContext(Dispatchers.IO) {
+                runCatching { store.resolveBridgeBinding(owner, profile, siteOrigin, grantStore) }.getOrNull()
+            }
         folder = old
+        effectiveBinding = binding
         val missing =
             old != null &&
                 !withContext(Dispatchers.IO) {
@@ -1344,13 +1806,35 @@ internal fun PhoneFolderPanel(
     }
 
     SettingsControlSection("这台手机的文件 · $profile") {
-        val shared = folder
+        val panelState = summarizeEffectiveFolderPanelState(effectiveBinding, folder)
+        val isMultiRoot = panelState.authorizedCount >= 2
         val canGrant = !busy && route == GuideRouteStatus.Ready
         ProfileSettingSwitch(
             "共享文件夹",
-            shared != null,
-            { enabled -> if (enabled) choose(false) else update { it?.let(store::remove) } },
-            enabled = !busy && (shared != null || canGrant),
+            panelState.isEnabled,
+            { enabled ->
+                if (enabled) {
+                    choose(false)
+                } else {
+                    update { currentFolder ->
+                        currentFolder?.let(store::remove)
+                        runCatching { store.revokeMultiForOrigin(owner, profile, siteOrigin) }
+                        runCatching {
+                            val grantCoordinator = MobileExecutionCoordinator(grantStore)
+                            grantStore
+                                .registeredSubjects()
+                                .filter {
+                                    it.accountIdentity == owner &&
+                                        it.botProfile == profile &&
+                                        it.normalizedOrigin == siteOrigin
+                                }.forEach { subject ->
+                                    grantCoordinator.revokeCapability(subject, MobileCapability.FILES)
+                                }
+                        }
+                    }
+                }
+            },
+            enabled = !busy && (panelState.isEnabled || canGrant),
             supporting =
                 issue ?: when {
                     route == GuideRouteStatus.Denied -> "当前账号没有共享权限"
@@ -1360,22 +1844,53 @@ internal fun PhoneFolderPanel(
                     route == GuideRouteStatus.UpgradeRequired -> SERVER_UPGRADE_REQUIRED_MESSAGE
                     route == GuideRouteStatus.Offline -> "暂时连不上 Bot，已有共享可随时关闭"
                     route == GuideRouteStatus.Checking -> "正在确认共享能力"
-                    missingPermission -> "请重新选择文件夹"
-                    shared == null -> "由你选择目录范围与确认策略，可设为每次确认或范围内自动执行。"
+                    missingPermission && !isMultiRoot -> "请重新选择文件夹"
+                    !panelState.isEnabled -> "由你选择目录范围与确认策略，可设为每次确认或范围内自动执行。"
+                    isMultiRoot -> "已按能力授权挂载多个目录；增删或切换请前往能力授权，此处开关同步作用于全部目录。"
                     else -> ""
                 },
         )
         if (route == GuideRouteStatus.Offline) {
             ProfileSettingsRow("重新连接", enabled = !busy, showChevron = false) { syncRevision++ }
         }
-        if (shared != null) {
-            ProfileSettingsRow("文件夹", shared.label, enabled = canGrant, iconRes = R.drawable.ic_attach_file) { choose(false) }
+        if (panelState.isEnabled) {
+            ProfileSettingsRow(
+                "文件夹",
+                panelState.label,
+                enabled = canGrant && !isMultiRoot,
+                iconRes = R.drawable.ic_attach_file,
+                showChevron = !isMultiRoot,
+            ) {
+                if (!isMultiRoot) choose(false)
+            }
             ProfileSettingSwitch(
                 "允许修改文件",
-                shared.edit,
-                { enabled -> if (enabled) choose(true) else update { it?.let(store::revokeWrites) } },
-                enabled = !busy && (shared.edit || canGrant),
-                supporting = if (shared.edit) "按授权策略执行写入（可在能力授权中切换自动执行或每次确认）" else "",
+                panelState.canEdit,
+                { enabled ->
+                    if (enabled) {
+                        choose(true)
+                    } else {
+                        update { currentFolder ->
+                            currentFolder?.let(store::revokeWrites)
+                            val multi = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                            downgradeAllMultiFoldersForOrigin(multi, owner, profile, siteOrigin)
+                            try {
+                                val grantCoordinator = MobileExecutionCoordinator(grantStore)
+                                stripWriteOperationsForOrigin(grantStore, grantCoordinator, owner, profile, siteOrigin)
+                            } catch (error: Exception) {
+                                throw IllegalStateException("已将文件夹降为只读，但未能收回全部写入授权，请前往能力授权核对。", error)
+                            }
+                        }
+                    }
+                },
+                enabled = !busy && (panelState.canEdit || (canGrant && !isMultiRoot)),
+                supporting =
+                    when {
+                        panelState.canEdit && isMultiRoot -> "按授权策略执行写入（关闭将同步收回全部已授权目录的写权限）"
+                        panelState.canEdit -> "按授权策略执行写入（可在能力授权中切换自动执行或每次确认）"
+                        isMultiRoot -> "如需为某个目录重新开启写入，请前往能力授权重新选择对应文件夹。"
+                        else -> ""
+                    },
             )
         }
     }

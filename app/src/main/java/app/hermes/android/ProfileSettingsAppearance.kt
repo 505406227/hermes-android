@@ -76,6 +76,23 @@ private data class AppearanceUndo(
     val removedEntry: InstalledThemeEntry? = null,
 )
 
+internal fun safeWallpaperPruneKeepSet(
+    preferences: HermesThemePreferences?,
+    themeLibrary: ThemeLibrary?,
+    extraKeep: Set<String> = emptySet(),
+): Set<String>? {
+    if (preferences == null || themeLibrary == null) return null
+    if (preferences.hasCorruptStoredManifest() || themeLibrary.hasCorruptInstalledManifest()) return null
+    return buildSet {
+        preferences.config.wallpaperSha256?.let(::add)
+        preferences.favorite?.wallpaperSha256?.let(::add)
+        themeLibrary.installedEntries.value.forEach { entry ->
+            entry.spec.wallpaperSha256?.let(::add)
+        }
+        addAll(extraKeep)
+    }
+}
+
 @Composable
 internal fun ProfileSettingsAppearance(
     onBack: () -> Unit,
@@ -83,6 +100,7 @@ internal fun ProfileSettingsAppearance(
     themeLibrary: ThemeLibrary? = LocalThemeLibrary.current,
     transfer: RouteFocus.ThemeTransfer? = null,
     onCopyText: ((String) -> Unit)? = null,
+    onOpenStorageUsage: (() -> Unit)? = null,
     marketplaceClient: VsCodeMarketplaceClient = VsCodeMarketplaceClient.shared,
 ) {
     val ambientAppearance = LocalHermesAppearance.current
@@ -105,16 +123,22 @@ internal fun ProfileSettingsAppearance(
             ?.value
             .orEmpty()
     val installed = remember(installedEntries) { installedEntries.map { it.spec } }
-    val keep =
-        setOfNotNull(
-            activeConfig.wallpaperSha256,
-            favorite?.wallpaperSha256,
-            undo?.previousConfig?.wallpaperSha256,
-            undo?.removedEntry?.spec?.wallpaperSha256,
-        ) + installed.mapNotNull { it.wallpaperSha256 }
-    LaunchedEffect(keep, app) {
+    val safeKeep =
+        safeWallpaperPruneKeepSet(
+            preferences = preferences,
+            themeLibrary = themeLibrary,
+            extraKeep =
+                setOfNotNull(
+                    activeConfig.wallpaperSha256,
+                    favorite?.wallpaperSha256,
+                    undo?.previousConfig?.wallpaperSha256,
+                    undo?.removedEntry?.spec?.wallpaperSha256,
+                ) + installed.mapNotNull { it.wallpaperSha256 },
+        )
+    LaunchedEffect(safeKeep, app) {
+        if (safeKeep == null) return@LaunchedEffect
         // Leave the current editing session's unsaved choices alone.
-        withContext(Dispatchers.IO) { app.wallpaperImages().prune(keep, System.currentTimeMillis() - 24L * 3600 * 1000) }
+        withContext(Dispatchers.IO) { app.wallpaperImages().prune(safeKeep, System.currentTimeMillis() - 24L * 3600 * 1000) }
     }
 
     fun currentConfig(): HermesThemePackSpec = preferences?.config ?: fallbackConfig
@@ -276,6 +300,7 @@ internal fun ProfileSettingsAppearance(
         onBack = onBack,
         onExportThemePack = copyManifest,
         onImportThemePackFile = startImportFile,
+        onOpenStorageUsage = onOpenStorageUsage,
         marketplaceClient = remember(marketplaceClient, publicServices) { marketplaceClient.withServices(publicServices) },
         transfer = transfer,
         favoritePack = favorite,

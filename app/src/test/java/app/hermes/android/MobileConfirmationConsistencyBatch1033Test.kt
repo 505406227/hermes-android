@@ -1165,8 +1165,7 @@ class MobileConfirmationConsistencyBatch1033Test {
                             JSONObject()
                                 .put("title", longTitle)
                                 .put("start", "2026-12-30T10:00:00.123456Z")
-                                .put("end", "2026-12-30T11:00:00.123456Z")
-                                .put("reminder_minutes", 15),
+                                .put("end", "2026-12-30T11:00:00.123456Z"),
                         status = "running",
                         createdAt = now / 1000.0,
                         expiresAt = now / 1000.0 + 35.0,
@@ -1179,7 +1178,6 @@ class MobileConfirmationConsistencyBatch1033Test {
                 val enriched = dispatcher.enrichConfirmationReview(reqValid, needs.decision, confirmedPlan = needs.confirmedPlan)
                 val details = requireNotNull(enriched.review).details
                 assertTrue(details.contains(longTitle))
-                assertTrue(details.contains("提前 15 分钟"))
                 val okOut =
                     dispatcher.executeConfirmedForegroundOutcome(
                         request = reqValid,

@@ -95,8 +95,11 @@ internal data class PhoneBridgeAccess(
     val folder: PhoneFolder?,
     val computer: PhoneComputerAccess?,
     val profileAccess: PhoneProfileAccess,
+    val mountedRoots: List<PhoneMountedRoot> = emptyList(),
 ) {
     val deviceId = folder?.deviceId ?: requireNotNull(computer).deviceId
+    val folderBinding: PhoneBridgeFolderBinding?
+        get() = folder?.let { PhoneBridgeFolderBinding(it, mountedRoots) }
 }
 
 internal interface PhoneExecution {
@@ -117,16 +120,17 @@ internal class PhoneEndpoint(
     val selected: () -> Boolean,
     val profileAccess: () -> PhoneProfileAccess,
     val selectedFast: () -> Boolean,
+    val serverOrigin: String? = null,
 ) {
     val folders = PhoneFolders(context)
 
     fun access(): PhoneBridgeAccess? {
         val period = profileAccess()
         if (!selected() || !period.current) return null
-        val folder = folders.folder(owner, profile)?.takeIf(folders::current)
+        val binding = folders.resolveBridgeBinding(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
         val computer = PhoneComputerAccess.lookup(owner, profile)
-        if (!period.current || !selected() || (folder == null && computer == null)) return null
-        return PhoneBridgeAccess(folder, computer, period)
+        if (!period.current || !selected() || (binding == null && computer == null)) return null
+        return PhoneBridgeAccess(binding?.primary, computer, period, binding?.mountedRoots.orEmpty())
     }
 
     fun connect(
@@ -146,12 +150,44 @@ internal class PhoneEndpoint(
             profileAccess = access.profileAccess,
             current = {
                 selected() &&
-                    (access.folder?.let(folders::current) != false) &&
+                    (
+                        access.folder == null ||
+                            folders.resolveBridgeBinding(owner, profile, serverOrigin, MobileGrantStore.forContext(context)) ==
+                            access.folderBinding
+                    ) &&
                     (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile))
             },
             scope = session,
             canWrite = access.folder?.edit == true,
-            approve = { request, deadline -> access.folder?.let { PhonePermissions.ask(it, request, deadline) } == true },
+            approve = { request, deadline ->
+                val binding = access.folderBinding
+                when {
+                    binding == null -> false
+                    binding.mountedRoots.isNotEmpty() && request.path == null ->
+                        PhonePermissions.askMultiRoot(binding.mountedRoots, request, deadline)
+                    binding.mountedRoots.isNotEmpty() -> {
+                        val resolved = resolveMountedTarget(binding, request.path) ?: return@PhoneBridge false
+                        val relPath = resolved.second ?: return@PhoneBridge false
+                        val scoped = request.scopedToRoot(relPath) ?: return@PhoneBridge false
+                        val exists =
+                            if (request.tool == "write_file") {
+                                folders.fileExists(resolved.first, relPath)
+                            } else {
+                                null
+                            }
+                        PhonePermissions.ask(resolved.first, scoped, deadline, targetExists = exists)
+                    }
+                    else -> {
+                        val exists =
+                            if (request.tool == "write_file" && request.path != null) {
+                                folders.fileExists(binding.primary, request.path)
+                            } else {
+                                null
+                            }
+                        PhonePermissions.ask(binding.primary, request, deadline, targetExists = exists)
+                    }
+                }
+            },
             computer = access.computer?.let { it::execution },
             onPhone = { scope, call, name ->
                 phoneToolExecution(context, owner, profile, scope, call, name)
@@ -159,7 +195,16 @@ internal class PhoneEndpoint(
             clock = SystemClock::elapsedRealtime,
             create = { request, deadline, allowed ->
                 val folder = requireNotNull(access.folder)
-                val shell = PhoneShell(context, folder, request, allowed) { write -> PhonePermissions.save(folder, write, deadline) }
+                val shell =
+                    PhoneShell(
+                        context = context,
+                        folder = folder,
+                        request = request,
+                        allowed = allowed,
+                        mountedRoots = access.mountedRoots,
+                    ) { write ->
+                        PhonePermissions.save(write.targetFolder ?: folder, write, deadline)
+                    }
                 object : PhoneExecution {
                     override suspend fun execute(
                         command: String,
@@ -174,15 +219,48 @@ internal class PhoneEndpoint(
             replyLock = replyLock,
             send = send,
             authorizeLease = { callScope, requestId, request, deadline, onRevoked ->
-                val folder = access.folder ?: return@PhoneBridge null
-                PhonePermissions.beginAccess(
-                    folder = folder,
-                    access = request,
-                    deadline = deadline,
-                    requestId = requestId,
-                    onRevoked = onRevoked,
-                    sessionId = callScope.session,
-                )
+                val binding = access.folderBinding ?: return@PhoneBridge null
+                if (binding.mountedRoots.isNotEmpty() && request.path == null) {
+                    PhonePermissions.beginMultiRootAccess(
+                        roots = binding.mountedRoots,
+                        access = request,
+                        deadline = deadline,
+                        requestId = requestId,
+                        onRevoked = onRevoked,
+                        sessionId = callScope.session,
+                    )
+                } else {
+                    val (targetFolder, scopedRequest, targetExists) =
+                        if (binding.mountedRoots.isNotEmpty() && request.path != null) {
+                            val resolved = resolveMountedTarget(binding, request.path) ?: return@PhoneBridge null
+                            val relPath = resolved.second ?: return@PhoneBridge null
+                            val scoped = request.scopedToRoot(relPath) ?: return@PhoneBridge null
+                            val exists =
+                                if (request.tool == "write_file") {
+                                    folders.fileExists(resolved.first, relPath)
+                                } else {
+                                    null
+                                }
+                            Triple(resolved.first, scoped, exists)
+                        } else {
+                            val exists =
+                                if (request.tool == "write_file" && request.path != null) {
+                                    folders.fileExists(binding.primary, request.path)
+                                } else {
+                                    null
+                                }
+                            Triple(binding.primary, request, exists)
+                        }
+                    PhonePermissions.beginAccess(
+                        folder = targetFolder,
+                        access = scopedRequest,
+                        deadline = deadline,
+                        requestId = requestId,
+                        onRevoked = onRevoked,
+                        sessionId = callScope.session,
+                        targetExists = targetExists,
+                    )
+                }
             },
             createExecution = { callScope, request, deadline, allowed, onRevoked ->
                 val folder = requireNotNull(access.folder)
@@ -193,10 +271,11 @@ internal class PhoneEndpoint(
                         folder = folder,
                         request = request,
                         allowed = { allowed() && activeSaveLease?.isStillValid() != false },
+                        mountedRoots = access.mountedRoots,
                     ) { write ->
                         val saveLease =
                             PhonePermissions.beginSave(
-                                folder = folder,
+                                folder = write.targetFolder ?: folder,
                                 write = write,
                                 deadline = deadline,
                                 onRevoked = onRevoked,

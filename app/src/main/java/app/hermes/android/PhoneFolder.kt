@@ -19,6 +19,18 @@ import java.util.UUID
 internal const val PHONE_HOME = "/home/phone"
 internal const val PHONE_FILE_LIMIT = 6 * 1024 * 1024
 
+internal fun isSafeSharedFolderTreeUri(
+    context: Context,
+    uri: Uri,
+): Boolean {
+    if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+    val authority = uri.authority?.takeIf { it.isNotBlank() } ?: return false
+    if (!DocumentsContract.isTreeUri(uri)) return false
+    val pkg = context.packageName
+    if (authority == pkg || authority.startsWith("$pkg.")) return false
+    return true
+}
+
 internal class FolderProblem(
     val notice: String,
     val reason: String,
@@ -52,6 +64,738 @@ internal data class PhoneFolder(
     override fun toString() = "PhoneFolder(redacted)"
 }
 
+internal fun folderMatchesSiteOrigin(
+    siteKey: String,
+    serverOrigin: String?,
+): Boolean {
+    val normalized = serverOrigin?.trim()?.removeSuffix("/")?.takeIf { it.isNotBlank() } ?: return true
+    return siteKey == phoneTextDigest(normalized) || siteKey == phoneTextDigest("$normalized/")
+}
+
+internal fun rawSiteMatchesOrigin(
+    entrySiteKey: String,
+    serverOrigin: String,
+): Boolean {
+    val normalized = serverOrigin.trim().removeSuffix("/")
+    if (normalized.isEmpty()) return false
+    return entrySiteKey.trim().removeSuffix("/") == normalized
+}
+
+internal fun selectEffectiveFilesGrantForSync(
+    store: MobileGrantStore,
+    subject: MobileGrantSubject,
+    nowWallMs: Long,
+): MobileCapabilityGrant? {
+    val activeFiles =
+        store
+            .activeGrantsFor(subject, nowWallMs)
+            .filter { it.capability == MobileCapability.FILES && it.subject.matches(subject) }
+    if (activeFiles.any {
+            it.duration == MobileGrantDuration.DENY ||
+                (it.isPermittingAt(nowWallMs) && it.dataScope.fileAccessTier == FileAccessTier.DENIED)
+        }
+    ) {
+        return null
+    }
+    return activeFiles
+        .filter {
+            it.isPermittingAt(nowWallMs) &&
+                it.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
+                it.dataScope.fileRoots.isNotEmpty()
+        }.maxByOrNull { it.createdAtWallMs }
+}
+
+internal fun resolveBridgeFolderSelection(
+    storedUri: String?,
+    authorizedRoots: Set<String>,
+    requestedRootUri: String? = null,
+): String? {
+    if (requestedRootUri != null) {
+        return requestedRootUri.takeIf { it in authorizedRoots }
+    }
+    if (storedUri != null) {
+        // Automation explicitly points at storedUri; never silently fall back to another authorized root.
+        return storedUri.takeIf { it in authorizedRoots }
+    }
+    return authorizedRoots.singleOrNull()
+}
+
+internal fun resolveRootForRequestPath(
+    selectedRoots: List<PersistedFolderGrant>,
+    storedRootUri: String?,
+    requestPath: String?,
+    serverOrigin: String,
+    grant: MobileCapabilityGrant,
+    nowWallMs: Long = System.currentTimeMillis(),
+): PersistedFolderGrant? {
+    if (!grant.isPermittingAt(nowWallMs)) return null
+    if (grant.dataScope.fileAccessTier != FileAccessTier.SPECIFIC_FOLDERS) return null
+    val authorized =
+        selectedRoots.filter { entry ->
+            rawSiteMatchesOrigin(entry.siteKey, serverOrigin) &&
+                entry.treeUri in grant.dataScope.fileRoots
+        }
+    if (authorized.isEmpty()) return null
+    val firstSegment =
+        requestPath
+            ?.trim()
+            ?.trimStart('/')
+            ?.substringBefore('/')
+            ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+    if (firstSegment != null) {
+        val labelMatches =
+            authorized.filter { entry ->
+                entry.label.trim().equals(firstSegment, ignoreCase = true)
+            }
+        if (labelMatches.size == 1) {
+            return resolveAuthorizedRoot(authorized, grant, labelMatches.single().treeUri, serverOrigin, nowWallMs)
+        }
+    }
+    val chosenUri = resolveBridgeFolderSelection(storedRootUri, grant.dataScope.fileRoots, requestedRootUri = null) ?: return null
+    return resolveAuthorizedRoot(authorized, grant, chosenUri, serverOrigin, nowWallMs)
+}
+
+internal fun downgradeAllMultiFoldersForOrigin(
+    multi: MultiFolderStorageManager,
+    owner: String,
+    profile: String,
+    serverOrigin: String,
+) {
+    val writableEntries =
+        multi
+            .listFolders(owner, profile)
+            .filter { rawSiteMatchesOrigin(it.siteKey, serverOrigin) && it.writable }
+    for (entry in writableEntries) {
+        val downgraded =
+            try {
+                multi.downgradeFolderToReadOnly(entry.id)
+            } catch (error: Exception) {
+                throw IllegalStateException("无法将共享文件夹降为只读，已中止操作。", error)
+            }
+        if (downgraded == null || downgraded.writable) {
+            throw IllegalStateException("无法将共享文件夹降为只读，已中止操作。")
+        }
+    }
+}
+
+internal fun stripWriteOperationsFromFilesGrants(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator,
+    subject: MobileGrantSubject,
+    nowWallMs: Long = System.currentTimeMillis(),
+) {
+    val fileGrants =
+        store
+            .activeGrantsFor(subject, nowWallMs)
+            .filter { it.capability == MobileCapability.FILES && it.duration != MobileGrantDuration.DENY }
+    for (grant in fileGrants) {
+        val readOnlyOps = grant.allowedOperations.filterNot { it == MobileOperationType.CREATE || it == MobileOperationType.UPDATE }.toSet()
+        if (readOnlyOps == grant.allowedOperations) continue
+        if (readOnlyOps.isEmpty()) {
+            coordinator.revokeGrant(subject, grant.grantId, nowWallMs)
+        } else {
+            coordinator.updateGrant(grant.copy(allowedOperations = readOnlyOps), nowWallMs)
+        }
+    }
+}
+
+internal fun stripWriteOperationsForOrigin(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator,
+    owner: String,
+    profile: String,
+    serverOrigin: String,
+    nowWallMs: Long = System.currentTimeMillis(),
+) {
+    val normalized = serverOrigin.trim().removeSuffix("/")
+    val subjects =
+        store
+            .registeredSubjects()
+            .filter {
+                it.accountIdentity == owner &&
+                    it.botProfile == profile &&
+                    it.normalizedOrigin == normalized
+            }
+    for (subject in subjects) {
+        stripWriteOperationsFromFilesGrants(store, coordinator, subject, nowWallMs)
+    }
+}
+
+internal fun stagedFolderRootsToReleaseAfterSave(
+    stagedRoots: Collection<String>,
+    savedGrant: MobileCapabilityGrant?,
+    store: MobileGrantStore,
+    subject: MobileGrantSubject,
+    nowWallMs: Long,
+    saveAndSyncSucceeded: Boolean,
+): List<String> {
+    if (!saveAndSyncSucceeded) return emptyList()
+    val referencedByLiveGrants =
+        store
+            .activeGrantsFor(subject, nowWallMs)
+            .filter { it.capability == MobileCapability.FILES && it.duration != MobileGrantDuration.DENY }
+            .flatMapTo(mutableSetOf()) { it.dataScope.fileRoots }
+    val protectedRoots =
+        buildSet {
+            addAll(referencedByLiveGrants)
+            if (savedGrant != null &&
+                savedGrant.duration != MobileGrantDuration.DENY &&
+                savedGrant.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS
+            ) {
+                addAll(savedGrant.dataScope.fileRoots)
+            }
+        }
+    return stagedRoots.distinct().filterNot { it in protectedRoots }
+}
+
+internal data class GrantEditorCommitState(
+    val committedGrantId: String? = null,
+    val createdNewGrant: Boolean = false,
+    val committedGrantSnapshot: MobileCapabilityGrant? = null,
+    val expectedGeneration: Long? = null,
+    val lastError: String? = null,
+    val preExistingMultiIds: Set<String>? = null,
+)
+
+internal data class GrantEditorSaveOutcome(
+    val state: GrantEditorCommitState,
+    val succeeded: Boolean,
+    val grantSaved: Boolean,
+)
+
+internal fun commitGrantSaveWithSync(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator,
+    subject: MobileGrantSubject,
+    capability: MobileCapability,
+    updated: MobileCapabilityGrant,
+    priorState: GrantEditorCommitState,
+    hadExistingGrant: Boolean,
+    nowWallMs: Long,
+    snapshotMultiIds: (() -> Set<String>)? = null,
+    syncFolder: (MobileCapabilityGrant?) -> Result<Unit>,
+): GrantEditorSaveOutcome {
+    val targetGrantId = priorState.committedGrantId ?: updated.grantId
+    val normalizedUpdated = if (updated.grantId == targetGrantId) updated else updated.copy(grantId = targetGrantId)
+    val savedGrant =
+        try {
+            coordinator.updateGrant(normalizedUpdated, nowWallMs, priorState.expectedGeneration).first
+        } catch (_: Exception) {
+            return GrantEditorSaveOutcome(
+                state = priorState.copy(lastError = "未能保存，请核对配对和访问权限后重试。"),
+                succeeded = false,
+                grantSaved = priorState.committedGrantId != null,
+            )
+        }
+    val nextGen = store.subjectGenerationFor(subject)
+    val preIds = priorState.preExistingMultiIds ?: if (capability == MobileCapability.FILES) snapshotMultiIds?.invoke() else null
+    val savedState =
+        GrantEditorCommitState(
+            committedGrantId = savedGrant.grantId,
+            createdNewGrant = priorState.createdNewGrant || !hadExistingGrant,
+            committedGrantSnapshot = savedGrant,
+            expectedGeneration = nextGen,
+            lastError = null,
+            preExistingMultiIds = preIds,
+        )
+    if (capability == MobileCapability.FILES) {
+        val effective = selectEffectiveFilesGrantForSync(store, subject, nowWallMs)
+        val syncRes = syncFolder(effective)
+        if (syncRes.isFailure) {
+            val syncReason = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
+            return GrantEditorSaveOutcome(
+                state = savedState.copy(lastError = "授权规则已保存，但文件夹同步失败：$syncReason"),
+                succeeded = false,
+                grantSaved = true,
+            )
+        }
+    }
+    return GrantEditorSaveOutcome(
+        state = savedState,
+        succeeded = true,
+        grantSaved = true,
+    )
+}
+
+internal fun rollbackUnmodifiedFirstTimeGrant(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator,
+    subject: MobileGrantSubject,
+    state: GrantEditorCommitState,
+    nowWallMs: Long,
+): Boolean {
+    if (!state.createdNewGrant) return false
+    val committedId = state.committedGrantId ?: return false
+    val snapshot = state.committedGrantSnapshot ?: return false
+    val current = store.grantById(subject, committedId) ?: return false
+    if (current != snapshot || current.isRevoked) return false
+    coordinator.revokeGrant(subject, committedId, nowWallMs)
+    return true
+}
+
+internal fun cleanupNewlyAddedMultiEntriesOnRollback(
+    multi: MultiFolderStorageManager,
+    store: MobileGrantStore,
+    owner: String,
+    profile: String,
+    serverOrigin: String,
+    preExistingIds: Set<String>,
+    nowWallMs: Long,
+    releaseUnusedUri: (String) -> Unit = {},
+): List<String> {
+    val normalizedOrigin = serverOrigin.trim().removeSuffix("/")
+    val liveRoots =
+        store
+            .registeredSubjects()
+            .filter {
+                it.accountIdentity == owner &&
+                    it.botProfile == profile &&
+                    it.normalizedOrigin == normalizedOrigin
+            }.flatMapTo(mutableSetOf()) { subject ->
+                store
+                    .activeGrantsFor(subject, nowWallMs)
+                    .filter { it.capability == MobileCapability.FILES && it.duration != MobileGrantDuration.DENY }
+                    .flatMap { it.dataScope.fileRoots }
+            }
+    val addedEntries =
+        multi
+            .listFolders(owner, profile)
+            .filter { rawSiteMatchesOrigin(it.siteKey, normalizedOrigin) && it.id !in preExistingIds }
+    val removedUris = mutableListOf<String>()
+    for (entry in addedEntries) {
+        if (entry.treeUri in liveRoots) continue
+        val revoked = runCatching { multi.revokeFolder(entry.id) }.getOrDefault(false)
+        if (revoked) {
+            removedUris.add(entry.treeUri)
+            val stillInMulti = multi.listFolders(owner, profile).any { it.treeUri == entry.treeUri }
+            if (!stillInMulti) {
+                runCatching { releaseUnusedUri(entry.treeUri) }
+            }
+        }
+    }
+    return removedUris
+}
+
+internal data class EffectiveFolderPanelState(
+    val isEnabled: Boolean,
+    val label: String,
+    val canEdit: Boolean,
+    val authorizedCount: Int,
+    val singleFolder: PhoneFolder? = null,
+)
+
+internal fun summarizeEffectiveFolderPanelState(
+    binding: PhoneBridgeFolderBinding?,
+    storedFallback: PhoneFolder?,
+): EffectiveFolderPanelState {
+    if (binding != null) {
+        if (binding.mountedRoots.isNotEmpty()) {
+            val names = binding.mountedRoots.joinToString("、") { it.mountName }
+            return EffectiveFolderPanelState(
+                isEnabled = true,
+                label = "${binding.mountedRoots.size} 个文件夹（$names）",
+                canEdit = binding.mountedRoots.any { it.folder.edit },
+                authorizedCount = binding.mountedRoots.size,
+                singleFolder = null,
+            )
+        }
+        return EffectiveFolderPanelState(
+            isEnabled = true,
+            label = binding.primary.label,
+            canEdit = binding.primary.edit,
+            authorizedCount = 1,
+            singleFolder = binding.primary,
+        )
+    }
+    if (storedFallback != null) {
+        return EffectiveFolderPanelState(
+            isEnabled = true,
+            label = storedFallback.label,
+            canEdit = storedFallback.edit,
+            authorizedCount = 1,
+            singleFolder = storedFallback,
+        )
+    }
+    return EffectiveFolderPanelState(
+        isEnabled = false,
+        label = "",
+        canEdit = false,
+        authorizedCount = 0,
+        singleFolder = null,
+    )
+}
+
+internal fun bridgeMultiEntryAllowsOrigin(
+    multiEntries: List<PersistedFolderGrant>,
+    chosenUri: String,
+    siteOrigin: String,
+    resolvedRoot: PersistedFolderGrant?,
+): Boolean {
+    val entriesForUri = multiEntries.filter { it.treeUri == chosenUri }
+    val hasMatchingOrigin = entriesForUri.any { rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+    val hasOtherOrigin = entriesForUri.any { it.siteKey.isNotBlank() && !rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+    if (hasOtherOrigin && (!hasMatchingOrigin || resolvedRoot == null)) return false
+    if (entriesForUri.isNotEmpty() && resolvedRoot == null) return false
+    if (multiEntries.any { rawSiteMatchesOrigin(it.siteKey, siteOrigin) } && resolvedRoot == null) return false
+    return true
+}
+
+internal fun effectiveBridgeFolderEdit(
+    storedEdit: Boolean,
+    wantsWrite: Boolean,
+    multiEntries: List<PersistedFolderGrant>,
+    targetUri: String,
+    siteOrigin: String,
+): Boolean {
+    if (!storedEdit || !wantsWrite) return false
+    val entriesForUri = multiEntries.filter { it.treeUri == targetUri }
+    val matchingOriginEntry = entriesForUri.firstOrNull { rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+    if (matchingOriginEntry != null) return matchingOriginEntry.writable
+    // Restrict implicit writable fallback strictly to legacy entries with blank siteKey and writable=true (or absent).
+    return entriesForUri.all { it.siteKey.isBlank() && it.writable }
+}
+
+internal data class PhoneMountedRoot(
+    val mountName: String,
+    val folder: PhoneFolder,
+) {
+    override fun toString() = "PhoneMountedRoot(redacted)"
+}
+
+internal data class PhoneBridgeFolderBinding(
+    val primary: PhoneFolder,
+    val mountedRoots: List<PhoneMountedRoot> = emptyList(),
+) {
+    override fun toString() = "PhoneBridgeFolderBinding(redacted)"
+}
+
+internal fun assignUniqueMountNames(entries: List<PersistedFolderGrant>): List<Pair<String, PersistedFolderGrant>> {
+    val sorted = entries.sortedBy { it.id }
+    val counts = mutableMapOf<String, Int>()
+    val used = mutableSetOf<String>()
+    return sorted.map { entry ->
+        val raw =
+            entry.label
+                .trim()
+                .replace('/', '_')
+                .replace('\\', '_')
+        val base =
+            raw
+                .takeIf { it.isNotEmpty() && it != "." && it != ".." && phonePath(it) }
+                ?: "folder"
+        val total = (counts[base.lowercase()] ?: 0) + 1
+        counts[base.lowercase()] = total
+        var candidate = if (total == 1) base else "${base}_$total"
+        var suffix = total
+        while (!used.add(candidate.lowercase())) {
+            suffix++
+            candidate = "${base}_$suffix"
+        }
+        candidate to entry
+    }
+}
+
+internal fun resolveMountPrefix(
+    mountNames: Collection<String>,
+    virtualPath: String?,
+): Pair<String, String?>? {
+    if (mountNames.isEmpty() || virtualPath == null) return null
+    val trimmed = virtualPath.trimStart('/')
+    if (trimmed.isEmpty()) return null
+    val mountName = trimmed.substringBefore('/')
+    val matched = mountNames.singleOrNull { it == mountName } ?: return null
+    if (!trimmed.contains('/')) {
+        return matched to null
+    }
+    val rest = trimmed.substringAfter('/').takeIf { it.isNotBlank() && phonePath(it) } ?: return null
+    return matched to rest
+}
+
+internal fun resolveMountedTarget(
+    binding: PhoneBridgeFolderBinding,
+    virtualPath: String?,
+): Pair<PhoneFolder, String?>? {
+    if (binding.mountedRoots.isEmpty()) {
+        return binding.primary to virtualPath
+    }
+    val (mountName, rest) =
+        resolveMountPrefix(binding.mountedRoots.map { it.mountName }, virtualPath) ?: return null
+    val matched = binding.mountedRoots.singleOrNull { it.mountName == mountName } ?: return null
+    return matched.folder to rest
+}
+
+internal fun resolveMountedChildWrite(
+    mountedRoots: List<PhoneMountedRoot>,
+    virtualPath: String,
+): Pair<PhoneMountedRoot, String>? {
+    if (mountedRoots.isEmpty()) return null
+    val (mountName, rest) =
+        resolveMountPrefix(mountedRoots.map { it.mountName }, virtualPath) ?: return null
+    if (rest == null) return null
+    val mount = mountedRoots.singleOrNull { it.mountName == mountName } ?: return null
+    return mount to rest
+}
+
+internal enum class MultiRootPolicyStrength(
+    val rank: Int,
+) {
+    AUTO(0),
+    PROMPT(1),
+    DENY(2),
+}
+
+internal fun classifyPhoneFileDecision(decision: PhoneFileAccessDecision): MultiRootPolicyStrength =
+    when (decision) {
+        is PhoneFileAccessDecision.AllowAutonomous -> MultiRootPolicyStrength.AUTO
+        is PhoneFileAccessDecision.PromptUser -> MultiRootPolicyStrength.PROMPT
+        is PhoneFileAccessDecision.Deny -> MultiRootPolicyStrength.DENY
+    }
+
+internal fun strictestMultiRootDecision(decisions: List<PhoneFileAccessDecision>): PhoneFileAccessDecision {
+    require(decisions.isNotEmpty()) { "At least one root decision is required" }
+    return decisions.maxBy { classifyPhoneFileDecision(it).rank }
+}
+
+internal fun evaluateUnscopedMultiRootDecisions(
+    roots: List<Pair<String, Boolean>>,
+    access: PhoneFileRequest,
+    policyContext: PhoneFilePolicyContext,
+    sessionIdOverride: String? = null,
+): PhoneFileAccessDecision {
+    require(roots.isNotEmpty()) { "At least one mounted root is required" }
+    val decisions =
+        roots.map { (rootUri, editable) ->
+            val scopedAccess = if (editable) access else access.withWritable(false)
+            evaluatePhoneFileAccess(
+                folderRoot = rootUri,
+                folderEditable = editable,
+                access = scopedAccess,
+                policyContext = policyContext,
+                sessionIdOverride = sessionIdOverride,
+            )
+        }
+    val winner = strictestMultiRootDecision(decisions)
+    if (winner !is PhoneFileAccessDecision.AllowAutonomous) {
+        for (decision in decisions) {
+            if (decision is PhoneFileAccessDecision.AllowAutonomous) {
+                policyContext.coordinator.stopExecution(decision.handle.entryId, policyContext.nowWallMs())
+            }
+        }
+    }
+    return winner
+}
+
+internal fun resolveAuthorizedRoot(
+    selectedRoots: List<PersistedFolderGrant>,
+    grant: MobileCapabilityGrant,
+    requestedRootUri: String?,
+    serverOrigin: String,
+    nowWallMs: Long = System.currentTimeMillis(),
+): PersistedFolderGrant? {
+    if (!grant.isPermittingAt(nowWallMs)) return null
+    if (grant.dataScope.fileAccessTier != FileAccessTier.SPECIFIC_FOLDERS) return null
+    val authorized =
+        selectedRoots.filter { entry ->
+            rawSiteMatchesOrigin(entry.siteKey, serverOrigin) &&
+                entry.treeUri in grant.dataScope.fileRoots
+        }
+    if (requestedRootUri != null) {
+        return authorized.singleOrNull { it.treeUri == requestedRootUri }
+    }
+    return authorized.singleOrNull()
+}
+
+internal fun alignMultiFolderEntries(
+    multi: MultiFolderStorageManager,
+    owner: String,
+    profile: String,
+    selectedUri: String,
+    selectedLabel: String,
+    selectedEditable: Boolean,
+    site: String,
+) {
+    if (site.isBlank()) {
+        throw IllegalStateException("缺少服务器地址，无法同步共享文件夹状态。")
+    }
+    val existingEntries = multi.listFolders(owner, profile).filter { rawSiteMatchesOrigin(it.siteKey, site) }
+    val match = existingEntries.firstOrNull { it.treeUri == selectedUri }
+    if (match != null && match.writable && !selectedEditable) {
+        val downgraded =
+            try {
+                multi.downgradeFolderToReadOnly(match.id)
+            } catch (error: Exception) {
+                throw IllegalStateException("无法将共享文件夹降为只读，已中止同步。", error)
+            }
+        if (downgraded == null || downgraded.writable) {
+            throw IllegalStateException("无法将共享文件夹降为只读，已中止同步。")
+        }
+    } else if (match == null || match.writable != selectedEditable) {
+        try {
+            multi.grantFolder(
+                owner = owner,
+                profile = profile,
+                treeUri = selectedUri,
+                label = selectedLabel,
+                writable = selectedEditable,
+                siteKey = site,
+                allowBatchWrites = false,
+            )
+        } catch (error: Exception) {
+            throw IllegalStateException("无法同步共享文件夹授权。", error)
+        }
+    }
+}
+
+internal data class EffectiveFilesBridgeScope(
+    val authorizedRoots: Set<String>,
+    val writableRoots: Set<String>,
+    val siteOrigin: String,
+    val newestPermittingGrant: MobileCapabilityGrant,
+)
+
+internal fun resolveEffectiveFilesBridgeScope(
+    activeFilesGrants: List<MobileCapabilityGrant>,
+    nowWallMs: Long,
+    normalizedOrigin: String?,
+): EffectiveFilesBridgeScope? {
+    if (activeFilesGrants.any {
+            it.duration == MobileGrantDuration.DENY ||
+                (it.isPermittingAt(nowWallMs) && it.dataScope.fileAccessTier == FileAccessTier.DENIED)
+        }
+    ) {
+        return null
+    }
+    val permittingGrants =
+        activeFilesGrants.filter {
+            it.isPermittingAt(nowWallMs) &&
+                it.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
+                it.dataScope.fileRoots.isNotEmpty()
+        }
+    if (permittingGrants.isEmpty()) return null
+    val authorizedRoots = linkedSetOf<String>()
+    val writableRoots = mutableSetOf<String>()
+    for (grant in permittingGrants) {
+        val ops = grant.effectiveSupportedOperations()
+        val allowsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
+        for (root in grant.dataScope.fileRoots) {
+            authorizedRoots.add(root)
+            if (allowsWrite) writableRoots.add(root)
+        }
+    }
+    val newest = permittingGrants.maxBy { it.createdAtWallMs }
+    val origin = normalizedOrigin ?: newest.subject.normalizedOrigin
+    return EffectiveFilesBridgeScope(
+        authorizedRoots = authorizedRoots,
+        writableRoots = writableRoots,
+        siteOrigin = origin,
+        newestPermittingGrant = newest,
+    )
+}
+
+internal fun syncMultiFolderRootsForGrant(
+    multi: MultiFolderStorageManager,
+    owner: String,
+    profile: String,
+    grant: MobileCapabilityGrant,
+    site: String,
+    hasOsWritePermission: (String) -> Boolean,
+    writableRegrantRoots: Set<String> = emptySet(),
+) {
+    if (site.isBlank()) {
+        throw IllegalStateException("缺少服务器地址，无法同步共享文件夹状态。")
+    }
+    val desiredRoots =
+        if (grant.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS) {
+            grant.dataScope.fileRoots
+        } else {
+            emptySet()
+        }
+    val effectiveOps = grant.effectiveSupportedOperations()
+    val grantAllowsWrite = MobileOperationType.CREATE in effectiveOps || MobileOperationType.UPDATE in effectiveOps
+    val existingEntries = multi.listFolders(owner, profile).filter { rawSiteMatchesOrigin(it.siteKey, site) }
+    val existingUris = existingEntries.mapTo(mutableSetOf()) { it.treeUri }
+    val newlyAddedIds = mutableListOf<String>()
+
+    // Phase 1: add new desired roots FIRST so existing folders remain intact if an addition fails.
+    for (rootUri in desiredRoots) {
+        if (rootUri in existingUris) continue
+        val writable = grantAllowsWrite && hasOsWritePermission(rootUri)
+        val created =
+            try {
+                multi.grantFolder(
+                    owner = owner,
+                    profile = profile,
+                    treeUri = rootUri,
+                    label = formatSafFolderLabel(rootUri),
+                    writable = writable,
+                    siteKey = site,
+                    allowBatchWrites = false,
+                )
+            } catch (error: Exception) {
+                newlyAddedIds.forEach { id -> runCatching { multi.revokeFolder(id) } }
+                throw IllegalStateException("无法同步共享文件夹授权。", error)
+            }
+        newlyAddedIds.add(created.id)
+    }
+
+    // Phase 2: apply permission updates on kept entries before removing obsolete entries.
+    for (entry in existingEntries) {
+        if (entry.treeUri !in desiredRoots) continue
+        // Never widen an existing read-only root to writable on a mode-only edit or sibling addition.
+        if (entry.writable && !grantAllowsWrite) {
+            val downgraded =
+                try {
+                    multi.downgradeFolderToReadOnly(entry.id)
+                } catch (error: Exception) {
+                    newlyAddedIds.forEach { id -> runCatching { multi.revokeFolder(id) } }
+                    throw IllegalStateException("无法将共享文件夹降为只读，已中止同步。", error)
+                }
+            if (downgraded == null || downgraded.writable) {
+                newlyAddedIds.forEach { id -> runCatching { multi.revokeFolder(id) } }
+                throw IllegalStateException("无法将共享文件夹降为只读，已中止同步。")
+            }
+        } else if (!entry.writable && grantAllowsWrite && entry.treeUri in writableRegrantRoots && hasOsWritePermission(entry.treeUri)) {
+            // Explicit re-pick / re-grant of this root upgrades it without widening untouched siblings.
+            try {
+                multi.grantFolder(
+                    owner = owner,
+                    profile = profile,
+                    treeUri = entry.treeUri,
+                    label = entry.label,
+                    writable = true,
+                    siteKey = site,
+                    allowBatchWrites = false,
+                )
+            } catch (error: Exception) {
+                newlyAddedIds.forEach { id -> runCatching { multi.revokeFolder(id) } }
+                throw IllegalStateException("无法更新共享文件夹写入权限。", error)
+            }
+        }
+    }
+
+    // Phase 3: remove obsolete entries only after all new additions and updates committed cleanly.
+    for (entry in existingEntries) {
+        if (entry.treeUri in desiredRoots) continue
+        val revoked =
+            try {
+                multi.revokeFolder(entry.id)
+            } catch (error: Exception) {
+                throw IllegalStateException("无法收回旧的共享文件夹授权。", error)
+            }
+        if (!revoked) {
+            throw IllegalStateException("无法收回旧的共享文件夹授权。")
+        }
+    }
+}
+
+internal fun canUseStoredFolderForOrigin(
+    stored: PhoneFolder?,
+    serverOrigin: String?,
+): Boolean {
+    if (stored == null) return false
+    return folderMatchesSiteOrigin(stored.siteKey, serverOrigin)
+}
+
 /** Grants are per server, account and bot. Never put a tree URI into the model context or a backup. */
 internal class PhoneFolders(
     context: Context,
@@ -64,21 +808,26 @@ internal class PhoneFolders(
     fun folder(
         owner: String,
         profile: String,
+        serverOrigin: String? = null,
     ): PhoneFolder? =
         runCatching {
             val saved = JSONObject(prefs.getString(key(owner, profile), null) ?: return null)
             if (saved.optString("owner") != phoneTextDigest(owner)) return null
             val savedProfile = saved.optString("profile")
             if (savedProfile.isNotEmpty() && savedProfile != profile) return null
+            val siteKey = saved.getString("site")
+            if (!folderMatchesSiteOrigin(siteKey, serverOrigin)) return null
+            val uri = Uri.parse(saved.getString("tree"))
+            if (!isSafeSharedFolderTreeUri(app, uri)) return null
             PhoneFolder(
                 owner,
                 profile,
-                Uri.parse(saved.getString("tree")),
+                uri,
                 saved.getString("label"),
                 saved.getString("id"),
                 saved.getBoolean("edit"),
                 saved.getString("revision"),
-                saved.getString("site"),
+                siteKey,
             )
         }.getOrNull()
 
@@ -96,8 +845,8 @@ internal class PhoneFolders(
         site: String,
         valid: () -> Boolean,
     ): PhoneFolder {
-        require(site.isNotBlank() && owner.isNotBlank() && profile.isNotBlank() && DocumentsContract.isTreeUri(tree))
-        require(tree.scheme == "content" && !tree.authority.isNullOrBlank())
+        require(site.isNotBlank() && owner.isNotBlank() && profile.isNotBlank())
+        require(isSafeSharedFolderTreeUri(app, tree)) { "不允许选择应用私有目录，请选择外部共享文件夹。" }
         val mask = Intent.FLAG_GRANT_READ_URI_PERMISSION or if (edit) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
         return synchronized(lock) {
             check(valid())
@@ -135,6 +884,262 @@ internal class PhoneFolders(
                 throw e
             }
         }
+    }
+
+    fun syncSelection(
+        owner: String,
+        profile: String,
+        tree: Uri,
+        edit: Boolean,
+        site: String,
+        valid: () -> Boolean = { true },
+    ): PhoneFolder {
+        require(isSafeSharedFolderTreeUri(app, tree)) { "不允许选择应用私有目录，请选择外部共享文件夹。" }
+        return synchronized(lock) {
+            check(valid())
+            val existing = folder(owner, profile)
+            val result =
+                when {
+                    existing != null && existing.uri == tree && current(existing) -> {
+                        when {
+                            existing.edit == edit -> existing
+                            existing.edit && !edit -> revokeWrites(existing)
+                            else -> choose(owner, profile, tree, edit = true, site = site, valid = valid)
+                        }
+                    }
+                    else -> choose(owner, profile, tree, edit = edit, site = site, valid = valid)
+                }
+            alignMultiFolderEntries(
+                multi = multi,
+                owner = owner,
+                profile = profile,
+                selectedUri = result.uri.toString(),
+                selectedLabel = result.label,
+                selectedEditable = result.edit,
+                site = site,
+            )
+            result
+        }
+    }
+
+    internal fun revokeMultiForOrigin(
+        owner: String,
+        profile: String,
+        serverOrigin: String,
+    ) {
+        val entries = multi.listFolders(owner, profile).filter { rawSiteMatchesOrigin(it.siteKey, serverOrigin) }
+        for (entry in entries) {
+            val revoked =
+                try {
+                    multi.revokeFolder(entry.id)
+                } catch (error: Exception) {
+                    throw IllegalStateException("无法收回共享文件夹授权。", error)
+                }
+            if (!revoked) {
+                throw IllegalStateException("无法收回共享文件夹授权。")
+            }
+        }
+    }
+
+    fun resolveBridgeBinding(
+        owner: String,
+        profile: String,
+        serverOrigin: String?,
+        store: MobileGrantStore,
+        nowWallMs: Long = System.currentTimeMillis(),
+    ): PhoneBridgeFolderBinding? {
+        val normalizedOrigin = serverOrigin?.trim()?.removeSuffix("/")?.takeIf { it.isNotBlank() }
+        val matchingSubjects =
+            store.registeredSubjects().filter { subject ->
+                subject.accountIdentity == owner &&
+                    subject.botProfile == profile &&
+                    (normalizedOrigin == null || subject.normalizedOrigin == normalizedOrigin)
+            }
+        val activeFilesGrants =
+            matchingSubjects.flatMap { subject ->
+                store.activeGrantsFor(subject, nowWallMs).filter { it.capability == MobileCapability.FILES }
+            }
+        val storedAny = folder(owner, profile)
+        if (storedAny != null && !canUseStoredFolderForOrigin(storedAny, normalizedOrigin)) {
+            return null
+        }
+        if (activeFilesGrants.isEmpty()) {
+            return storedAny?.takeIf(::current)?.let { PhoneBridgeFolderBinding(it) }
+        }
+        val effectiveScope =
+            resolveEffectiveFilesBridgeScope(activeFilesGrants, nowWallMs, normalizedOrigin) ?: return null
+        val authorizedRoots = effectiveScope.authorizedRoots
+        if (authorizedRoots.size == 1) {
+            return resolveForBridge(owner, profile, serverOrigin, store, nowWallMs)?.let { PhoneBridgeFolderBinding(it) }
+        }
+        val siteOrigin = effectiveScope.siteOrigin
+        val authorizedEntries =
+            multi
+                .listFolders(owner, profile)
+                .filter { rawSiteMatchesOrigin(it.siteKey, siteOrigin) && it.treeUri in authorizedRoots }
+                .sortedBy { it.writable }
+                .distinctBy { it.treeUri }
+        if (authorizedEntries.isEmpty()) return null
+        val baseDeviceId = storedAny?.deviceId ?: phoneTextDigest("$owner\u0000$profile\u0000$siteOrigin").take(32)
+        val siteDigest = phoneTextDigest(siteOrigin)
+        val heldPerms = resolver.persistedUriPermissions
+        val mounted =
+            assignUniqueMountNames(authorizedEntries).mapNotNull { (mountName, entry) ->
+                val parsed = runCatching { Uri.parse(entry.treeUri) }.getOrNull() ?: return@mapNotNull null
+                if (!isSafeSharedFolderTreeUri(app, parsed)) return@mapNotNull null
+                val perm = heldPerms.firstOrNull { it.uri == parsed && it.isReadPermission } ?: return@mapNotNull null
+                val wantsWrite = entry.treeUri in effectiveScope.writableRoots
+                val editable = wantsWrite && perm.isWritePermission && entry.writable
+                val rootFolder =
+                    PhoneFolder(
+                        owner = owner,
+                        profile = profile,
+                        uri = parsed,
+                        label = mountName,
+                        deviceId = baseDeviceId,
+                        edit = editable,
+                        revision = entry.revision,
+                        siteKey = siteDigest,
+                    )
+                PhoneMountedRoot(mountName, rootFolder)
+            }
+        if (mounted.isEmpty()) return null
+        val primaryRev =
+            phoneTextDigest(
+                mounted.joinToString("|") { "${it.mountName}:${it.folder.uri}:${it.folder.edit}:${it.folder.revision}" },
+            )
+        val primary =
+            mounted.first().folder.copy(
+                label = "共享文件夹",
+                edit = mounted.any { it.folder.edit },
+                revision = primaryRev,
+            )
+        return PhoneBridgeFolderBinding(primary = primary, mountedRoots = mounted)
+    }
+
+    fun resolveForBridge(
+        owner: String,
+        profile: String,
+        serverOrigin: String?,
+        store: MobileGrantStore,
+        nowWallMs: Long = System.currentTimeMillis(),
+    ): PhoneFolder? {
+        val normalizedOrigin = serverOrigin?.trim()?.removeSuffix("/")?.takeIf { it.isNotBlank() }
+        val matchingSubjects =
+            store.registeredSubjects().filter { subject ->
+                subject.accountIdentity == owner &&
+                    subject.botProfile == profile &&
+                    (normalizedOrigin == null || subject.normalizedOrigin == normalizedOrigin)
+            }
+        val activeFilesGrants =
+            matchingSubjects.flatMap { subject ->
+                store.activeGrantsFor(subject, nowWallMs).filter { it.capability == MobileCapability.FILES }
+            }
+        val storedAny = folder(owner, profile)
+        if (storedAny != null && !canUseStoredFolderForOrigin(storedAny, normalizedOrigin)) {
+            // Never expose or overwrite a folder owned by another server origin.
+            return null
+        }
+        if (activeFilesGrants.isEmpty()) {
+            return storedAny?.takeIf(::current)
+        }
+        val effectiveScope =
+            resolveEffectiveFilesBridgeScope(activeFilesGrants, nowWallMs, normalizedOrigin) ?: return null
+        val authorizedRoots = effectiveScope.authorizedRoots
+        val storedUri = storedAny?.uri?.toString()
+        val siteOrigin = effectiveScope.siteOrigin
+        val multiEntries = multi.listFolders(owner, profile)
+        val chosenUri = resolveBridgeFolderSelection(storedUri, authorizedRoots) ?: return null
+        val wantsWrite = chosenUri in effectiveScope.writableRoots
+        val unionGrant =
+            effectiveScope.newestPermittingGrant.copy(
+                dataScope =
+                    effectiveScope.newestPermittingGrant.dataScope.copy(
+                        fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS,
+                        fileRoots = authorizedRoots,
+                    ),
+            )
+        if (storedAny != null && storedUri == chosenUri) {
+            if (!current(storedAny)) return null
+            val entriesForUri = multiEntries.filter { it.treeUri == storedUri }
+            val hasMatchingOrigin = entriesForUri.any { rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+            val hasOtherOrigin = entriesForUri.any { it.siteKey.isNotBlank() && !rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+            if (hasOtherOrigin && !hasMatchingOrigin) return null
+            val effectiveEdit =
+                effectiveBridgeFolderEdit(
+                    storedEdit = storedAny.edit,
+                    wantsWrite = wantsWrite,
+                    multiEntries = multiEntries,
+                    targetUri = storedUri,
+                    siteOrigin = siteOrigin,
+                )
+            return if (effectiveEdit == storedAny.edit) storedAny else storedAny.copy(edit = effectiveEdit)
+        }
+        val resolvedRoot =
+            resolveRootForRequestPath(
+                selectedRoots = multiEntries,
+                storedRootUri = storedUri,
+                requestPath = null,
+                serverOrigin = siteOrigin,
+                grant = unionGrant,
+                nowWallMs = nowWallMs,
+            )
+        if (!bridgeMultiEntryAllowsOrigin(multiEntries, chosenUri, siteOrigin, resolvedRoot)) {
+            return null
+        }
+        val parsed = runCatching { Uri.parse(chosenUri) }.getOrNull() ?: return null
+        if (!isSafeSharedFolderTreeUri(app, parsed)) return null
+        val perm = resolver.persistedUriPermissions.firstOrNull { it.uri == parsed && it.isReadPermission } ?: return null
+        val effectiveEdit =
+            effectiveBridgeFolderEdit(
+                storedEdit = perm.isWritePermission,
+                wantsWrite = wantsWrite,
+                multiEntries = multiEntries,
+                targetUri = chosenUri,
+                siteOrigin = siteOrigin,
+            )
+        return runCatching {
+            choose(owner, profile, parsed, edit = effectiveEdit, site = siteOrigin, valid = { true })
+        }.getOrNull()
+    }
+
+    fun fileExists(
+        folder: PhoneFolder,
+        relativePath: String,
+    ): Boolean? {
+        if (!phonePath(relativePath)) return null
+        return runCatching {
+            var currentDocId = DocumentsContract.getTreeDocumentId(folder.uri)
+            val parts = relativePath.split('/')
+            for ((idx, part) in parts.withIndex()) {
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(folder.uri, currentDocId)
+                var nextDocId: String? = null
+                var nextMime: String? = null
+                resolver
+                    .query(
+                        childrenUri,
+                        arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE),
+                        null,
+                        null,
+                        null,
+                    )?.use { cursor ->
+                        while (cursor.moveToNext()) {
+                            if (cursor.getString(1) == part) {
+                                nextDocId = cursor.getString(0)
+                                nextMime = cursor.getString(2)
+                                break
+                            }
+                        }
+                    } ?: return null
+                val foundId = nextDocId ?: return false
+                if (idx == parts.lastIndex) {
+                    return nextMime != Document.MIME_TYPE_DIR
+                }
+                if (nextMime != Document.MIME_TYPE_DIR) return false
+                currentDocId = foundId
+            }
+            false
+        }.getOrNull()
     }
 
     fun remove(value: PhoneFolder) =
@@ -311,6 +1316,102 @@ internal class PhoneFolders(
     }
 }
 
+internal fun syncPhoneFolderWithFilesGrant(
+    context: Context,
+    subject: MobileGrantSubject,
+    grant: MobileCapabilityGrant?,
+    onChanged: (() -> Unit)? = null,
+    regrantedWritableRoots: Set<String> = emptySet(),
+): Result<Unit> {
+    val folders = PhoneFolders(context)
+    val old = folders.folder(subject.accountIdentity, subject.botProfile)
+    if (old != null && !folderMatchesSiteOrigin(old.siteKey, subject.normalizedOrigin)) {
+        // Another server owns this (owner, profile) folder; never tear it down or invalidate its bridge.
+        return Result.success(Unit)
+    }
+    val activePermit =
+        grant?.takeIf {
+            it.capability == MobileCapability.FILES &&
+                it.duration != MobileGrantDuration.DENY &&
+                it.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
+                it.dataScope.fileRoots.isNotEmpty()
+        }
+    val syncResult =
+        runCatching {
+            if (activePermit == null) {
+                if (old != null) {
+                    PhonePermissions.dismiss(old)
+                    folders.remove(old)
+                }
+                folders.revokeMultiForOrigin(subject.accountIdentity, subject.botProfile, subject.normalizedOrigin)
+            } else {
+                val roots = activePermit.dataScope.fileRoots
+                for (root in roots) {
+                    val parsed = Uri.parse(root)
+                    if (!isSafeSharedFolderTreeUri(context, parsed)) {
+                        throw IllegalArgumentException("不允许选择应用私有目录，请选择外部共享文件夹。")
+                    }
+                }
+                val multi = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                val writableUris =
+                    context.contentResolver.persistedUriPermissions
+                        .filter { it.isReadPermission && it.isWritePermission }
+                        .mapTo(mutableSetOf()) { it.uri.toString() }
+                syncMultiFolderRootsForGrant(
+                    multi = multi,
+                    owner = subject.accountIdentity,
+                    profile = subject.botProfile,
+                    grant = activePermit,
+                    site = subject.normalizedOrigin,
+                    hasOsWritePermission = { it in writableUris },
+                    writableRegrantRoots = regrantedWritableRoots,
+                )
+                val ops = activePermit.effectiveSupportedOperations()
+                val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
+                if (old != null && old.uri.toString() !in roots) {
+                    PhonePermissions.dismiss(old)
+                    folders.remove(old)
+                } else if (old != null && old.edit && !wantsWrite) {
+                    PhonePermissions.dismiss(old)
+                    folders.revokeWrites(old)
+                }
+                val singleUri = roots.singleOrNull()
+                val shouldRechooseWritable =
+                    old != null &&
+                        old.uri.toString() == singleUri &&
+                        !old.edit &&
+                        wantsWrite &&
+                        singleUri in writableUris &&
+                        singleUri in regrantedWritableRoots
+                if (singleUri != null && (old == null || old.uri.toString() != singleUri || shouldRechooseWritable)) {
+                    val parsed = Uri.parse(singleUri)
+                    val edit = wantsWrite && singleUri in writableUris
+                    folders.choose(
+                        owner = subject.accountIdentity,
+                        profile = subject.botProfile,
+                        tree = parsed,
+                        edit = edit,
+                        site = subject.normalizedOrigin,
+                        valid = { true },
+                    )
+                }
+            }
+        }
+    runCatching {
+        DashboardSessions
+            .get(context)
+            .account
+            ?.takeIf {
+                it.storage.identity == subject.accountIdentity &&
+                    folderMatchesSiteOrigin(phoneTextDigest(it.api.origin.toString()), subject.normalizedOrigin)
+            }?.api
+            ?.nativeGateway
+            ?.forgetPhoneAccess(subject.botProfile)
+    }
+    onChanged?.invoke()
+    return syncResult
+}
+
 internal fun phoneFolderMatchesOwnerProfile(
     recordId: String,
     record: JSONObject,
@@ -329,6 +1430,7 @@ internal class PhoneTree(
     private val folder: PhoneFolder,
     private val request: PhoneFileRequest,
     private val records: PhoneBackupRecords? = null,
+    private val mountedRoots: List<PhoneMountedRoot> = emptyList(),
     private val valid: () -> Boolean,
 ) {
     private class Item(
@@ -337,6 +1439,8 @@ internal class PhoneTree(
         val dir: Boolean,
         val size: Long,
         val modified: Long,
+        val tree: Uri,
+        val ownerFolder: PhoneFolder,
     ) {
         var digest: ByteArray? = null
         var version: StageVersion? = null
@@ -355,12 +1459,43 @@ internal class PhoneTree(
 
     fun manifest(): JSONArray {
         guard()
-        val root = Item("", tree.root(), true, 0L, 0L)
-        val remaining = ArrayDeque(listOf(root))
-        val seen = mutableSetOf(root.uri)
-        index[""] = root
+        val remaining = ArrayDeque<Item>()
+        val seen = mutableSetOf<Uri>()
         val rows = JSONArray()
         var chars = 0
+        if (mountedRoots.isNotEmpty()) {
+            for (mount in mountedRoots) {
+                if (!request.visible(mount.mountName, true)) continue
+                val mountItem =
+                    Item(
+                        path = mount.mountName,
+                        uri = mount.folder.uri.root(),
+                        dir = true,
+                        size = 0L,
+                        modified = 0L,
+                        tree = mount.folder.uri,
+                        ownerFolder = mount.folder,
+                    )
+                chars += mountItem.path.length
+                if (chars > 750_000 || items.size >= 8192) limit()
+                check(seen.add(mountItem.uri) && !index.containsKey(mountItem.path))
+                items.add(mountItem)
+                index[mountItem.path] = mountItem
+                rows.put(
+                    JSONObject()
+                        .put("path", mountItem.path)
+                        .put("dir", true)
+                        .put("size", 0L)
+                        .put("time", 0L),
+                )
+                remaining.addLast(mountItem)
+            }
+        } else {
+            val root = Item("", tree.root(), true, 0L, 0L, tree, folder)
+            seen.add(root.uri)
+            index[""] = root
+            remaining.addLast(root)
+        }
         while (remaining.isNotEmpty()) {
             val parent = remaining.removeFirst()
             for (item in children(parent)) {
@@ -386,7 +1521,7 @@ internal class PhoneTree(
 
     private fun children(parent: Item): List<Item> {
         guard()
-        val listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent.uri))
+        val listing = DocumentsContract.buildChildDocumentsUriUsingTree(parent.tree, DocumentsContract.getDocumentId(parent.uri))
         val columns =
             arrayOf(
                 Document.COLUMN_DOCUMENT_ID,
@@ -404,7 +1539,7 @@ internal class PhoneTree(
                     val basename = checkNotNull(cursor.getString(1))
                     val path = if (parent.path.isEmpty()) basename else "${parent.path}/$basename"
                     if ('/' in basename || !phonePath(path)) throw FolderProblem("文件名无法识别", "Invalid document name")
-                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, checkNotNull(cursor.getString(0)))
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(parent.tree, checkNotNull(cursor.getString(0)))
                     add(
                         Item(
                             path,
@@ -412,6 +1547,8 @@ internal class PhoneTree(
                             cursor.getString(2) == Document.MIME_TYPE_DIR,
                             if (cursor.isNull(3)) -1L else cursor.getLong(3),
                             cursor.getLong(4),
+                            parent.tree,
+                            parent.ownerFolder,
                         ),
                     )
                 }
@@ -453,11 +1590,20 @@ internal class PhoneTree(
     /** Writes never trust paths or provider IDs supplied by the worker. Only one file can change per confirmation. */
     fun prepare(changes: JSONArray): PhoneWrite {
         guard()
-        if (!folder.edit) throw FolderProblem("文件夹为只读", "The user granted read-only access")
         if (changes.length() != 1) throw FolderProblem("请一次修改一个文件", "Only one file may change per approval")
         val change = changes.getJSONObject(0)
         val path = change.getString("path")
-        check(request.canSave(path) && phonePath(path) && !change.getBoolean("dir"))
+        val (targetFolder, targetRelativePath) =
+            if (mountedRoots.isNotEmpty()) {
+                val (mount, relPath) =
+                    resolveMountedChildWrite(mountedRoots, path)
+                        ?: throw FolderProblem("请先选择具体的共享文件夹", "Select an authorized folder mount before writing")
+                mount.folder to relPath
+            } else {
+                folder to path
+            }
+        if (!targetFolder.edit) throw FolderProblem("文件夹为只读", "The user granted read-only access")
+        check(request.canSave(path) && phonePath(path) && phonePath(targetRelativePath) && !change.getBoolean("dir"))
         val content = Base64.decode(change.getString("body"), Base64.NO_WRAP)
         if (content.size > PHONE_FILE_LIMIT) limit()
         val previous = index[path]
@@ -465,7 +1611,14 @@ internal class PhoneTree(
         check(actual?.uri == previous?.uri && actual?.dir != true)
         val original = actual?.let(::loadForChange)
         check(previous?.digest == null || digest(checkNotNull(original)).contentEquals(previous.digest))
-        return PhoneWrite(path, content, original, actual?.version)
+        return PhoneWrite(
+            path = path,
+            contents = content,
+            previous = original,
+            previousVersion = actual?.version,
+            targetFolder = if (mountedRoots.isNotEmpty()) targetFolder else null,
+            targetRelativePath = targetRelativePath,
+        )
     }
 
     private fun versionAt(uri: Uri): StageVersion =
@@ -498,8 +1651,16 @@ internal class PhoneTree(
     }
 
     private fun fresh(path: String): Item? {
-        var parent = index.getValue("")
-        val segments = path.split('/')
+        var parent: Item
+        val segments: List<String>
+        if (mountedRoots.isNotEmpty()) {
+            val (mount, relPath) = resolveMountedChildWrite(mountedRoots, path) ?: return null
+            parent = index.getValue(mount.mountName)
+            segments = relPath.split('/')
+        } else {
+            parent = index.getValue("")
+            segments = path.split('/')
+        }
         for ((i, segment) in segments.withIndex()) {
             val target = if (parent.path.isBlank()) segment else "${parent.path}/$segment"
             val matches = children(parent).filter { it.path == target }
@@ -515,13 +1676,16 @@ internal class PhoneTree(
     // comparison, installation and verification together, on the IO dispatcher.
     fun save(write: PhoneWrite) =
         synchronized(saveLock) {
-            PhoneFolders.duringSave(tree) { replace(write) }
+            val targetTree = (write.targetFolder ?: folder).uri
+            PhoneFolders.duringSave(targetTree) { replace(write) }
         }
 
     private fun replace(write: PhoneWrite) {
+        val targetFolder = write.targetFolder ?: folder
         guard()
-        check(folder.edit && request.canSave(write.path) && phonePath(write.path))
+        check(targetFolder.edit && request.canSave(write.path) && phonePath(write.path))
         val parent = index.getValue(write.path.substringBeforeLast('/', ""))
+        check(parent.tree == targetFolder.uri)
         val name = write.path.substringAfterLast('/')
         val key = UUID.randomUUID().toString()
         val staging = parent.child("Hermes-$key.tmp")
@@ -543,7 +1707,7 @@ internal class PhoneTree(
         check(fresh(staging) == null && fresh(original) == null)
         guard()
         val stageRecord = "stage:$key"
-        records?.begin(folder.owner, stageRecord)
+        records?.begin(targetFolder.owner, stageRecord)
         val backup = PhoneRenameAttempt()
         val installation = PhoneRenameAttempt()
         var backupRecorded = false
@@ -582,7 +1746,7 @@ internal class PhoneTree(
                 retained =
                     move(existing, original, checkNotNull(write.previous), backup) {
                         proof.verify(::guard)
-                        records?.begin(folder.owner, key)
+                        records?.begin(targetFolder.owner, key)
                         backupRecorded = true
                         guard()
                         checkNotNull(write.previousVersion)
@@ -591,7 +1755,7 @@ internal class PhoneTree(
             val saved =
                 move(ready, write.path, write.contents, installation) {
                     val version = proof.verify(::guard)
-                    records?.prepareInstallation(folder.owner, key)
+                    records?.prepareInstallation(targetFolder.owner, key)
                     guard()
                     version
                 }
@@ -603,7 +1767,7 @@ internal class PhoneTree(
             nameIssue = (failure as? FolderProblem)?.nameIssue
             // A revoked session cannot make more reads or install any new data.
             // Only allow local recovery of these two randomly named documents.
-            val repair = PhoneTree(resolver, folder, request) { true }
+            val repair = PhoneTree(resolver, targetFolder, request, mountedRoots = mountedRoots) { true }
             repair.index.putAll(index)
             if (backupRecorded && write.previous != null) {
                 val restoration = PhoneRenameAttempt()
@@ -647,7 +1811,7 @@ internal class PhoneTree(
             throw failure
         } finally {
             evidence?.close()
-            records?.finishStage(folder.owner, key, stageGone, installation, nameIssue)
+            records?.finishStage(targetFolder.owner, key, stageGone, installation, nameIssue)
         }
         retained?.let {
             val removed = cleanup(it, checkNotNull(write.previous), index.getValue(write.path))
@@ -708,7 +1872,7 @@ internal class PhoneTree(
         if (destination.substringBeforeLast('/', "") != parentPath) uncertain()
         val parent = index[parentPath] ?: uncertain()
         val parentId = DocumentsContract.getDocumentId(parent.uri)
-        val listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        val listing = DocumentsContract.buildChildDocumentsUriUsingTree(parent.tree, parentId)
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME)
         val names =
             PhoneRenameNames(
@@ -796,4 +1960,6 @@ internal class PhoneWrite(
     val contents: ByteArray,
     val previous: ByteArray?,
     val previousVersion: StageVersion?,
+    val targetFolder: PhoneFolder? = null,
+    val targetRelativePath: String = path,
 )

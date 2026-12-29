@@ -378,7 +378,11 @@ private fun SharedContentPreviews(
     batch.importNotice?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     val processed = batch.attachments.filter { it.isImage && it.processedCopy }
     if (processed.isNotEmpty()) {
-        Text("${processed.size} 张图片$PROCESSED_PHOTO_NOTICE", color = p.ink, style = MaterialTheme.typography.bodySmall)
+        Text(
+            "${processed.size} 张图片${processedPhotoNoticeFor(processed)}",
+            color = p.ink,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
     if (batch.text.isNotBlank()) {
         Text(batch.text, Modifier.padding(bottom = 8.dp), color = p.ink, maxLines = 4, overflow = TextOverflow.Ellipsis)

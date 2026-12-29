@@ -61,7 +61,7 @@ internal fun LegacyDraftRecovery(session: SessionState) {
                     Text(file.name)
                     if (file.processedCopy) {
                         Text(
-                            PROCESSED_PHOTO_NOTICE,
+                            processedPhotoNoticeFor(file),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

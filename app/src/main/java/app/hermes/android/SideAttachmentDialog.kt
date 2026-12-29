@@ -234,7 +234,7 @@ internal fun SideAttachmentDialog(
                             Text(file.name)
                             if (file.processedCopy && file.isImage) {
                                 Text(
-                                    PROCESSED_PHOTO_NOTICE,
+                                    processedPhotoNoticeFor(file),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }

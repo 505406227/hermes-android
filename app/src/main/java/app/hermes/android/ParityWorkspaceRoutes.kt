@@ -1561,6 +1561,7 @@ internal fun ParityRouteHost(
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
     onUnauthorized: (Int) -> Unit,
+    onOpenStorageUsage: (() -> Unit)? = null,
     artifactTracker: ArtifactDiscoveryTracker? = null,
 ) {
     val context = LocalContext.current
@@ -1950,6 +1951,7 @@ internal fun ParityRouteHost(
                     themeLibrary = themeLibrary,
                     themePreferences = themePreferences,
                     onCopyText = copyText,
+                    onOpenStorageUsage = onOpenStorageUsage,
                     onBack = onDismiss,
                 )
             ParityRoute.LanguageSettings -> {
@@ -4265,6 +4267,7 @@ private fun ParityThemeGalleryRoute(
     themeLibrary: ThemeLibrary,
     themePreferences: HermesThemePreferences,
     onCopyText: (String) -> Unit,
+    onOpenStorageUsage: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     ProfileSettingsAppearance(
@@ -4273,6 +4276,7 @@ private fun ParityThemeGalleryRoute(
         themeLibrary = themeLibrary,
         transfer = transfer,
         onCopyText = onCopyText,
+        onOpenStorageUsage = onOpenStorageUsage,
     )
 }
 

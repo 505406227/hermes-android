@@ -256,6 +256,8 @@ internal fun List<SavedSession>.byDraftSlot(conflicts: Set<String>): Map<String,
     return result
 }
 
+internal const val KEY_SESSIONS_CORRUPT_BACKUP_PREFIX = "mo_sessions_v2_corrupt:"
+
 internal enum class SavedSessionSource {
     NONE,
     V2,
@@ -268,6 +270,10 @@ internal data class SavedSessionIndexSnapshot(
     val hasRawV2Key: Boolean,
     val hasLegacyKeys: Boolean,
     val legacyArchiveDraftSlots: Map<String, String> = emptyMap(),
+    val migratedLegacySessionId: String? = null,
+    val preservedUnparsedV2Rows: List<Any> = emptyList(),
+    val hasCorruptRawV2: Boolean = false,
+    val corruptRawV2: String? = null,
 ) {
     val diskHasEntries: Boolean
         get() = hasRawV2Key || source == SavedSessionSource.LEGACY
@@ -284,14 +290,20 @@ internal fun readSavedSessionIndex(
     val raw = prefs.getString(KEY_SESSIONS, null)
     val hasRawV2Key = raw != null
     val hasLegacyKeys = LegacySessionData.hasSingleSlot(prefs)
+    val unparsedRows = mutableListOf<Any>()
+    var hasCorruptRawV2 = false
     if (!raw.isNullOrBlank()) {
         val arr = runCatching { JSONArray(raw) }.getOrNull()
         if (arr != null) {
             val decoded = ArrayList<SavedSession>(arr.length())
             val archiveDrafts = mutableMapOf<String, SavedSession>()
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val item = decodeSavedSession(obj) ?: continue
+                val obj = arr.optJSONObject(i)
+                val item = obj?.let(::decodeSavedSession)
+                if (obj == null || item == null) {
+                    unparsedRows.add(arr.opt(i) ?: JSONObject.NULL)
+                    continue
+                }
                 if (LegacySessionData.usesUnsplitDraftSlot(obj)) {
                     archiveDrafts[localSessionSlot(item.botProfile, item.sid, false)] = item
                 }
@@ -306,8 +318,13 @@ internal fun readSavedSessionIndex(
                     hasRawV2Key = true,
                     hasLegacyKeys = hasLegacyKeys,
                     legacyArchiveDraftSlots = archiveDrafts.mapValues { it.value.separateDraft(conflicts).localSlot },
+                    migratedLegacySessionId = null,
+                    preservedUnparsedV2Rows = unparsedRows,
+                    hasCorruptRawV2 = false,
                 )
             }
+        } else {
+            hasCorruptRawV2 = true
         }
     }
     val item = LegacySessionData.readSingleSlot(prefs, now)
@@ -319,6 +336,10 @@ internal fun readSavedSessionIndex(
             hasLegacyKeys = true,
             legacyArchiveDraftSlots =
                 if (item.localArchive) mapOf(localSessionSlot(item.botProfile, item.sid, false) to item.localSlot) else emptyMap(),
+            migratedLegacySessionId = item.sid,
+            preservedUnparsedV2Rows = unparsedRows,
+            hasCorruptRawV2 = hasCorruptRawV2,
+            corruptRawV2 = if (hasCorruptRawV2) raw else null,
         )
     }
     return SavedSessionIndexSnapshot(
@@ -326,26 +347,42 @@ internal fun readSavedSessionIndex(
         source = SavedSessionSource.NONE,
         hasRawV2Key = hasRawV2Key,
         hasLegacyKeys = hasLegacyKeys,
+        migratedLegacySessionId = null,
+        preservedUnparsedV2Rows = unparsedRows,
+        hasCorruptRawV2 = hasCorruptRawV2,
+        corruptRawV2 = if (hasCorruptRawV2) raw else null,
     )
 }
 
 /**
- * 把会话索引变更写入调用方提供的 Editor；若磁盘仍留有旧单槽键，
- * 在同一个 Editor、同一次提交中清理，保证迁移原子生效且不复活旧键。
+ * 把会话索引变更写入调用方提供的 Editor；保留无法解析的未来格式行与损坏原文，
+ * 仅在本次确从旧单槽迁入且对应会话已写入时清理旧单槽键。
  */
 internal fun writeSavedSessionIndex(
     editor: SharedPreferences.Editor,
     sessions: List<SavedSession>,
     snapshot: SavedSessionIndexSnapshot,
+    now: Long = System.currentTimeMillis(),
 ) {
     val arr = JSONArray()
     sessions.forEach { arr.put(encodeSavedSession(it)) }
+    snapshot.preservedUnparsedV2Rows.forEach { arr.put(it) }
     if (arr.length() == 0) {
-        editor.remove(KEY_SESSIONS)
+        if (!snapshot.hasCorruptRawV2) {
+            editor.remove(KEY_SESSIONS)
+        }
     } else {
+        if (snapshot.hasCorruptRawV2 && snapshot.corruptRawV2 != null) {
+            editor.putString("$KEY_SESSIONS_CORRUPT_BACKUP_PREFIX$now", snapshot.corruptRawV2)
+        }
         editor.putString(KEY_SESSIONS, arr.toString())
     }
-    if (snapshot.hasLegacyKeys) LegacySessionData.clearSingleSlot(editor)
+    if (snapshot.source == SavedSessionSource.LEGACY &&
+        snapshot.migratedLegacySessionId != null &&
+        sessions.any { it.sid == snapshot.migratedLegacySessionId }
+    ) {
+        LegacySessionData.clearSingleSlot(editor)
+    }
 }
 
 /**

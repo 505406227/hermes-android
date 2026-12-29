@@ -125,7 +125,7 @@ internal fun DroppedPhotoPreview(
                 )
                 if (item.processedCopy) {
                     Text(
-                        PROCESSED_PHOTO_NOTICE,
+                        processedPhotoNoticeFor(item),
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }

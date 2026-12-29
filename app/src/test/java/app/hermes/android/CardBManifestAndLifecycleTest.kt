@@ -357,7 +357,11 @@ class CardBManifestAndLifecycleTest {
                 store.upsert(grant("g-loc", MobileCapability.LOCATION, allowBackground = true))
                 store.upsert(grant("g-con", MobileCapability.CONTACTS, allowBackground = true))
                 store.upsert(grant("g-hlt", MobileCapability.HEALTH, allowBackground = true))
-                val wire = ConnectorWireRegistration.fromActiveGrants(store.activeGrantsFor(subject, 2_000L))
+                val wire =
+                    ConnectorWireRegistration.fromActiveGrants(
+                        grants = store.activeGrantsFor(subject, 2_000L),
+                        writableCalendarIds = setOf("cal-work"),
+                    )
 
                 server.enqueue(jsonResponse("""{"status":"registered"}"""))
                 val fp1 = client.register(binding, wire)

@@ -93,6 +93,7 @@ internal fun ThemeGalleryScreen(
     onSaveFavorite: (() -> Unit)? = null,
     onResetDefault: (() -> Unit)? = null,
     onOpenWallpaper: (() -> Unit)? = null,
+    onOpenStorageUsage: (() -> Unit)? = null,
     onPreviewImport: ((ThemeImport) -> Unit)? = null,
     onInstallPacksResult: ((List<HermesThemePackSpec>) -> Boolean)? = null,
     onFeedback: ((String) -> Unit)? = null,
@@ -258,6 +259,9 @@ internal fun ThemeGalleryScreen(
 
         if (onOpenWallpaper != null) {
             ProfileSettingsRow("背景壁纸", activePack.wallpaperKind.label, onClick = onOpenWallpaper)
+        }
+        if (onOpenStorageUsage != null) {
+            ProfileSettingsRow("存储空间占用", "临时文件、离线缓存与空间统计", onClick = onOpenStorageUsage)
         }
 
         if (effectiveEntries.isNotEmpty()) {

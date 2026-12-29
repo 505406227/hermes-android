@@ -42,7 +42,7 @@ internal fun ImageSteerDialog(
                     Text("图片 · ${item.name}")
                     if (item.processedCopy) {
                         Text(
-                            PROCESSED_PHOTO_NOTICE,
+                            processedPhotoNoticeFor(item),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

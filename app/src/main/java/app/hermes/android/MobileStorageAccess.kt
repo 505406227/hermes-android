@@ -134,6 +134,8 @@ internal interface StorageGrantBackend {
     )
 
     fun isAllFilesAccessGranted(): Boolean
+
+    fun isAllowedTreeUri(treeUri: String): Boolean = treeUri.startsWith("content://")
 }
 
 internal data class StorageReconciliationReport(
@@ -200,7 +202,9 @@ internal class MultiFolderStorageManager(
         require(owner.isNotBlank() && profile.isNotBlank() && siteKey.isNotBlank()) {
             "owner, profile, and siteKey are required"
         }
-        require(treeUri.startsWith("content://")) { "SAF treeUri must be a content:// URI" }
+        require(treeUri.startsWith("content://") && backend.isAllowedTreeUri(treeUri)) {
+            "SAF treeUri must be an external content:// tree URI"
+        }
         return synchronized(lock) {
             check(valid())
             val all = loadAllStrict().toMutableList()
@@ -556,11 +560,15 @@ internal class AndroidStorageGrantBackend(
             )
         }
 
+    override fun isAllowedTreeUri(treeUri: String): Boolean =
+        runCatching { isSafeSharedFolderTreeUri(app, Uri.parse(treeUri)) }.getOrDefault(false)
+
     override fun takePersistablePermission(
         treeUri: String,
         writable: Boolean,
     ) {
         val uri = Uri.parse(treeUri)
+        require(isSafeSharedFolderTreeUri(app, uri)) { "不允许选择应用私有目录，请选择外部共享文件夹。" }
         val flags =
             Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0

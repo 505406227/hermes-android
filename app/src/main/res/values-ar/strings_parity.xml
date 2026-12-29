@@ -563,6 +563,10 @@
     <string name="parity_setup_other_channels_hint">WhatsApp وSlack وDiscord وغيرها</string>
     <string name="parity_setup_storage">البيانات والتخزين</string>
     <string name="parity_setup_storage_hint">ذاكرة التخزين المؤقت وتحرير المساحة وتصدير البيانات</string>
+    <string name="parity_setup_storage_usage">مساحة التخزين</string>
+    <string name="parity_setup_storage_usage_hint">الملفات المؤقتة والذاكرة المؤقتة دون اتصال</string>
+    <string name="parity_setup_legacy_records">تنظيف السجلات القديمة</string>
+    <string name="parity_setup_legacy_records_hint">معاينة وتنظيف السجلات المحلية القديمة المنقولة</string>
     <string name="parity_setup_diagnostics">تشخيص النظام</string>
     <string name="parity_setup_diagnostics_hint">تشغيل الخدمات وإيقافها وفحص حالتها واستعادة النسخ الاحتياطية</string>
     <string name="parity_setup_logs">سجلات التشغيل</string>

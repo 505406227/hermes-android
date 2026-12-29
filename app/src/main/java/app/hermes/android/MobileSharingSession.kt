@@ -21,7 +21,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.time.Instant
-import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -101,6 +100,14 @@ internal class LocalCalendarSource(
     }
 }
 
+internal fun readAndroidWritableCalendarIds(context: Context): Set<String> =
+    if (context.canWriteMobileCalendar()) {
+        runCatching { context.writableMobileCalendars().mapTo(mutableSetOf()) { it.id.toString() } }
+            .getOrDefault(emptySet())
+    } else {
+        emptySet()
+    }
+
 internal class MobileSharingSession(
     private val context: Context,
     private val account: DashboardAccount,
@@ -118,6 +125,7 @@ internal class MobileSharingSession(
     private val phone: PhoneLock = AndroidPhoneLock(context),
     private val grantStore: MobileGrantStore? = null,
     private val grantCoordinator: MobileExecutionCoordinator? = null,
+    private val writableCalendarIdsProvider: () -> Set<String> = { readAndroidWritableCalendarIds(context) },
     private val allowBackground: Boolean = false,
     private val allowScreenLocked: Boolean = false,
     private val confirmForegroundAction: (suspend (MobileClaimedRequest, MobileGrantDecision.RequireConfirmation) -> Boolean)? = null,
@@ -360,9 +368,11 @@ internal class MobileSharingSession(
                     ConnectorWireRegistration.empty()
                 } else {
                     val availableCalendars = readAvailableCalendars()
+                    val writableCalendarIds = writableCalendarIdsProvider()
                     ConnectorWireRegistration.fromActiveGrants(
                         grants = liveStore.activeGrantsFor(subject),
                         availableCalendarIds = availableCalendars.keys,
+                        writableCalendarIds = writableCalendarIds,
                         calendarAliasResolver = { id, writable ->
                             ConnectorCalendarAlias(
                                 id = id,
@@ -420,12 +430,14 @@ internal class MobileSharingSession(
             return
         }
         val availableCalendars = withContext(Dispatchers.IO) { readAvailableCalendars() }
+        val writableCalendarIds = withContext(Dispatchers.IO) { writableCalendarIdsProvider() }
         val eligibility =
             evaluateConnectorBackgroundEligibility(
                 store = liveStore,
                 subject = expectedSubject,
                 screenUnlocked = true,
                 availableCalendarIds = availableCalendars.keys,
+                writableCalendarIds = writableCalendarIds,
                 calendarAliasResolver = { id, writable ->
                     ConnectorCalendarAlias(
                         id = id,
@@ -456,10 +468,12 @@ internal class MobileSharingSession(
                 check(account.api.reminderOwner(account.storage.key) == account.reminderOwner)
             }
         val latestCalendars = withContext(Dispatchers.IO) { readAvailableCalendars() }
+        val latestWritableIds = withContext(Dispatchers.IO) { writableCalendarIdsProvider() }
         val latestWire =
             ConnectorWireRegistration.fromActiveGrants(
                 grants = liveStore.activeGrantsFor(expectedSubject),
                 availableCalendarIds = latestCalendars.keys,
+                writableCalendarIds = latestWritableIds,
                 calendarAliasResolver = { id, writable ->
                     ConnectorCalendarAlias(
                         id = id,
@@ -610,11 +624,13 @@ internal class MobileSharingSession(
         }
         val policyEngine = liveStore?.let { MobileGrantPolicyEngine(it, liveCoordinator) }
         val availableCalendars = readAvailableCalendars()
+        val writableCalendarIds = writableCalendarIdsProvider()
         val activeWire =
             liveStore?.let { store ->
                 ConnectorWireRegistration.fromActiveGrants(
                     grants = store.activeGrantsFor(subject),
                     availableCalendarIds = availableCalendars.keys,
+                    writableCalendarIds = writableCalendarIds,
                     calendarAliasResolver = { id, writable ->
                         ConnectorCalendarAlias(
                             id = id,
@@ -647,7 +663,7 @@ internal class MobileSharingSession(
                             allowedCalendarIds = setOf(targetCal.id.toString()),
                             calendarFingerprint = targetCal.fingerprint,
                             calendarAlias = alias,
-                            calendarLabel = targetCal.label,
+                            calendarLabel = targetCal.upstreamTitle,
                             requirePerActionConfirmation = true,
                             allowBackground = false,
                         )
@@ -826,9 +842,11 @@ internal class MobileSharingSession(
                                     val restoredWire =
                                         liveStore?.let { store ->
                                             val cals = readAvailableCalendars()
+                                            val writableIds = writableCalendarIdsProvider()
                                             ConnectorWireRegistration.fromActiveGrants(
                                                 grants = store.activeGrantsFor(subject),
                                                 availableCalendarIds = cals.keys,
+                                                writableCalendarIds = writableIds,
                                                 calendarAliasResolver = { id, writable ->
                                                     ConnectorCalendarAlias(
                                                         id = id,
@@ -1010,6 +1028,7 @@ internal class MobileSharingSession(
                 subject = subject,
                 screenUnlocked = true,
                 availableCalendarIds = readAvailableCalendars().keys,
+                writableCalendarIds = writableCalendarIdsProvider(),
             )
         if (!eligibility.canRunInBackground || !enrollment.registered || enrollment.paused) {
             // Never overwrite or kill another Bot's single background slot.
@@ -1083,6 +1102,7 @@ internal class MobileSharingSession(
                     transport = transport,
                     phoneLock = phone,
                     availableCalendarIds = { readAvailableCalendars().keys },
+                    writableCalendarIds = writableCalendarIdsProvider,
                     calendarAliasResolver = { id, writable ->
                         val name = readAvailableCalendars()[id]?.name
                         ConnectorCalendarAlias(
@@ -1193,9 +1213,11 @@ internal class MobileSharingSession(
             val store = liveStore
             return if (store != null) {
                 val availableCalendars = readAvailableCalendars()
+                val writableCalendarIds = writableCalendarIdsProvider()
                 ConnectorWireRegistration.fromActiveGrants(
                     grants = store.activeGrantsFor(subject),
                     availableCalendarIds = availableCalendars.keys,
+                    writableCalendarIds = writableCalendarIds,
                     calendarAliasResolver = { id, writable ->
                         ConnectorCalendarAlias(
                             id = id,
@@ -1695,13 +1717,10 @@ internal fun describeMobileOperation(operation: String): String =
     when (operation.trim().lowercase()) {
         "calendar.events" -> "查看日历"
         "calendar.create" -> "新增日程"
-        "calendar.update" -> "修改日程"
-        "calendar.delete" -> "删除日程"
         "reminders.list" -> "查看提醒事项"
         "reminders.create" -> "新增提醒事项"
         "reminders.complete" -> "完成提醒事项"
         "reminders.update" -> "修改提醒事项"
-        "reminders.delete" -> "删除提醒事项"
         "alarms.list" -> "查看应用提醒"
         "alarms.create" -> "设置应用提醒"
         "alarms.cancel" -> "取消应用提醒"
@@ -2263,10 +2282,6 @@ internal class MobileBackgroundRequestDispatcher(
                                 end = fields.end,
                                 notes = fields.notes,
                                 calendarId = fields.requestedCalendarId,
-                                location = fields.location,
-                                allDay = fields.allDay,
-                                recurrenceRule = fields.rrule,
-                                reminderMinutes = fields.reminderMinutes,
                             ),
                         requestedFields =
                             request.arguments
@@ -2301,7 +2316,6 @@ internal class MobileBackgroundRequestDispatcher(
                 }
                 is MobileScopedAction.ReminderUpdate -> remindersExecutor.findItemSummary(scopedAction.id)
                 is MobileScopedAction.ReminderComplete -> remindersExecutor.findItemSummary(scopedAction.id)
-                is MobileScopedAction.ReminderDelete -> remindersExecutor.findItemSummary(scopedAction.id)
                 is MobileScopedAction.ContactsSearch ->
                     formatContactSearchSummaryZh(
                         limit = scopedAction.limit,
@@ -3756,61 +3770,6 @@ internal class MobileBackgroundRequestDispatcher(
                     onCommitted = onCommitted,
                 )
             }
-            "calendar.update" -> {
-                val eventId = arguments.optString("id").ifBlank { arguments.optString("event_id") }.trim()
-                val updated =
-                    calendarExecutor.updateEvent(
-                        input =
-                            MobileCalendarUpdateInput(
-                                eventId = eventId,
-                                title = arguments.optString("title").takeIf { arguments.has("title") && !arguments.isNull("title") },
-                                start =
-                                    arguments
-                                        .optString(
-                                            "start",
-                                        ).takeIf { it.isNotBlank() }
-                                        ?.let { OffsetDateTime.parse(it).toInstant() },
-                                end =
-                                    arguments
-                                        .optString(
-                                            "end",
-                                        ).takeIf { it.isNotBlank() }
-                                        ?.let { OffsetDateTime.parse(it).toInstant() },
-                                notes = arguments.optString("notes").takeIf { arguments.has("notes") && !arguments.isNull("notes") },
-                                clearNotes = arguments.has("notes") && arguments.isNull("notes"),
-                                location =
-                                    arguments.optString("location").takeIf {
-                                        arguments.has("location") &&
-                                            !arguments.isNull("location")
-                                    },
-                                clearLocation = arguments.has("location") && arguments.isNull("location"),
-                                calendarId = arguments.optString("calendar_id").takeIf { it.isNotBlank() },
-                                allDay =
-                                    if (arguments.has("all_day") &&
-                                        !arguments.isNull("all_day")
-                                    ) {
-                                        arguments.optBoolean("all_day")
-                                    } else {
-                                        null
-                                    },
-                            ),
-                        writableCalendarIds = allowedCalendars,
-                        beforeCommit = beforeCommit,
-                        onCommitted = onCommitted,
-                    )
-                updated.toWireJson().put("updated", true)
-            }
-            "calendar.delete" -> {
-                val eventId = arguments.optString("id").ifBlank { arguments.optString("event_id") }.trim()
-                val deleted =
-                    calendarExecutor.deleteEvent(
-                        eventId = eventId,
-                        writableCalendarIds = allowedCalendars,
-                        beforeCommit = beforeCommit,
-                        onCommitted = onCommitted,
-                    )
-                JSONObject().put("deleted", deleted).put("id", eventId)
-            }
             "reminders.list" ->
                 remindersExecutor.executeWireList(
                     arguments = arguments,
@@ -3844,17 +3803,6 @@ internal class MobileBackgroundRequestDispatcher(
                     beforeCommit = beforeCommit,
                     onCommitted = onCommitted,
                 )
-            "reminders.delete" -> {
-                val id = arguments.optString("id").trim()
-                val deleted =
-                    remindersExecutor.deleteReminder(
-                        id = id,
-                        allowedListIds = allowedReminderListIds,
-                        beforeCommit = beforeCommit,
-                        onCommitted = onCommitted,
-                    )
-                JSONObject().put("deleted", deleted).put("id", id)
-            }
             "alarms.list" -> checkNotNull(alarmHandler) { "定时提醒执行器未就绪" }.listAlarms(beforeRead)
             "alarms.create" -> {
                 val handler = checkNotNull(alarmHandler) { "定时提醒执行器未就绪" }
@@ -3969,7 +3917,6 @@ internal class MobileBackgroundRequestDispatcher(
                     "reminders.create",
                     "reminders.update",
                     "reminders.complete",
-                    "reminders.delete",
                 )
             ) {
                 request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(nowWallMs), ZoneId.systemDefault())
@@ -3991,10 +3938,6 @@ internal class MobileBackgroundRequestDispatcher(
                             .trim()
                             .takeIf { it.isNotEmpty() }
                             ?.let { add(it) }
-                        if (isEmpty() && normalizedOp in setOf("calendar.update", "calendar.delete")) {
-                            val eventId = args.optString("id").ifBlank { args.optString("event_id") }.trim()
-                            calendarExecutor.findEventCalendarId(eventId)?.let { add(it) }
-                        }
                     }
                 else -> emptySet()
             }
@@ -4097,14 +4040,11 @@ internal class MobileBackgroundRequestDispatcher(
         when (opName) {
             "calendar.events" -> MobileCapability.CALENDAR to MobileOperationType.READ
             "calendar.create" -> MobileCapability.CALENDAR to MobileOperationType.CREATE
-            "calendar.update" -> MobileCapability.CALENDAR to MobileOperationType.UPDATE
-            "calendar.delete" -> MobileCapability.CALENDAR to MobileOperationType.DELETE
             "reminders.list" -> MobileCapability.REMINDERS to MobileOperationType.READ
             "reminders.create" -> MobileCapability.REMINDERS to MobileOperationType.CREATE
             "reminders.complete",
             "reminders.update",
             -> MobileCapability.REMINDERS to MobileOperationType.UPDATE
-            "reminders.delete" -> MobileCapability.REMINDERS to MobileOperationType.DELETE
             "alarms.list" -> MobileCapability.REMINDERS to MobileOperationType.READ
             "alarms.create",
             "timers.start",

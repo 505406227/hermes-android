@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -296,65 +298,87 @@ internal class SettingsImportSession {
     }
 }
 
+internal const val STORAGE_USAGE_PAGE = "storage-usage"
+internal const val STORAGE_LEGACY_PAGE = "storage-legacy"
+
+internal enum class StorageSection {
+    STORAGE_USAGE,
+    LEGACY_RECORDS,
+}
+
 @Composable
 private fun LegacyRecordsRows(
     review: LegacyRecordsReview?,
     enabled: Boolean,
     reload: () -> Unit,
     onRequestClean: (LegacyRecordsReview) -> Unit,
+    resultNotice: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    SettingsSectionHeader("升级遗留旧记录")
-    if (review == null || review.incomplete) {
-        TextButton(onClick = reload, enabled = enabled) { Text("部分旧记录无法统计，重新计算") }
-    }
-    if (review != null && review.hasItems) {
-        SettingsSegmentedGroup {
-            review.groups.forEachIndexed { index, group ->
-                val valueText =
-                    when {
-                        group.fileBytes > 0L -> "${group.itemCount} 项 · 文件记录约 ${Formatter.formatShortFileSize(context, group.fileBytes)}"
-                        group.logicalBytes > 0L -> "${group.itemCount} 条 · 逻辑记录大小 ${group.logicalBytes} B"
-                        else -> "${group.itemCount} 项"
-                    }
-                ProfileSettingsRow(
-                    title = group.category.label,
-                    value = valueText,
-                    enabled = enabled,
-                    index = index,
-                    count = review.groups.size,
-                    showChevron = false,
-                ) {}
-            }
+    Column(modifier = modifier.fillMaxWidth()) {
+        SettingsSectionHeader("升级遗留旧记录")
+        if (review == null || review.incomplete) {
+            TextButton(onClick = reload, enabled = enabled) { Text("部分旧记录无法统计，重新计算") }
         }
-        Text(
-            "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        HermesButton(
-            text = "清理旧记录",
-            onClick = { onRequestClean(review) },
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth().testTag("legacy-records-clean-button"),
-        )
-    } else if (review != null && !review.incomplete) {
-        Text(
-            "暂无可清理的升级遗留旧记录",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.testTag("legacy-records-empty"),
-        )
-        Text(
-            "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        HermesButton(
-            text = "清理旧记录",
-            onClick = {},
-            enabled = false,
-            modifier = Modifier.fillMaxWidth().testTag("legacy-records-clean-button"),
-        )
+        if (review != null && review.hasItems) {
+            SettingsSegmentedGroup {
+                review.groups.forEachIndexed { index, group ->
+                    val valueText =
+                        when {
+                            group.fileBytes > 0L ->
+                                "${group.itemCount} 项 · 文件记录约 ${Formatter.formatShortFileSize(context, group.fileBytes)}"
+                            group.logicalBytes > 0L -> "${group.itemCount} 条 · 逻辑记录大小 ${group.logicalBytes} B"
+                            else -> "${group.itemCount} 项"
+                        }
+                    ProfileSettingsRow(
+                        title = group.category.label,
+                        value = valueText,
+                        enabled = enabled,
+                        index = index,
+                        count = review.groups.size,
+                        showChevron = false,
+                        onClick = null,
+                    )
+                }
+            }
+            Text(
+                "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HermesButton(
+                text = "清理旧记录",
+                onClick = { onRequestClean(review) },
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth().testTag("legacy-records-clean-button"),
+            )
+        } else if (review != null && !review.incomplete) {
+            Text(
+                "暂无可清理的升级遗留旧记录",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("legacy-records-empty"),
+            )
+            Text(
+                "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HermesButton(
+                text = "清理旧记录",
+                onClick = {},
+                enabled = false,
+                modifier = Modifier.fillMaxWidth().testTag("legacy-records-clean-button"),
+            )
+        }
+        resultNotice?.let { notice ->
+            Spacer(Modifier.height(8.dp))
+            SettingsNoticeCard(
+                text = notice,
+                tone = HermesBadgeTone.Warning,
+                modifier = Modifier.testTag("legacy-records-result"),
+            )
+        }
     }
 }
 
@@ -393,14 +417,16 @@ private fun formatLegacyRecordsPreview(
 @Composable
 internal fun DataAndStorage(
     access: StorageAccess,
+    initialSection: StorageSection? = null,
     onBack: () -> Unit,
 ) {
-    key(access.grant.scope) { StorageContent(access, onBack) }
+    key(access.grant.scope) { StorageContent(access, initialSection, onBack) }
 }
 
 @Composable
 private fun StorageContent(
     access: StorageAccess,
+    initialSection: StorageSection? = null,
     onBack: () -> Unit,
 ) {
     SelfAppControlGuard.ProtectScreen()
@@ -409,6 +435,9 @@ private fun StorageContent(
     val scope = rememberCoroutineScope()
     val latestAccess by rememberUpdatedState(access)
     var report by remember { mutableStateOf<String?>(null) }
+    var legacyReport by remember(access) { mutableStateOf<String?>(null) }
+    val usageBringIntoView = remember { BringIntoViewRequester() }
+    val legacyBringIntoView = remember { BringIntoViewRequester() }
     val importing = retain(access.grant.scope) { SettingsImportSession() }
     var working by remember { mutableStateOf(false) }
     val busy = working || importing.status == SettingsImportStatus.Applying
@@ -677,46 +706,67 @@ private fun StorageContent(
             HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         }
         if (snapshot != null) {
-            TemporaryFileRows(snapshot.temporary, choices, { choices = it }, !busy && !checking, { revision++ }) { selected ->
-                val reviewed = snapshot.temporary
-                execute("无法确认清理结果，请重新计算。") {
-                    val result =
-                        withContext(Dispatchers.IO) {
-                            access.temporary.remove(reviewed, selected, access.current)
+            LaunchedEffect(initialSection, snapshot) {
+                when (initialSection) {
+                    StorageSection.STORAGE_USAGE -> usageBringIntoView.bringIntoView()
+                    StorageSection.LEGACY_RECORDS -> legacyBringIntoView.bringIntoView()
+                    null -> Unit
+                }
+            }
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewRequester(usageBringIntoView)
+                        .testTag("storage-section-usage"),
+            ) {
+                SettingsSectionHeader("存储空间占用")
+                TemporaryFileRows(snapshot.temporary, choices, { choices = it }, !busy && !checking, { revision++ }) { selected ->
+                    val reviewed = snapshot.temporary
+                    execute("无法确认清理结果，请重新计算。") {
+                        val result =
+                            withContext(Dispatchers.IO) {
+                                access.temporary.remove(reviewed, selected, access.current)
+                            }
+                        if (access.current()) {
+                            if (result.skipped > 0) report = "有 ${result.skipped} 项未清理"
+                            revision++
                         }
-                    if (access.current()) {
-                        if (result.skipped > 0) report = "有 ${result.skipped} 项未清理"
-                        revision++
                     }
                 }
-            }
-            SettingsSectionHeader("离线内容")
-            val rows = OfflinePart.entries.filter { (snapshot.count(it) ?: 0) > 0 }
-            if (rows.isNotEmpty()) {
-                SettingsSegmentedGroup {
-                    rows.forEachIndexed { index, area ->
-                        ProfileSettingsRow(
-                            title = area.label,
-                            value = "${snapshot.count(area)} 条",
-                            index = index,
-                            count = rows.size,
-                            enabled = !busy && !checking,
-                        ) { deleting = area }
+                SettingsSectionHeader("离线内容")
+                val rows = OfflinePart.entries.filter { (snapshot.count(it) ?: 0) > 0 }
+                if (rows.isNotEmpty()) {
+                    SettingsSegmentedGroup {
+                        rows.forEachIndexed { index, area ->
+                            ProfileSettingsRow(
+                                title = area.label,
+                                value = "${snapshot.count(area)} 条",
+                                index = index,
+                                count = rows.size,
+                                enabled = !busy && !checking,
+                            ) { deleting = area }
+                        }
                     }
+                } else if (snapshot.chat != null && snapshot.workspaceRows != null && (access.photos == null || snapshot.photos != null)) {
+                    Text("暂无可清理的离线记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            } else if (snapshot.chat != null && snapshot.workspaceRows != null && (access.photos == null || snapshot.photos != null)) {
-                Text("暂无可清理的离线记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (snapshot.chat == null || snapshot.workspaceRows == null || (access.photos != null && snapshot.photos == null)) {
-                TextButton(onClick = { revision++ }, enabled = !busy && !checking) { Text("重新统计离线内容") }
-            }
-            if (access.legacyRecords != null) {
-                LegacyRecordsRows(
-                    review = snapshot.legacyRecords,
-                    enabled = !busy && !checking,
-                    reload = { revision++ },
-                    onRequestClean = { confirmingLegacyCleanup = it },
-                )
+                if (snapshot.chat == null || snapshot.workspaceRows == null || (access.photos != null && snapshot.photos == null)) {
+                    TextButton(onClick = { revision++ }, enabled = !busy && !checking) { Text("重新统计离线内容") }
+                }
+                if (access.legacyRecords != null) {
+                    LegacyRecordsRows(
+                        review = snapshot.legacyRecords,
+                        enabled = !busy && !checking,
+                        reload = { revision++ },
+                        onRequestClean = { confirmingLegacyCleanup = it },
+                        resultNotice = legacyReport,
+                        modifier =
+                            Modifier
+                                .bringIntoViewRequester(legacyBringIntoView)
+                                .testTag("storage-section-legacy"),
+                    )
+                }
             }
         }
         SettingsSectionHeader("个人配置")
@@ -812,7 +862,7 @@ private fun StorageContent(
                                     "（原逻辑记录大小 ${result.removedLogicalBytes} B）"
                                 else -> ""
                             }
-                        report =
+                        legacyReport =
                             when {
                                 result.removedItems == 0 &&
                                     result.protectedOrChangedItems == 0 &&

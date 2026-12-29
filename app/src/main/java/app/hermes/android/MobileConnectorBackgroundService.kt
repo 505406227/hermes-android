@@ -167,6 +167,7 @@ internal fun evaluateConnectorBackgroundEligibility(
     calendarAliasResolver: (String, Boolean) -> ConnectorCalendarAlias = { id, writable ->
         ConnectorCalendarAlias(id = id, title = id, writable = writable)
     },
+    writableCalendarIds: Set<String> = emptySet(),
 ): ConnectorBackgroundEligibility {
     val activeCap = store.activeSessionScopeCap(subject)
     if (activeCap != null && !activeCap.allowBackground) {
@@ -195,6 +196,7 @@ internal fun evaluateConnectorBackgroundEligibility(
             grants = active,
             availableCalendarIds = availableCalendarIds,
             calendarAliasResolver = calendarAliasResolver,
+            writableCalendarIds = writableCalendarIds,
         )
     return ConnectorBackgroundEligibility(
         canRunInBackground = backgroundGrants.isNotEmpty(),
@@ -232,7 +234,7 @@ internal fun hasForegroundPermittingGrant(
     return active.any { grant ->
         grant.capability == capability &&
             grant.isPermittingAt(nowWallMs) &&
-            (requiredOpType == null || requiredOpType in grant.allowedOperations)
+            (requiredOpType == null || requiredOpType in grant.effectiveSupportedOperations())
     }
 }
 
@@ -259,14 +261,11 @@ internal fun connectorOperationMapping(operation: String): Pair<MobileCapability
     when (operation.trim().lowercase()) {
         "calendar.events" -> MobileCapability.CALENDAR to MobileOperationType.READ
         "calendar.create" -> MobileCapability.CALENDAR to MobileOperationType.CREATE
-        "calendar.update" -> MobileCapability.CALENDAR to MobileOperationType.UPDATE
-        "calendar.delete" -> MobileCapability.CALENDAR to MobileOperationType.DELETE
         "reminders.list" -> MobileCapability.REMINDERS to MobileOperationType.READ
         "reminders.create" -> MobileCapability.REMINDERS to MobileOperationType.CREATE
         "reminders.complete",
         "reminders.update",
         -> MobileCapability.REMINDERS to MobileOperationType.UPDATE
-        "reminders.delete" -> MobileCapability.REMINDERS to MobileOperationType.DELETE
         "alarms.list" -> MobileCapability.REMINDERS to MobileOperationType.READ
         "alarms.create",
         "timers.start",
@@ -326,6 +325,7 @@ internal data class ConnectorBackgroundBinding(
     val calendarAliasResolver: (String, Boolean) -> ConnectorCalendarAlias = { id, writable ->
         ConnectorCalendarAlias(id = id, title = id, writable = writable)
     },
+    val writableCalendarIds: () -> Set<String> = { emptySet() },
     val onAuthExpired: () -> Unit = {},
     val isRegistrationActive: () -> Boolean = { true },
     val isPaused: () -> Boolean = { false },
@@ -993,6 +993,7 @@ internal class ConnectorBackgroundRuntime(
             nowWallMs = clockWallMs(),
             availableCalendarIds = binding.availableCalendarIds(),
             calendarAliasResolver = binding.calendarAliasResolver,
+            writableCalendarIds = binding.writableCalendarIds(),
         )
 
     override fun close() {
@@ -1260,6 +1261,7 @@ internal object MobileConnectorBackgroundRegistry {
         deviceBindingResolver: (String) -> MobileBinding?,
         phoneLock: PhoneLock,
         availableCalendars: () -> Map<String, DeviceCalendar> = { emptyMap() },
+        writableCalendarIds: () -> Set<String> = { emptySet() },
         transportBuilder: (
             MobileGrantSubject,
             MobileBinding,
@@ -1309,6 +1311,7 @@ internal object MobileConnectorBackgroundRegistry {
                 screenUnlocked = true,
                 nowWallMs = clockWallMs(),
                 availableCalendarIds = availableCalendars().keys,
+                writableCalendarIds = writableCalendarIds(),
             )
         if (!eligibility.canRunInBackground) {
             metadataStore.clear(subject)
@@ -1330,6 +1333,7 @@ internal object MobileConnectorBackgroundRegistry {
                 transport = transport,
                 phoneLock = phoneLock,
                 availableCalendarIds = calIdsProvider,
+                writableCalendarIds = writableCalendarIds,
                 calendarAliasResolver = { id, writable ->
                     val name = availableCalendars()[id]?.name
                     ConnectorCalendarAlias(
@@ -1385,6 +1389,7 @@ internal object MobileConnectorBackgroundRegistry {
                 emptyMap()
             }
         },
+        writableCalendarIdsResolver: (Context) -> Set<String> = ::readAndroidWritableCalendarIds,
         transportBuilder: (
             Context,
             DashboardAccount,
@@ -1466,6 +1471,7 @@ internal object MobileConnectorBackgroundRegistry {
             deviceBindingResolver = { profile -> deviceBindingResolver(account.storage, profile) },
             phoneLock = phoneLockFactory(app),
             availableCalendars = calendarsProvider,
+            writableCalendarIds = { writableCalendarIdsResolver(app) },
             transportBuilder = { resolvedSubject, deviceBinding, store, coordinator, calIds ->
                 transportBuilder(app, account, resolvedSubject, deviceBinding, store, coordinator, calIds)
             },
@@ -1789,6 +1795,7 @@ class MobileConnectorBackgroundService : Service() {
                 screenUnlocked = binding.phoneLock.unlocked(),
                 availableCalendarIds = binding.availableCalendarIds(),
                 calendarAliasResolver = binding.calendarAliasResolver,
+                writableCalendarIds = binding.writableCalendarIds(),
             )
         if (!eligibility.canRunNow) {
             shutdownSelf(startedAsForeground)
@@ -2084,6 +2091,7 @@ class MobileConnectorBackgroundService : Service() {
                     screenUnlocked = binding.phoneLock.unlocked(),
                     availableCalendarIds = binding.availableCalendarIds(),
                     calendarAliasResolver = binding.calendarAliasResolver,
+                    writableCalendarIds = binding.writableCalendarIds(),
                 )
             if (!eligibility.canRunNow) return false
             val seq = MobileConnectorBackgroundRegistry.beginStartIntent(binding.subject)

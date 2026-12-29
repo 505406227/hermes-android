@@ -2005,6 +2005,28 @@ internal fun ChatScreen(
             if (attachmentNotice != null && session.draftAttachments.isNotEmpty()) {
                 SettingsNoticeCard(attachmentNotice, Modifier.padding(horizontal = sidePad), tone = HermesBadgeTone.Warning)
             }
+            val recoveryRev = attachmentIntake.cameraRecoveryRevision
+            val recoveryAccountKey = attachmentIntake.activeAccountKey
+            val recoverableCaptures =
+                remember(
+                    attachmentIntake,
+                    session,
+                    session.composerSlot,
+                    session.botProfile,
+                    session.historySessionId,
+                    session.hostedRoomKey,
+                    recoveryAccountKey,
+                    recoveryRev,
+                ) {
+                    attachmentIntake.pendingCameraCaptures(session)
+                }
+            if (recoverableCaptures.isNotEmpty() && locationSharingRoom == null) {
+                PendingCameraCaptureBar(
+                    captures = recoverableCaptures,
+                    onRetry = { cap -> attachmentIntake.retryPendingCameraCapture(session, cap) },
+                    onDiscard = { cap -> attachmentIntake.discardPendingCameraCapture(session, cap) },
+                )
+            }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = sidePad)) {
                 ChatComposer(
                     p = p,

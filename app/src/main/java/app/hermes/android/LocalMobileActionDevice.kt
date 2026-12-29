@@ -30,23 +30,46 @@ internal fun Context.writableMobileCalendars(): List<WritableCalendar> {
                 Calendars.CALENDAR_DISPLAY_NAME,
                 Calendars.ACCOUNT_NAME,
                 Calendars.ACCOUNT_TYPE,
+                Calendars.IS_PRIMARY,
             ),
             "${Calendars.VISIBLE} = 1 AND ${Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
             arrayOf(Calendars.CAL_ACCESS_CONTRIBUTOR.toString()),
             Calendars.CALENDAR_DISPLAY_NAME,
         ),
     ).use { rows ->
-        buildList {
-            while (rows.moveToNext()) {
-                val id = rows.getLong(0)
-                val name = rows.getString(1).orEmpty().ifBlank { "日历" }
-                val account = rows.getString(2).orEmpty()
-                val type = rows.getString(3).orEmpty()
-                if (id <= 0 || name.any(Char::isISOControl)) continue
-                val identity =
-                    phoneTextDigest(JSONArray(listOf(id, name, account, type)).toString())
-                add(WritableCalendar(id, "$name · #$id", identity))
+        val raw =
+            buildList {
+                while (rows.moveToNext()) {
+                    val id = rows.getLong(0)
+                    val name = rows.getString(1).orEmpty().ifBlank { "日历" }
+                    val account = rows.getString(2).orEmpty()
+                    val type = rows.getString(3).orEmpty()
+                    val primary = !rows.isNull(4) && rows.getInt(4) != 0
+                    if (id <= 0 || name.any(Char::isISOControl)) continue
+                    val info =
+                        MobileCalendarInfo(
+                            id = id.toString(),
+                            providerId = id,
+                            title = name,
+                            accountName = account,
+                            accountType = type,
+                            writable = true,
+                            primary = primary,
+                        )
+                    add(info)
+                }
             }
+        raw.map { info ->
+            val identity =
+                phoneTextDigest(
+                    JSONArray(listOf(info.providerId, info.title, info.accountName, info.accountType)).toString(),
+                )
+            WritableCalendar(
+                id = info.providerId,
+                label = formatCalendarTargetDisplayLabelZh(info, raw),
+                fingerprint = identity,
+                upstreamTitle = info.title.ifBlank { "指定日历" },
+            )
         }
     }
 }
