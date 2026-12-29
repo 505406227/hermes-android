@@ -505,4 +505,115 @@ class Batch998DataIntegrityTest {
             mergeAccountPreference("chat", "${KEY_SESSIONS_CORRUPT_BACKUP_PREFIX}123", "old-raw", "cur-raw"),
         )
     }
+
+    @Test
+    fun mergePendingCameraCapturesBreaksEqualTimestampTieByStatusPrecedence() {
+        val oldArr =
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("requestId", "req-old-captured")
+                        .put("captureUri", "content://cam/old-captured.jpg")
+                        .put("targetSlot", "slot-1")
+                        .put("status", PendingCaptureStatus.CAPTURED_PENDING.name)
+                        .put("createdAtMs", 100L),
+                ).put(
+                    JSONObject()
+                        .put("requestId", "req-old-failed")
+                        .put("captureUri", "content://cam/old-failed.jpg")
+                        .put("targetSlot", "slot-1")
+                        .put("status", PendingCaptureStatus.FAILED_RETRYABLE.name)
+                        .put("createdAtMs", 100L),
+                ).put(
+                    JSONObject()
+                        .put("requestId", "req-cur-captured")
+                        .put("captureUri", "content://cam/old-launched.jpg")
+                        .put("targetSlot", "slot-1")
+                        .put("status", PendingCaptureStatus.LAUNCHED.name)
+                        .put("createdAtMs", 100L),
+                )
+        val currentArr =
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("requestId", "req-old-captured")
+                        .put("captureUri", "content://cam/cur-launched.jpg")
+                        .put("targetSlot", "slot-1")
+                        .put("status", PendingCaptureStatus.LAUNCHED.name)
+                        .put("createdAtMs", 100L),
+                ).put(
+                    JSONObject()
+                        .put("requestId", "req-old-failed")
+                        .put("captureUri", "content://cam/cur-launched-2.jpg")
+                        .put("targetSlot", "slot-1")
+                        .put("status", PendingCaptureStatus.LAUNCHED.name)
+                        .put("createdAtMs", 100L),
+                ).put(
+                    JSONObject()
+                        .put("requestId", "req-cur-captured")
+                        .put("captureUri", "content://cam/cur-captured.jpg")
+                        .put("targetSlot", "slot-1")
+                        .put("status", PendingCaptureStatus.CAPTURED_PENDING.name)
+                        .put("createdAtMs", 100L),
+                )
+        val merged =
+            JSONArray(
+                mergeAccountPreference("chat", KEY_PENDING_CAMERA_CAPTURES, oldArr.toString(), currentArr.toString()) as String,
+            )
+        val byId = (0 until merged.length()).associate { i -> merged.getJSONObject(i).let { it.getString("requestId") to it } }
+        assertEquals(PendingCaptureStatus.CAPTURED_PENDING.name, byId.getValue("req-old-captured").getString("status"))
+        assertEquals(PendingCaptureStatus.FAILED_RETRYABLE.name, byId.getValue("req-old-failed").getString("status"))
+        assertEquals(PendingCaptureStatus.CAPTURED_PENDING.name, byId.getValue("req-cur-captured").getString("status"))
+    }
+
+    @Test
+    fun migratePendingCameraCapturesRewritesMatchingAccountKeyPreservesUnknownFieldsAndRejectsCorruptJson() {
+        val staged =
+            JSONObject()
+                .put("id", "blob-1")
+                .put("name", "photo.jpg")
+                .put("mime", "image/jpeg")
+                .put("size", 12)
+        val rows =
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("requestId", "req-1")
+                        .put("captureUri", "content://cam/1.jpg")
+                        .put("targetSlot", "slot-1")
+                        .put("accountKey", "acct-old")
+                        .put("stagedAttachment", staged)
+                        .put("futureField", "keep-me"),
+                ).put(
+                    JSONObject()
+                        .put("requestId", "req-2")
+                        .put("captureUri", "content://cam/2.jpg")
+                        .put("targetSlot", "slot-2")
+                        .put("accountKey", "acct-other")
+                        .put("futureCount", 7),
+                )
+        val migrated = JSONArray(migratePendingCameraCapturesValue(rows.toString(), "acct-old", "acct-new"))
+        assertEquals(2, migrated.length())
+        assertEquals("acct-new", migrated.getJSONObject(0).getString("accountKey"))
+        assertEquals("keep-me", migrated.getJSONObject(0).getString("futureField"))
+        assertEquals("blob-1", migrated.getJSONObject(0).getJSONObject("stagedAttachment").getString("id"))
+        assertEquals("acct-other", migrated.getJSONObject(1).getString("accountKey"))
+        assertEquals(7, migrated.getJSONObject(1).getInt("futureCount"))
+
+        for (invalid in listOf<Any?>(
+            null,
+            42,
+            "{broken",
+            """[123]""",
+            """[{}]""",
+            """[{"requestId":"r1","captureUri":"content://cam/1.jpg","targetSlot":"s1","accountKey":99}]""",
+            """[{"requestId":"r1","captureUri":"content://cam/1.jpg","targetSlot":"s1","stagedAttachment":{"id":"bad"}}]""",
+        )) {
+            assertTrue(
+                "Expected LocalDataMigrationException for $invalid",
+                runCatching { migratePendingCameraCapturesValue(invalid, "acct-old", "acct-new") }.exceptionOrNull()
+                    is LocalDataMigrationException,
+            )
+        }
+    }
 }

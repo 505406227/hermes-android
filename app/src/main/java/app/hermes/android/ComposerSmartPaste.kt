@@ -3,7 +3,9 @@ package app.hermes.android
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Process
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextRange
 import java.util.UUID
@@ -31,15 +33,22 @@ internal object SmartPastePolicy {
         return clean in supportedClipboardImageMimes
     }
 
-    fun isSafeClipboardImageUri(uriString: String?): Boolean {
+    fun isSafeClipboardImageUri(
+        uriString: String?,
+        ownComposerAuthority: String? = null,
+    ): Boolean {
         val trimmed = uriString?.trim() ?: return false
         if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
-        return trimmed.startsWith("content://", ignoreCase = true) &&
+        if (!trimmed.startsWith("content://", ignoreCase = true)) return false
+        val rawAuthority =
             trimmed
                 .substring(10)
                 .substringBefore('/')
                 .substringBefore('?')
-                .isNotBlank()
+                .substringBefore('#')
+        val authority = normalizedContentAuthority(rawAuthority) ?: return false
+        if (ownComposerAuthority != null && authority.equals(ownComposerAuthority, ignoreCase = true)) return false
+        return true
     }
 
     fun isPastedContentFileName(nameOrPath: String): Boolean = pastedContentNameRegex.containsMatchIn(nameOrPath.trim())
@@ -132,10 +141,11 @@ internal object SmartPastePolicy {
         imageItems: List<Pair<String, String>>,
         text: String?,
         nowMs: Long = System.currentTimeMillis(),
+        ownComposerAuthority: String? = null,
     ): ClipboardPastePayload {
         val validImages =
             imageItems.filter { (uri, mime) ->
-                isSafeClipboardImageUri(uri) && isSupportedImageMime(mime)
+                isSafeClipboardImageUri(uri, ownComposerAuthority) && isSupportedImageMime(mime)
             }
         if (validImages.isNotEmpty()) {
             return ClipboardPastePayload.Images(
@@ -213,13 +223,23 @@ internal fun inspectAndroidClipData(
 ): ClipboardPastePayload {
     if (clip == null || clip.itemCount == 0) return ClipboardPastePayload.Empty
     val resolver = context.contentResolver
+    val ownAuthority = "${context.packageName}.composer"
+    val myUid = Process.myUid()
+
+    fun isAllowedExternalUri(uri: Uri): Boolean {
+        val authority = normalizedContentAuthority(uri.authority) ?: return false
+        if (!isAllowedExternalContentAuthority(uri.authority, ownAuthority)) return false
+        val provider = context.packageManager.resolveContentProvider(authority, PackageManager.ComponentInfoFlags.of(0))
+        return !isSameProcessContentProvider(provider?.applicationInfo?.uid, myUid)
+    }
     val imagePairs = ArrayList<Pair<String, String>>()
     val textBuilder = StringBuilder()
 
     for (i in 0 until clip.itemCount) {
         val item = clip.getItemAt(i)
         val uri: Uri? = item.uri
-        if (uri != null && uri.scheme.equals("content", ignoreCase = true)) {
+        val allowedContentUri = uri != null && uri.scheme.equals("content", ignoreCase = true) && isAllowedExternalUri(uri)
+        if (allowedContentUri) {
             val mime =
                 runCatching { resolver.getType(uri) }.getOrNull()
                     ?: (0 until clip.description.mimeTypeCount)
@@ -234,7 +254,7 @@ internal fun inspectAndroidClipData(
         val coerced =
             item.text?.toString() ?: when {
                 uri == null -> null
-                uri.scheme == "content" && resolver.getType(uri)?.startsWith("text/") == true -> {
+                allowedContentUri && resolver.getType(uri)?.startsWith("text/") == true -> {
                     val bytes = resolver.openInputStream(uri)?.use { it.readNBytes(SmartPastePolicy.MAX_PASTE_BYTES.toInt() + 1) }
                     if (bytes == null || bytes.size.toLong() > SmartPastePolicy.MAX_PASTE_BYTES) {
                         return ClipboardPastePayload.Error("文件无法读取或过大。请从文件选择。")
@@ -255,6 +275,7 @@ internal fun inspectAndroidClipData(
     return SmartPastePolicy.classifyClipboardEntries(
         imageItems = imagePairs,
         text = textBuilder.toString().takeIf { it.isNotEmpty() },
+        ownComposerAuthority = ownAuthority,
     )
 }
 

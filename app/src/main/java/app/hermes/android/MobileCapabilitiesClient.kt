@@ -118,7 +118,15 @@ internal class MobileCapabilitiesClient(
                 .build()
         return readHttp
             .newCall(request)
-            .awaitResponse(onFailure = { capabilityUnavailable() }) { response ->
+            .awaitResponse(
+                onFailure = { error ->
+                    if (error is AuthRefreshBackoffException) {
+                        AuthRefreshBackoffApiException(error)
+                    } else {
+                        capabilityUnavailable()
+                    }
+                },
+            ) { response ->
                 try {
                     if (response.code != 200) throw capabilityHttpError(response.code, response.header("Retry-After"))
                     val json = response.readCapabilityJson()

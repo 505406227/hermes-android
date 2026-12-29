@@ -450,7 +450,7 @@ internal class DashboardSessions(
             val storage = migration.open(server.origin, identity, target.upgradeOwner)
             val next = DashboardAccount(target, storage, identity.userId)
             if (destination != null) {
-                if (destination.owner.account != storage.key ||
+                if (!storage.owns(destination.owner.account) ||
                     destination.owner.profile !in target.nativeGateway.profileDirectory().profiles ||
                     !destination.owner.matches(target, credentialRevision)
                 ) {

@@ -729,7 +729,14 @@ internal class DashboardTransportFailure(
         friendlyMessage(error),
         httpCode = (error as? AuthRefreshBackoffException)?.httpCode ?: 0,
         retryable = true,
+        retryAfterHeader =
+            (error as? AuthRefreshBackoffException)?.retryAfterMs?.takeIf { it > 0L }?.let {
+                ((it + 999L) / 1_000L).toString()
+            },
     )
+
+private fun dashboardTransportError(error: IOException): ApiException =
+    if (error is AuthRefreshBackoffException) AuthRefreshBackoffApiException(error) else DashboardTransportFailure(error)
 
 private suspend fun OkHttpClient.dashboardObject(
     url: HttpUrl,
@@ -742,7 +749,7 @@ private suspend fun OkHttpClient.dashboardObject(
             .header("Accept", "application/json")
             .apply { if (beforeSend != null) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
             .build(),
-    ).awaitResponse(onFailure = { DashboardTransportFailure(it) }) { response ->
+    ).awaitResponse(onFailure = ::dashboardTransportError) { response ->
         try {
             if (!response.isSuccessful) {
                 throw ApiException(
@@ -757,7 +764,7 @@ private suspend fun OkHttpClient.dashboardObject(
         } catch (_: JSONException) {
             throw ApiException("Dashboard 响应格式无效", retryable = true)
         } catch (failure: IOException) {
-            throw DashboardTransportFailure(failure)
+            throw dashboardTransportError(failure)
         }
     }
 

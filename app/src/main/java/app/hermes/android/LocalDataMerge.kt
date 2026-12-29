@@ -132,6 +132,15 @@ private fun mergeShares(
     return SharedContentLedger(pending, handled, maxOf(earlier.generation, active.generation)).encode()
 }
 
+private fun pendingCaptureStatusRank(row: JSONObject): Int =
+    when (row.optString("status")) {
+        PendingCaptureStatus.FAILED_RETRYABLE.name,
+        PendingCaptureStatus.CAPTURED_PENDING.name,
+        -> 1
+        PendingCaptureStatus.LAUNCHED.name -> 0
+        else -> 0
+    }
+
 private fun mergePendingCameraCaptures(
     old: String,
     current: String,
@@ -147,7 +156,13 @@ private fun mergePendingCameraCaptures(
                     (row.has("stagedAttachment") && !previous.has("stagedAttachment")) ||
                     (
                         row.has("stagedAttachment") == previous.has("stagedAttachment") &&
-                            row.optLong("createdAtMs") > previous.optLong("createdAtMs")
+                            (
+                                row.optLong("createdAtMs") > previous.optLong("createdAtMs") ||
+                                    (
+                                        row.optLong("createdAtMs") == previous.optLong("createdAtMs") &&
+                                            pendingCaptureStatusRank(row) > pendingCaptureStatusRank(previous)
+                                    )
+                            )
                     )
             if (replace) rows[requestId] = row
         }

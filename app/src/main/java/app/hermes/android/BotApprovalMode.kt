@@ -12,6 +12,23 @@ internal enum class BotApprovalMode(
     Off("off", "跳过常规审批"),
 }
 
+internal fun BotApprovalMode.riskWarning(multiple: Boolean = false): String? =
+    when (this) {
+        BotApprovalMode.Manual -> null
+        BotApprovalMode.Smart ->
+            if (multiple) {
+                "这些 Bot 的低风险操作将自动获批。设备权限和服务器限制仍生效。"
+            } else {
+                "低风险操作将自动获批。设备权限和服务器限制仍生效。"
+            }
+        BotApprovalMode.Off ->
+            if (multiple) {
+                "这些 Bot 将跳过常规审批，部分操作会直接执行。设备权限和服务器限制仍生效。"
+            } else {
+                "将跳过此 Bot 的常规审批，部分操作会直接执行。设备权限和服务器限制仍生效。"
+            }
+    }
+
 internal suspend fun readBotApprovalMode(call: GroupRpc): BotApprovalMode {
     val result = call("config.get", JSONObject().put("key", "approvals.mode"))
     return BotApprovalMode.entries.firstOrNull { it.wire == result.opt("value") }

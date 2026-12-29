@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconTouchButton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -44,6 +45,8 @@ internal fun BotProfileFooter(
         if (visible) {
             try {
                 store.refreshIfStale(profile)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 botProfileFeedback(e)
             }
@@ -113,6 +116,8 @@ internal fun BotProfileFooter(
                 scope.launch {
                     try {
                         store.refresh(profile)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         botProfileFeedback(e)
                     }

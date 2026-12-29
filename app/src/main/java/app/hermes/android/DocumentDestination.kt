@@ -157,6 +157,9 @@ internal class PickedDocument(
     private val context: Context,
     override val uri: Uri,
 ) : DescriptorDestination(context) {
+    var openedWritableDescriptor: Boolean = false
+        private set
+
     private fun size(): Long? =
         resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { rows ->
             if (!rows.moveToFirst() || rows.isNull(0)) return@use null
@@ -179,6 +182,7 @@ internal class PickedDocument(
                 null
             }
         if (file != null) {
+            openedWritableDescriptor = true
             start(file)
         } else {
             // A stream-only provider must explicitly confirm an empty target.
@@ -186,7 +190,9 @@ internal class PickedDocument(
             verify()
             if (size() != 0L) throw ApiException(SELECT_NEW)
             verify()
-            start(checkNotNull(resolver.openFileDescriptor(uri, "wa")), appendOnly = true)
+            val streamFile = checkNotNull(resolver.openFileDescriptor(uri, "wa"))
+            openedWritableDescriptor = true
+            start(streamFile, appendOnly = true)
         }
     }
 

@@ -88,12 +88,17 @@ internal fun isQuickReplyAmbiguousRpc(rpc: NativeGatewayRpcException): Boolean {
     return rpc.code in QUICK_REPLY_AMBIGUOUS_RPC_CODES || reason in QUICK_REPLY_AMBIGUOUS_RPC_REASONS
 }
 
+private val QUICK_REPLY_EXPLICIT_PRE_ACCEPTANCE_RPC_CODES =
+    setOf(-32700, -32600, -32601, -32602, 4004)
+
 internal fun isQuickReplyPreservableRpc(rpc: NativeGatewayRpcException): Boolean {
     if (isQuickReplyAuthDeniedRpc(rpc) || isQuickReplyAmbiguousRpc(rpc)) return false
-    if (rpc.code == 4001) {
-        return rpc.reason.trim().lowercase() in QUICK_REPLY_EXPLICIT_UNACCEPTED_4001_REASONS
+    val reason = rpc.reason.trim().lowercase()
+    return when (rpc.code) {
+        4001, -32000 -> reason in QUICK_REPLY_EXPLICIT_UNACCEPTED_4001_REASONS
+        in QUICK_REPLY_EXPLICIT_PRE_ACCEPTANCE_RPC_CODES -> true
+        else -> false
     }
-    return true
 }
 
 internal class QuickReplyRejectedException(
@@ -791,7 +796,7 @@ internal suspend fun processNotificationQuickReply(
         } catch (rpc: NativeGatewayRpcException) {
             if (isQuickReplyAuthDeniedRpc(rpc)) {
                 QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
-            } else if (isQuickReplyAmbiguousRpc(rpc) && wasSubmitDispatched()) {
+            } else if (wasSubmitDispatched() && !isQuickReplyPreservableRpc(rpc)) {
                 QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）", routeBackToSession = true)
             } else if (!wasSubmitDispatched() || isQuickReplyPreservableRpc(rpc)) {
                 val preserved = preserveOnce()

@@ -66,7 +66,16 @@ internal class ComposerDraftStore(
             ) {
                 prefs.edit().remove("mo_composer_initial_bot").apply()
             }
-            val moves = readSavedSessionIndex(prefs).legacyArchiveDraftSlots.filterValues { !prefs.contains("mo_archive_split:$it") }
+            val rawSessions = prefs.getString(KEY_SESSIONS, null)
+            val mayNeedArchiveSplit =
+                LegacySessionData.hasSingleSlot(prefs) ||
+                    (rawSessions != null && (rawSessions.contains("\"rid\"") || rawSessions.contains("\\u")))
+            val moves =
+                if (mayNeedArchiveSplit) {
+                    readSavedSessionIndex(prefs).legacyArchiveDraftSlots.filterValues { !prefs.contains("mo_archive_split:$it") }
+                } else {
+                    emptyMap()
+                }
             if (moves.isNotEmpty()) {
                 val editor = prefs.edit()
                 for ((from, to) in moves) {

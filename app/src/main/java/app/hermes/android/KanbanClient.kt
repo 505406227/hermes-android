@@ -101,6 +101,22 @@ internal data class KanbanRunSnapshot(
     val summary: String,
 )
 
+internal class KanbanHttpException(
+    message: String,
+    httpCode: Int,
+    retryable: Boolean,
+    maybeAccepted: Boolean,
+    retryAfterHeader: String? = null,
+    val dateHeader: String? = null,
+    val retryAfterMs: Long? = retryAfterMillis(retryAfterHeader, dateHeader),
+) : ApiException(
+        message = message,
+        httpCode = httpCode,
+        retryable = retryable,
+        maybeAccepted = maybeAccepted,
+        retryAfterHeader = retryAfterHeader,
+    )
+
 internal sealed interface KanbanWriteOutcome<out T> {
     data class Applied<T>(
         val value: T,
@@ -163,6 +179,22 @@ internal class KanbanClient(
 
     private fun activeWorkersProbeKey() = probeKey("GET /api/plugins/kanban/workers/active")
 
+    private fun endpointProbeKey(
+        method: String,
+        url: HttpUrl,
+    ): GatewayCapabilityKey {
+        // Normalize dynamic task/run ID segments so per-endpoint negative caching never poisons /boards.
+        val normalized =
+            url.encodedPath
+                .replace(Regex("/tasks/[^/]+/comments$"), "/tasks/{id}/comments")
+                .replace(Regex("/tasks/[^/]+/reassign$"), "/tasks/{id}/reassign")
+                .replace(Regex("/tasks/[^/]+/log$"), "/tasks/{id}/log")
+                .replace(Regex("/tasks/[^/]+$"), "/tasks/{id}")
+                .replace(Regex("/runs/[^/]+/terminate$"), "/runs/{id}/terminate")
+                .replace(Regex("/runs/[^/]+$"), "/runs/{id}")
+        return probeKey("$method $normalized")
+    }
+
     private fun isNegativeCached(): Boolean = capabilityCache.support(probeKey()) == CapabilitySupport.UNSUPPORTED
 
     private fun requireSafeSegment(
@@ -201,7 +233,9 @@ internal class KanbanClient(
                 .addQueryParameter("board", slug)
                 .addQueryParameter("include_archived", includeArchived.toString())
                 .build()
-        return executeReadProbe(resourceScoped = true) {
+        val endpointKey = endpointProbeKey("GET", url)
+        if (capabilityCache.support(endpointKey) == CapabilitySupport.UNSUPPORTED) return CachedProbeResult.Unsupported
+        return executeReadProbe(resourceScoped = true, capabilityKey = endpointKey) {
             val json = executeStrictJson(url, method = "GET") as? JSONObject ?: throw ApiException("看板数据格式无效", 502)
             projectKanbanBoardSnapshot(json, slug)
         }
@@ -229,10 +263,14 @@ internal class KanbanClient(
                 .addPathSegment(cleanTaskId)
                 .addQueryParameter("board", slug)
                 .build()
+        val detailKey = endpointProbeKey("GET", detailUrl)
+        if (capabilityCache.support(detailKey) == CapabilitySupport.UNSUPPORTED) return CachedProbeResult.Unsupported
         val detailProbe =
-            executeReadProbe(resourceScoped = true) {
+            executeReadProbe(resourceScoped = true, capabilityKey = detailKey) {
                 val json = executeStrictJson(detailUrl, method = "GET") as? JSONObject ?: throw ApiException("任务详情格式无效", 502)
-                projectKanbanTaskDetail(json)
+                val detail = projectKanbanTaskDetail(json)
+                if (detail.card.id != cleanTaskId) throw ApiException("任务详情标识不匹配", 502)
+                detail
             }
         if (detailProbe !is CachedProbeResult.Available || !includeLog) {
             return detailProbe
@@ -274,7 +312,9 @@ internal class KanbanClient(
                 .addQueryParameter("board", slug)
                 .addQueryParameter("tail", boundedTail.toString())
                 .build()
-        return executeReadProbe(resourceScoped = true) {
+        val logKey = endpointProbeKey("GET", url)
+        if (capabilityCache.support(logKey) == CapabilitySupport.UNSUPPORTED) return CachedProbeResult.Unsupported
+        return executeReadProbe(resourceScoped = true, capabilityKey = logKey) {
             val raw = executeStrictJson(url, method = "GET")
             val (text, serverTruncated) =
                 when (raw) {
@@ -326,7 +366,9 @@ internal class KanbanClient(
                 .addPathSegment("runs")
                 .addPathSegment(cleanRunId)
                 .build()
-        return executeReadProbe(resourceScoped = true) {
+        val runKey = endpointProbeKey("GET", url)
+        if (capabilityCache.support(runKey) == CapabilitySupport.UNSUPPORTED) return CachedProbeResult.Unsupported
+        return executeReadProbe(resourceScoped = true, capabilityKey = runKey) {
             val json = executeStrictJson(url, method = "GET") as? JSONObject ?: throw ApiException("运行状态格式无效", 502)
             projectKanbanRun(json, cleanRunId)
         }
@@ -526,7 +568,9 @@ internal class KanbanClient(
         return executeWrite(url, "PATCH", validated, beforeSend) { parsed ->
             val obj = parsed as? JSONObject ?: throw uncertainWriteResponse("看板返回格式无效")
             val cardObj = obj.optJSONObject("task") ?: obj
-            projectKanbanTaskCard(cardObj) ?: throw uncertainWriteResponse("看板返回任务无效")
+            val card = projectKanbanTaskCard(cardObj) ?: throw uncertainWriteResponse("看板返回任务无效")
+            if (card.id != cleanId) throw uncertainWriteResponse("看板返回任务标识不匹配")
+            card
         }
     }
 
@@ -610,6 +654,7 @@ internal class KanbanClient(
             val taskObj = obj.optJSONObject("task")
             if (taskObj != null) {
                 val card = projectKanbanTaskCard(taskObj) ?: throw uncertainWriteResponse("改派返回任务无效")
+                if (card.id != cleanId) throw uncertainWriteResponse("改派返回任务标识不匹配")
                 return@executeWrite KanbanReassignReceipt(taskId = card.id, assignee = card.assignee, card = card)
             }
             // Upstream 1.1.2 plugin_api.py:1124-1135 responds {"ok": true, "task_id": ..., "assignee": ...}.
@@ -717,23 +762,30 @@ internal class KanbanClient(
         body: JSONObject,
         beforeSend: () -> Unit,
         decode: (Any) -> T,
-    ): KanbanWriteOutcome<T> =
-        try {
+    ): KanbanWriteOutcome<T> {
+        val endpointKey = endpointProbeKey(method, url)
+        if (capabilityCache.support(endpointKey) == CapabilitySupport.UNSUPPORTED) {
+            return KanbanWriteOutcome.Unavailable
+        }
+        return try {
             val parsed = executeStrictJson(url, method = method, body = body, beforeSend = beforeSend)
             KanbanWriteOutcome.Applied(decode(parsed))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: ApiException) {
             when {
-                error.httpCode == 401 -> throw error
+                error is AuthRefreshBackoffApiException ||
+                    error is ServiceReadDeferred ||
+                    error is RpcActionDeferred -> throw error
+                error.httpCode == 401 || error.httpCode == 429 -> throw error
                 error.httpCode == 403 -> KanbanWriteOutcome.Rejected("当前账号无权修改此看板任务")
                 error.httpCode == 404 || error.httpCode == 405 || error.httpCode == 501 -> {
-                    if (error.httpCode == 405 || error.httpCode == 501) capabilityCache.markUnsupported(probeKey())
+                    if (error.httpCode == 405 || error.httpCode == 501) capabilityCache.markUnsupported(endpointKey)
                     KanbanWriteOutcome.Unavailable
                 }
                 error.httpCode == 409 ->
                     KanbanWriteOutcome.Blocked(
-                        sanitizeFreeTextHostPaths(error.message.orEmpty()).ifBlank { "前置任务尚未完成，暂无法流转状态" },
+                        sanitizeFreeTextHostPaths(error.message.orEmpty()).ifBlank { "看板状态冲突，请刷新后重试" },
                     )
                 error.maybeAccepted ->
                     KanbanWriteOutcome.UnknownOutcome(
@@ -742,6 +794,7 @@ internal class KanbanClient(
                 else -> KanbanWriteOutcome.Rejected(error.message.orEmpty().ifBlank { "看板操作未能完成" })
             }
         }
+    }
 
     private suspend fun executeStrictJson(
         url: HttpUrl,
@@ -767,23 +820,7 @@ internal class KanbanClient(
                 .build()
         beforeSend()
         return http.newCall(request).awaitResponse(
-            onFailure = { err ->
-                when {
-                    err is NativeWriteGuardAbortedException -> err.originalCause
-                    err is DeferredServiceReadIOException -> err.deferred
-                    err is AuthRefreshBackoffIOException -> err.toApiException()
-                    err is AuthRefreshBackoffException -> AuthRefreshBackoffApiException(err)
-                    else ->
-                        when (val cause = err.cause) {
-                            is ServiceReadDeferred,
-                            is RpcActionDeferred,
-                            -> cause
-                            is AuthRefreshBackoffIOException -> cause.toApiException()
-                            is AuthRefreshBackoffException -> AuthRefreshBackoffApiException(cause)
-                            else -> ApiException("看板服务暂不可用", retryable = true, maybeAccepted = write)
-                        }
-                }
-            },
+            onFailure = { err -> mapKanbanTransportFailure(err, write) },
         ) { response ->
             try {
                 if (!response.isSuccessful) {
@@ -793,11 +830,15 @@ internal class KanbanClient(
                         } else {
                             null
                         }
-                    throw ApiException(
-                        conflictDetail ?: httpMessage(response.code),
+                    val retryAfterHeader = if (response.code == 429 || response.code == 503) response.header("Retry-After") else null
+                    val dateHeader = if (response.code == 429 || response.code == 503) response.header("Date") else null
+                    throw KanbanHttpException(
+                        message = conflictDetail ?: httpMessage(response.code),
                         httpCode = response.code,
                         retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
                         maybeAccepted = write && (response.code == 408 || (response.code in 500..599 && response.code != 501)),
+                        retryAfterHeader = retryAfterHeader,
+                        dateHeader = dateHeader,
                     )
                 }
                 val source = response.body.source()
@@ -858,6 +899,30 @@ internal class KanbanClient(
                 ?: return null
         return sanitizeFreeTextHostPaths(raw).take(300).takeIf { it.isNotEmpty() }
     }
+}
+
+internal fun mapKanbanTransportFailure(
+    err: Throwable,
+    write: Boolean,
+): Throwable {
+    val unwrapped = if (err is NativeWriteGuardAbortedException) err.originalCause else err
+    if (unwrapped is DeferredServiceReadIOException) return unwrapped.deferred
+    if (unwrapped is AuthRefreshBackoffIOException) return unwrapped.toApiException()
+    if (unwrapped is AuthRefreshBackoffException) return AuthRefreshBackoffApiException(unwrapped)
+    if (unwrapped is ServiceReadDeferred ||
+        unwrapped is RpcActionDeferred ||
+        unwrapped is AuthRefreshBackoffApiException
+    ) {
+        return unwrapped
+    }
+    val cause = unwrapped.cause
+    if (cause is DeferredServiceReadIOException) return cause.deferred
+    if (cause is AuthRefreshBackoffIOException) return cause.toApiException()
+    if (cause is AuthRefreshBackoffException) return AuthRefreshBackoffApiException(cause)
+    if (cause is ServiceReadDeferred || cause is RpcActionDeferred || cause is AuthRefreshBackoffApiException) {
+        return cause
+    }
+    return ApiException("看板服务暂不可用", retryable = true, maybeAccepted = write)
 }
 
 internal fun projectKanbanBoards(parsed: Any): List<KanbanBoardSummary> {

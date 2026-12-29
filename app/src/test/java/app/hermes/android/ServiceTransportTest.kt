@@ -1234,12 +1234,233 @@ class ServiceTransportTest {
                     val info = api.getSession("sess-1", "default")
                     assertTrue(info.isFailure)
                     val err = info.exceptionOrNull()
-                    assertTrue(err is DashboardTransportFailure)
-                    assertEquals(refreshCode, (err as ApiException).httpCode)
-                    assertTrue(err.retryable)
-                    assertTrue(err.message.orEmpty().contains("续期"))
+                    assertTrue(err is AuthRefreshBackoffApiException)
+                    val backoffErr = err as AuthRefreshBackoffApiException
+                    assertEquals(refreshCode, backoffErr.httpCode)
+                    assertTrue(backoffErr.retryable)
+                    assertFalse(backoffErr.maybeAccepted)
+                    assertTrue(backoffErr.retryAfterMs?.let { it in 1L..(retrySec * 1_000L) } == true)
+                    assertTrue(backoffErr.message.orEmpty().contains("续期"))
                     // Backoff prevents firing a second refresh request on getSession.
                     assertEquals(1, refreshHits.get())
+                }
+            }
+        }
+
+    @Test(timeout = 10_000L)
+    fun mobileCapabilitiesClientPreservesAuthRefreshBackoffWithHttpCodeAndRetryAfter() =
+        runBlocking {
+            for ((refreshCode, retrySec) in listOf(429 to 45, 503 to 30)) {
+                val now = AtomicLong(1_000L)
+                withNativeAuthServer(
+                    elapsedMs = { now.get() },
+                    dispatcher =
+                        object : Dispatcher() {
+                            override fun dispatch(request: RecordedRequest): MockResponse =
+                                when (request.path) {
+                                    "/auth/native/refresh" ->
+                                        MockResponse()
+                                            .setResponseCode(refreshCode)
+                                            .setHeader("Retry-After", retrySec.toString())
+                                    else -> MockResponse().setResponseCode(401)
+                                }
+                        },
+                ) { origin, auth, authed ->
+                    val capabilities = MobileCapabilitiesClient(origin, authed) { auth.account }
+                    val error = runCatching { capabilities.accountInfo() }.exceptionOrNull()
+                    assertTrue("Expected AuthRefreshBackoffApiException, got $error", error is AuthRefreshBackoffApiException)
+                    val backoff = error as AuthRefreshBackoffApiException
+                    assertEquals(refreshCode, backoff.httpCode)
+                    assertEquals(retrySec * 1_000L, backoff.retryAfterMs)
+                    assertTrue(backoff.retryable)
+                    assertFalse(backoff.maybeAccepted)
+                }
+            }
+        }
+
+    @Test(timeout = 10_000L)
+    fun hermesNativeAuthAdvancesGenerationOnExpiredTokenAndRefresh401() =
+        runBlocking {
+            val now = AtomicLong(1_000L)
+            val pastExp = System.currentTimeMillis() / 1000L - 60L
+            val futureExp = System.currentTimeMillis() / 1000L + 3600L
+
+            // 1. Renewable token receiving 401 -> refresh 401 wipes credentials and invalidates registered gateways.
+            withNativeAuthServer(
+                elapsedMs = { now.get() },
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setResponseCode(401)
+                    },
+            ) { origin, auth, authed ->
+                val gateway = NativeGateway(origin, authed) { auth.userId }
+                auth.register(gateway)
+                val initialGen = gateway.authenticationGeneration
+                val code = authed.newCall(Request.Builder().url(origin.resolve("/api/test")!!).build()).execute().use { it.code }
+                assertEquals(401, code)
+                assertNull(auth.account)
+                assertEquals(initialGen + 1L, gateway.authenticationGeneration)
+            }
+
+            // 2. Expired non-renewable token wipes credentials and advances gateway generation on access.
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val baseHttp =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .build()
+            MockWebServer().use { server ->
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setResponseCode(401)
+                    }
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build()
+                try {
+                    val expiredStore = MemoryCredentialStore(NativeCredentials("tok-exp", "", pastExp, "user-1", provider = "nous"))
+                    val expiredAuth = HermesNativeAuth(origin, baseHttp, expiredStore, elapsedMs = { now.get() })
+                    val expiredGateway = NativeGateway(origin, expiredAuth.authenticated(baseHttp)) { expiredAuth.userId }
+                    expiredAuth.register(expiredGateway)
+                    val genBefore = expiredGateway.authenticationGeneration
+                    assertNull(expiredAuth.account)
+                    assertNull(expiredStore.value)
+                    assertEquals(genBefore + 1L, expiredGateway.authenticationGeneration)
+
+                    // 3. Valid non-renewable token rejected with 401 also wipes credentials and advances gateway generation.
+                    val validStore = MemoryCredentialStore(NativeCredentials("tok-nr", "", futureExp, "user-1", provider = "nous"))
+                    val nrAuth = HermesNativeAuth(origin, baseHttp, validStore, elapsedMs = { now.get() })
+                    val nrClient = nrAuth.authenticated(baseHttp)
+                    val nrGateway = NativeGateway(origin, nrClient) { nrAuth.userId }
+                    nrAuth.register(nrGateway)
+                    val nrGenBefore = nrGateway.authenticationGeneration
+                    val nrCode = nrClient.newCall(Request.Builder().url(origin.resolve("/api/test")!!).build()).execute().use { it.code }
+                    assertEquals(401, nrCode)
+                    assertNull(validStore.value)
+                    assertEquals(nrGenBefore + 1L, nrGateway.authenticationGeneration)
+                } finally {
+                    baseHttp.dispatcher.executorService.shutdown()
+                    baseHttp.connectionPool.evictAll()
+                }
+            }
+        }
+
+    @Test(timeout = 10_000L)
+    fun hermesNativeAuthClearsStateAdvancesGenerationAndCancelsOutsideLockWhenStoreWriteThrows() =
+        runBlocking<Unit> {
+            val now = AtomicLong(1_000L)
+            val pastExp = System.currentTimeMillis() / 1000L - 60L
+            val futureExp = System.currentTimeMillis() / 1000L + 3600L
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val baseHttp =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                        },
+                    ).retryOnConnectionFailure(false)
+                    .followRedirects(false)
+                    .callTimeout(5, TimeUnit.SECONDS)
+                    .build()
+            MockWebServer().use { server ->
+                val slowEntered = CountDownLatch(1)
+                val releaseSlow = CountDownLatch(1)
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/api/slow" -> {
+                                    slowEntered.countDown()
+                                    releaseSlow.await(5, TimeUnit.SECONDS)
+                                    MockResponse().setResponseCode(200)
+                                }
+                                else -> MockResponse().setResponseCode(401)
+                            }
+                    }
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build()
+                val executor = Executors.newSingleThreadExecutor()
+                try {
+                    // 1. clearCredentials() during expired token access when store.write(null) throws.
+                    val failingExpiredStore =
+                        object : NativeCredentialStore {
+                            override fun read(): NativeCredentials = NativeCredentials("tok-exp", "", pastExp, "user-1", provider = "nous")
+
+                            override fun write(credentials: NativeCredentials?) {
+                                if (credentials == null) throw IOException("keystore wipe failed")
+                            }
+                        }
+                    val expiredAuth = HermesNativeAuth(origin, baseHttp, failingExpiredStore, elapsedMs = { now.get() })
+                    val expiredGateway = NativeGateway(origin, expiredAuth.authenticated(baseHttp)) { expiredAuth.userId }
+                    expiredAuth.register(expiredGateway)
+                    val expiredGenBefore = expiredGateway.authenticationGeneration
+                    val expiredErr = runCatching { expiredAuth.account }.exceptionOrNull()
+                    assertTrue(expiredErr is IOException)
+                    assertFalse(expiredAuth.hasActiveCredentialsSnapshot)
+                    assertEquals(expiredGenBefore + 1L, expiredGateway.authenticationGeneration)
+
+                    // 2. rotate() on refresh-401 when store.write(null) throws: state cleared, gen bumped,
+                    //    and stale calls cancelled strictly AFTER releasing lock.
+                    val slowCallRef = arrayOfNulls<okhttp3.Call>(1)
+                    val canceledDuringWrite = arrayOfNulls<Boolean>(1)
+                    val failingRotateStore =
+                        object : NativeCredentialStore {
+                            override fun read(): NativeCredentials =
+                                NativeCredentials("tok-1", "ref-1", futureExp, "user-1", provider = "nous")
+
+                            override fun write(credentials: NativeCredentials?) {
+                                if (credentials == null) {
+                                    canceledDuringWrite[0] = slowCallRef[0]?.isCanceled()
+                                    throw IOException("keystore wipe failed")
+                                }
+                            }
+                        }
+                    val rotateAuth = HermesNativeAuth(origin, baseHttp, failingRotateStore, elapsedMs = { now.get() })
+                    val rotateClient = rotateAuth.authenticated(baseHttp)
+                    val rotateGateway = NativeGateway(origin, rotateClient) { rotateAuth.userId }
+                    rotateAuth.register(rotateGateway)
+                    val rotateGenBefore = rotateGateway.authenticationGeneration
+                    val slowCall = rotateClient.newCall(Request.Builder().url(origin.resolve("/api/slow")!!).build())
+                    slowCallRef[0] = slowCall
+                    val slowFuture = executor.submit<Throwable?> { runCatching { slowCall.execute().close() }.exceptionOrNull() }
+                    assertTrue(slowEntered.await(5, TimeUnit.SECONDS))
+                    val rotateErr =
+                        runCatching {
+                            rotateClient.newCall(Request.Builder().url(origin.resolve("/api/trigger")!!).build()).execute().close()
+                        }.exceptionOrNull()
+                    assertTrue(rotateErr is IOException)
+                    assertEquals(false, canceledDuringWrite[0])
+                    assertTrue(slowCall.isCanceled())
+                    assertFalse(rotateAuth.hasActiveCredentialsSnapshot)
+                    assertEquals(rotateGenBefore + 1L, rotateGateway.authenticationGeneration)
+                    releaseSlow.countDown()
+                    slowFuture.get(5, TimeUnit.SECONDS)
+                } finally {
+                    releaseSlow.countDown()
+                    executor.shutdownNow()
+                    baseHttp.dispatcher.executorService.shutdown()
+                    baseHttp.connectionPool.evictAll()
                 }
             }
         }

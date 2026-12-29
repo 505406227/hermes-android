@@ -167,12 +167,7 @@ private fun BotApprovalChoices(
     pending?.let { next ->
         SettingsConfirmDialog(
             title = "为 @$profile 启用${next.label}？",
-            impact =
-                if (next == BotApprovalMode.Off) {
-                    "将跳过此 Bot 的常规审批，部分操作会直接执行。设备权限和服务器限制仍生效。"
-                } else {
-                    "低风险操作将自动获批。设备权限和服务器限制仍生效。"
-                },
+            impact = next.riskWarning(multiple = false).orEmpty(),
             confirmLabel = "启用${next.label}",
             destructive = next == BotApprovalMode.Off,
             confirmEnabled = enabled,

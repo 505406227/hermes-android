@@ -278,4 +278,64 @@ class VerifiedDeliveryTest {
             assertFalse(other.matches(fingerprint, item.owner, item.folder))
         }
     }
+
+    @Test
+    fun savePickedWithJournalClearsOnPreOpenRejectionAndKeepsPartialAfterDescriptorOpen() =
+        runBlocking {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val journal = DocumentSaveJournal(prefs, owner)
+
+            var preOpenRejected = false
+            var started = false
+            val preOpenErr =
+                runCatching {
+                    savePickedWithJournal(
+                        journal = journal,
+                        openedWritableDescriptor = { false },
+                        onStarted = { started = true },
+                        onPreOpenRejected = { preOpenRejected = true },
+                    ) {
+                        throw ApiException("请选择一个新的空文件，或使用保存到下载")
+                    }
+                }.exceptionOrNull()
+            assertTrue(started)
+            assertTrue(preOpenRejected)
+            assertTrue(preOpenErr is ApiException)
+            assertNull("Pre-open rejection must not leave journal PARTIAL", journal.pending())
+
+            var postOpenRejected = false
+            val postOpenErr =
+                runCatching {
+                    savePickedWithJournal(
+                        journal = journal,
+                        openedWritableDescriptor = { true },
+                        onPreOpenRejected = { postOpenRejected = true },
+                    ) {
+                        throw ApiException("写入中断")
+                    }
+                }.exceptionOrNull()
+            assertFalse(postOpenRejected)
+            assertTrue(postOpenErr is ApiException)
+            assertTrue("Post-open failure must leave journal PARTIAL", journal.pending() != null)
+            assertTrue(journal.acknowledge(requireNotNull(journal.pending())))
+
+            var durable = true
+            val failingPrefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs { durable }
+            val failingJournal = DocumentSaveJournal(failingPrefs, owner)
+            var preOpenOnDiskFail = false
+            val diskFailErr =
+                runCatching {
+                    savePickedWithJournal(
+                        journal = failingJournal,
+                        openedWritableDescriptor = { false },
+                        onPreOpenRejected = { preOpenOnDiskFail = true },
+                    ) {
+                        durable = false
+                        throw ApiException("请选择一个新的空文件，或使用保存到下载")
+                    }
+                }.exceptionOrNull()
+            assertFalse(preOpenOnDiskFail)
+            assertTrue(diskFailErr?.message.orEmpty().contains("上次另存未能确认"))
+            assertTrue(failingJournal.pending() != null)
+        }
 }

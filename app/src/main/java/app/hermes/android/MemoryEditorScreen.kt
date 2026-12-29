@@ -78,6 +78,13 @@ internal fun MemoryEditorScreen(
 
 internal fun Exception.isMemoryAccessDenied() = this is ApiException && (httpCode == 401 || httpCode == 403)
 
+internal fun isUncertainMemoryNodeMutationError(err: Throwable): Boolean =
+    err is ApiException &&
+        err.maybeAccepted &&
+        err !is ServiceReadDeferred &&
+        err !is AuthRefreshBackoffApiException &&
+        !(err.httpCode == 401 || err.httpCode == 403)
+
 internal data class MemoryResetConfirmation(
     val token: Int,
     val profile: String,
@@ -972,7 +979,6 @@ private fun MemoryEntryEditorDialog(
         saving = true
         error = null
         scope.launch {
-            var awaitingReceipt = false
             try {
                 if (positional) {
                     // A final comparison narrows the race. The legacy API has no atomic conditional write.
@@ -988,7 +994,6 @@ private fun MemoryEntryEditorDialog(
                         error = "条目已变化或无法核实，本次未写入。请先复制需要保留的内容，再重新加载列表。"
                         return@launch
                     }
-                    awaitingReceipt = true
                 }
                 val result =
                     if (delete) {
@@ -996,7 +1001,6 @@ private fun MemoryEntryEditorDialog(
                     } else {
                         client.updateLearningNode(profile, entry.nodeId, draft)
                     }
-                awaitingReceipt = false
                 check(result.ok) { result.message.ifBlank { if (delete) "删除记忆条目失败" else "保存记忆条目失败" } }
                 content = null
                 onChanged()
@@ -1004,16 +1008,11 @@ private fun MemoryEntryEditorDialog(
                 throw cancelled
             } catch (err: Exception) {
                 confirmDelete = false
-                val ambiguous = awaitingReceipt || (err is ApiException && err.maybeAccepted)
-                if (ambiguous && !err.isMemoryAccessDenied()) {
+                if (isUncertainMemoryNodeMutationError(err)) {
                     needsReload = true
                     error =
-                        if (awaitingReceipt) {
-                            "操作可能已生效，请勿重复提交。请先复制需要保留的内容，再重新加载列表核对。"
-                        } else {
-                            err.message?.takeIf(String::isNotBlank)
-                                ?: "未能确认操作结果，请勿重复提交。请先复制需要保留的内容，再重新加载列表核对。"
-                        }
+                        err.message?.takeIf(String::isNotBlank)
+                            ?: "未能确认操作结果，请勿重复提交。请先复制需要保留的内容，再重新加载列表核对。"
                 } else {
                     reportFailure(err, if (delete) "删除记忆条目失败" else "保存记忆条目失败")
                 }

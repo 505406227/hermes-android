@@ -115,15 +115,6 @@ internal val KANBAN_ALLOWED_PATCH_FIELDS: Set<String> =
         "clear_reasoning_effort",
     )
 
-internal val KANBAN_FORBIDDEN_FIELDS: Set<String> =
-    setOf(
-        "workspace_path",
-        "workspace_kind",
-        "skills",
-        "project_id",
-        "stored_path",
-    )
-
 private val kanbanDefaultColumns = listOf("backlog", "in_progress", "review", "done")
 
 internal fun resolveVisibleKanbanColumns(snapshot: KanbanBoardSnapshot): List<String> =
@@ -180,8 +171,8 @@ internal fun validateKanbanTaskDraft(
     if (cleanTitle.isEmpty() || cleanTitle.codePointCount(0, cleanTitle.length) > 200) {
         return "任务标题须为 1 至 200 字"
     }
-    if (draft.body.codePointCount(0, draft.body.length) > 10_000) {
-        return "任务说明最多 10000 字"
+    if (draft.body.codePointCount(0, draft.body.length) > 20_000) {
+        return "任务说明最多 20000 字"
     }
     if (draft.priority !in 0..10) {
         return "优先级超出有效范围"
@@ -219,8 +210,8 @@ internal fun resolveKanbanMoveConflictMessage(
     val cleanReason = sanitizeKanbanText(blockReason.orEmpty())
     val conflictReason = cleanFallback.ifBlank { cleanReason }
     return when {
-        httpCode == 409 && conflictReason.isNotBlank() -> "前置任务尚未完成：$conflictReason"
-        httpCode == 409 -> "前置依赖未满足，暂不可移入目标列"
+        httpCode == 409 && conflictReason.isNotBlank() -> conflictReason
+        httpCode == 409 -> "看板状态冲突，暂不可移入目标列，请刷新核对"
         cleanReason.isNotBlank() -> cleanReason
         cleanFallback.isNotBlank() -> cleanFallback
         else -> "状态流转失败，请刷新重试"
@@ -557,6 +548,96 @@ internal data class KanbanPendingCreateState(
     ): KanbanPendingCreateState = copy(draftByBoard = draftByBoard + (boardSlug to draft))
 }
 
+internal data class KanbanRefreshReconcileState(
+    val pendingState: KanbanPendingCreateState,
+    val lastLoadingByBoard: Map<String, Boolean>,
+    val lastReadSeqByBoard: Map<String, Int>,
+    val lastActiveBoardSlug: String?,
+)
+
+internal fun reconcileKanbanBoardRefreshState(
+    state: KanbanPendingCreateState,
+    lastLoadingByBoard: Map<String, Boolean>,
+    lastReadSeqByBoard: Map<String, Int>,
+    lastActiveBoardSlug: String?,
+    available: Boolean,
+    boards: List<KanbanBoardSummary>,
+    activeBoardSlug: String,
+    loading: Boolean,
+    error: String?,
+    boardReadSeq: Int,
+): KanbanRefreshReconcileState {
+    if (!available && boards.isEmpty() && activeBoardSlug.isEmpty() && !loading) {
+        return KanbanRefreshReconcileState(
+            pendingState = KanbanPendingCreateState(),
+            lastLoadingByBoard = emptyMap(),
+            lastReadSeqByBoard = emptyMap(),
+            lastActiveBoardSlug = "",
+        )
+    }
+    var nextState = state
+    var nextLoading = lastLoadingByBoard
+    var nextReadSeq = lastReadSeqByBoard
+    val switchedBoard = lastActiveBoardSlug != null && lastActiveBoardSlug != activeBoardSlug
+
+    // Clear the board we navigated away from so switching mid-refresh cannot deadlock refreshingBoards.
+    if (switchedBoard && lastActiveBoardSlug.isNotBlank()) {
+        val prevInFlight = nextState.inFlightReadStartSeqFor(lastActiveBoardSlug)
+        if (lastActiveBoardSlug in nextState.refreshingBoards || prevInFlight > 0) {
+            nextState = nextState.markRefreshFailed(lastActiveBoardSlug, startedAtSeq = prevInFlight)
+        }
+        nextLoading = nextLoading - lastActiveBoardSlug
+    }
+
+    if (activeBoardSlug.isNotBlank()) {
+        val wasLoading = lastLoadingByBoard[activeBoardSlug] == true
+        val prevReadSeq = lastReadSeqByBoard[activeBoardSlug] ?: 0
+        val loadFinished = wasLoading && !loading
+        val readSeqAdvanced = boardReadSeq > prevReadSeq
+        val startedAt = nextState.inFlightReadStartSeqFor(activeBoardSlug)
+        if (readSeqAdvanced) {
+            if (startedAt > 0 || activeBoardSlug in nextState.refreshingBoards) {
+                nextState = nextState.markRefreshSucceeded(activeBoardSlug, startedAtSeq = startedAt)
+            }
+        } else if (loadFinished && error == null) {
+            if (startedAt > 0 || activeBoardSlug in nextState.refreshingBoards) {
+                nextState = nextState.markRefreshSucceeded(activeBoardSlug, startedAtSeq = startedAt)
+            }
+        } else if (loadFinished && error != null) {
+            if (startedAt > 0 || activeBoardSlug in nextState.refreshingBoards) {
+                nextState = nextState.markRefreshFailed(activeBoardSlug, startedAtSeq = startedAt)
+            }
+        } else if (switchedBoard && !loading && (activeBoardSlug in nextState.refreshingBoards || startedAt > 0)) {
+            nextState = nextState.markRefreshFailed(activeBoardSlug, startedAtSeq = startedAt)
+        }
+        nextLoading = nextLoading + (activeBoardSlug to loading)
+        nextReadSeq = nextReadSeq + (activeBoardSlug to maxOf(prevReadSeq, boardReadSeq))
+    }
+
+    if (!loading) {
+        val validSlugs = boards.mapTo(HashSet()) { it.slug }
+        val orphans =
+            (nextState.refreshingBoards + nextState.inFlightReadStartSeqByBoard.keys).filter { slug ->
+                when {
+                    boards.isEmpty() && activeBoardSlug.isEmpty() -> true
+                    boards.isNotEmpty() -> slug !in validSlugs
+                    else -> slug != activeBoardSlug
+                }
+            }
+        orphans.forEach { orphan ->
+            nextState = nextState.markRefreshFailed(orphan, startedAtSeq = nextState.inFlightReadStartSeqFor(orphan))
+            nextLoading = nextLoading - orphan
+        }
+    }
+
+    return KanbanRefreshReconcileState(
+        pendingState = nextState,
+        lastLoadingByBoard = nextLoading,
+        lastReadSeqByBoard = nextReadSeq,
+        lastActiveBoardSlug = activeBoardSlug,
+    )
+}
+
 internal fun resolveNextKanbanDraftKey(
     currentKey: String,
     currentDraft: KanbanTaskWriteDraft,
@@ -672,7 +753,7 @@ internal fun KanbanBoardScreen(
     var detailLoading by remember(snapshot.activeBoardSlug) { mutableStateOf(false) }
     var detailError by remember(snapshot.activeBoardSlug) { mutableStateOf<String?>(null) }
     var boardNotice by remember(accountKey) { mutableStateOf<String?>(null) }
-    var movingTaskIds by remember(accountKey) { mutableStateOf(emptySet<String>()) }
+    var movingTaskIds by remember(accountKey) { mutableStateOf(emptySet<Pair<String, String>>()) }
     var showCreateSheet by remember(accountKey, snapshot.activeBoardSlug) { mutableStateOf(false) }
     var createSheetNonce by remember(accountKey, snapshot.activeBoardSlug) { mutableIntStateOf(0) }
     // Keyed on accountKey (not activeBoardSlug) so pending creates survive board switches and reset on account switch.
@@ -683,48 +764,42 @@ internal fun KanbanBoardScreen(
     var inspectingDraftByKey by remember(accountKey, snapshot.activeBoardSlug) {
         mutableStateOf<Map<String, KanbanTaskWriteDraft>>(emptyMap())
     }
-    var lastBoardLoading by remember(accountKey, snapshot.activeBoardSlug) { mutableStateOf(snapshot.loading) }
-    var lastBoardReadSeq by remember(accountKey, snapshot.activeBoardSlug) { mutableIntStateOf(snapshot.boardReadSeq) }
+    var lastBoardLoadingByBoard by remember(accountKey) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var lastBoardReadSeqByBoard by remember(accountKey) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var lastActiveBoardSlug by remember(accountKey) { mutableStateOf<String?>(null) }
     var editingDetail by remember(accountKey, snapshot.activeBoardSlug) { mutableStateOf<KanbanTaskDetail?>(null) }
 
     LaunchedEffect(
         accountKey,
         snapshot.available,
-        snapshot.boards.isEmpty(),
+        snapshot.boards,
         snapshot.activeBoardSlug,
         snapshot.loading,
         snapshot.error,
         snapshot.boardReadSeq,
     ) {
-        val slug = snapshot.activeBoardSlug
-        if (!snapshot.available && snapshot.boards.isEmpty() && slug.isEmpty() && !snapshot.loading) {
-            localPendingState = KanbanPendingCreateState()
+        if (!snapshot.available && snapshot.boards.isEmpty() && snapshot.activeBoardSlug.isEmpty() && !snapshot.loading) {
             pendingCommentState = KanbanPendingCommentState()
             dismissedPendingKeys = emptySet()
             boardNotice = null
-            lastBoardLoading = false
-            lastBoardReadSeq = 0
-            return@LaunchedEffect
         }
-        val loadFinished = lastBoardLoading && !snapshot.loading
-        if (slug.isNotBlank() && loadFinished && snapshot.error == null) {
-            val startedAt = localPendingState.inFlightReadStartSeqFor(slug)
-            if (startedAt > 0) {
-                localPendingState = localPendingState.markRefreshSucceeded(slug, startedAtSeq = startedAt)
-            }
-        } else if (slug.isNotBlank() && loadFinished && snapshot.error != null) {
-            val startedAt = localPendingState.inFlightReadStartSeqFor(slug)
-            if (startedAt > 0) {
-                localPendingState = localPendingState.markRefreshFailed(slug, startedAtSeq = startedAt)
-            }
-        } else if (slug.isNotBlank() && snapshot.boardReadSeq > lastBoardReadSeq) {
-            val startedAt = localPendingState.inFlightReadStartSeqFor(slug)
-            if (startedAt > 0) {
-                localPendingState = localPendingState.markRefreshSucceeded(slug, startedAtSeq = startedAt)
-            }
-        }
-        lastBoardLoading = snapshot.loading
-        lastBoardReadSeq = snapshot.boardReadSeq
+        val reconciled =
+            reconcileKanbanBoardRefreshState(
+                state = localPendingState,
+                lastLoadingByBoard = lastBoardLoadingByBoard,
+                lastReadSeqByBoard = lastBoardReadSeqByBoard,
+                lastActiveBoardSlug = lastActiveBoardSlug,
+                available = snapshot.available,
+                boards = snapshot.boards,
+                activeBoardSlug = snapshot.activeBoardSlug,
+                loading = snapshot.loading,
+                error = snapshot.error,
+                boardReadSeq = snapshot.boardReadSeq,
+            )
+        localPendingState = reconciled.pendingState
+        lastBoardLoadingByBoard = reconciled.lastLoadingByBoard
+        lastBoardReadSeqByBoard = reconciled.lastReadSeqByBoard
+        lastActiveBoardSlug = reconciled.lastActiveBoardSlug
     }
 
     val activePendingCreates =
@@ -801,13 +876,14 @@ internal fun KanbanBoardScreen(
         targetColumn: String,
     ) {
         val mover = onMoveTask ?: return
-        if (card.id in movingTaskIds) return
-        movingTaskIds = movingTaskIds + card.id
+        val moveKey = snapshot.activeBoardSlug to card.id
+        if (moveKey in movingTaskIds) return
+        movingTaskIds = movingTaskIds + moveKey
         boardNotice = null
         detailError = null
         scope.launch {
             val res = mover(card.id, targetColumn)
-            movingTaskIds = movingTaskIds - card.id
+            movingTaskIds = movingTaskIds - moveKey
             res
                 .onSuccess { updated ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -851,11 +927,12 @@ internal fun KanbanBoardScreen(
                     }
                 },
             ) {
-                if (activeTaskId == null && onCreateTask != null) {
+                if (activeTaskId == null && canCreateTask) {
                     HermesIconButton(
                         icon = AppIconName.Add,
                         contentDescription = "新建任务",
                         onClick = {
+                            inspectingPendingKey = null
                             createSheetNonce++
                             showCreateSheet = true
                         },
@@ -904,11 +981,14 @@ internal fun KanbanBoardScreen(
                                 onClick = { requestBoardRefreshForVerification(snapshot.activeBoardSlug) },
                                 modifier = Modifier.weight(1f),
                             )
-                            if (onCreateTask != null) {
+                            if (canCreateTask) {
                                 HermesButton(
                                     text = if (activeDraftCache != null) "继续编辑草稿" else "查看草稿",
                                     style = HermesButtonStyle.Text,
-                                    onClick = { showCreateSheet = true },
+                                    onClick = {
+                                        inspectingPendingKey = null
+                                        showCreateSheet = true
+                                    },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -932,7 +1012,7 @@ internal fun KanbanBoardScreen(
                 columns = columns,
                 loading = detailLoading,
                 error = detailError,
-                moving = currentDetail.card.id in movingTaskIds,
+                moving = (snapshot.activeBoardSlug to currentDetail.card.id) in movingTaskIds,
                 isSplitSecondary = isSplitSecondary,
                 authorizedBots = authorizedBots,
                 supportsReclaimReassign = onReassignTaskPinned != null || onReassignTaskWithReclaim != null,
@@ -1243,7 +1323,7 @@ internal fun KanbanBoardScreen(
                                                 KanbanTaskCardItem(
                                                     card = card,
                                                     botLabels = botLabels,
-                                                    moving = card.id in movingTaskIds,
+                                                    moving = (snapshot.activeBoardSlug to card.id) in movingTaskIds,
                                                     canAdvance = nextCol != null && onMoveTask != null,
                                                     nextColumnLabel = nextCol?.let(::kanbanColumnDisplayLabel),
                                                     onOpen = { openTask(card) },
@@ -1285,6 +1365,7 @@ internal fun KanbanBoardScreen(
                                     HermesButton(
                                         text = "新建",
                                         onClick = {
+                                            inspectingPendingKey = null
                                             createSheetNonce++
                                             showCreateSheet = true
                                         },
@@ -1326,7 +1407,7 @@ internal fun KanbanBoardScreen(
                                         KanbanTaskCardItem(
                                             card = card,
                                             botLabels = botLabels,
-                                            moving = card.id in movingTaskIds,
+                                            moving = (snapshot.activeBoardSlug to card.id) in movingTaskIds,
                                             canAdvance = nextCol != null && onMoveTask != null,
                                             nextColumnLabel = nextCol?.let(::kanbanColumnDisplayLabel),
                                             onOpen = { openTask(card) },
@@ -1425,7 +1506,10 @@ internal fun KanbanBoardScreen(
                     }
                     res.map {}
                 },
-                onDismiss = { showCreateSheet = false },
+                onDismiss = {
+                    showCreateSheet = false
+                    inspectingPendingKey = null
+                },
             )
         }
     }

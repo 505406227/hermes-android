@@ -34,13 +34,15 @@ internal data class SentPhotoTarget(
         ) {
             return null
         }
+        val imagePairs = checkpoint.attachments.zip(uploads.receipts).filter { (attachment, _) -> attachment.isImage }
         val images =
-            uploads.receipts.filter { it.imageMime != null }.map {
-                val name = it.reference.substringAfterLast('/').substringAfterLast('\\')
+            imagePairs.map { (_, receipt) ->
+                val name = receipt.reference.substringAfterLast('/').substringAfterLast('\\')
                 if (!uploadImageName.matches(name)) return null
-                RetainedImage(it.imageDigest?.takeIf(sha256Text::matches) ?: return null, name)
+                RetainedImage(receipt.imageDigest?.takeIf(sha256Text::matches) ?: return null, name)
             }
-        val files = checkpoint.attachments.filter { it.isImage }.map { it.copy(sourceUri = null) }
+        val files = imagePairs.map { (attachment, _) -> attachment.copy(sourceUri = null) }
+        if (files.size != images.size) return null
         val params = checkpoint.submitParams(uploadSession, input, "", false)
         val caption = params.getString("text")
         val enriched = params.opt("api_text") as? String ?: caption

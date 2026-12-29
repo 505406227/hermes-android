@@ -29,6 +29,7 @@ internal class BotApprovalBatch(
     suspend fun apply(
         targets: Map<String, Long>,
         mode: BotApprovalMode,
+        expectedDefaultMode: BotApprovalMode = mode,
     ): ApprovalBatchResult =
         lock.withLock {
             val confirmed = mutableSetOf<String>()
@@ -36,7 +37,7 @@ internal class BotApprovalBatch(
             if (targets.isNotEmpty()) store.freshDirectory()
             for ((name, grant) in targets) {
                 try {
-                    if (prefs.approvalDefaults().mode != mode || store.profileGrant(name) != grant) {
+                    if (prefs.approvalDefaults().mode != expectedDefaultMode || store.profileGrant(name) != grant) {
                         failed[name] = grant
                         continue
                     }

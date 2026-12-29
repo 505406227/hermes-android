@@ -1,7 +1,9 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Process
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -20,6 +22,24 @@ class ComposerFileProvider : FileProvider() {
 }
 
 private val composerMime = Regex("[a-z0-9!#$&^_.+-]{1,96}/[a-z0-9!#$&^_.+-]{1,96}")
+
+internal fun normalizedContentAuthority(authority: String?): String? =
+    authority
+        ?.substringAfterLast('@')
+        ?.takeIf(String::isNotBlank)
+
+internal fun isAllowedExternalContentAuthority(
+    authority: String?,
+    ownComposerAuthority: String,
+): Boolean {
+    val normalized = normalizedContentAuthority(authority) ?: return false
+    return !normalized.equals(ownComposerAuthority, ignoreCase = true)
+}
+
+internal fun isSameProcessContentProvider(
+    providerUid: Int?,
+    myUid: Int,
+): Boolean = providerUid != null && providerUid == myUid
 
 internal fun isNonEmptyExistingFile(file: File): Boolean = file.isFile && file.length() > 0L
 
@@ -112,7 +132,14 @@ internal class ComposerAttachmentStore(
         pdfOnly: Boolean = false,
     ): ComposerAttachment {
         require(uri.scheme == "content" && !uri.authority.isNullOrBlank()) { "附件来源不可用" }
-        require(if (captured) isCapture(uri) else uri.authority != authority) { "附件来源不可用" }
+        if (captured) {
+            require(isCapture(uri)) { "附件来源不可用" }
+        } else {
+            val resolvedAuthority = normalizedContentAuthority(uri.authority)
+            require(resolvedAuthority != null && isAllowedExternalContentAuthority(uri.authority, authority)) { "附件来源不可用" }
+            val provider = app.packageManager.resolveContentProvider(resolvedAuthority, PackageManager.ComponentInfoFlags.of(0))
+            require(!isSameProcessContentProvider(provider?.applicationInfo?.uid, Process.myUid())) { "附件来源不可用" }
+        }
         return writeAttachment(if (captured) null else uri.toString()) { target ->
             val name = displayName(uri)
             val declared = resolverMime(uri, name)

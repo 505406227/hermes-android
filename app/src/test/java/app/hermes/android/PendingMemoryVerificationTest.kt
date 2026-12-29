@@ -250,5 +250,26 @@ class PendingMemoryVerificationTest {
                 .contains("同步刷新失败"),
         )
         assertEquals(listOf("aaaaaaaa", "bbbbbbbb"), warnedTwice.items.map { it.id })
+
+        // ok=false with failed=[] and count==attempted.size must NEVER drop items or show green success.
+        val unconfirmedOkFalse =
+            applyPendingMemoryMutationOutcome(
+                state = initial,
+                opSeq = 1,
+                attempted = setOf("aaaaaaaa"),
+                kind = PendingMemoryOpKind.APPROVE,
+                ok = false,
+                count = 1,
+                failed = emptyList(),
+                warnings = emptyList(),
+                remaining = 1,
+            )!!
+        assertNull(unconfirmedOkFalse.actionNotice)
+        assertEquals(listOf("aaaaaaaa", "bbbbbbbb"), unconfirmedOkFalse.items.map { it.id })
+        assertTrue(
+            unconfirmedOkFalse.actionError
+                .orEmpty()
+                .contains("未确认批准成功"),
+        )
     }
 }

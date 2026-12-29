@@ -1104,6 +1104,7 @@ internal class Wave2WorkspaceController(
             resolveKanbanDetailBoardSlug(expectedBoardSlug, kanbanSnapshot.activeBoardSlug)
                 ?: return Result.failure(ApiException("未选择看板"))
         val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
         return fetchKanbanTaskDetailSafely(
             authGen = authGen,
             isCurrent = { isCurrent(authGen, capturedEpoch) },
@@ -1111,7 +1112,14 @@ internal class Wave2WorkspaceController(
             fetch = { kanban.loadTaskDetail(slug, taskId) },
         ).also { result ->
             result.onSuccess { detail ->
-                if (isCurrent(authGen, capturedEpoch) && kanbanSnapshot.activeBoardSlug == slug) {
+                if (shouldReloadKanbanBoardAfterMutation(
+                        isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                        activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                        targetBoardSlug = slug,
+                        currentSelectionSeq = kanbanBoardSelectionSeq,
+                        capturedSelectionSeq = capturedSelectionSeq,
+                    )
+                ) {
                     loadedKanbanTaskDetails[slug to taskId] = detail
                 }
             }
@@ -1164,6 +1172,7 @@ internal class Wave2WorkspaceController(
             return Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
         }
         val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
         val key = draft.idempotencyKey?.trim()?.takeIf(String::isNotEmpty) ?: Api.newIdempotencyKey()
         val frozenDraft = draft.copy(idempotencyKey = key)
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
@@ -1173,25 +1182,35 @@ internal class Wave2WorkspaceController(
                 authorizedProfiles = authorizedProfiles,
                 beforeSend = {
                     if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
-                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消提交", 409)
+                    if (kanbanSnapshot.activeBoardSlug != slug || kanbanBoardSelectionSeq != capturedSelectionSeq) {
+                        throw ApiException("看板已切换，已取消提交", 409)
+                    }
                 },
                 idempotencyKey = key,
             )
         }.also { result ->
             result.onSuccess {
+                if (!isCurrent(authGen, capturedEpoch)) return@onSuccess
                 kanbanPendingCreateState = kanbanPendingCreateState.onSaveSuccess(slug, frozenDraft, key)
-                if (kanbanSnapshot.activeBoardSlug == slug) {
+                if (shouldReloadKanbanBoardAfterMutation(
+                        isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                        activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                        targetBoardSlug = slug,
+                        currentSelectionSeq = kanbanBoardSelectionSeq,
+                        capturedSelectionSeq = capturedSelectionSeq,
+                    )
+                ) {
                     kanbanSnapshot =
                         kanbanSnapshot.copy(
                             pendingCreates = kanbanPendingCreateState.pendingFor(slug),
                             savedCreateDraft = kanbanPendingCreateState.draftByBoard[slug],
                             boardReadSeq = kanbanPendingCreateState.refreshSeqFor(slug),
                         )
+                    probeAndLoadKanban(authGen, slug, onUnauthorized)
                 }
-                probeAndLoadKanban(authGen, slug, onUnauthorized)
             }
             result.onFailure { err ->
-                if ((err as? ApiException)?.maybeAccepted == true) {
+                if ((err as? ApiException)?.maybeAccepted == true && isCurrent(authGen, capturedEpoch)) {
                     kanbanPendingCreateState =
                         kanbanPendingCreateState.recordUnknown(
                             boardSlug = slug,
@@ -1199,7 +1218,14 @@ internal class Wave2WorkspaceController(
                             idempotencyKey = key,
                             unknownMessage = "请求结果未知，可能已在服务端创建，请先核对创建结果；确认未创建后再重试。",
                         )
-                    if (kanbanSnapshot.activeBoardSlug == slug) {
+                    if (shouldReloadKanbanBoardAfterMutation(
+                            isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                            activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                            targetBoardSlug = slug,
+                            currentSelectionSeq = kanbanBoardSelectionSeq,
+                            capturedSelectionSeq = capturedSelectionSeq,
+                        )
+                    ) {
                         kanbanSnapshot =
                             kanbanSnapshot.copy(
                                 pendingCreates = kanbanPendingCreateState.pendingFor(slug),
@@ -1226,6 +1252,7 @@ internal class Wave2WorkspaceController(
             return Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
         }
         val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
         val existingCard =
             kanbanSnapshot.tasksByColumn.values
                 .asSequence()
@@ -1248,11 +1275,14 @@ internal class Wave2WorkspaceController(
                 authorizedProfiles = authorizedProfiles,
                 beforeSend = {
                     if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
-                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消提交", 409)
+                    if (kanbanSnapshot.activeBoardSlug != slug || kanbanBoardSelectionSeq != capturedSelectionSeq) {
+                        throw ApiException("看板已切换，已取消提交", 409)
+                    }
                 },
             )
         }.also { result ->
             result.onSuccess { updated ->
+                if (!isCurrent(authGen, capturedEpoch)) return@onSuccess
                 loadedKanbanTaskDetails[slug to taskId]?.let { cached ->
                     loadedKanbanTaskDetails[slug to taskId] =
                         cached.copy(
@@ -1260,7 +1290,16 @@ internal class Wave2WorkspaceController(
                             body = if (fields.has("body")) draft.body else cached.body,
                         )
                 }
-                probeAndLoadKanban(authGen, slug, onUnauthorized)
+                if (shouldReloadKanbanBoardAfterMutation(
+                        isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                        activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                        targetBoardSlug = slug,
+                        currentSelectionSeq = kanbanBoardSelectionSeq,
+                        capturedSelectionSeq = capturedSelectionSeq,
+                    )
+                ) {
+                    probeAndLoadKanban(authGen, slug, onUnauthorized)
+                }
             }
         }
     }
@@ -1270,17 +1309,44 @@ internal class Wave2WorkspaceController(
         targetStatus: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        expectedBoardSlug: String? = null,
     ): Result<KanbanTaskCard> {
         val slug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
+        if (expectedBoardSlug != null && expectedBoardSlug != slug) {
+            return Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
+        }
         val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
             kanban.patchTaskRaw(
                 boardSlug = slug,
                 taskId = taskId,
                 fields = JSONObject().put("status", targetStatus),
-                beforeSend = { if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化") },
+                beforeSend = {
+                    if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
+                    if (kanbanSnapshot.activeBoardSlug != slug || kanbanBoardSelectionSeq != capturedSelectionSeq) {
+                        throw ApiException("看板已切换，已取消提交", 409)
+                    }
+                },
             )
-        }.also { if (it.isSuccess) probeAndLoadKanban(authGen, slug, onUnauthorized) }
+        }.also { result ->
+            result.onSuccess { updated ->
+                if (!isCurrent(authGen, capturedEpoch)) return@onSuccess
+                loadedKanbanTaskDetails[slug to taskId]?.let { cached ->
+                    loadedKanbanTaskDetails[slug to taskId] = cached.copy(card = updated)
+                }
+                if (shouldReloadKanbanBoardAfterMutation(
+                        isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                        activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                        targetBoardSlug = slug,
+                        currentSelectionSeq = kanbanBoardSelectionSeq,
+                        capturedSelectionSeq = capturedSelectionSeq,
+                    )
+                ) {
+                    probeAndLoadKanban(authGen, slug, onUnauthorized)
+                }
+            }
+        }
     }
 
     suspend fun reassignKanbanTaskPinned(
@@ -1321,7 +1387,9 @@ internal class Wave2WorkspaceController(
                             reclaimFirst = false,
                             beforeSend = {
                                 if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
-                                if (kanbanSnapshot.activeBoardSlug != board) throw ApiException("看板已切换，已取消改派", 409)
+                                if (kanbanSnapshot.activeBoardSlug != board || kanbanBoardSelectionSeq != capturedSelectionSeq) {
+                                    throw ApiException("看板已切换，已取消改派", 409)
+                                }
                             },
                         )
                     }
@@ -1389,6 +1457,7 @@ internal class Wave2WorkspaceController(
             )
         }
         val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
             kanban.reassignTask(
                 boardSlug = slug,
@@ -1398,16 +1467,28 @@ internal class Wave2WorkspaceController(
                 reclaimFirst = false,
                 beforeSend = {
                     if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
-                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消改派", 409)
+                    if (kanbanSnapshot.activeBoardSlug != slug || kanbanBoardSelectionSeq != capturedSelectionSeq) {
+                        throw ApiException("看板已切换，已取消改派", 409)
+                    }
                 },
             )
         }.also { result ->
             result.onSuccess { receipt ->
+                if (!isCurrent(authGen, capturedEpoch)) return@onSuccess
                 loadedKanbanTaskDetails[slug to taskId]?.let { cached ->
                     val updatedCard = receipt.card ?: cached.card.copy(assignee = receipt.assignee)
                     loadedKanbanTaskDetails[slug to taskId] = cached.copy(card = updatedCard)
                 }
-                probeAndLoadKanban(authGen, slug, onUnauthorized)
+                if (shouldReloadKanbanBoardAfterMutation(
+                        isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                        activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                        targetBoardSlug = slug,
+                        currentSelectionSeq = kanbanBoardSelectionSeq,
+                        capturedSelectionSeq = capturedSelectionSeq,
+                    )
+                ) {
+                    probeAndLoadKanban(authGen, slug, onUnauthorized)
+                }
             }
         }
     }
@@ -1417,15 +1498,25 @@ internal class Wave2WorkspaceController(
         body: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        expectedBoardSlug: String? = null,
     ): Result<KanbanCommentItem?> {
         val slug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
+        if (expectedBoardSlug != null && expectedBoardSlug != slug) {
+            return Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
+        }
         val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
             kanban.addComment(
                 boardSlug = slug,
                 taskId = taskId,
                 body = body,
-                beforeSend = { if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化") },
+                beforeSend = {
+                    if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
+                    if (kanbanSnapshot.activeBoardSlug != slug || kanbanBoardSelectionSeq != capturedSelectionSeq) {
+                        throw ApiException("看板已切换，已取消评论", 409)
+                    }
+                },
             )
         }
     }
@@ -1466,7 +1557,9 @@ internal class Wave2WorkspaceController(
                 reason = reason,
                 beforeSend = {
                     if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
-                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消终止运行", 409)
+                    if (kanbanSnapshot.activeBoardSlug != slug || kanbanBoardSelectionSeq != capturedSelectionSeq) {
+                        throw ApiException("看板已切换，已取消终止运行", 409)
+                    }
                     val pinnedTask =
                         resolveKanbanTerminateTaskId(
                             snapshot = kanbanSnapshot,
@@ -1479,10 +1572,19 @@ internal class Wave2WorkspaceController(
                 },
             )
         }.map { Unit }
-            .also {
+            .also { result ->
+                if (result.isSuccess && isCurrent(authGen, capturedEpoch)) {
+                    val detailKey = slug to boundTaskId
+                    val cached = loadedKanbanTaskDetails[detailKey]
+                    if (cached != null && cached.card.activeRunId == runId) {
+                        loadedKanbanTaskDetails[detailKey] = cached.copy(card = cached.card.copy(activeRunId = null))
+                    } else if (cached != null) {
+                        loadedKanbanTaskDetails.remove(detailKey)
+                    }
+                }
                 val shouldReload =
                     reloadOnSuccess &&
-                        it.isSuccess &&
+                        result.isSuccess &&
                         shouldReloadKanbanBoardAfterMutation(
                             isCurrentBoundary = isCurrent(authGen, capturedEpoch),
                             activeBoardSlug = kanbanSnapshot.activeBoardSlug,

@@ -1007,4 +1007,246 @@ class KanbanWriteSafetyTest {
                 assertEquals(0, server.requestCount)
             }
         }
+
+    @Test
+    fun write405AndSubRead501DoNotPoisonBoardsNegativeCache() =
+        runTest {
+            withKanbanServer { server, client ->
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"boards":[{"slug":"eng","name":"Eng"}]}"""))
+                assertTrue(client.probeBoards() is CachedProbeResult.Available)
+                server.takeRequest()
+
+                // 405 on POST comments must mark only that endpoint unsupported, never GET /boards.
+                server.enqueue(MockResponse().setResponseCode(405))
+                assertTrue(client.addComment("eng", "t-1", "hi") is KanbanWriteOutcome.Unavailable)
+                server.takeRequest()
+
+                // Repeated comment call short-circuits without hitting server.
+                val beforeRepeat = server.requestCount
+                assertTrue(client.addComment("eng", "t-2", "hi") is KanbanWriteOutcome.Unavailable)
+                assertEquals(beforeRepeat, server.requestCount)
+
+                // GET /boards and loadBoard remain available!
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"boards":[{"slug":"eng","name":"Eng"}]}"""))
+                assertTrue(client.probeBoards() is CachedProbeResult.Available)
+                server.takeRequest()
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"columns":["todo"],"tasks":[]}"""))
+                assertTrue(client.loadBoard("eng") is CachedProbeResult.Available)
+                server.takeRequest()
+
+                // 501 on GET log marks only log unsupported, leaving task detail readable.
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"task":{"id":"t-1","title":"One","status":"todo"}}"""))
+                server.enqueue(MockResponse().setResponseCode(501))
+                val detail = client.loadTaskDetail("eng", "t-1")
+                assertTrue(detail is CachedProbeResult.Available)
+                assertEquals("t-1", (detail as CachedProbeResult.Available<KanbanTaskDetail>).value.card.id)
+                server.takeRequest()
+                server.takeRequest()
+
+                // 405 on PATCH must not poison /boards either.
+                server.enqueue(MockResponse().setResponseCode(405))
+                assertTrue(client.patchTaskRaw("eng", "t-1", JSONObject().put("title", "X")) is KanbanWriteOutcome.Unavailable)
+                server.takeRequest()
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"boards":[{"slug":"eng","name":"Eng"}]}"""))
+                assertTrue(client.probeBoards() is CachedProbeResult.Available)
+                server.takeRequest()
+            }
+        }
+
+    @Test
+    fun backoffDeferredAnd429RetryAfterArePreservedAndMismatchedTaskIdsFailClosed() =
+        runTest {
+            val backoff = AuthRefreshBackoffException(503, 12_000L)
+            val deferred = ServiceReadDeferred(ServiceIssue.SERVER, 9_999L)
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            var preSendFailure: java.io.IOException? = null
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                        },
+                    ).addInterceptor { chain ->
+                        preSendFailure?.let { throw it }
+                        chain.proceed(chain.request())
+                    }.build()
+            MockWebServer().use { server ->
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build()
+                val client = KanbanClient(origin, http, accountKey = "acct-1", capabilityCache = GatewayCapabilityCache())
+                try {
+                    preSendFailure = AuthRefreshBackoffIOException(backoff)
+                    val backoffErr = runCatching { client.addComment("eng", "t-1", "note") }.exceptionOrNull()
+                    assertTrue(backoffErr is AuthRefreshBackoffApiException)
+                    assertFalse((backoffErr as ApiException).maybeAccepted)
+
+                    preSendFailure = DeferredServiceReadIOException(deferred)
+                    val deferredErr = runCatching { client.addComment("eng", "t-1", "note") }.exceptionOrNull()
+                    assertTrue(deferredErr is ServiceReadDeferred)
+                    assertFalse((deferredErr as ApiException).maybeAccepted)
+                    assertEquals(0, server.requestCount)
+
+                    preSendFailure = null
+                    server.enqueue(
+                        MockResponse()
+                            .setResponseCode(429)
+                            .setHeader("Retry-After", "45")
+                            .setHeader("Date", "Tue, 29 Dec 2026 14:00:00 GMT"),
+                    )
+                    val err429 = runCatching { client.addComment("eng", "t-1", "note") }.exceptionOrNull() as? KanbanHttpException
+                    assertEquals(429, err429?.httpCode)
+                    assertTrue(err429?.retryable == true)
+                    assertFalse(err429?.maybeAccepted == true)
+                    assertEquals("45", err429?.retryAfterHeader)
+                    assertEquals(45_000L, err429?.retryAfterMs)
+
+                    // Mismatched task IDs in loadTaskDetail and patchTaskRaw fail closed.
+                    val mismatchedBody = """{"task":{"id":"t-other","title":"Wrong","status":"todo"}}"""
+                    server.enqueue(MockResponse().setResponseCode(200).setBody(mismatchedBody))
+                    val mismatchedDetail = client.loadTaskDetail("eng", "t-1", includeLog = false)
+                    assertTrue(mismatchedDetail is CachedProbeResult.TransientFailure)
+                    assertEquals(502, ((mismatchedDetail as CachedProbeResult.TransientFailure).error as ApiException).httpCode)
+
+                    server.enqueue(MockResponse().setResponseCode(200).setBody(mismatchedBody))
+                    val mismatchedPatch = client.patchTaskRaw("eng", "t-1", JSONObject().put("title", "Updated"))
+                    assertTrue(mismatchedPatch is KanbanWriteOutcome.UnknownOutcome)
+                } finally {
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
+
+    @Test
+    fun refreshStateClearsWhenSwitchingBoardsMidRefreshAndDraftLimitsAnd409MessagesAlign() {
+        val boards = listOf(KanbanBoardSummary("eng", "Eng"), KanbanBoardSummary("ops", "Ops"))
+        val draft = KanbanTaskWriteDraft(title = "A", idempotencyKey = "k-a")
+        val initial =
+            KanbanPendingCreateState()
+                .recordUnknown("eng", draft, "k-a", "unknown")
+                .markRefreshStarted("eng")
+        // Same frame before loading flips true must keep "eng" refreshing.
+        val sameFrame =
+            reconcileKanbanBoardRefreshState(
+                state = initial,
+                lastLoadingByBoard = mapOf("eng" to false),
+                lastReadSeqByBoard = mapOf("eng" to 0),
+                lastActiveBoardSlug = "eng",
+                available = true,
+                boards = boards,
+                activeBoardSlug = "eng",
+                loading = false,
+                error = null,
+                boardReadSeq = 0,
+            )
+        assertTrue("eng" in sameFrame.pendingState.refreshingBoards)
+
+        // Switching to "ops" mid-refresh clears "eng" so returning never deadlocks.
+        val afterSwitch =
+            reconcileKanbanBoardRefreshState(
+                state = sameFrame.pendingState,
+                lastLoadingByBoard = sameFrame.lastLoadingByBoard + ("eng" to true),
+                lastReadSeqByBoard = sameFrame.lastReadSeqByBoard,
+                lastActiveBoardSlug = "eng",
+                available = true,
+                boards = boards,
+                activeBoardSlug = "ops",
+                loading = false,
+                error = null,
+                boardReadSeq = 0,
+            )
+        assertFalse("eng" in afterSwitch.pendingState.refreshingBoards)
+        assertFalse(
+            afterSwitch.pendingState
+                .pendingFor("eng")
+                .single()
+                .verifiedAfterUnknown,
+        )
+
+        // Body limit matches KanbanClient (20_000 code points).
+        assertEquals(null, validateKanbanTaskDraft(KanbanTaskWriteDraft(title = "OK", body = "x".repeat(20_000))))
+        assertTrue(validateKanbanTaskDraft(KanbanTaskWriteDraft(title = "Too long", body = "x".repeat(20_001))) != null)
+
+        // Non-dependency 409 conflicts must not be prefixed with "前置任务尚未完成：".
+        val switchConflict = resolveKanbanMoveConflictMessage(409, blockReason = null, fallback = "看板已切换，已取消提交")
+        assertEquals("看板已切换，已取消提交", switchConflict)
+        assertFalse(switchConflict.contains("前置任务尚未完成"))
+    }
+
+    @Test
+    fun rpcActionDeferred501DoesNotPoisonEndpointCacheAndReassignChecksReturnedCardId() =
+        runTest {
+            val topDeferred = ServiceReadDeferred(ServiceIssue.SERVER, 5_000L)
+            val topRpcDeferred = RpcActionDeferred(ServiceIssue.UNSUPPORTED)
+            assertTrue(mapKanbanTransportFailure(topDeferred, write = true) === topDeferred)
+            assertTrue(mapKanbanTransportFailure(topRpcDeferred, write = true) === topRpcDeferred)
+
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            var throwDeferred = true
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                        },
+                    ).addInterceptor { chain ->
+                        if (throwDeferred) {
+                            throw java.io.IOException("deferred", RpcActionDeferred(ServiceIssue.UNSUPPORTED))
+                        }
+                        chain.proceed(chain.request())
+                    }.build()
+            MockWebServer().use { server ->
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build()
+                val cache = GatewayCapabilityCache()
+                val client = KanbanClient(origin, http, accountKey = "acct-1", capabilityCache = cache)
+                try {
+                    val deferredErr = runCatching { client.addComment("eng", "t-1", "hi") }.exceptionOrNull()
+                    assertTrue(deferredErr is RpcActionDeferred)
+                    assertEquals(501, (deferredErr as ApiException).httpCode)
+                    assertFalse(deferredErr.maybeAccepted)
+                    assertEquals(0, server.requestCount)
+
+                    // Subsequent call must still reach the server because RpcActionDeferred(501) must never poison cache.
+                    throwDeferred = false
+                    server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+                    val applied = client.addComment("eng", "t-1", "hi")
+                    assertTrue(applied is KanbanWriteOutcome.Applied)
+                    assertEquals(1, server.requestCount)
+
+                    // reassignTask taskObj branch must reject mismatched card.id as UnknownOutcome.
+                    val mismatchedReassign = """{"task":{"id":"t-other","title":"Wrong","status":"todo","assignee":"alpha"}}"""
+                    server.enqueue(MockResponse().setResponseCode(200).setBody(mismatchedReassign))
+                    val out = client.reassignTask("eng", "t-1", "alpha", setOf("alpha"))
+                    assertTrue(out is KanbanWriteOutcome.UnknownOutcome)
+                } finally {
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
 }

@@ -782,6 +782,8 @@ internal fun StarMapNodeInspectorSheet(
     var editing by remember(node.id) { mutableStateOf(false) }
     var draftContent by remember(node.id) { mutableStateOf("") }
     var confirmDelete by remember(node.id) { mutableStateOf(false) }
+    var needsReload by remember(node.id) { mutableStateOf(false) }
+    var preserveDraftOnReload by remember(node.id) { mutableStateOf(false) }
     var loading by remember(node.id) { mutableStateOf(!readOnlyPreview) }
     var busy by remember(node.id) { mutableStateOf(false) }
     var error by remember(node.id) { mutableStateOf<String?>(null) }
@@ -903,6 +905,25 @@ internal fun StarMapNodeInspectorSheet(
                 SettingsNoticeCard("导入的布局预览不包含正文内容，也不支持编辑或删除。")
             } else if (loading) {
                 HermesShimmerList(count = 3, lines = 2)
+            } else if (needsReload) {
+                if (preserveDraftOnReload && draftContent.isNotBlank()) {
+                    OutlinedTextField(
+                        value = draftContent,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("待核对的草稿（只读，可复制）") },
+                        textStyle = HermesCodeTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                        minLines = 4,
+                        maxLines = 10,
+                        modifier = Modifier.fillMaxWidth().testTag("star-map-node-draft"),
+                    )
+                }
+                HermesButton(
+                    text = "重新加载核对",
+                    style = HermesButtonStyle.Tonal,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onMutated,
+                )
             } else if (detail == null) {
                 HermesButton("重新读取节点", onClick = { retry = !retry })
             } else if (editing) {
@@ -924,9 +945,9 @@ internal fun StarMapNodeInspectorSheet(
                     Spacer(Modifier.width(8.dp))
                     HermesButton(
                         text = if (busy) "保存中…" else "保存更改",
-                        enabled = !busy && draftContent.isNotBlank(),
+                        enabled = !busy && !needsReload && draftContent.isNotBlank(),
                         onClick = save@{
-                            if (busy || !editing || detail == null || draftContent.isBlank()) return@save
+                            if (busy || needsReload || !editing || detail == null || draftContent.isBlank()) return@save
                             val draft = draftContent
                             busy = true
                             scope.launch {
@@ -938,7 +959,16 @@ internal fun StarMapNodeInspectorSheet(
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (err: Exception) {
-                                    reportFailure(err, "保存失败")
+                                    if (isUncertainMemoryNodeMutationError(err)) {
+                                        needsReload = true
+                                        preserveDraftOnReload = true
+                                        editing = false
+                                        error =
+                                            err.message?.takeIf(String::isNotBlank)
+                                                ?: "未能确认保存结果，请勿重复提交；可先复制草稿，再重新加载核对。"
+                                    } else {
+                                        reportFailure(err, "保存失败")
+                                    }
                                 } finally {
                                     busy = false
                                 }
@@ -989,17 +1019,17 @@ internal fun StarMapNodeInspectorSheet(
                         text = "编辑内容",
                         leadingIcon = AppIconName.Edit,
                         style = HermesButtonStyle.Tonal,
-                        enabled = !busy,
+                        enabled = !busy && !needsReload,
                         modifier = Modifier.weight(1f),
-                        onClick = { editing = true },
+                        onClick = { if (!needsReload) editing = true },
                     )
                     HermesButton(
                         text = if (node.kind == StarMapNodeKind.SKILL) "归档技能" else "删除记忆",
                         leadingIcon = if (node.kind == StarMapNodeKind.SKILL) AppIconName.Archive else AppIconName.Trash,
                         style = HermesButtonStyle.Danger,
-                        enabled = !busy,
+                        enabled = !busy && !needsReload,
                         modifier = Modifier.weight(1f),
-                        onClick = { confirmDelete = true },
+                        onClick = { if (!needsReload) confirmDelete = true },
                     )
                 }
             }
@@ -1018,10 +1048,10 @@ internal fun StarMapNodeInspectorSheet(
                 },
             confirmLabel = if (isSkill) "确认归档" else "确认永久删除",
             destructive = true,
-            confirmEnabled = !busy,
+            confirmEnabled = !busy && !needsReload,
             onDismiss = { if (!busy) confirmDelete = false },
             onConfirm = delete@{
-                if (busy || !confirmDelete || detail == null || readOnlyPreview) return@delete
+                if (busy || needsReload || !confirmDelete || detail == null || readOnlyPreview) return@delete
                 busy = true
                 scope.launch {
                     error = null
@@ -1034,7 +1064,14 @@ internal fun StarMapNodeInspectorSheet(
                         throw cancelled
                     } catch (err: Exception) {
                         confirmDelete = false
-                        reportFailure(err, "操作失败")
+                        if (isUncertainMemoryNodeMutationError(err)) {
+                            needsReload = true
+                            error =
+                                err.message?.takeIf(String::isNotBlank)
+                                    ?: "未能确认操作结果，请勿重复提交，请重新加载核对。"
+                        } else {
+                            reportFailure(err, "操作失败")
+                        }
                     } finally {
                         busy = false
                     }

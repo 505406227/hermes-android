@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.utf8Size
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -932,7 +933,7 @@ internal class NativeGatewaySocket(
                         enforceRevocationOnExempt = handle != null,
                     )
                 val maxQueueBytes = 15L * 1024L * 1024L
-                val frameBytes = frame.encodeToByteArray().size.toLong()
+                val frameBytes = frame.utf8Size()
                 if (preActive.queueSize() + frameBytes > maxQueueBytes) {
                     throw ApiException("发送队列已满，请稍后重试", retryable = true, maybeAccepted = false)
                 }

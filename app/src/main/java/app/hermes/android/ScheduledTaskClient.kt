@@ -1355,6 +1355,58 @@ internal fun parseDeliveryTargets(
     }.distinctBy { it.id }
 }
 
+private fun parseSafeBlueprintPrefill(
+    row: JSONObject,
+    fallbackKey: String,
+    zone: ZoneId,
+): SafeCronBlueprintPrefill? {
+    // Closed outer allowlist: reject `command`, `skills`, `script`, `no_agent`, unknown or execution keys.
+    if (!row.keys().asSequence().all { it in allowedBlueprintOuterKeys }) return null
+    if (row.has("plugin") && !row.isNull("plugin")) return null
+    if (row.has("source") && !row.isNull("source") && row.opt("source") != "builtin") return null
+    // Entries without a structured `prefill` object yield no prefill.
+    val prefill = row.opt("prefill") as? JSONObject ?: return null
+    // Closed inner allowlist: accept only prompt-only fields (+ explicit local deliver from v1.0.0).
+    if (!prefill.keys().asSequence().all { it in allowedBlueprintPrefillKeys }) return null
+    if (prefill.has("deliver") && !prefill.isNull("deliver")) {
+        val rawDeliver = prefill.opt("deliver") as? String ?: return null
+        val normalizedDeliver = rawDeliver.trim()
+        if (normalizedDeliver.isNotEmpty() && !normalizedDeliver.equals(CRON_DELIVER_LOCAL, ignoreCase = true)) {
+            return null
+        }
+    }
+    val name = (prefill.opt("name") as? String)?.trim().orEmpty()
+    val prompt = (prefill.opt("prompt") as? String)?.trim().orEmpty()
+    val scheduleExpr = (prefill.opt("schedule") as? String)?.trim().orEmpty()
+    if (name.isEmpty() || name.codePointCount(0, name.length) > 200) return null
+    if (prompt.isEmpty() || prompt.codePointCount(0, prompt.length) > 5000) return null
+    if (scheduleExpr.isEmpty()) return null
+    val scheduleInput = parseCronScheduleExpression("", scheduleExpr, zone) ?: return null
+    val timezone =
+        if (prefill.has("timezone") && !prefill.isNull("timezone")) {
+            val tz = (prefill.opt("timezone") as? String)?.trim().orEmpty()
+            if (!isValidIanaTimezone(tz)) return null
+            tz
+        } else {
+            null
+        }
+    val key =
+        (row.opt("key") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (row.opt("id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackKey
+    val title = (row.opt("title") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: name
+    val description = (row.opt("description") as? String)?.trim().orEmpty()
+    return SafeCronBlueprintPrefill(
+        key = key,
+        title = title,
+        description = description,
+        name = name,
+        prompt = prompt,
+        scheduleInput = scheduleInput,
+        timezone = timezone,
+    )
+}
+
 internal fun parseSafeBlueprintPrefills(
     raw: String,
     expectedProfile: String,
@@ -1375,53 +1427,7 @@ internal fun parseSafeBlueprintPrefills(
     return buildList {
         for (index in 0 until rows.length()) {
             val row = rows.optJSONObject(index) ?: continue
-            // Closed outer allowlist: reject `command`, `skills`, `script`, `no_agent`, unknown or execution keys.
-            if (!row.keys().asSequence().all { it in allowedBlueprintOuterKeys }) continue
-            if (row.has("plugin") && !row.isNull("plugin")) continue
-            if (row.has("source") && !row.isNull("source") && row.opt("source") != "builtin") continue
-            // Entries without a structured `prefill` object yield no prefill.
-            val prefill = row.opt("prefill") as? JSONObject ?: continue
-            // Closed inner allowlist: accept only prompt-only fields (+ explicit local deliver from v1.0.0).
-            if (!prefill.keys().asSequence().all { it in allowedBlueprintPrefillKeys }) continue
-            if (prefill.has("deliver") && !prefill.isNull("deliver")) {
-                val rawDeliver = prefill.opt("deliver") as? String ?: continue
-                val normalizedDeliver = rawDeliver.trim()
-                if (normalizedDeliver.isNotEmpty() && !normalizedDeliver.equals(CRON_DELIVER_LOCAL, ignoreCase = true)) {
-                    continue
-                }
-            }
-            val name = (prefill.opt("name") as? String)?.trim().orEmpty()
-            val prompt = (prefill.opt("prompt") as? String)?.trim().orEmpty()
-            val scheduleExpr = (prefill.opt("schedule") as? String)?.trim().orEmpty()
-            if (name.isEmpty() || name.codePointCount(0, name.length) > 200) continue
-            if (prompt.isEmpty() || prompt.codePointCount(0, prompt.length) > 5000) continue
-            if (scheduleExpr.isEmpty()) continue
-            val scheduleInput = parseCronScheduleExpression("", scheduleExpr, zone) ?: continue
-            val timezone =
-                if (prefill.has("timezone") && !prefill.isNull("timezone")) {
-                    val tz = (prefill.opt("timezone") as? String)?.trim().orEmpty()
-                    if (!isValidIanaTimezone(tz)) continue
-                    tz
-                } else {
-                    null
-                }
-            val key =
-                (row.opt("key") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: (row.opt("id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: "bp-$index"
-            val title = (row.opt("title") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: name
-            val description = (row.opt("description") as? String)?.trim().orEmpty()
-            add(
-                SafeCronBlueprintPrefill(
-                    key = key,
-                    title = title,
-                    description = description,
-                    name = name,
-                    prompt = prompt,
-                    scheduleInput = scheduleInput,
-                    timezone = timezone,
-                ),
-            )
+            parseSafeBlueprintPrefill(row, "bp-$index", zone)?.let(::add)
         }
     }
 }
@@ -1436,7 +1442,7 @@ internal fun parseCronBlueprints(
         when (parsed) {
             is JSONArray -> parsed
             is JSONObject -> {
-                if (parsed.has("profile") && !parsed.isNull("profile") && parsed.opt("profile") != expectedProfile) {
+                if (parsed.has("profile") && parsed.opt("profile") != expectedProfile) {
                     throw ApiException("蓝图目录与所选 Bot 不一致", 403)
                 }
                 parsed.optJSONArray("blueprints") ?: parsed.optJSONArray("items") ?: throw ApiException("蓝图目录格式无效", 502)
@@ -1505,22 +1511,7 @@ internal fun parseCronBlueprints(
                         }
                     }
                 }
-            val prefillObj = row.optJSONObject("prefill")
-            val prefill =
-                if (prefillObj != null) {
-                    val pName = (prefillObj.opt("name") as? String)?.trim().orEmpty()
-                    val pPrompt = (prefillObj.opt("prompt") as? String)?.trim().orEmpty()
-                    val pSchedule = (prefillObj.opt("schedule") as? String)?.trim().orEmpty()
-                    val scheduleInput = parseCronScheduleExpression("", pSchedule, zone)
-                    if (pName.isNotEmpty() && pPrompt.isNotEmpty() && scheduleInput != null) {
-                        val tz = (prefillObj.opt("timezone") as? String)?.trim()?.takeIf(::isValidIanaTimezone)
-                        SafeCronBlueprintPrefill(key, title, description, pName, pPrompt, scheduleInput, tz)
-                    } else {
-                        null
-                    }
-                } else {
-                    null
-                }
+            val prefill = parseSafeBlueprintPrefill(row, key, zone)
             add(CronBlueprintItem(key, title, description, category, tags, source, plugin, schedule, scheduleHuman, fields, prefill))
         }
     }

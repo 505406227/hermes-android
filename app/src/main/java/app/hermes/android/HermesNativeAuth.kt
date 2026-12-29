@@ -90,7 +90,15 @@ internal class HermesNativeAuth(
     private val pending = Collections.newSetFromMap(WeakHashMap<Call, Boolean>())
     private val gateways = Collections.newSetFromMap(WeakHashMap<NativeGateway, Boolean>())
 
-    val account: NativeAccountIdentity? get() = synchronized(lock) { activeCredentials()?.account }
+    val account: NativeAccountIdentity?
+        get() {
+            var staleCalls = emptyList<Call>()
+            return try {
+                synchronized(lock) { activeCredentials { staleCalls = it }?.account }
+            } finally {
+                staleCalls.forEach(Call::cancel)
+            }
+        }
     val userId: String? get() = account?.userId
     val provider: String? get() = account?.provider
 
@@ -102,10 +110,10 @@ internal class HermesNativeAuth(
         synchronized(lock) { gateways.add(gateway) }
     }
 
-    private fun activeCredentials(): NativeCredentials? {
+    private fun activeCredentials(onCleared: (List<Call>) -> Unit = {}): NativeCredentials? {
         val saved = current ?: return null
         if (saved.refreshToken.isEmpty() && saved.expiresAtSeconds <= System.currentTimeMillis() / 1000) {
-            clearCredentials()
+            clearCredentials(onCleared)
         }
         return current
     }
@@ -124,10 +132,10 @@ internal class HermesNativeAuth(
         refreshBackoffFailures = 0
     }
 
-    private fun clearCredentials() {
-        synchronized(lock) { clearRefreshBackoffLocked() }
-        resetServices()
+    /** Caller holds lock and must cancel the captured calls only after releasing lock. */
+    private fun clearCredentials(onCleared: (List<Call>) -> Unit) {
         current = null
+        onCleared(nextGeneration())
         store.write(null)
     }
 
@@ -287,20 +295,27 @@ internal class HermesNativeAuth(
             throw IOException("登录请求的服务地址不匹配")
         }
         val call = chain.call()
-        val (expected, initial) =
-            synchronized(lock) {
-                val credentials = activeCredentials() ?: return unauthorized(request)
-                pending.add(call)
-                generation to credentials
+        var staleCalls = emptyList<Call>()
+        val session =
+            try {
+                synchronized(lock) {
+                    val credentials = activeCredentials { staleCalls = it } ?: return@synchronized null
+                    pending.add(call)
+                    generation to credentials
+                }
+            } finally {
+                staleCalls.filter { it !== call }.forEach(Call::cancel)
             }
+        if (session == null) return unauthorized(request)
+        val (expected, initial) = session
         val token =
             if (initial.refreshToken.isNotEmpty() && initial.expiresAtSeconds <= System.currentTimeMillis() / 1000 + 30) {
-                rotate(expected, initial) ?: return unauthorized(request)
+                rotate(expected, initial, call) ?: return unauthorized(request)
             } else {
                 initial
             }
         send(chain, expected, token)?.let { return it }
-        val renewed = rotate(expected, token) ?: return unauthorized(request)
+        val renewed = rotate(expected, token, call) ?: return unauthorized(request)
         if (request.method !in setOf("GET", "HEAD") || request.header("Upgrade") != null) {
             throw IOException("登录已续期，请重试刚才的操作")
         }
@@ -313,10 +328,18 @@ internal class HermesNativeAuth(
         expected: Long,
         token: NativeCredentials,
     ): Response? {
-        synchronized(lock) {
-            requireGeneration(expected)
-            if (activeCredentials() == null) return unauthorized(chain.request())
-        }
+        val currentCall = chain.call()
+        var preSendStaleCalls = emptyList<Call>()
+        val stillSignedIn =
+            try {
+                synchronized(lock) {
+                    requireGeneration(expected)
+                    activeCredentials { preSendStaleCalls = it } != null
+                }
+            } finally {
+                preSendStaleCalls.filter { it !== currentCall }.forEach(Call::cancel)
+            }
+        if (!stillSignedIn) return unauthorized(chain.request())
         verifyNativeWriteGuard(chain.request())
         val authenticated =
             chain
@@ -326,16 +349,21 @@ internal class HermesNativeAuth(
                 .apply { if (chain.request().method !in setOf("GET", "HEAD")) tag(NativeWriteAttempt::class.java, NativeWriteAttempt()) }
                 .build()
         val response = chain.proceed(authenticated)
-        synchronized(lock) {
-            if (generation != expected || current == null) {
+        var staleCalls = emptyList<Call>()
+        return try {
+            synchronized(lock) {
+                if (generation != expected || current == null) {
+                    response.close()
+                    throw IOException("登录状态已更改")
+                }
+                if (response.code != 401) return response
                 response.close()
-                throw IOException("登录状态已更改")
+                if (token.refreshToken.isNotEmpty()) return null
+                if (current === token) clearCredentials { staleCalls = it }
+                unauthorized(chain.request())
             }
-            if (response.code != 401) return response
-            response.close()
-            if (token.refreshToken.isNotEmpty()) return null
-            if (current === token) clearCredentials()
-            return unauthorized(chain.request())
+        } finally {
+            staleCalls.filter { it !== currentCall }.forEach(Call::cancel)
         }
     }
 
@@ -343,6 +371,7 @@ internal class HermesNativeAuth(
     private fun rotate(
         expected: Long,
         rejected: NativeCredentials,
+        callerCall: Call? = null,
     ): NativeCredentials? {
         val flight = CompletableFuture<NativeCredentials?>()
         val existing =
@@ -400,14 +429,24 @@ internal class HermesNativeAuth(
                 protocol
                     .refresh(call, expectedProvider = rejected.provider, fallbackLoginId = rejected.loginId)
                     ?.takeIf { it.userId == rejected.userId && it.provider == rejected.provider }
-            synchronized(lock) {
-                requireGeneration(expected)
-                if (current !== rejected) throw IOException("登录状态已更改")
-                clearRefreshBackoffLocked()
-                store.write(renewed)
-                if (renewed == null) resetServices()
-                current = renewed
-                flight.complete(renewed)
+            var staleCalls = emptyList<Call>()
+            try {
+                synchronized(lock) {
+                    requireGeneration(expected)
+                    if (current !== rejected) throw IOException("登录状态已更改")
+                    clearRefreshBackoffLocked()
+                    if (renewed == null) {
+                        if (rotating === flight) rotating = null
+                        flight.complete(null)
+                        clearCredentials { staleCalls = it }
+                    } else {
+                        store.write(renewed)
+                        current = renewed
+                        flight.complete(renewed)
+                    }
+                }
+            } finally {
+                staleCalls.filter { it !== callerCall }.forEach(Call::cancel)
             }
             return renewed
         } catch (e: Exception) {

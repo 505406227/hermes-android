@@ -890,6 +890,50 @@ class MemoryEditorTest {
             }
         }
 
+    @Test
+    fun preSendBackoffAndDeferredErrorsArePreservedWithoutMaybeAcceptedAndConfigFailureIsNeverFabricated() =
+        runTest {
+            val backoff = AuthRefreshBackoffException(503, 15_000L)
+            val mappedBackoffIo = mapMemoryTransportFailure(AuthRefreshBackoffIOException(backoff), isWrite = true)
+            assertTrue(mappedBackoffIo is AuthRefreshBackoffApiException)
+            assertFalse((mappedBackoffIo as ApiException).maybeAccepted)
+            assertTrue(mappedBackoffIo.retryable)
+            assertFalse(isUncertainMemoryNodeMutationError(mappedBackoffIo))
+
+            val mappedBackoff = mapMemoryTransportFailure(backoff, isWrite = true)
+            assertTrue(mappedBackoff is AuthRefreshBackoffApiException)
+            assertFalse((mappedBackoff as ApiException).maybeAccepted)
+
+            val deferred = ServiceReadDeferred(ServiceIssue.SERVER, 12_345L)
+            val mappedDeferred = mapMemoryTransportFailure(DeferredServiceReadIOException(deferred), isWrite = true)
+            assertTrue(mappedDeferred is ServiceReadDeferred)
+            assertFalse((mappedDeferred as ApiException).maybeAccepted)
+            assertFalse(isUncertainMemoryNodeMutationError(mappedDeferred))
+
+            assertTrue(isUncertainMemoryNodeMutationError(ApiException("lost receipt", 503, retryable = true, maybeAccepted = true)))
+            assertFalse(isUncertainMemoryNodeMutationError(ApiException("denied", 403, maybeAccepted = true)))
+            assertFalse(isUncertainMemoryNodeMutationError(ApiException("bad request", 400, maybeAccepted = false)))
+
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+
+                // getMemoryStatus(includeConfig = true) must propagate transient GET /api/config failure
+                // instead of fabricating writeApproval = false defaults.
+                server.enqueue(jsonResponse("""{"active":"","providers":[],"builtin_files":{"memory":10,"user":5}}"""))
+                server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"config temporarily unavailable"}"""))
+                val statusErr = runCatching { client.getMemoryStatus("alpha", includeConfig = true) }.exceptionOrNull() as? ApiException
+                assertEquals(503, statusErr?.httpCode)
+                server.takeRequest()
+                server.takeRequest()
+
+                // updateMemoryConfig must also propagate transient follow-up GET /api/config failure.
+                server.enqueue(jsonResponse("""{"ok":true}"""))
+                server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"config readback failed"}"""))
+                val updateErr = runCatching { client.updateMemoryConfig("alpha", writeApproval = true) }.exceptionOrNull() as? ApiException
+                assertEquals(503, updateErr?.httpCode)
+            }
+        }
+
     private fun jsonResponse(body: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

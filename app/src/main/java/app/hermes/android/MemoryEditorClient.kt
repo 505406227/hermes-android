@@ -2,7 +2,6 @@ package app.hermes.android
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -278,16 +277,7 @@ internal class MemoryEditorClient(
 
         val config =
             if (includeConfig) {
-                try {
-                    getMemoryConfig(profile)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (err: ApiException) {
-                    if (err.httpCode == 401 || err.httpCode == 403) throw err
-                    MemoryBuiltinConfig(activeProvider = active)
-                } catch (_: Exception) {
-                    MemoryBuiltinConfig(activeProvider = active)
-                }
+                getMemoryConfig(profile)
             } else {
                 MemoryBuiltinConfig(activeProvider = active)
             }
@@ -474,28 +464,7 @@ internal class MemoryEditorClient(
                 .put("config", JSONObject().put("memory", patch))
                 .put("profile", profile)
         executeJson("PUT", "/api/config", profile = profile, body = body)
-        return try {
-            getMemoryConfig(profile)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: ApiException) {
-            if (err.httpCode == 401 || err.httpCode == 403) throw err
-            MemoryBuiltinConfig(
-                memoryEnabled = memoryEnabled ?: true,
-                userProfileEnabled = userProfileEnabled ?: true,
-                writeApproval = writeApproval ?: false,
-                memoryCharLimit = memoryCharLimit ?: DEFAULT_MEMORY_CHAR_LIMIT,
-                userCharLimit = userCharLimit ?: DEFAULT_USER_CHAR_LIMIT,
-            )
-        } catch (_: Exception) {
-            MemoryBuiltinConfig(
-                memoryEnabled = memoryEnabled ?: true,
-                userProfileEnabled = userProfileEnabled ?: true,
-                writeApproval = writeApproval ?: false,
-                memoryCharLimit = memoryCharLimit ?: DEFAULT_MEMORY_CHAR_LIMIT,
-                userCharLimit = userCharLimit ?: DEFAULT_USER_CHAR_LIMIT,
-            )
-        }
+        return getMemoryConfig(profile)
     }
 
     // ── External Memory Provider Switching, Config & Setup ────────────────────
@@ -826,9 +795,7 @@ internal class MemoryEditorClient(
         if (isWrite) guard.verify()
         val transport = if (isWrite) writeHttp else readHttp
         return transport.newCall(request).awaitResponse(
-            onFailure = {
-                ApiException("网络或服务器暂不可用，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
-            },
+            onFailure = { error -> mapMemoryTransportFailure(error, isWrite) },
         ) { res ->
             try {
                 val rawBytes = readBoundedResponseBytes(res, MAX_MEMORY_HTTP_BYTES)
@@ -906,6 +873,30 @@ internal class MemoryEditorClient(
             }
         }
     }
+}
+
+internal fun mapMemoryTransportFailure(
+    error: Throwable,
+    isWrite: Boolean,
+): Throwable {
+    val unwrapped = if (error is NativeWriteGuardAbortedException) error.originalCause else error
+    if (unwrapped is DeferredServiceReadIOException) return unwrapped.deferred
+    if (unwrapped is AuthRefreshBackoffIOException) return unwrapped.toApiException()
+    if (unwrapped is AuthRefreshBackoffException) return AuthRefreshBackoffApiException(unwrapped)
+    if (unwrapped is ServiceReadDeferred ||
+        unwrapped is RpcActionDeferred ||
+        unwrapped is AuthRefreshBackoffApiException
+    ) {
+        return unwrapped
+    }
+    val cause = unwrapped.cause
+    if (cause is DeferredServiceReadIOException) return cause.deferred
+    if (cause is AuthRefreshBackoffIOException) return cause.toApiException()
+    if (cause is AuthRefreshBackoffException) return AuthRefreshBackoffApiException(cause)
+    if (cause is ServiceReadDeferred || cause is RpcActionDeferred || cause is AuthRefreshBackoffApiException) {
+        return cause
+    }
+    return ApiException("网络或服务器暂不可用，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
 }
 
 internal fun validateMemoryProviderName(raw: String): String {

@@ -67,6 +67,25 @@ private val LocalDeliverySaver = staticCompositionLocalOf<DeliverySaver?> { null
 private const val LOST_SOURCE = "文件来源已不可访问，请重新打开原消息"
 private const val PARTIAL = "上次另存未能确认，请在所选位置核对是否有空文件或不完整文件"
 
+internal suspend fun savePickedWithJournal(
+    journal: DocumentSaveJournal,
+    openedWritableDescriptor: () -> Boolean,
+    onStarted: () -> Unit = {},
+    onPreOpenRejected: () -> Unit = {},
+    runSave: suspend () -> String,
+): String {
+    val action = journal.begin()
+    onStarted()
+    var complete = false
+    try {
+        return runSave().also { complete = true }
+    } finally {
+        val clearJournal = complete || !openedWritableDescriptor()
+        if (!journal.finish(action, clearJournal)) throw ApiException(PARTIAL)
+        if (!complete && clearJournal) onPreOpenRejected()
+    }
+}
+
 /** Capture the original checks before loading data. Never borrow a later row's restored authorization. */
 @Composable
 internal fun rememberDeliverySaver(
@@ -164,28 +183,29 @@ internal fun rememberDeliveryTarget(
             scope.launch {
                 active?.invoke(coroutineContext.job)
                 var selected = false
+                var rejectedPreOpen = false
                 var publishedMessage: String? = null
                 try {
                     val result =
                         withContext(Dispatchers.IO) {
-                            val action = journal.begin()
-                            selected = true
-                            var complete = false
-                            try {
-                                original
-                                    .saveVerified(
-                                        currentOwner = { currentOwner },
-                                        destination = PickedDocument(context, destination),
-                                        onPublished = { publishedMessage = it },
-                                    ) {
-                                        if (onJob != null) {
-                                            withContext(Dispatchers.Main.immediate) {
-                                                if (original.allowed(currentOwner)) report("正在回读核对…")
-                                            }
+                            val picked = PickedDocument(context, destination)
+                            savePickedWithJournal(
+                                journal = journal,
+                                openedWritableDescriptor = { picked.openedWritableDescriptor },
+                                onStarted = { selected = true },
+                                onPreOpenRejected = { rejectedPreOpen = true },
+                            ) {
+                                original.saveVerified(
+                                    currentOwner = { currentOwner },
+                                    destination = picked,
+                                    onPublished = { publishedMessage = it },
+                                ) {
+                                    if (onJob != null) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            if (original.allowed(currentOwner)) report("正在回读核对…")
                                         }
-                                    }.also { complete = true }
-                            } finally {
-                                if (!journal.finish(action, complete)) throw ApiException(PARTIAL)
+                                    }
+                                }
                             }
                         }
                     if (currentOwner == owner) {
@@ -199,7 +219,13 @@ internal fun rememberDeliveryTarget(
                 } catch (cancelled: CancellationException) {
                     if (currentOwner == owner) {
                         val afterPublish = cancelled is DeliveryPublishedCancellationException || publishedMessage != null
-                        report(if (afterPublish) "文件已写入所选位置（取消发生在保存后），请核对文件" else PARTIAL)
+                        report(
+                            when {
+                                afterPublish -> "文件已写入所选位置（取消发生在保存后），请核对文件"
+                                rejectedPreOpen -> "已取消保存"
+                                else -> PARTIAL
+                            },
+                        )
                     }
                     throw cancelled
                 } catch (failure: Exception) {
@@ -213,7 +239,7 @@ internal fun rememberDeliveryTarget(
                                 else -> "无法确认保存结果"
                             }
                         val alreadyUnverified = failure is DeliveryPublishedUnverifiedException || publishedMessage != null
-                        report(if (selected && why != PARTIAL && !alreadyUnverified) "$why。$PARTIAL" else why)
+                        report(if (selected && !rejectedPreOpen && why != PARTIAL && !alreadyUnverified) "$why。$PARTIAL" else why)
                     }
                 } finally {
                     busy = false

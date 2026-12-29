@@ -1404,4 +1404,90 @@ class ScheduledTaskFullParityTest {
                 assertNull("Expected single cancel POST after disconnect", server.takeRequest(100, TimeUnit.MILLISECONDS))
             }
         }
+
+    @Test
+    fun parseCronBlueprintsEnforcesAllSafePrefillAllowlistsWhileKeepingCatalogEntries() {
+        val validPrefill =
+            JSONObject()
+                .put("name", "Daily Check")
+                .put("prompt", "Summarize status")
+                .put("schedule", "0 9 * * *")
+                .put("timezone", "Asia/Shanghai")
+                .put("deliver", "local")
+        val payload =
+            JSONObject()
+                .put("profile", "rose")
+                .put(
+                    "blueprints",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("key", "safe-builtin")
+                                .put("title", "Safe Builtin")
+                                .put("source", "builtin")
+                                .put("prefill", validPrefill),
+                        ).put(
+                            JSONObject()
+                                .put("key", "plugin-bp")
+                                .put("title", "Plugin BP")
+                                .put("source", "plugin")
+                                .put("plugin", "briefing")
+                                .put("prefill", validPrefill),
+                        ).put(
+                            JSONObject()
+                                .put("key", "outer-cmd")
+                                .put("title", "Command BP")
+                                .put("source", "builtin")
+                                .put("command", "rm -rf /")
+                                .put("prefill", validPrefill),
+                        ).put(
+                            JSONObject()
+                                .put("key", "inner-unknown")
+                                .put("title", "Unknown Key BP")
+                                .put("source", "builtin")
+                                .put("prefill", JSONObject(validPrefill.toString()).put("script", "echo hi")),
+                        ).put(
+                            JSONObject()
+                                .put("key", "non-local-deliver")
+                                .put("title", "Remote Deliver BP")
+                                .put("source", "builtin")
+                                .put("prefill", JSONObject(validPrefill.toString()).put("deliver", "telegram:123")),
+                        ).put(
+                            JSONObject()
+                                .put("key", "bad-tz")
+                                .put("title", "Bad TZ BP")
+                                .put("source", "builtin")
+                                .put("prefill", JSONObject(validPrefill.toString()).put("timezone", "Not/A_Zone")),
+                        ).put(
+                            JSONObject()
+                                .put("key", "oversized-name")
+                                .put("title", "Big Name BP")
+                                .put("source", "builtin")
+                                .put("prefill", JSONObject(validPrefill.toString()).put("name", "a".repeat(201))),
+                        ).put(
+                            JSONObject()
+                                .put("key", "oversized-prompt")
+                                .put("title", "Big Prompt BP")
+                                .put("source", "builtin")
+                                .put("prefill", JSONObject(validPrefill.toString()).put("prompt", "p".repeat(5001))),
+                        ),
+                )
+        val parsed = parseCronBlueprints(payload.toString(), expectedProfile = "rose").associateBy { it.key }
+        assertEquals(8, parsed.size)
+        assertNotNull(parsed["safe-builtin"]?.prefill)
+        assertEquals("Asia/Shanghai", parsed["safe-builtin"]?.prefill?.timezone)
+        assertNull(parsed["plugin-bp"]?.prefill)
+        assertNull(parsed["outer-cmd"]?.prefill)
+        assertNull(parsed["inner-unknown"]?.prefill)
+        assertNull(parsed["non-local-deliver"]?.prefill)
+        assertNull(parsed["bad-tz"]?.prefill)
+        assertNull(parsed["oversized-name"]?.prefill)
+        assertNull(parsed["oversized-prompt"]?.prefill)
+
+        val nullProfileErr =
+            runCatching {
+                parseCronBlueprints("""{"profile":null,"blueprints":[]}""", expectedProfile = "rose")
+            }.exceptionOrNull() as? ApiException
+        assertEquals(403, nullProfileErr?.httpCode)
+    }
 }

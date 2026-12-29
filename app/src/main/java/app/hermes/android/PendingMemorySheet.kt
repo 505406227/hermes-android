@@ -160,7 +160,7 @@ internal fun applyPendingMemoryMutationOutcome(
     val knownSucceeded = attempted - failedMap.keys
     val alreadyHandledNoOp = ok && failed.isEmpty() && count == 0
     val exactCountVerified = count > 0 && count >= knownSucceeded.size && knownSucceeded.isNotEmpty()
-    val canDropConfirmed = !alreadyHandledNoOp && exactCountVerified
+    val canDropConfirmed = !alreadyHandledNoOp && exactCountVerified && (ok || failed.isNotEmpty())
     val partialCountShort = count in 1 until knownSucceeded.size
     val nextItems = if (canDropConfirmed) state.items.filterNot { it.id in knownSucceeded } else state.items
     val nextErrors =
@@ -360,7 +360,7 @@ internal fun PendingMemoryReviewSheet(
                 if (opSeq != queueState.resyncSeq) return@launch
                 if (err.isMemoryAccessDenied()) {
                     clearOnAccessDenied()
-                } else if (err is ApiException && err.maybeAccepted) {
+                } else if (isUncertainMemoryNodeMutationError(err)) {
                     queueState =
                         recordPendingMemoryUnknownOutcome(
                             state = queueState,
@@ -428,7 +428,7 @@ internal fun PendingMemoryReviewSheet(
                 if (opSeq != queueState.resyncSeq) return@launch
                 if (err.isMemoryAccessDenied()) {
                     clearOnAccessDenied()
-                } else if (err is ApiException && err.maybeAccepted) {
+                } else if (isUncertainMemoryNodeMutationError(err)) {
                     queueState =
                         recordPendingMemoryUnknownOutcome(
                             state = queueState,

@@ -1240,6 +1240,12 @@ private data class ApprovalChange(
     val changeDefault: Boolean = false,
 )
 
+private data class ApprovalBatchOutcome(
+    val mode: BotApprovalMode,
+    val changeDefault: Boolean,
+    val result: ApprovalBatchResult,
+)
+
 @Composable
 private fun GlobalBotApprovalScreen(
     store: BotProfileStore,
@@ -1253,7 +1259,7 @@ private fun GlobalBotApprovalScreen(
     var review by remember { mutableStateOf<ApprovalChange?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
-    var last by remember { mutableStateOf<ApprovalBatchResult?>(null) }
+    var last by remember { mutableStateOf<ApprovalBatchOutcome?>(null) }
     var independent by remember { mutableStateOf<Pair<String, Long>?>(null) }
     val profiles = store.directory?.profiles.orEmpty()
     var refreshing by remember { mutableStateOf(false) }
@@ -1285,6 +1291,8 @@ private fun GlobalBotApprovalScreen(
             try {
                 store.refreshDirectory()
                 readModes(force = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 failure = botProfileFeedback(error)
             } finally {
@@ -1300,17 +1308,30 @@ private fun GlobalBotApprovalScreen(
             failure = "Bot 名单已变化，请重新选择"
             return
         }
+        val previousDefaults = prefs.approvalDefaults()
         busy = true
         last = null
         failure = null
         review = null
         scope.launch {
             try {
-                if (change.changeDefault) {
-                    prefs.saveApprovalDefaults(change.mode, defaults.inheritNew)
+                if (change.changeDefault && change.targets.isEmpty()) {
+                    prefs.saveApprovalDefaults(change.mode, previousDefaults.inheritNew)
+                    defaults = prefs.approvalDefaults()
+                    return@launch
+                }
+                // Never persist an unconfirmed default before all batch targets succeed.
+                val result = batch.apply(change.targets, change.mode, expectedDefaultMode = previousDefaults.mode)
+                last = ApprovalBatchOutcome(change.mode, change.changeDefault, result)
+                if (change.changeDefault && result.failed.isEmpty()) {
+                    val latest = prefs.approvalDefaults()
+                    if (latest.mode == previousDefaults.mode) {
+                        prefs.saveApprovalDefaults(change.mode, latest.inheritNew)
+                    }
                     defaults = prefs.approvalDefaults()
                 }
-                last = batch.apply(change.targets, change.mode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 failure = botProfileFeedback(error)
             } finally {
@@ -1371,13 +1392,16 @@ private fun GlobalBotApprovalScreen(
         )
         failure?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
         if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
-        val result = last
-        if (result != null) {
-            if (result.failed.isNotEmpty()) {
-                SettingsNoticeCard("未完成  " + result.failed.keys.joinToString("、"))
+        val outcome = last
+        if (outcome != null) {
+            if (outcome.result.failed.isNotEmpty()) {
+                val failedLabels =
+                    outcome.result.failed.keys
+                        .joinToString("、")
+                SettingsNoticeCard("未应用「${outcome.mode.label}」  $failedLabels")
                 HermesButton(
                     "仅重试未完成项",
-                    onClick = { apply(ApprovalChange(defaults.mode, result.failed)) },
+                    onClick = { apply(ApprovalChange(outcome.mode, outcome.result.failed, outcome.changeDefault)) },
                     enabled = !busy && !refreshing && store.directoryVerified,
                 )
             }
@@ -1395,7 +1419,7 @@ private fun GlobalBotApprovalScreen(
                     title = store.summaries[id]?.label ?: id,
                     subtitle =
                         when {
-                            result?.failed?.containsKey(id) == true -> "未应用"
+                            outcome?.result?.failed?.containsKey(id) == true -> "未应用"
                             following && mode == defaults.mode && prefs.approvalVerified(id) -> "跟随默认 · $reading"
                             following && reading != null -> "当前 · $reading"
                             reading != null -> "单独设置 · $reading"
@@ -1419,6 +1443,7 @@ private fun GlobalBotApprovalScreen(
     }
     review?.let { change ->
         val exceptions = change.targets.keys.filterNot(prefs::followsApproval)
+        val riskWarning = change.mode.riskWarning(multiple = change.targets.size > 1)
         SettingsConfirmDialog(
             title = "应用「${change.mode.label}」？",
             confirmLabel = "确认应用",
@@ -1427,7 +1452,7 @@ private fun GlobalBotApprovalScreen(
             onDismiss = { review = null },
             body = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (change.mode == BotApprovalMode.Off) Text("这些 Bot 将跳过常规审批。手机系统权限仍需单独授权。")
+                    if (riskWarning != null) Text(riskWarning)
                     Text(if (change.targets.isEmpty()) "只修改默认值。" else "本次更新  " + change.targets.keys.joinToString("、"))
                     if (exceptions.isNotEmpty()) Text("改为跟随默认  " + exceptions.joinToString("、"))
                 }
@@ -1505,6 +1530,8 @@ internal fun BotCreateScreen(
         try {
             allowed = creator.verify()
             error = if (allowed) null else "暂时无法创建 Bot，请检查登录状态。"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             error = botProfileFeedback(failure)
         }
@@ -1518,6 +1545,8 @@ internal fun BotCreateScreen(
         scope.launch {
             try {
                 result = operation().also { if (it.confirmed) onConfirmed() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 error = botProfileFeedback(failure, writing = true)
             } finally {
@@ -1639,6 +1668,8 @@ internal fun BotCreateScreen(
                         provisioner.clearUnresolvedAfterReview(pendingId)
                         result = null
                         revision++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (failure: Exception) {
                         error = botProfileFeedback(failure)
                     } finally {
@@ -1650,13 +1681,25 @@ internal fun BotCreateScreen(
         )
     }
     review?.let { frozen ->
+        val riskWarning = frozen.approval?.riskWarning(multiple = false)
         SettingsConfirmDialog(
             title = "创建 Bot",
-            impact = frozen.confirmation(),
             confirmLabel = "确认创建",
+            destructive = frozen.approval == BotApprovalMode.Off,
             confirmEnabled = frozen == spec && store.directoryVerified && allowed && problem == null && !busy && !unresolved,
             onConfirm = { run { provisioner.create(frozen) } },
             onDismiss = { review = null },
+            body = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(frozen.confirmation())
+                    if (riskWarning != null) {
+                        SettingsNoticeCard(
+                            text = riskWarning,
+                            tone = if (frozen.approval == BotApprovalMode.Off) HermesBadgeTone.Danger else HermesBadgeTone.Warning,
+                        )
+                    }
+                }
+            },
         )
     }
 }

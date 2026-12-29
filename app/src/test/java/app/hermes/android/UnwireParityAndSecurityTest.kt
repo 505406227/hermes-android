@@ -553,6 +553,160 @@ class UnwireParityAndSecurityTest {
         assertNull(store.active)
     }
 
+    @Test
+    fun imageAttachSkipsFileFallbackAndMediaPdfBuildFallbackLazily() {
+        val image = ComposerAttachment("img-1", "photo.png", "image/png", 8)
+        val (imageParams, imageFallback, imageDigest) =
+            attachmentParams("sess-1", image, "image.attach_bytes") { ByteArray(8) { 0x11 } }
+        assertTrue(imageParams.has("content_base64"))
+        assertFalse(imageParams.has("data_url"))
+        assertNull("image.attach_bytes must never construct a fileFallback", imageFallback)
+        assertNotNull(imageDigest)
+
+        val pdf = ComposerAttachment("pdf-1", "doc.pdf", "application/pdf", 8)
+        val (pdfParams, pdfFallbackBuilder, _) =
+            attachmentParams("sess-1", pdf, "pdf.attach") { ByteArray(8) { 0x22 } }
+        assertTrue(pdfParams.has("content_base64"))
+        assertFalse(pdfParams.has("data_url"))
+        assertNotNull(pdfFallbackBuilder)
+        val builtPdfFallback = requireNotNull(pdfFallbackBuilder).invoke()
+        assertEquals("doc.pdf", builtPdfFallback.getString("name"))
+        assertTrue(builtPdfFallback.getString("data_url").startsWith("data:application/pdf;base64,"))
+    }
+
+    @Test
+    fun stageAttachmentsClearsInFlightOnlyOnProvablyPreAcceptanceRejection() =
+        runBlocking {
+            val file = ComposerAttachment("doc-1", "notes.pdf", "application/pdf", 8)
+            val base = NativeCheckpoint(attachments = listOf(file))
+
+            // 1. Fresh pre-send ensureAllowed revocation clears inFlight before rethrowing.
+            var allowed = true
+            val savedStates1 = mutableListOf<String>()
+            val revokedPreSend =
+                runCatching {
+                    base.stageAttachments(
+                        sessionId = "sess-1",
+                        rpc = { _, _ -> error("must not call rpc") },
+                        read = { ByteArray(8) },
+                        retry = null,
+                        save = {
+                            savedStates1 += it.uploads.inFlight
+                            if (savedStates1.size == 1) allowed = false
+                            true
+                        },
+                        allowUpload = { allowed },
+                    )
+                }.exceptionOrNull()
+            assertTrue(revokedPreSend is ApiException)
+            assertEquals(listOf("doc-1", ""), savedStates1)
+
+            // 2. Provably pre-acceptance ApiException(401, maybeAccepted=false) clears inFlight.
+            val savedStates2 = mutableListOf<String>()
+            val preAcceptedAuthErr =
+                runCatching {
+                    base.stageAttachments(
+                        sessionId = "sess-1",
+                        rpc = { _, _ -> throw ApiException("unauthorized", httpCode = 401, maybeAccepted = false) },
+                        read = { ByteArray(8) },
+                        retry = null,
+                        save = {
+                            savedStates2 += it.uploads.inFlight
+                            true
+                        },
+                        allowUpload = { true },
+                    )
+                }.exceptionOrNull()
+            assertTrue(preAcceptedAuthErr is ApiException)
+            assertEquals(listOf("doc-1", ""), savedStates2)
+
+            // 3. Uncertain ApiException(403, maybeAccepted=true) keeps inFlight set.
+            val savedStates3 = mutableListOf<String>()
+            val uncertainAuthErr =
+                runCatching {
+                    base.stageAttachments(
+                        sessionId = "sess-1",
+                        rpc = { _, _ -> throw ApiException("forbidden after send", httpCode = 403, maybeAccepted = true) },
+                        read = { ByteArray(8) },
+                        retry = null,
+                        save = {
+                            savedStates3 += it.uploads.inFlight
+                            true
+                        },
+                        allowUpload = { true },
+                    )
+                }.exceptionOrNull()
+            assertTrue(uncertainAuthErr is ApiException)
+            assertEquals(listOf("doc-1"), savedStates3)
+
+            // 4. Prior uncertain inFlight stays set if pre-send allowUpload fails before retry.consume().
+            val retry = NativeSubmissionRetry()
+            val uncertainBase =
+                NativeCheckpoint(
+                    attachments = listOf(file),
+                    uploads = NativeUploadState(sessionId = "sess-1", inFlight = "doc-1"),
+                )
+            var allowRetry = true
+            val savedStates4 = mutableListOf<String>()
+            val priorUncertainErr =
+                runCatching {
+                    uncertainBase.stageAttachments(
+                        sessionId = "sess-1",
+                        rpc = { _, _ -> error("must not call rpc") },
+                        read = { ByteArray(8) },
+                        retry = retry,
+                        save = {
+                            savedStates4 += it.uploads.inFlight
+                            allowRetry = false
+                            true
+                        },
+                        allowUpload = { allowRetry },
+                    )
+                }.exceptionOrNull()
+            assertTrue(priorUncertainErr is ApiException)
+            assertEquals(listOf("doc-1"), savedStates4)
+
+            // 5. Prior uncertain inFlight stays set when retry #2 hits pre-send 401/403 (maybeAccepted=false).
+            for (status in listOf(401, 403)) {
+                val savedStates5 = mutableListOf<String>()
+                val retryErr =
+                    runCatching {
+                        uncertainBase.stageAttachments(
+                            sessionId = "sess-1",
+                            rpc = { _, _ -> throw ApiException("denied", httpCode = status, maybeAccepted = false) },
+                            read = { ByteArray(8) },
+                            retry = NativeSubmissionRetry(),
+                            save = {
+                                savedStates5 += it.uploads.inFlight
+                                true
+                            },
+                            allowUpload = { true },
+                        )
+                    }.exceptionOrNull()
+                assertTrue(retryErr is ApiException)
+                assertEquals("status=$status must keep prior uncertain inFlight", listOf("doc-1"), savedStates5)
+            }
+
+            // 6. Prior uncertain inFlight stays set when retry #2 hits non-auth ApiException(maybeAccepted=false).
+            val savedStates6 = mutableListOf<String>()
+            val retryRateLimitErr =
+                runCatching {
+                    uncertainBase.stageAttachments(
+                        sessionId = "sess-1",
+                        rpc = { _, _ -> throw ApiException("busy", httpCode = 429, maybeAccepted = false) },
+                        read = { ByteArray(8) },
+                        retry = NativeSubmissionRetry(),
+                        save = {
+                            savedStates6 += it.uploads.inFlight
+                            true
+                        },
+                        allowUpload = { true },
+                    )
+                }.exceptionOrNull()
+            assertTrue(retryRateLimitErr is ApiException)
+            assertEquals(listOf("doc-1"), savedStates6)
+        }
+
     private fun JSONObject.removeAndReturn(key: String): JSONObject {
         remove(key)
         return this

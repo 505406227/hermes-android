@@ -411,14 +411,19 @@ private data class PortalFiles(
         entry: String,
         value: Any?,
         target: PortalFiles,
-    ): Any? {
-        if (kind != "rewind_recovery") return value
-        val raw = JSONObject(value as String)
-        val record = PendingRewindResend.decode(raw) ?: throw LocalDataMigrationException()
-        if (record.accountKey != key || record.key.rewindSlot != entry) throw LocalDataMigrationException()
-        // Keep the submission id, uncertain phase and any fields introduced by another version.
-        return raw.put("account_key", target.key).toString()
-    }
+    ): Any? =
+        when {
+            kind == "rewind_recovery" -> {
+                val raw = JSONObject(value as String)
+                val record = PendingRewindResend.decode(raw) ?: throw LocalDataMigrationException()
+                if (record.accountKey != key || record.key.rewindSlot != entry) throw LocalDataMigrationException()
+                // Keep the submission id, uncertain phase and any fields introduced by another version.
+                raw.put("account_key", target.key).toString()
+            }
+            kind == "chat" && entry == KEY_PENDING_CAMERA_CAPTURES ->
+                migratePendingCameraCapturesValue(value, fromAccountKey = key, toAccountKey = target.key)
+            else -> value
+        }
 
     fun rekey(
         kind: String,
@@ -463,6 +468,41 @@ private data class PortalFiles(
                 "rewind_recovery",
             )
     }
+}
+
+internal fun migratePendingCameraCapturesValue(
+    value: Any?,
+    fromAccountKey: String,
+    toAccountKey: String,
+): String {
+    val raw = value as? String ?: throw LocalDataMigrationException()
+    val array =
+        try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            throw LocalDataMigrationException()
+        }
+    for (i in 0 until array.length()) {
+        val row = array.opt(i) as? JSONObject ?: throw LocalDataMigrationException()
+        val requestId = row.opt("requestId") as? String
+        val captureUri = row.opt("captureUri") as? String
+        val targetSlot = row.opt("targetSlot") as? String
+        if (requestId.isNullOrBlank() || captureUri.isNullOrBlank() || targetSlot.isNullOrBlank()) {
+            throw LocalDataMigrationException()
+        }
+        if (row.has("stagedAttachment") && !row.isNull("stagedAttachment")) {
+            val staged = row.opt("stagedAttachment") as? JSONObject ?: throw LocalDataMigrationException()
+            val decoded = runCatching { decodeComposerAttachments(JSONArray().put(staged)).singleOrNull() }.getOrNull()
+            if (decoded == null) throw LocalDataMigrationException()
+        }
+        if (row.has("accountKey") && !row.isNull("accountKey")) {
+            val owner = row.opt("accountKey") as? String ?: throw LocalDataMigrationException()
+            if (owner == fromAccountKey) {
+                row.put("accountKey", toAccountKey)
+            }
+        }
+    }
+    return array.toString()
 }
 
 internal fun conflictingLegacyData() = LocalDataMigrationException("旧数据与当前账号中已有的记录冲突，两份数据均已保留。")
