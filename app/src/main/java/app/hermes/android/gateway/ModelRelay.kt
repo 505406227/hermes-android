@@ -43,7 +43,18 @@ internal class ModelRelay(
         ServerSocket().apply {
             reuseAddress = true
             try {
-                bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), provider.route?.port ?: 0), 8)
+                val savedPort = provider.route?.port
+                val loopback = InetAddress.getByName("127.0.0.1")
+                if (savedPort == null) {
+                    bind(InetSocketAddress(loopback, 0), 8)
+                } else {
+                    try {
+                        bind(InetSocketAddress(loopback, savedPort), 8)
+                    } catch (_: java.net.BindException) {
+                        // If the saved port is genuinely occupied, keep the authorized grant on a free loopback port.
+                        bind(InetSocketAddress(loopback, 0), 8)
+                    }
+                }
             } catch (error: IOException) {
                 close()
                 throw error
@@ -61,6 +72,9 @@ internal class ModelRelay(
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val permits = Semaphore(6)
     private val pool = Executors.newCachedThreadPool()
+
+    @Volatile
+    private var acceptFuture: java.util.concurrent.Future<*>? = null
     private val client =
         transport
             .newBuilder()
@@ -77,39 +91,40 @@ internal class ModelRelay(
 
     init {
         require(provider.url.isHttps)
-        pool.execute {
-            while (!listener.isClosed) {
-                val peer =
-                    try {
-                        listener.accept()
-                    } catch (_: SocketException) {
-                        break
-                    } catch (_: IOException) {
-                        break
-                    }
-                if (!permits.tryAcquire()) {
-                    peer.close()
-                    continue
-                }
-                sockets.add(peer)
-                try {
-                    pool.execute {
+        acceptFuture =
+            pool.submit {
+                while (!listener.isClosed) {
+                    val peer =
                         try {
-                            peer.use(::serve)
-                        } catch (_: Exception) {
-                            // A malformed request, cancellation or short read ends only this socket.
-                        } finally {
-                            sockets.remove(peer)
-                            permits.release()
+                            listener.accept()
+                        } catch (_: SocketException) {
+                            break
+                        } catch (_: IOException) {
+                            break
                         }
+                    if (!permits.tryAcquire()) {
+                        peer.close()
+                        continue
                     }
-                } catch (_: java.util.concurrent.RejectedExecutionException) {
-                    peer.close()
-                    sockets.remove(peer)
-                    permits.release()
+                    sockets.add(peer)
+                    try {
+                        pool.execute {
+                            try {
+                                peer.use(::serve)
+                            } catch (_: Exception) {
+                                // A malformed request, cancellation or short read ends only this socket.
+                            } finally {
+                                sockets.remove(peer)
+                                permits.release()
+                            }
+                        }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        peer.close()
+                        sockets.remove(peer)
+                        permits.release()
+                    }
                 }
             }
-        }
     }
 
     private fun serve(peer: Socket) {
@@ -372,7 +387,17 @@ internal class ModelRelay(
     }
 
     override fun close() {
-        listener.close()
+        runCatching { listener.close() }
+        // On JDK 25 NioSocketImpl, an in-flight accept() may finish releasing the socket only when it exits.
+        acceptFuture?.let { future ->
+            try {
+                future.get(1L, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (_: Exception) {
+                // Timeout, cancellation, or execution failure should not block cleanup.
+            }
+        }
         sockets.forEach { runCatching { it.close() } }
         activeCalls.forEach { runCatching { it.cancel() } }
         activeCalls.clear()

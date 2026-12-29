@@ -158,14 +158,20 @@ internal fun transportIssue(
     opened: Boolean = false,
 ): ServiceIssue? =
     when (failure) {
-        is CancellationException, is ServiceReadDeferred, is RpcActionDeferred -> null
+        is CancellationException,
+        is NativeWriteGuardAbortedException,
+        is AuthRefreshBackoffIOException,
+        is ServiceReadDeferred,
+        is DeferredServiceReadIOException,
+        is RpcActionDeferred,
+        -> null
         is UnknownHostException -> ServiceIssue.DNS
         is SSLException -> ServiceIssue.TLS
         is InterruptedIOException -> ServiceIssue.TIMEOUT
         is ConnectException, is NoRouteToHostException -> ServiceIssue.CONNECTION
         is SocketException -> if (opened) ServiceIssue.INTERRUPTED else ServiceIssue.CONNECTION
         is EOFException, is ProtocolException -> if (opened) ServiceIssue.INTERRUPTED else ServiceIssue.INVALID_RESPONSE
-        is GatewayGrantExpired -> ServiceIssue.AUTHENTICATION
+        is GatewayGrantExpired, is RenewedAuthenticationRejectedException -> ServiceIssue.AUTHENTICATION
         is NativeGatewayRpcException -> rpcTransportIssue(failure)
         is ApiException -> failure.httpCode.takeIf { it in 400..599 }?.let(::httpIssue)
         else -> null
@@ -182,6 +188,18 @@ internal fun ServiceObservation.socketFailed(
         failure(transportIssue(error, opened) ?: if (opened) ServiceIssue.INTERRUPTED else ServiceIssue.CONNECTION)
     }
 }
+
+/** Wraps a local ServiceReadDeferred across OkHttp's IOException-only Interceptor boundary. */
+internal class DeferredServiceReadIOException(
+    val deferred: ServiceReadDeferred,
+) : IOException(deferred.message, deferred)
+
+/** Wraps an AuthRefreshBackoffException across OkHttp's Interceptor boundary without masquerading as a write-guard abort. */
+internal class AuthRefreshBackoffIOException(
+    val backoff: AuthRefreshBackoffException,
+) : IOException(backoff.message, backoff)
+
+internal class RenewedAuthenticationRejectedException : IOException("服务器未接受续期后的登录，请重新登录。")
 
 internal class GatewayGrantExpired : IOException("gateway grant expired")
 
@@ -226,6 +244,7 @@ internal fun ServiceAvailability.requestTarget(request: Request): ServiceTarget 
 /** Consume and close a bounded body on the OkHttp dispatcher. Leaving the page cancels the wire call. */
 internal suspend fun <T> Call.awaitResponse(
     onFailure: (IOException) -> Throwable = { it },
+    onGuardAborted: (NativeWriteGuardAbortedException) -> Throwable = { it.originalCause },
     parse: (Response) -> T,
 ): T =
     suspendCancellableCoroutine { continuation ->
@@ -237,7 +256,13 @@ internal suspend fun <T> Call.awaitResponse(
                     e: IOException,
                 ) {
                     if (!continuation.isActive) return
-                    val failure = if (e is NativeWriteGuardAbortedException) e.originalCause else onFailure(e)
+                    val failure =
+                        when (e) {
+                            is NativeWriteGuardAbortedException -> onGuardAborted(e)
+                            is DeferredServiceReadIOException -> e.deferred
+                            is AuthRefreshBackoffIOException -> onFailure(e.backoff)
+                            else -> onFailure(e)
+                        }
                     continuation.resumeWith(Result.failure(failure))
                 }
 
@@ -253,6 +278,16 @@ internal suspend fun <T> Call.awaitResponse(
                 }
             },
         )
+    }
+
+/** Execute a call synchronously while unwrapping deferred/backoff wrappers to their original exceptions. */
+internal fun Call.executeUnwrappingDeferred(): Response =
+    try {
+        execute()
+    } catch (wrapped: DeferredServiceReadIOException) {
+        throw wrapped.deferred
+    } catch (wrapped: AuthRefreshBackoffIOException) {
+        throw wrapped.backoff
     }
 
 /** Consume and close a bounded body on the OkHttp dispatcher. Leaving the page cancels the wire call. */
@@ -279,10 +314,18 @@ private fun ServiceAvailability.observeTransport(
         try {
             chain.proceed(chain.request())
         } catch (error: IOException) {
-            if (!call.isCanceled()) transportIssue(error)?.let { attempt.failure(it) }
+            if (!call.isCanceled()) {
+                val issue = transportIssue(error)
+                if (issue != null) attempt.failure(issue) else attempt.abandon()
+            } else {
+                attempt.abandon()
+            }
             throw error
         }
-    if (call.isCanceled() || response.networkResponse == null) return response
+    if (call.isCanceled() || response.networkResponse == null) {
+        attempt.abandon()
+        return response
+    }
     // An asset redirect is neither a successful download nor a failure. Its owner validates
     // every Location and the eventual response before exposing the bytes to the installer.
     if (response.isRedirect && target.service == ServiceId.GITHUB_RELEASE_ASSET) return response

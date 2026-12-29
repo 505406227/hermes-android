@@ -128,4 +128,49 @@ class UiRegressionFixesTest {
         assertNotNull(badges.firstOrNull { it.first == "读写" && it.second == HermesBadgeTone.Warning })
         assertNotNull(badges.firstOrNull { it.first == "高风险" && it.second == HermesBadgeTone.Danger })
     }
+
+    @Test
+    fun updateRequestPauseByUserAndInstallDispatchRejectInvalidInputs() {
+        val req = UpdateRequest(automatic = false)
+        assertFalse(req.userPaused)
+        assertFalse(req.stopped)
+        req.pauseByUser()
+        assertTrue(req.userPaused)
+        assertTrue(req.stopped)
+
+        var pendingCalls = 0
+        var cancels = 0
+        assertFalse(
+            AndroidUpdates.dispatchInstallStatusValues(
+                action = "wrong.action",
+                sessionId = 1,
+                fileId = "1-abc",
+                status = PackageInstaller.STATUS_FAILURE_ABORTED,
+                statusMessage = null,
+                updates = null,
+                onPendingUserAction = {
+                    pendingCalls++
+                    true
+                },
+                cancelInstallNotification = { cancels++ },
+            ),
+        )
+        assertFalse(
+            AndroidUpdates.dispatchInstallStatusValues(
+                action = AndroidUpdates.ACTION_INSTALL_STATUS,
+                sessionId = PackageInstaller.SessionInfo.INVALID_ID,
+                fileId = "",
+                status = PackageInstaller.STATUS_FAILURE_ABORTED,
+                statusMessage = null,
+                updates = null,
+                onPendingUserAction = {
+                    pendingCalls++
+                    true
+                },
+                cancelInstallNotification = { cancels++ },
+            ),
+        )
+        assertEquals(0, pendingCalls)
+        assertEquals(0, cancels)
+    }
 }

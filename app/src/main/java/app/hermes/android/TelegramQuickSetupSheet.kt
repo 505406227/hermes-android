@@ -40,7 +40,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -543,15 +542,17 @@ internal fun TelegramQuickSetupSheet(
     var error by remember { mutableStateOf<String?>(null) }
     var applyResult by remember { mutableStateOf<OnboardingApplyResult?>(null) }
     var pollNonce by remember { mutableIntStateOf(0) }
+    val pairingGuard = remember { OnboardingPairingCleanupGuard() }
 
-    // Cancel unapplied pairing session on sheet disposal using an independent IO scope.
-    // Key ONLY on pairingId and read appliedOk via rememberUpdatedState so flipping applyResult.ok
-    // to true never fires a spurious DELETE on the just-applied pairing session!
-    val telegramAppliedOk by rememberUpdatedState(applyResult?.ok == true)
+    DisposableEffect(Unit) {
+        onDispose { pairingGuard.dispose() }
+    }
+
+    // Cancel unapplied pairing session at most once across manual cancel and sheet disposal.
     DisposableEffect(session?.pairingId) {
         val activeId = session?.pairingId
         onDispose {
-            if (shouldCancelPairingOnDispose(activeId, telegramAppliedOk)) {
+            if (pairingGuard.claimCancel(activeId)) {
                 val idToCancel = requireNotNull(activeId)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching { client.cancelTelegramOnboarding(idToCancel) }
@@ -564,8 +565,10 @@ internal fun TelegramQuickSetupSheet(
     LaunchedEffect(session?.pairingId, pollNonce) {
         val pairingId = session?.pairingId ?: return@LaunchedEffect
         while (isActive) {
+            if (!pairingGuard.canAcceptPoll(pairingId)) break
             try {
                 val state = client.pollTelegramOnboarding(pairingId)
+                if (!pairingGuard.canAcceptPoll(pairingId)) break
                 pollState = state
                 when (state) {
                     is TelegramOnboardingPollState.Ready -> {
@@ -582,6 +585,7 @@ internal fun TelegramQuickSetupSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (!pairingGuard.canAcceptPoll(pairingId)) break
                 error = failure.message ?: "轮询 Telegram 配置状态失败"
                 delay(3000L)
             }
@@ -590,14 +594,24 @@ internal fun TelegramQuickSetupSheet(
 
     fun startPairing() {
         if (busy) return
+        val startGen = pairingGuard.nextStartToken()
         busy = true
         error = null
-        pollState = null
-        applyResult = null
-        allowedUserIds.clear()
         scope.launch {
             try {
-                session = client.startTelegramOnboarding(botName)
+                val started = client.startTelegramOnboarding(botName)
+                if (!pairingGuard.acceptStarted(startGen, started.pairingId)) {
+                    if (pairingGuard.claimCancel(started.pairingId)) {
+                        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                            runCatching { client.cancelTelegramOnboarding(started.pairingId) }
+                        }
+                    }
+                    return@launch
+                }
+                pollState = null
+                applyResult = null
+                allowedUserIds.clear()
+                session = started
                 pollNonce++
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -749,21 +763,26 @@ internal fun TelegramQuickSetupSheet(
                         enabled = !busy && allowedUserIds.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth().testTag("telegram-setup-apply"),
                         onClick = {
+                            if (!pairingGuard.beginApply(currentSession.pairingId)) return@HermesButton
                             busy = true
                             error = null
                             scope.launch {
+                                var appliedOk = false
                                 try {
-                                    applyResult =
+                                    val applied =
                                         client.applyTelegramOnboarding(
                                             pairingId = currentSession.pairingId,
                                             allowedUserIds = allowedUserIds.toList(),
                                             profile = profile,
                                         )
+                                    appliedOk = applied.ok
+                                    applyResult = applied
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: Exception) {
                                     error = failure.message ?: "保存 Telegram 配置失败"
                                 } finally {
+                                    pairingGuard.endApply(currentSession.pairingId, appliedOk)
                                     busy = false
                                 }
                             }
@@ -813,7 +832,11 @@ internal fun TelegramQuickSetupSheet(
                         destructive = true,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            scope.launch { runCatching { client.cancelTelegramOnboarding(currentSession.pairingId) } }
+                            if (pairingGuard.claimCancel(currentSession.pairingId)) {
+                                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                                    runCatching { client.cancelTelegramOnboarding(currentSession.pairingId) }
+                                }
+                            }
                             session = null
                             pollState = null
                         },
@@ -848,14 +871,18 @@ internal fun WhatsAppQuickSetupSheet(
     var error by remember { mutableStateOf<String?>(null) }
     var applyResult by remember { mutableStateOf<OnboardingApplyResult?>(null) }
     var pollNonce by remember { mutableIntStateOf(0) }
+    val pairingGuard = remember { OnboardingPairingCleanupGuard() }
 
     val selectedMode = if (modeIndex == 0) "bot" else "self-chat"
 
-    val whatsAppAppliedOk by rememberUpdatedState(applyResult?.ok == true)
+    DisposableEffect(Unit) {
+        onDispose { pairingGuard.dispose() }
+    }
+
     DisposableEffect(state?.pairingId) {
         val activeId = state?.pairingId?.takeIf(String::isNotBlank)
         onDispose {
-            if (shouldCancelPairingOnDispose(activeId, whatsAppAppliedOk)) {
+            if (pairingGuard.claimCancel(activeId)) {
                 val idToCancel = requireNotNull(activeId)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching { client.cancelWhatsAppOnboarding(idToCancel) }
@@ -867,16 +894,20 @@ internal fun WhatsAppQuickSetupSheet(
     LaunchedEffect(state?.pairingId, pollNonce) {
         val pairingId = state?.pairingId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
         while (isActive) {
+            if (!pairingGuard.canAcceptPoll(pairingId)) break
             val current = state
             if (current != null && current.isTerminal) break
             delay(2000L)
+            if (!pairingGuard.canAcceptPoll(pairingId)) break
             try {
                 val next = client.pollWhatsAppOnboarding(pairingId)
+                if (!pairingGuard.canAcceptPoll(pairingId)) break
                 state = next
                 if (next.isTerminal) break
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (!pairingGuard.canAcceptPoll(pairingId)) break
                 error = failure.message ?: "轮询 WhatsApp 绑定状态失败"
                 delay(3000L)
             }
@@ -885,18 +916,28 @@ internal fun WhatsAppQuickSetupSheet(
 
     fun startWhatsApp() {
         if (busy) return
+        val startGen = pairingGuard.nextStartToken()
         busy = true
         error = null
-        applyResult = null
         scope.launch {
             try {
-                state =
+                val started =
                     client.startWhatsAppOnboarding(
                         mode = selectedMode,
                         allowedUsers = allowedUsers,
                         profile = profile,
                         resetSession = resetSession,
                     )
+                if (!pairingGuard.acceptStarted(startGen, started.pairingId)) {
+                    if (pairingGuard.claimCancel(started.pairingId)) {
+                        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                            runCatching { client.cancelWhatsAppOnboarding(started.pairingId) }
+                        }
+                    }
+                    return@launch
+                }
+                applyResult = null
+                state = started
                 pollNonce++
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1015,22 +1056,27 @@ internal fun WhatsAppQuickSetupSheet(
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth().testTag("whatsapp-setup-apply"),
                             onClick = {
+                                if (!pairingGuard.beginApply(current.pairingId)) return@HermesButton
                                 busy = true
                                 error = null
                                 scope.launch {
+                                    var appliedOk = false
                                     try {
-                                        applyResult =
+                                        val applied =
                                             client.applyWhatsAppOnboarding(
                                                 pairingId = current.pairingId,
                                                 mode = selectedMode,
                                                 allowedUsers = allowedUsers,
                                                 profile = profile,
                                             )
+                                        appliedOk = applied.ok
+                                        applyResult = applied
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (failure: Exception) {
                                         error = failure.message ?: "保存 WhatsApp 配置失败"
                                     } finally {
+                                        pairingGuard.endApply(current.pairingId, appliedOk)
                                         busy = false
                                     }
                                 }
@@ -1054,7 +1100,11 @@ internal fun WhatsAppQuickSetupSheet(
                         destructive = true,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            scope.launch { runCatching { client.cancelWhatsAppOnboarding(current.pairingId) } }
+                            if (pairingGuard.claimCancel(current.pairingId)) {
+                                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                                    runCatching { client.cancelWhatsAppOnboarding(current.pairingId) }
+                                }
+                            }
                             state = null
                         },
                     )
@@ -1063,6 +1113,98 @@ internal fun WhatsAppQuickSetupSheet(
             Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+/** Coordinates single-shot cancel DELETE and rejects stale starts/polls across sheet updates. */
+internal class OnboardingPairingCleanupGuard {
+    private val lock = Any()
+    private var generation = 0L
+    private var disposed = false
+    private var activePairingId: String? = null
+    private val cancelledIds = mutableSetOf<String>()
+    private val applyingIds = mutableSetOf<String>()
+    private val appliedIds = mutableSetOf<String>()
+
+    /** Issues a start token without clearing the currently displayed active/expired pairing until start succeeds. */
+    fun nextStartToken(): Long =
+        synchronized(lock) {
+            ++generation
+        }
+
+    fun beginStart(): Long =
+        synchronized(lock) {
+            activePairingId = null
+            ++generation
+        }
+
+    fun dispose() {
+        synchronized(lock) {
+            disposed = true
+            activePairingId = null
+            generation++
+        }
+    }
+
+    fun acceptStarted(
+        gen: Long,
+        pairingId: String,
+    ): Boolean =
+        synchronized(lock) {
+            val clean = pairingId.trim()
+            if (disposed || clean.isEmpty() || gen != generation || clean in cancelledIds || clean in appliedIds) {
+                return false
+            }
+            activePairingId = clean
+            true
+        }
+
+    fun canAcceptPoll(pairingId: String): Boolean =
+        synchronized(lock) {
+            val clean = pairingId.trim()
+            clean.isNotEmpty() && activePairingId == clean && clean !in cancelledIds && clean !in appliedIds
+        }
+
+    fun beginApply(pairingId: String): Boolean =
+        synchronized(lock) {
+            val clean = pairingId.trim()
+            if (clean.isEmpty() || clean in cancelledIds || clean in appliedIds || !applyingIds.add(clean)) {
+                return false
+            }
+            true
+        }
+
+    fun endApply(
+        pairingId: String,
+        ok: Boolean,
+    ) {
+        synchronized(lock) {
+            val clean = pairingId.trim()
+            if (clean.isEmpty()) return
+            applyingIds.remove(clean)
+            if (ok) {
+                appliedIds.add(clean)
+                if (activePairingId == clean) {
+                    activePairingId = null
+                    generation++
+                }
+            }
+        }
+    }
+
+    fun markApplied(pairingId: String) {
+        endApply(pairingId, ok = true)
+    }
+
+    fun claimCancel(pairingId: String?): Boolean =
+        synchronized(lock) {
+            val clean = pairingId?.trim()?.takeIf(String::isNotEmpty) ?: return false
+            if (clean in appliedIds || clean in applyingIds || !cancelledIds.add(clean)) return false
+            if (activePairingId == clean) {
+                activePairingId = null
+                generation++
+            }
+            true
+        }
 }
 
 internal fun shouldCancelPairingOnDispose(

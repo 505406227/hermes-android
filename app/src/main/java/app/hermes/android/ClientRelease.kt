@@ -214,12 +214,20 @@ internal class UpdateRequest(
 ) {
     @Volatile var stopped = false
         private set
+
+    @Volatile var userPaused = false
+        private set
     private var active: Call? = null
 
     @Synchronized fun stop() {
         stopped = true
         active?.cancel()
         active = null
+    }
+
+    @Synchronized fun pauseByUser() {
+        userPaused = true
+        stop()
     }
 
     fun execute(call: Call): Response {
@@ -343,46 +351,106 @@ internal class GitHubUpdates(
             if (known?.build == pointer && known.notes.isNotBlank()) return known
         }
         val url = if (pointer == null) "$RELEASES_API/latest" else "$RELEASES_API/tags/${pointer.tag}"
+        var missingAssetForTag: String? = null
         val metadata =
             try {
                 admit(metadataTarget, operation)
                 val client = http.observing(services, metadataTarget)
                 operation.execute(client.newCall(lookup(url).header("Accept", "application/vnd.github+json").build())).use {
-                    if ((it.code == 403 || it.code == 429) && pointer != null) {
-                        null
-                    } else {
-                        try {
-                            JSONObject(it.smallText())
-                        } catch (_: org.json.JSONException) {
-                            throw UpdateFailure(UpdateIssue.Metadata)
-                        }
+                    when {
+                        (it.code == 403 || it.code == 429) && pointer != null -> null
+                        pointer == null && it.code == 404 && it.networkResponse != null ->
+                            throw UpdateFailure(UpdateIssue.Withdrawn, it.code)
+                        pointer != null && (it.code == 404 || it.code == 410) && it.networkResponse != null ->
+                            throw UpdateFailure(UpdateIssue.Withdrawn, it.code, tag = pointer.tag)
+                        else ->
+                            try {
+                                val json = JSONObject(it.smallText())
+                                val effectiveTag = pointer?.tag ?: json.optString("tag_name")
+                                if (effectiveTag.isNotEmpty() && isAssetMissingFromRelease(json, effectiveTag, abi, it)) {
+                                    missingAssetForTag = effectiveTag
+                                }
+                                json
+                            } catch (_: org.json.JSONException) {
+                                throw UpdateFailure(UpdateIssue.Metadata)
+                            }
                     }
                 }
             } catch (failure: IOException) {
+                if (failure is UpdateFailure && failure.issue == UpdateIssue.Withdrawn) throw failure
                 if (pointer == null) throw failure
                 null
             }
         if (metadata != null) {
             val tag = pointer?.tag ?: metadata.getString("tag_name")
-            val release = ClientRelease.parse(metadata, tag, abi) ?: throw UpdateFailure(UpdateIssue.Metadata)
-            return release.takeIf { it.code > installed }
+            val release = ClientRelease.parse(metadata, tag, abi)
+            if (release != null) return release.takeIf { it.code > installed }
+            if (missingAssetForTag == tag) confirmWithdrawnByHead(operation, tag)
+            throw UpdateFailure(UpdateIssue.Metadata)
         }
         // The same public release ships a checksum file for networks with an exhausted API quota.
         val stable = pointer ?: throw UpdateFailure(UpdateIssue.Metadata)
         if (known?.build == stable) return known
         val line =
             asset(operation, "${stable.directory}/SHA256SUMS.txt")
-                .use { it.smallText() }
-                .lineSequence()
-                .singleOrNull { it.endsWith("  ${stable.name}") } ?: throw UpdateFailure(UpdateIssue.Metadata)
+                .use {
+                    if ((it.code == 404 || it.code == 410) && it.networkResponse != null) {
+                        throw UpdateFailure(UpdateIssue.Withdrawn, it.code, tag = stable.tag)
+                    }
+                    it.smallText()
+                }.lineSequence()
+                .singleOrNull { it.endsWith("  ${stable.name}") }
+                ?: run {
+                    confirmWithdrawnByHead(operation, stable.tag)
+                    throw UpdateFailure(UpdateIssue.Metadata)
+                }
         val digest = line.removeSuffix("  ${stable.name}")
         val length =
             asset(operation, "${stable.directory}/${stable.name}", head = true).use {
+                if ((it.code == 404 || it.code == 410) && it.networkResponse != null) {
+                    throw UpdateFailure(UpdateIssue.Withdrawn, it.code, tag = stable.tag)
+                }
                 if (it.code != 200) throw UpdateFailure(UpdateIssue.Http, it.code)
                 it.header("Content-Length")?.toLongOrNull() ?: throw UpdateFailure(UpdateIssue.Metadata)
             }
         if (!sha256Syntax.matches(digest) || length !in 1..MAX_APK_BYTES) throw UpdateFailure(UpdateIssue.Metadata)
         return ClientRelease(stable, length, digest, "")
+    }
+
+    private fun isAssetMissingFromRelease(
+        metadata: JSONObject,
+        tag: String,
+        abi: ReleaseAbi,
+        response: Response,
+    ): Boolean {
+        val build = StableBuild.from(tag, abi) ?: return false
+        if (metadata.opt("prerelease") != false || metadata.opt("draft") != false || metadata.optString("tag_name") != tag) {
+            return false
+        }
+        val assets = metadata.optJSONArray("assets") ?: return false
+        if (response.header("Link").orEmpty().contains("rel=\"next\"", ignoreCase = true)) return false
+        return (0 until assets.length()).mapNotNull(assets::optJSONObject).none {
+            it.optString("name") == build.name && it.optString("state") == "uploaded"
+        }
+    }
+
+    private fun confirmWithdrawnByHead(
+        operation: UpdateRequest,
+        tag: String,
+    ) {
+        val build = StableBuild.from(tag, abi) ?: return
+        var withdrawnCode: Int? = null
+        try {
+            asset(operation, "${build.directory}/${build.name}", head = true).use { resp ->
+                if ((resp.code == 404 || resp.code == 410) && resp.networkResponse != null) {
+                    withdrawnCode = resp.code
+                }
+            }
+        } catch (_: IOException) {
+            // Transient network failures and offline errors stay distinct from confirmed withdrawal.
+        }
+        val code = withdrawnCode ?: return
+        throw UpdateFailure(UpdateIssue.Withdrawn, code, tag = tag)
     }
 
     private fun Response.smallText(): String {

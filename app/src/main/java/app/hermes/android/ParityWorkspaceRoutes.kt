@@ -4185,16 +4185,15 @@ private fun ParitySystemDiagnosticsRoute(
         )
     }
     var pendingDownloadArchive by remember { mutableStateOf<String?>(null) }
-    var pendingImportKeepHost by remember { mutableStateOf(false) }
     var refreshJob by remember(client, profile) { mutableStateOf<Job?>(null) }
     var refreshSeq by remember(client, profile) { mutableIntStateOf(0) }
 
-    fun refresh() {
+    fun refresh(preserveError: Boolean = false) {
         refreshJob?.cancel()
         val seq = ++refreshSeq
         refreshJob =
             scope.launch {
-                uiState = uiState.copy(loading = true, error = null)
+                uiState = uiState.copy(loading = true, error = if (preserveError) uiState.error else null)
                 cancellableRunCatching {
                     val status = cancellableRunCatching { client.getStatus(profile) }.getOrNull()
                     val health = cancellableRunCatching { client.getHealth() }.getOrNull()
@@ -4240,9 +4239,16 @@ private fun ParitySystemDiagnosticsRoute(
     val backupImportLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            val keepHost = pendingImportKeepHost
             scope.launch {
-                uiState = uiState.copy(loading = true, error = null, notice = null)
+                uiState =
+                    uiState.copy(
+                        loading = true,
+                        lastImportReceipt = null,
+                        importStatus = null,
+                        error = null,
+                        notice = null,
+                    )
+                var launchedReceipt: SpawnedActionReceipt? = null
                 cancellableRunCatching {
                     val (fileName, zipBytes) =
                         withContext(Dispatchers.IO) {
@@ -4254,22 +4260,42 @@ private fun ParitySystemDiagnosticsRoute(
                             zipBytes = zipBytes,
                             profile = profile,
                             force = true,
-                            keepHost = keepHost,
+                            keepHost = false,
                         )
+                    launchedReceipt = receipt
+                    uiState = uiState.copy(lastImportReceipt = receipt)
                     pollOpsActionUntilComplete(
                         pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
-                        onUpdate = { polled -> uiState = uiState.copy(importStatus = polled) },
+                        onUpdate = { polled ->
+                            if (polled.matchesReceipt(receipt)) {
+                                uiState = uiState.copy(importStatus = polled)
+                            }
+                        },
                     )
                 }.onSuccess { finalStatus ->
-                    val ok = finalStatus.exitCode == null || finalStatus.exitCode == 0
+                    val receipt = launchedReceipt ?: uiState.lastImportReceipt
+                    val matched = receipt != null && finalStatus.matchesReceipt(receipt)
+                    val ok = matched && finalStatus.isTerminalSuccess
                     uiState =
                         uiState.copy(
                             loading = false,
-                            importStatus = finalStatus,
-                            notice = if (ok) "备份已导入恢复" else null,
-                            error = if (ok) null else "备份导入未成功（退出码 ${finalStatus.exitCode}）",
+                            importStatus = if (matched) finalStatus else null,
+                            notice =
+                                when {
+                                    ok -> "备份已导入恢复"
+                                    matched && finalStatus.running -> "备份导入仍在后台执行，请查询原任务进度"
+                                    else -> null
+                                },
+                            error =
+                                when {
+                                    !matched -> "查询结果与当前任务回执不匹配，请重新核对"
+                                    ok || finalStatus.running -> null
+                                    finalStatus.exitCode != null && finalStatus.exitCode != 0 ->
+                                        "备份导入未成功（退出码 ${finalStatus.exitCode}）"
+                                    else -> "备份导入未完成或被中断，请刷新核对"
+                                },
                         )
-                    refresh()
+                    refresh(preserveError = !ok)
                 }.onFailure { err ->
                     uiState = uiState.copy(loading = false, error = err.message ?: "导入备份失败")
                 }
@@ -4393,29 +4419,40 @@ private fun ParitySystemDiagnosticsRoute(
         },
         onCreateBackup = { paused ->
             scope.launch {
-                uiState = uiState.copy(error = null, notice = null)
+                uiState = uiState.copy(lastBackupReceipt = null, backupStatus = null, error = null, notice = null)
+                var launchedReceipt: SpawnedActionReceipt? = null
                 cancellableRunCatching {
                     val receipt = client.createBackup(profile = profile, routinesPaused = paused)
+                    launchedReceipt = receipt
                     uiState = uiState.copy(lastBackupReceipt = receipt, notice = "备份任务已创建，正在打包…")
                     pollOpsActionUntilComplete(
                         pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
-                        onUpdate = { polled -> uiState = uiState.copy(backupStatus = polled) },
+                        onUpdate = { polled ->
+                            if (polled.matchesReceipt(receipt)) {
+                                uiState = uiState.copy(backupStatus = polled)
+                            }
+                        },
                     )
                 }.onSuccess { finalStatus ->
+                    val receipt = launchedReceipt ?: uiState.lastBackupReceipt
+                    val matched = receipt != null && finalStatus.matchesReceipt(receipt)
+                    val ok = matched && finalStatus.isTerminalSuccess
                     uiState =
                         uiState.copy(
-                            backupStatus = finalStatus,
+                            backupStatus = if (matched) finalStatus else null,
                             notice =
                                 when {
-                                    finalStatus.running -> "备份仍在后台打包，请稍后刷新"
-                                    finalStatus.exitCode == null || finalStatus.exitCode == 0 -> "备份已就绪，可点击下载"
+                                    matched && finalStatus.running -> "备份仍在后台打包，请稍后刷新"
+                                    ok -> "备份已就绪，可点击下载"
                                     else -> null
                                 },
                             error =
-                                if (!finalStatus.running && finalStatus.exitCode != null && finalStatus.exitCode != 0) {
-                                    "备份打包失败（退出码 ${finalStatus.exitCode}）"
-                                } else {
-                                    null
+                                when {
+                                    !matched -> "查询结果与当前任务回执不匹配，请重新核对"
+                                    finalStatus.running || ok -> null
+                                    finalStatus.exitCode != null && finalStatus.exitCode != 0 ->
+                                        "备份打包失败（退出码 ${finalStatus.exitCode}）"
+                                    else -> "备份打包未完成或被中断，请刷新核对"
                                 },
                         )
                 }.onFailure { err ->
@@ -4434,14 +4471,73 @@ private fun ParitySystemDiagnosticsRoute(
                 },
             )
         },
-        onPickImportBackup = { keepHost ->
-            pendingImportKeepHost = keepHost
+        onPickImportBackup = {
             safeLaunchActivityContract(
                 onLaunch = {
                     backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
                 },
                 onUnavailable = { uiState = uiState.copy(error = "当前设备无法打开系统文件选择器") },
             )
+        },
+        onPollBackupTask = {
+            val receipt = uiState.lastBackupReceipt ?: return@SystemDiagnosticsScreen
+            scope.launch {
+                cancellableRunCatching {
+                    client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
+                }.onSuccess { polled ->
+                    val matched = polled.matchesReceipt(receipt)
+                    val ok = matched && polled.isTerminalSuccess
+                    uiState =
+                        uiState.copy(
+                            backupStatus = if (matched) polled else null,
+                            notice =
+                                when {
+                                    matched && polled.running -> "备份仍在后台打包，请稍后再次查询"
+                                    ok -> "备份已就绪，可点击下载"
+                                    else -> null
+                                },
+                            error =
+                                when {
+                                    !matched -> "查询结果与当前任务回执不匹配，请重新核对"
+                                    polled.running || ok -> null
+                                    polled.exitCode != null && polled.exitCode != 0 -> "备份打包失败（退出码 ${polled.exitCode}）"
+                                    else -> "备份打包未完成或被中断，请刷新核对"
+                                },
+                        )
+                }.onFailure { err ->
+                    uiState = uiState.copy(error = err.message ?: "查询打包进度失败")
+                }
+            }
+        },
+        onPollImportTask = {
+            val receipt = uiState.lastImportReceipt ?: return@SystemDiagnosticsScreen
+            scope.launch {
+                cancellableRunCatching {
+                    client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
+                }.onSuccess { polled ->
+                    val matched = polled.matchesReceipt(receipt)
+                    val ok = matched && polled.isTerminalSuccess
+                    uiState =
+                        uiState.copy(
+                            importStatus = if (matched) polled else null,
+                            notice =
+                                when {
+                                    ok -> "备份已导入恢复"
+                                    matched && polled.running -> "备份导入仍在后台执行，请稍后再次查询"
+                                    else -> null
+                                },
+                            error =
+                                when {
+                                    !matched -> "查询结果与当前任务回执不匹配，请重新核对"
+                                    ok || polled.running -> null
+                                    polled.exitCode != null && polled.exitCode != 0 -> "备份导入未成功（退出码 ${polled.exitCode}）"
+                                    else -> "备份导入未完成或被中断，请刷新核对"
+                                },
+                        )
+                }.onFailure { err ->
+                    uiState = uiState.copy(error = err.message ?: "查询恢复进度失败")
+                }
+            }
         },
         onConfirmDebugShare = { consent ->
             scope.launch {

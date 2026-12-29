@@ -616,7 +616,11 @@ internal class RecentDirectoryClient(
 /** Distinguish a broken connection from an invalid or mismatched Dashboard response. */
 internal class DashboardTransportFailure(
     error: IOException,
-) : ApiException(friendlyMessage(error), retryable = true)
+) : ApiException(
+        friendlyMessage(error),
+        httpCode = (error as? AuthRefreshBackoffException)?.httpCode ?: 0,
+        retryable = true,
+    )
 
 private suspend fun OkHttpClient.dashboardObject(
     url: HttpUrl,
@@ -701,6 +705,7 @@ internal fun httpMessage(code: Int): String =
 
 private fun friendlyMessage(e: Exception): String =
     when (e) {
+        is AuthRefreshBackoffException -> e.message?.takeIf(String::isNotBlank) ?: "Hermes 暂时无法续期登录"
         is SocketTimeoutException -> "等太久了，没收到回复"
         is UnknownHostException -> "网络好像断了"
         is ConnectException -> "连不上服务器"

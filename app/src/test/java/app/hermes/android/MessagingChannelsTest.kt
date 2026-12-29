@@ -15,329 +15,344 @@ class MessagingChannelsTest {
     private val httpClient = OkHttpClient()
 
     @Test
-    fun platformsCrudCatalogInstallTestPostureAndRedactedPreviewGuard() = runTest {
-        MockWebServer().use { server ->
-            val client = MessagingChannelsClient(server.url("/"), httpClient)
+    fun platformsCrudCatalogInstallTestPostureAndRedactedPreviewGuard() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = MessagingChannelsClient(server.url("/"), httpClient)
 
-            // 1. GET /api/messaging/platforms?profile=work
-            server.enqueue(
-                MockResponse().setBody(
-                    """
-                    {
-                      "signature": "sig-1234",
-                      "gateway_start_command": "hermes gateway start",
-                      "platforms": [
+                // 1. GET /api/messaging/platforms?profile=work
+                server.enqueue(
+                    MockResponse().setBody(
+                        """
                         {
-                          "id": "telegram",
-                          "name": "Telegram",
-                          "description": "Telegram bot adapter",
-                          "docs_url": "https://hermes.docs/telegram",
-                          "enabled": true,
-                          "configured": true,
-                          "gateway_running": true,
-                          "state": "connected",
-                          "error_code": null,
-                          "error_message": null,
-                          "updated_at": "2026-12-22T01:00:00Z",
-                          "home_channel": {"chat_id": "1001"},
-                          "disabled_by_relay": false,
-                          "relay_fronted": false,
-                          "relay_exclusive": false,
-                          "ingress_url": null,
-                          "env_vars": [
+                          "signature": "sig-1234",
+                          "gateway_start_command": "hermes gateway start",
+                          "platforms": [
                             {
-                              "key": "TELEGRAM_BOT_TOKEN",
-                              "required": true,
-                              "is_set": true,
-                              "redacted_value": "1234***abcd",
-                              "value": null,
-                              "description": "Bot token",
-                              "prompt": "Bot Token",
-                              "help": "",
-                              "url": null,
-                              "is_password": true,
-                              "is_list": false,
-                              "advanced": false
+                              "id": "telegram",
+                              "name": "Telegram",
+                              "description": "Telegram bot adapter",
+                              "docs_url": "https://hermes.docs/telegram",
+                              "enabled": true,
+                              "configured": true,
+                              "gateway_running": true,
+                              "state": "connected",
+                              "error_code": null,
+                              "error_message": null,
+                              "updated_at": "2026-12-22T01:00:00Z",
+                              "home_channel": {"chat_id": "1001"},
+                              "disabled_by_relay": false,
+                              "relay_fronted": false,
+                              "relay_exclusive": false,
+                              "ingress_url": null,
+                              "env_vars": [
+                                {
+                                  "key": "TELEGRAM_BOT_TOKEN",
+                                  "required": true,
+                                  "is_set": true,
+                                  "redacted_value": "1234***abcd",
+                                  "value": null,
+                                  "description": "Bot token",
+                                  "prompt": "Bot Token",
+                                  "help": "",
+                                  "url": null,
+                                  "is_password": true,
+                                  "is_list": false,
+                                  "advanced": false
+                                },
+                                {
+                                  "key": "TELEGRAM_ALLOWED_USERS",
+                                  "required": false,
+                                  "is_set": true,
+                                  "redacted_value": "1001,1002",
+                                  "value": "1001,1002",
+                                  "description": "Allowed users",
+                                  "prompt": "Allowed Users",
+                                  "help": "",
+                                  "url": null,
+                                  "is_password": false,
+                                  "is_list": true,
+                                  "advanced": false
+                                }
+                              ]
+                            }
+                          ],
+                          "available": [
+                            {
+                              "name": "feishu",
+                              "title": "Feishu",
+                              "badge": "official",
+                              "summary": "Feishu / Lark messaging integration",
+                              "disclosure": "Installs official plugin",
+                              "blocked": "",
+                              "blocked_reason": "",
+                              "install_command": "hermes plugins install feishu"
                             },
                             {
-                              "key": "TELEGRAM_ALLOWED_USERS",
-                              "required": false,
-                              "is_set": true,
-                              "redacted_value": "1001,1002",
-                              "value": "1001,1002",
-                              "description": "Allowed users",
-                              "prompt": "Allowed Users",
-                              "help": "",
-                              "url": null,
-                              "is_password": false,
-                              "is_list": true,
-                              "advanced": false
+                              "name": "weixin",
+                              "title": "WeChat (iLink)",
+                              "badge": "verified",
+                              "summary": "Personal WeChat via Tencent iLink Bot API",
+                              "disclosure": "Requires QR scan login",
+                              "blocked": "",
+                              "blocked_reason": "",
+                              "install_command": "hermes plugins install weixin"
                             }
                           ]
                         }
-                      ],
-                      "available": [
-                        {
-                          "name": "feishu",
-                          "title": "Feishu",
-                          "badge": "official",
-                          "summary": "Feishu / Lark messaging integration",
-                          "disclosure": "Installs official plugin",
-                          "blocked": "",
-                          "blocked_reason": "",
-                          "install_command": "hermes plugins install feishu"
-                        },
-                        {
-                          "name": "weixin",
-                          "title": "WeChat (iLink)",
-                          "badge": "verified",
-                          "summary": "Personal WeChat via Tencent iLink Bot API",
-                          "disclosure": "Requires QR scan login",
-                          "blocked": "",
-                          "blocked_reason": "",
-                          "install_command": "hermes plugins install weixin"
-                        }
-                      ]
-                    }
-                    """.trimIndent(),
-                ),
-            )
-            val snap = client.getPlatforms(profile = "work")
-            assertEquals("sig-1234", snap.signature)
-            assertEquals(1, snap.platforms.size)
-            assertEquals("telegram", snap.platforms[0].id)
-            assertEquals("1001,1002", snap.platforms[0].envVars[1].value)
-            assertEquals(2, snap.availableCatalog.size)
-            assertEquals("feishu", snap.availableCatalog[0].name)
-            assertEquals("weixin", snap.availableCatalog[1].name)
-            assertEquals("/api/messaging/platforms?profile=work", server.takeRequest().path)
-
-            // 2. Client-side guard blocks submitting redacted credential previews (0 HTTP calls!).
-            val redactedErr =
-                runCatching {
-                    client.updatePlatform("telegram", enabled = true, envUpdates = mapOf("TELEGRAM_BOT_TOKEN" to "1234***abcd"))
-                }.exceptionOrNull()
-            assertTrue(redactedErr is ApiException)
-            val sentinelErr =
-                runCatching {
-                    client.updatePlatform("telegram", enabled = true, envUpdates = mapOf("TELEGRAM_BOT_TOKEN" to "«redacted:1234...abcd»"))
-                }.exceptionOrNull()
-            assertTrue(sentinelErr is ApiException)
-            assertEquals(1, server.requestCount)
-
-            // 3. PUT /api/messaging/platforms/telegram
-            server.enqueue(MockResponse().setBody("""{"ok":true,"platform":"telegram","hot_served":true,"live":{"applied":true,"state":"connected"}}"""))
-            val updateRes =
-                client.updatePlatform(
-                    platformId = "telegram",
-                    enabled = true,
-                    envUpdates = mapOf("TELEGRAM_ALLOWED_USERS" to "1001,1002,1003"),
-                    clearEnvKeys = listOf("TELEGRAM_HOME_CHANNEL"),
-                    profile = "work",
+                        """.trimIndent(),
+                    ),
                 )
-            assertTrue(updateRes.ok)
-            assertTrue(updateRes.hotServed)
-            assertEquals("connected", updateRes.liveState)
-            val putReq = server.takeRequest()
-            assertEquals("PUT", putReq.method)
-            assertEquals("/api/messaging/platforms/telegram?profile=work", putReq.path)
-            val putBody = JSONObject(putReq.body.readUtf8())
-            assertEquals("work", putBody.getString("profile"))
-            assertEquals("1001,1002,1003", putBody.getJSONObject("env").getString("TELEGRAM_ALLOWED_USERS"))
+                val snap = client.getPlatforms(profile = "work")
+                assertEquals("sig-1234", snap.signature)
+                assertEquals(1, snap.platforms.size)
+                assertEquals("telegram", snap.platforms[0].id)
+                assertEquals("1001,1002", snap.platforms[0].envVars[1].value)
+                assertEquals(2, snap.availableCatalog.size)
+                assertEquals("feishu", snap.availableCatalog[0].name)
+                assertEquals("weixin", snap.availableCatalog[1].name)
+                assertEquals("/api/messaging/platforms?profile=work", server.takeRequest().path)
 
-            // 4. POST /api/messaging/platforms/telegram/test with `deny_all` posture warning!
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"ok":true,"state":"connected","message":"Telegram is connected, but no users are authorized yet.","auth_posture":"deny_all"}""",
-                ),
-            )
-            val testRes = client.testPlatform("telegram", profile = "work")
-            assertTrue(testRes.ok)
-            assertEquals(PlatformAuthPosture.DENY_ALL, testRes.authPosture)
-            assertTrue(testRes.needsAuthorizationWarning)
-            assertEquals("/api/messaging/platforms/telegram/test?profile=work", server.takeRequest().path)
+                // 2. Client-side guard blocks submitting redacted credential previews (0 HTTP calls!).
+                val redactedErr =
+                    runCatching {
+                        client.updatePlatform("telegram", enabled = true, envUpdates = mapOf("TELEGRAM_BOT_TOKEN" to "1234***abcd"))
+                    }.exceptionOrNull()
+                assertTrue(redactedErr is ApiException)
+                val sentinelErr =
+                    runCatching {
+                        client.updatePlatform(
+                            "telegram",
+                            enabled = true,
+                            envUpdates = mapOf("TELEGRAM_BOT_TOKEN" to "«redacted:1234...abcd»"),
+                        )
+                    }.exceptionOrNull()
+                assertTrue(sentinelErr is ApiException)
+                assertEquals(1, server.requestCount)
 
-            // 5. POST /api/messaging/catalog/feishu/install
-            server.enqueue(MockResponse().setBody("""{"ok":true,"platforms":["feishu"],"restart_required":false}"""))
-            val installRes = client.installCatalogPlatform("feishu", profile = "work")
-            assertTrue(installRes.ok)
-            assertEquals(listOf("feishu"), installRes.installedPlatforms)
-            assertEquals("/api/messaging/catalog/feishu/install?profile=work", server.takeRequest().path)
+                // 3. PUT /api/messaging/platforms/telegram
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"ok":true,"platform":"telegram","hot_served":true,"live":{"applied":true,"state":"connected"}}""",
+                    ),
+                )
+                val updateRes =
+                    client.updatePlatform(
+                        platformId = "telegram",
+                        enabled = true,
+                        envUpdates = mapOf("TELEGRAM_ALLOWED_USERS" to "1001,1002,1003"),
+                        clearEnvKeys = listOf("TELEGRAM_HOME_CHANNEL"),
+                        profile = "work",
+                    )
+                assertTrue(updateRes.ok)
+                assertTrue(updateRes.hotServed)
+                assertEquals("connected", updateRes.liveState)
+                val putReq = server.takeRequest()
+                assertEquals("PUT", putReq.method)
+                assertEquals("/api/messaging/platforms/telegram?profile=work", putReq.path)
+                val putBody = JSONObject(putReq.body.readUtf8())
+                assertEquals("work", putBody.getString("profile"))
+                assertEquals("1001,1002,1003", putBody.getJSONObject("env").getString("TELEGRAM_ALLOWED_USERS"))
 
-            // 6. Signature poll
-            server.enqueue(MockResponse().setBody("""{"signature":"sig-5678"}"""))
-            assertEquals("sig-5678", client.getPlatformsSignature(profile = "work"))
-            assertEquals("/api/messaging/platforms/signature?profile=work", server.takeRequest().path)
+                // 4. POST /api/messaging/platforms/telegram/test with `deny_all` posture warning!
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"ok":true,"state":"connected","message":"Telegram is connected, but no users are authorized yet.","auth_posture":"deny_all"}""",
+                    ),
+                )
+                val testRes = client.testPlatform("telegram", profile = "work")
+                assertTrue(testRes.ok)
+                assertEquals(PlatformAuthPosture.DENY_ALL, testRes.authPosture)
+                assertTrue(testRes.needsAuthorizationWarning)
+                assertEquals("/api/messaging/platforms/telegram/test?profile=work", server.takeRequest().path)
+
+                // 5. POST /api/messaging/catalog/feishu/install
+                server.enqueue(MockResponse().setBody("""{"ok":true,"platforms":["feishu"],"restart_required":false}"""))
+                val installRes = client.installCatalogPlatform("feishu", profile = "work")
+                assertTrue(installRes.ok)
+                assertEquals(listOf("feishu"), installRes.installedPlatforms)
+                assertEquals("/api/messaging/catalog/feishu/install?profile=work", server.takeRequest().path)
+
+                // 6. Signature poll
+                server.enqueue(MockResponse().setBody("""{"signature":"sig-5678"}"""))
+                assertEquals("sig-5678", client.getPlatformsSignature(profile = "work"))
+                assertEquals("/api/messaging/platforms/signature?profile=work", server.takeRequest().path)
+            }
         }
-    }
 
     @Test
-    fun telegramQuickSetupLifecyclePollingExpiryValidationAndCancel() = runTest {
-        MockWebServer().use { server ->
-            val client = MessagingChannelsClient(server.url("/"), httpClient)
+    fun telegramQuickSetupLifecyclePollingExpiryValidationAndCancel() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = MessagingChannelsClient(server.url("/"), httpClient)
 
-            // Start
-            server.enqueue(
-                MockResponse().setBody(
-                    """
-                    {
-                      "pairing_id": "tg-pair-42",
-                      "suggested_username": "hermes_demo_bot",
-                      "deep_link": "https://t.me/HermesSetupBot?start=tg-pair-42",
-                      "qr_payload": "https://t.me/HermesSetupBot?start=tg-pair-42",
-                      "expires_at": "2026-12-22T12:10:00Z"
-                    }
-                    """.trimIndent(),
-                ),
-            )
-            val session = client.startTelegramOnboarding("Demo Hermes")
-            assertEquals("tg-pair-42", session.pairingId)
-            assertEquals("hermes_demo_bot", session.suggestedUsername)
-            assertEquals("/api/messaging/telegram/onboarding/start", server.takeRequest().path)
+                // Start
+                server.enqueue(
+                    MockResponse().setBody(
+                        """
+                        {
+                          "pairing_id": "tg-pair-42",
+                          "suggested_username": "hermes_demo_bot",
+                          "deep_link": "https://t.me/HermesSetupBot?start=tg-pair-42",
+                          "qr_payload": "https://t.me/HermesSetupBot?start=tg-pair-42",
+                          "expires_at": "2026-12-22T12:10:00Z"
+                        }
+                        """.trimIndent(),
+                    ),
+                )
+                val session = client.startTelegramOnboarding("Demo Hermes")
+                assertEquals("tg-pair-42", session.pairingId)
+                assertEquals("hermes_demo_bot", session.suggestedUsername)
+                assertEquals("/api/messaging/telegram/onboarding/start", server.takeRequest().path)
 
-            // Poll -> waiting
-            server.enqueue(MockResponse().setBody("""{"status":"waiting","expires_at":"2026-12-22T12:10:00Z"}"""))
-            assertTrue(client.pollTelegramOnboarding("tg-pair-42") is TelegramOnboardingPollState.Waiting)
-            assertEquals("/api/messaging/telegram/onboarding/tg-pair-42", server.takeRequest().path)
+                // Poll -> waiting
+                server.enqueue(MockResponse().setBody("""{"status":"waiting","expires_at":"2026-12-22T12:10:00Z"}"""))
+                assertTrue(client.pollTelegramOnboarding("tg-pair-42") is TelegramOnboardingPollState.Waiting)
+                assertEquals("/api/messaging/telegram/onboarding/tg-pair-42", server.takeRequest().path)
 
-            // Poll -> ready
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"status":"ready","bot_username":"hermes_demo_bot","owner_user_id":"99887766","expires_at":"2026-12-22T12:10:00Z"}""",
-                ),
-            )
-            val ready = client.pollTelegramOnboarding("tg-pair-42") as TelegramOnboardingPollState.Ready
-            assertEquals("hermes_demo_bot", ready.botUsername)
-            assertEquals("99887766", ready.ownerUserId)
-            server.takeRequest()
+                // Poll -> ready
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"status":"ready","bot_username":"hermes_demo_bot","owner_user_id":"99887766","expires_at":"2026-12-22T12:10:00Z"}""",
+                    ),
+                )
+                val ready = client.pollTelegramOnboarding("tg-pair-42") as TelegramOnboardingPollState.Ready
+                assertEquals("hermes_demo_bot", ready.botUsername)
+                assertEquals("99887766", ready.ownerUserId)
+                server.takeRequest()
 
-            // Non-numeric user ID rejected client-side (0 HTTP calls)
-            val beforeCount = server.requestCount
-            assertTrue(runCatching { client.applyTelegramOnboarding("tg-pair-42", listOf("@alice")) }.exceptionOrNull() is ApiException)
-            assertEquals(beforeCount, server.requestCount)
+                // Non-numeric user ID rejected client-side (0 HTTP calls)
+                val beforeCount = server.requestCount
+                assertTrue(runCatching { client.applyTelegramOnboarding("tg-pair-42", listOf("@alice")) }.exceptionOrNull() is ApiException)
+                assertEquals(beforeCount, server.requestCount)
 
-            // Apply valid numeric IDs
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"ok":true,"platform":"telegram","bot_username":"hermes_demo_bot","needs_restart":false,"restart_started":true}""",
-                ),
-            )
-            val applied = client.applyTelegramOnboarding("tg-pair-42", listOf("99887766", "99887766", "12345"), profile = "default")
-            assertTrue(applied.ok)
-            assertFalse(applied.needsRestart)
-            val applyReq = server.takeRequest()
-            assertEquals("/api/messaging/telegram/onboarding/tg-pair-42/apply?profile=default", applyReq.path)
-            val ids = JSONObject(applyReq.body.readUtf8()).getJSONArray("allowed_user_ids")
-            assertEquals(2, ids.length())
-            assertEquals("99887766", ids.getString(0))
-            assertEquals("12345", ids.getString(1))
+                // Apply valid numeric IDs
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"ok":true,"platform":"telegram","bot_username":"hermes_demo_bot","needs_restart":false,"restart_started":true}""",
+                    ),
+                )
+                val applied = client.applyTelegramOnboarding("tg-pair-42", listOf("99887766", "99887766", "12345"), profile = "default")
+                assertTrue(applied.ok)
+                assertFalse(applied.needsRestart)
+                val applyReq = server.takeRequest()
+                assertEquals("/api/messaging/telegram/onboarding/tg-pair-42/apply?profile=default", applyReq.path)
+                val ids = JSONObject(applyReq.body.readUtf8()).getJSONArray("allowed_user_ids")
+                assertEquals(2, ids.length())
+                assertEquals("99887766", ids.getString(0))
+                assertEquals("12345", ids.getString(1))
 
-            // Expired 410 handling
-            server.enqueue(MockResponse().setResponseCode(410).setBody("""{"detail":"Telegram setup expired."}"""))
-            val expired = client.pollTelegramOnboarding("tg-old")
-            assertTrue(expired is TelegramOnboardingPollState.Expired)
-            server.takeRequest()
+                // Expired 410 handling
+                server.enqueue(MockResponse().setResponseCode(410).setBody("""{"detail":"Telegram setup expired."}"""))
+                val expired = client.pollTelegramOnboarding("tg-old")
+                assertTrue(expired is TelegramOnboardingPollState.Expired)
+                server.takeRequest()
 
-            // Cancel DELETE
-            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
-            assertTrue(client.cancelTelegramOnboarding("tg-pair-99"))
-            val delReq = server.takeRequest()
-            assertEquals("DELETE", delReq.method)
-            assertEquals("/api/messaging/telegram/onboarding/tg-pair-99", delReq.path)
+                // Cancel DELETE
+                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                assertTrue(client.cancelTelegramOnboarding("tg-pair-99"))
+                val delReq = server.takeRequest()
+                assertEquals("DELETE", delReq.method)
+                assertEquals("/api/messaging/telegram/onboarding/tg-pair-99", delReq.path)
+            }
         }
-    }
 
     @Test
-    fun whatsAppQrOnboardingRelayAndPairingEndpointsWork() = runTest {
-        MockWebServer().use { server ->
-            val client = MessagingChannelsClient(server.url("/"), httpClient)
+    fun whatsAppQrOnboardingRelayAndPairingEndpointsWork() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = MessagingChannelsClient(server.url("/"), httpClient)
 
-            // Reject invalid WhatsApp mode client-side
-            assertTrue(runCatching { client.startWhatsAppOnboarding(mode = "invalid") }.exceptionOrNull() is ApiException)
-            assertEquals(0, server.requestCount)
+                // Reject invalid WhatsApp mode client-side
+                assertTrue(runCatching { client.startWhatsAppOnboarding(mode = "invalid") }.exceptionOrNull() is ApiException)
+                assertEquals(0, server.requestCount)
 
-            // WhatsApp Start -> Poll -> Apply -> Cancel
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"pairing_id":"wa-1","status":"waiting","qr_payload":"2@abc,def,ghi,jkl","expires_at":"2026-12-22T12:20:00Z","mode":"self-chat","allowed_users":"","account_id":null,"account_name":null,"account_phone":null,"error":null}""",
-                ),
-            )
-            val waStart = client.startWhatsAppOnboarding(mode = "self-chat", resetSession = true)
-            assertEquals("waiting", waStart.status)
-            assertEquals("2@abc,def,ghi,jkl", waStart.qrPayload)
-            assertEquals("/api/messaging/whatsapp/onboarding/start", server.takeRequest().path)
+                // WhatsApp Start -> Poll -> Apply -> Cancel
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"pairing_id":"wa-1","status":"waiting","qr_payload":"2@abc,def,ghi,jkl","expires_at":"2026-12-22T12:20:00Z","mode":"self-chat","allowed_users":"","account_id":null,"account_name":null,"account_phone":null,"error":null}""",
+                    ),
+                )
+                val waStart = client.startWhatsAppOnboarding(mode = "self-chat", resetSession = true)
+                assertEquals("waiting", waStart.status)
+                assertEquals("2@abc,def,ghi,jkl", waStart.qrPayload)
+                assertEquals("/api/messaging/whatsapp/onboarding/start", server.takeRequest().path)
 
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"pairing_id":"wa-1","status":"connected","qr_payload":null,"expires_at":"2026-12-22T12:20:00Z","mode":"self-chat","allowed_users":"","account_id":"8613800138000@s.whatsapp.net","account_name":"Alice","account_phone":"8613800138000","error":null}""",
-                ),
-            )
-            val waConnected = client.pollWhatsAppOnboarding("wa-1")
-            assertEquals("connected", waConnected.status)
-            assertEquals("Alice", waConnected.accountName)
-            assertEquals("/api/messaging/whatsapp/onboarding/wa-1", server.takeRequest().path)
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"pairing_id":"wa-1","status":"connected","qr_payload":null,"expires_at":"2026-12-22T12:20:00Z","mode":"self-chat","allowed_users":"","account_id":"8613800138000@s.whatsapp.net","account_name":"Alice","account_phone":"8613800138000","error":null}""",
+                    ),
+                )
+                val waConnected = client.pollWhatsAppOnboarding("wa-1")
+                assertEquals("connected", waConnected.status)
+                assertEquals("Alice", waConnected.accountName)
+                assertEquals("/api/messaging/whatsapp/onboarding/wa-1", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"ok":true,"platform":"whatsapp","needs_restart":false,"restart_started":true}"""))
-            val waApplied = client.applyWhatsAppOnboarding("wa-1", mode = "self-chat")
-            assertTrue(waApplied.ok)
-            assertEquals("/api/messaging/whatsapp/onboarding/wa-1/apply", server.takeRequest().path)
+                server.enqueue(MockResponse().setBody("""{"ok":true,"platform":"whatsapp","needs_restart":false,"restart_started":true}"""))
+                val waApplied = client.applyWhatsAppOnboarding("wa-1", mode = "self-chat")
+                assertTrue(waApplied.ok)
+                assertEquals("/api/messaging/whatsapp/onboarding/wa-1/apply", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setResponseCode(410).setBody("""{"detail":"WhatsApp setup expired."}"""))
-            assertEquals("expired", client.pollWhatsAppOnboarding("wa-old").status)
-            server.takeRequest()
+                server.enqueue(MockResponse().setResponseCode(410).setBody("""{"detail":"WhatsApp setup expired."}"""))
+                assertEquals("expired", client.pollWhatsAppOnboarding("wa-old").status)
+                server.takeRequest()
 
-            // Relay linking
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"platforms":{"telegram":{"dm_link":"https://t.me/TeamHermesBot","accounts":[{"platform_user_id":"777","display_name":"Bob"}]}}}""",
-                ),
-            )
-            val relay = client.getRelayLinks()
-            assertEquals(1, relay.platforms.size)
-            assertEquals("Bob", relay.platforms[0].accounts[0].displayName)
-            assertEquals("/api/messaging/relay", server.takeRequest().path)
+                // Relay linking
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"platforms":{"telegram":{"dm_link":"https://t.me/TeamHermesBot","accounts":[{"platform_user_id":"777","display_name":"Bob"}]}}}""",
+                    ),
+                )
+                val relay = client.getRelayLinks()
+                assertEquals(1, relay.platforms.size)
+                assertEquals("Bob", relay.platforms[0].accounts[0].displayName)
+                assertEquals("/api/messaging/relay", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"code":"LINK99","command":"/link LINK99","dm_link":"https://t.me/TeamHermesBot"}"""))
-            val linkCode = client.requestRelayLink("telegram")
-            assertEquals("LINK99", linkCode.code)
-            assertEquals("/api/messaging/relay/telegram/link", server.takeRequest().path)
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"code":"LINK99","command":"/link LINK99","dm_link":"https://t.me/TeamHermesBot"}""",
+                    ),
+                )
+                val linkCode = client.requestRelayLink("telegram")
+                assertEquals("LINK99", linkCode.code)
+                assertEquals("/api/messaging/relay/telegram/link", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"status":"linked","platform_user_id":"888"}"""))
-            assertEquals("linked", client.pollRelayLinkState("LINK99").status)
-            assertEquals("/api/messaging/relay/link/LINK99", server.takeRequest().path)
+                server.enqueue(MockResponse().setBody("""{"status":"linked","platform_user_id":"888"}"""))
+                assertEquals("linked", client.pollRelayLinkState("LINK99").status)
+                assertEquals("/api/messaging/relay/link/LINK99", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"unlinked":true}"""))
-            assertTrue(client.unlinkRelayAccount("telegram", "777"))
-            val unlinkReq = server.takeRequest()
-            assertEquals("DELETE", unlinkReq.method)
-            assertEquals("/api/messaging/relay/telegram/accounts/777", unlinkReq.path)
+                server.enqueue(MockResponse().setBody("""{"unlinked":true}"""))
+                assertTrue(client.unlinkRelayAccount("telegram", "777"))
+                val unlinkReq = server.takeRequest()
+                assertEquals("DELETE", unlinkReq.method)
+                assertEquals("/api/messaging/relay/telegram/accounts/777", unlinkReq.path)
 
-            // Pairing approve / revoke / clear-pending
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"pending":[{"platform":"telegram","request_id":"req-1","code":"ABCD12","user_id":"555","username":"charlie"}],"approved":[{"platform":"discord","user_id":"d-1","username":"dave"}]}""",
-                ),
-            )
-            val pairing = client.getPairing("work")
-            assertEquals(1, pairing.pending.size)
-            assertEquals(1, pairing.approved.size)
-            assertEquals("/api/pairing?profile=work", server.takeRequest().path)
+                // Pairing approve / revoke / clear-pending
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"pending":[{"platform":"telegram","request_id":"req-1","code":"ABCD12","user_id":"555","username":"charlie"}],"approved":[{"platform":"discord","user_id":"d-1","username":"dave"}]}""",
+                    ),
+                )
+                val pairing = client.getPairing("work")
+                assertEquals(1, pairing.pending.size)
+                assertEquals(1, pairing.approved.size)
+                assertEquals("/api/pairing?profile=work", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"ok":true,"user":{"user_id":"555","username":"charlie"}}"""))
-            val approved = client.approvePairing("telegram", requestId = "req-1", profile = "work")
-            assertTrue(approved.ok)
-            assertEquals("555", approved.userId)
-            assertEquals("/api/pairing/approve", server.takeRequest().path)
+                server.enqueue(MockResponse().setBody("""{"ok":true,"user":{"user_id":"555","username":"charlie"}}"""))
+                val approved = client.approvePairing("telegram", requestId = "req-1", profile = "work")
+                assertTrue(approved.ok)
+                assertEquals("555", approved.userId)
+                assertEquals("/api/pairing/approve", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
-            assertTrue(client.revokePairing("discord", "d-1", profile = "work"))
-            assertEquals("/api/pairing/revoke", server.takeRequest().path)
+                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                assertTrue(client.revokePairing("discord", "d-1", profile = "work"))
+                assertEquals("/api/pairing/revoke", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"ok":true,"cleared":3}"""))
-            assertEquals(3, client.clearPendingPairing("work"))
-            assertEquals("/api/pairing/clear-pending?profile=work", server.takeRequest().path)
+                server.enqueue(MockResponse().setBody("""{"ok":true,"cleared":3}"""))
+                assertEquals(3, client.clearPendingPairing("work"))
+                assertEquals("/api/pairing/clear-pending?profile=work", server.takeRequest().path)
+            }
         }
-    }
 
     @Test
     fun qrCodeEncoderProducesValidIsoMatricesForTelegramAndWhatsAppPayloads() {
@@ -408,4 +423,106 @@ class MessagingChannelsTest {
         // Mandatory dark module at (size - 8, 8)
         assertTrue(qr.isDark(s - 8, 8))
     }
+
+    @Test
+    fun onboardingPairingCleanupGuardDeduplicatesDeletesAndBlocksLatePollsAndStarts() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = MessagingChannelsClient(server.url("/"), httpClient)
+
+                // 1. Manual cancel + dispose -> strictly 1 DELETE.
+                val g1 = OnboardingPairingCleanupGuard()
+                val start1 = g1.beginStart()
+                assertTrue(g1.acceptStarted(start1, "tg-1"))
+                assertTrue(g1.canAcceptPoll("tg-1"))
+                assertTrue(g1.claimCancel("tg-1"))
+                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                client.cancelTelegramOnboarding("tg-1")
+                assertFalse(g1.claimCancel("tg-1")) // onDispose after manual cancel must not fire 2nd DELETE
+                assertFalse(g1.canAcceptPoll("tg-1")) // late poll cannot resurrect
+                assertEquals(1, server.requestCount)
+                assertEquals("DELETE", server.takeRequest().method)
+
+                // 2. Unapplied dismiss -> 1 DELETE.
+                val g2 = OnboardingPairingCleanupGuard()
+                val start2 = g2.beginStart()
+                assertTrue(g2.acceptStarted(start2, "wa-2"))
+                assertTrue(g2.claimCancel("wa-2"))
+                assertFalse(g2.claimCancel("wa-2"))
+                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                client.cancelWhatsAppOnboarding("wa-2")
+                assertEquals(2, server.requestCount)
+                assertEquals("DELETE", server.takeRequest().method)
+
+                // 3. Dismiss after apply success -> 0 DELETE.
+                val g3 = OnboardingPairingCleanupGuard()
+                val start3 = g3.beginStart()
+                assertTrue(g3.acceptStarted(start3, "tg-3"))
+                g3.markApplied("tg-3")
+                assertFalse(g3.claimCancel("tg-3"))
+                assertFalse(g3.canAcceptPoll("tg-3"))
+                assertEquals(2, server.requestCount)
+
+                // 4. Late start after dispose -> rejected & orphan cancelled once.
+                val g4 = OnboardingPairingCleanupGuard()
+                val start4 = g4.beginStart()
+                g4.dispose()
+                assertFalse(g4.acceptStarted(start4, "tg-late"))
+                assertTrue(g4.claimCancel("tg-late"))
+                assertFalse(g4.claimCancel("tg-late"))
+
+                // 5. M3: failed start token keeps existing pairing active; in-flight apply blocks concurrent DELETE.
+                val g5 = OnboardingPairingCleanupGuard()
+                val firstTok = g5.nextStartToken()
+                assertTrue(g5.acceptStarted(firstTok, "tg-active"))
+                val failedRetryTok = g5.nextStartToken()
+                assertTrue(g5.canAcceptPoll("tg-active"))
+                assertTrue(g5.beginApply("tg-active"))
+                assertFalse(g5.claimCancel("tg-active")) // cannot DELETE while apply is in flight
+                g5.endApply("tg-active", ok = false)
+                assertTrue(g5.claimCancel("tg-active"))
+                assertFalse(g5.acceptStarted(failedRetryTok, "tg-active"))
+            }
+        }
+
+    @Test
+    fun executeJsonAwaitResponsePreservesDeleteBodyless501AndGuardSemantics() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = MessagingChannelsClient(server.url("/"), httpClient)
+
+                // Bodyless DELETE sends empty body and succeeds on blank 200.
+                server.enqueue(MockResponse().setResponseCode(200).setBody(""))
+                assertTrue(client.cancelTelegramOnboarding("tg-empty"))
+                val delReq = server.takeRequest()
+                assertEquals("DELETE", delReq.method)
+                assertEquals(0L, delReq.bodySize)
+
+                // 501 is non-retryable and maybeAccepted=false.
+                server.enqueue(MockResponse().setResponseCode(501).setBody("""{"detail":"unsupported"}"""))
+                val err501 = runCatching { client.requestRelayLink("telegram") }.exceptionOrNull() as? ApiException
+                assertEquals(501, err501?.httpCode)
+                assertFalse(err501?.retryable ?: true)
+                assertFalse(err501?.maybeAccepted ?: true)
+
+                // 500 on write is retryable=true and maybeAccepted=true.
+                server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"boom"}"""))
+                val err500 = runCatching { client.requestRelayLink("telegram") }.exceptionOrNull() as? ApiException
+                assertEquals(500, err500?.httpCode)
+                assertTrue(err500?.retryable == true)
+                assertTrue(err500?.maybeAccepted == true)
+
+                // NativeWriteGuard abort unwraps original cause with zero HTTP requests.
+                val beforeCount = server.requestCount
+                val guarded =
+                    MessagingChannelsClient(
+                        server.url("/"),
+                        httpClient,
+                        beforeWrite = { throw ApiException("guard blocked", 403) },
+                    )
+                val guardErr = runCatching { guarded.requestRelayLink("telegram") }.exceptionOrNull() as? ApiException
+                assertEquals(403, guardErr?.httpCode)
+                assertEquals(beforeCount, server.requestCount)
+            }
+        }
 }

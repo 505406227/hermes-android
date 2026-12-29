@@ -84,6 +84,12 @@ internal class NativeSignInException(
     val retryAtMs: Long? = null,
 ) : IOException(message)
 
+internal class AuthRefreshBackoffException(
+    val httpCode: Int,
+    val retryAfterMs: Long?,
+    message: String = "Hermes 暂时无法续期登录",
+) : IOException(message)
+
 private class AuthHttpFailure(
     val status: Int,
     val retryAfterMs: Long? = null,
@@ -431,8 +437,11 @@ internal class HermesLoginProtocol(
                 credentials(json, expectedProvider = expectedProvider, headerLoginId = headerLoginId, fallbackLoginId = fallbackLoginId)
             }
         } catch (error: AuthHttpFailure) {
-            if (error.status != 401) throw IOException("Hermes 暂时无法续期登录")
-            null
+            when (error.status) {
+                401 -> null
+                429, 503 -> throw AuthRefreshBackoffException(error.status, error.retryAfterMs)
+                else -> throw IOException("Hermes 暂时无法续期登录")
+            }
         }
 
     /**

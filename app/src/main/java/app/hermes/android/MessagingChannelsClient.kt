@@ -1,9 +1,6 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -11,7 +8,6 @@ import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
@@ -45,18 +41,92 @@ internal data class MessagingChannelGuide(
  */
 internal val MESSAGING_CHANNEL_GUIDES: Map<String, MessagingChannelGuide> =
     listOf(
-        MessagingChannelGuide("telegram", "Telegram", ChannelOriginTier.BUNDLED, "常用推荐", quickSetupKind = "telegram", setupHint = "支持扫码 / 深链接快速创建 Bot 并自动写入白名单"),
-        MessagingChannelGuide("whatsapp", "WhatsApp", ChannelOriginTier.BUNDLED, "常用推荐", quickSetupKind = "whatsapp", setupHint = "支持扫码绑定 Bot 模式或本人自聊模式"),
-        MessagingChannelGuide("discord", "Discord", ChannelOriginTier.BUNDLED, "常用推荐", setupHint = "填入 Bot Token 并配置允许用户或频道"),
-        MessagingChannelGuide("slack", "Slack", ChannelOriginTier.BUNDLED, "常用推荐", setupHint = "配置 Bot Token 与 App-Level Socket Token"),
-        MessagingChannelGuide("email", "邮件 (Email)", ChannelOriginTier.BUNDLED, "邮件与自动化", setupHint = "配置 IMAP/SMTP 主机、邮箱地址与应用专用密码"),
-        MessagingChannelGuide("webhook", "Webhook", ChannelOriginTier.BUNDLED, "邮件与自动化", setupHint = "入站事件触发与 HMAC 签名校验"),
-        MessagingChannelGuide("feishu", "飞书 (Feishu / Lark)", ChannelOriginTier.CATALOG_OFFICIAL, "中国与企业办公", setupHint = "从官方目录一键安装后配置 App ID / App Secret"),
-        MessagingChannelGuide("feishu-card2", "飞书交互卡片 2.0", ChannelOriginTier.CATALOG_VERIFIED, "中国与企业办公", setupHint = "支持飞书新版卡片交互的插件渠道"),
-        MessagingChannelGuide("weixin", "微信个人号 (WeChat / iLink)", ChannelOriginTier.CATALOG_VERIFIED, "中国与企业办公", setupHint = "通过插件目录安装后基于腾讯 iLink Bot API 扫码登录"),
-        MessagingChannelGuide("wecom", "企业微信 (WeCom)", ChannelOriginTier.CATALOG_VERIFIED, "中国与企业办公", setupHint = "从插件目录安装后配置企业 ID、AgentId 与 Secret"),
-        MessagingChannelGuide("dingtalk", "钉钉 (DingTalk)", ChannelOriginTier.CATALOG_VERIFIED, "中国与企业办公", setupHint = "从插件目录安装后配置 Client ID 与 Client Secret"),
-        MessagingChannelGuide("qqbot", "QQ Bot", ChannelOriginTier.CATALOG_VERIFIED, "中国与企业办公", setupHint = "从插件目录安装后配置 QQ 开放平台 App ID 与 Secret"),
+        MessagingChannelGuide(
+            id = "telegram",
+            displayName = "Telegram",
+            tier = ChannelOriginTier.BUNDLED,
+            category = "常用推荐",
+            quickSetupKind = "telegram",
+            setupHint = "支持扫码 / 深链接快速创建 Bot 并自动写入白名单",
+        ),
+        MessagingChannelGuide(
+            id = "whatsapp",
+            displayName = "WhatsApp",
+            tier = ChannelOriginTier.BUNDLED,
+            category = "常用推荐",
+            quickSetupKind = "whatsapp",
+            setupHint = "支持扫码绑定 Bot 模式或本人自聊模式",
+        ),
+        MessagingChannelGuide(
+            id = "discord",
+            displayName = "Discord",
+            tier = ChannelOriginTier.BUNDLED,
+            category = "常用推荐",
+            setupHint = "填入 Bot Token 并配置允许用户或频道",
+        ),
+        MessagingChannelGuide(
+            id = "slack",
+            displayName = "Slack",
+            tier = ChannelOriginTier.BUNDLED,
+            category = "常用推荐",
+            setupHint = "配置 Bot Token 与 App-Level Socket Token",
+        ),
+        MessagingChannelGuide(
+            id = "email",
+            displayName = "邮件 (Email)",
+            tier = ChannelOriginTier.BUNDLED,
+            category = "邮件与自动化",
+            setupHint = "配置 IMAP/SMTP 主机、邮箱地址与应用专用密码",
+        ),
+        MessagingChannelGuide(
+            id = "webhook",
+            displayName = "Webhook",
+            tier = ChannelOriginTier.BUNDLED,
+            category = "邮件与自动化",
+            setupHint = "入站事件触发与 HMAC 签名校验",
+        ),
+        MessagingChannelGuide(
+            id = "feishu",
+            displayName = "飞书 (Feishu / Lark)",
+            tier = ChannelOriginTier.CATALOG_OFFICIAL,
+            category = "中国与企业办公",
+            setupHint = "从官方目录一键安装后配置 App ID / App Secret",
+        ),
+        MessagingChannelGuide(
+            id = "feishu-card2",
+            displayName = "飞书交互卡片 2.0",
+            tier = ChannelOriginTier.CATALOG_VERIFIED,
+            category = "中国与企业办公",
+            setupHint = "支持飞书新版卡片交互的插件渠道",
+        ),
+        MessagingChannelGuide(
+            id = "weixin",
+            displayName = "微信个人号 (WeChat / iLink)",
+            tier = ChannelOriginTier.CATALOG_VERIFIED,
+            category = "中国与企业办公",
+            setupHint = "通过插件目录安装后基于腾讯 iLink Bot API 扫码登录",
+        ),
+        MessagingChannelGuide(
+            id = "wecom",
+            displayName = "企业微信 (WeCom)",
+            tier = ChannelOriginTier.CATALOG_VERIFIED,
+            category = "中国与企业办公",
+            setupHint = "从插件目录安装后配置企业 ID、AgentId 与 Secret",
+        ),
+        MessagingChannelGuide(
+            id = "dingtalk",
+            displayName = "钉钉 (DingTalk)",
+            tier = ChannelOriginTier.CATALOG_VERIFIED,
+            category = "中国与企业办公",
+            setupHint = "从插件目录安装后配置 Client ID 与 Client Secret",
+        ),
+        MessagingChannelGuide(
+            id = "qqbot",
+            displayName = "QQ Bot",
+            tier = ChannelOriginTier.CATALOG_VERIFIED,
+            category = "中国与企业办公",
+            setupHint = "从插件目录安装后配置 QQ 开放平台 App ID 与 Secret",
+        ),
         MessagingChannelGuide("whatsapp_cloud", "WhatsApp Cloud API", ChannelOriginTier.BUNDLED, "其他内置渠道"),
         MessagingChannelGuide("signal", "Signal", ChannelOriginTier.BUNDLED, "其他内置渠道"),
         MessagingChannelGuide("matrix", "Matrix", ChannelOriginTier.BUNDLED, "其他内置渠道"),
@@ -373,8 +443,9 @@ internal class MessagingChannelsClient(
     }
 
     suspend fun getPlatforms(profile: String? = null): MessagingPlatformsSnapshot {
-        val json = executeJson(url("/api/messaging/platforms", profile), method = "GET") as? JSONObject
-            ?: throw ApiException("消息渠道列表格式无效", 502)
+        val json =
+            executeJson(url("/api/messaging/platforms", profile), method = "GET") as? JSONObject
+                ?: throw ApiException("消息渠道列表格式无效", 502)
         val platformsArr = json.optJSONArray("platforms") ?: JSONArray()
         val platforms =
             buildList {
@@ -418,7 +489,10 @@ internal class MessagingChannelsClient(
                             gatewayRunning = row.optBoolean("gateway_running", false),
                             state = (row.opt("state") as? String).orEmpty().ifBlank { "not_configured" },
                             errorCode = (row.opt("error_code") as? String)?.takeIf(String::isNotBlank),
-                            errorMessage = (row.opt("error_message") as? String)?.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths),
+                            errorMessage =
+                                (row.opt("error_message") as? String)
+                                    ?.takeIf(String::isNotBlank)
+                                    ?.let(::sanitizeFreeTextHostPaths),
                             updatedAt = (row.opt("updated_at") as? String)?.takeIf(String::isNotBlank),
                             homeChannelId = (hc?.opt("chat_id") as? String ?: hc?.opt("id") as? String)?.takeIf(String::isNotBlank),
                             envVars = envFields,
@@ -502,8 +576,9 @@ internal class MessagingChannelsClient(
                 .addPathSegment(cleanId)
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("profile", it) } }
                 .build()
-        val json = executeJson(endpoint, method = "PUT", body = body) as? JSONObject
-            ?: throw ApiException("保存渠道配置回执无效", 502)
+        val json =
+            executeJson(endpoint, method = "PUT", body = body) as? JSONObject
+                ?: throw ApiException("保存渠道配置回执无效", 502)
         val live = json.optJSONObject("live")
         return MessagingPlatformUpdateResult(
             ok = json.optBoolean("ok", false),
@@ -526,8 +601,9 @@ internal class MessagingChannelsClient(
                 .addPathSegment("test")
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("profile", it) } }
                 .build()
-        val json = executeJson(endpoint, method = "POST", body = JSONObject()) as? JSONObject
-            ?: throw ApiException("渠道连通性测试回执无效", 502)
+        val json =
+            executeJson(endpoint, method = "POST", body = JSONObject()) as? JSONObject
+                ?: throw ApiException("渠道连通性测试回执无效", 502)
         val postureWire = (json.opt("auth_posture") as? String)?.trim()?.lowercase()
         val posture = PlatformAuthPosture.entries.firstOrNull { it.wire == postureWire }
         return MessagingPlatformTestResult(
@@ -551,15 +627,19 @@ internal class MessagingChannelsClient(
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("profile", it) } }
                 .build()
         val body = JSONObject().apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) } }
-        val json = executeJson(endpoint, method = "POST", body = body) as? JSONObject
-            ?: throw ApiException("安装渠道插件回执无效", 502)
+        val json =
+            executeJson(endpoint, method = "POST", body = body) as? JSONObject
+                ?: throw ApiException("安装渠道插件回执无效", 502)
         val platformsArr = json.optJSONArray("platforms") ?: JSONArray()
         val platforms = (0 until platformsArr.length()).mapNotNull { platformsArr.opt(it) as? String }
         return CatalogInstallResult(
             ok = json.optBoolean("ok", false),
             installedPlatforms = platforms,
             reason = (json.opt("reason") as? String)?.takeIf(String::isNotBlank),
-            detail = (json.opt("detail") as? String ?: json.opt("message") as? String)?.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths),
+            detail =
+                (json.opt("detail") as? String ?: json.opt("message") as? String)
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(::sanitizeFreeTextHostPaths),
             installCommand = (json.opt("install_command") as? String)?.takeIf(String::isNotBlank),
             restartRequired = json.optBoolean("restart_required", false),
         )
@@ -598,8 +678,9 @@ internal class MessagingChannelsClient(
                 .addPathSegment(cleanId)
                 .build()
         return try {
-            val json = executeJson(endpoint, method = "GET") as? JSONObject
-                ?: throw ApiException("Telegram 配对状态格式无效", 502)
+            val json =
+                executeJson(endpoint, method = "GET") as? JSONObject
+                    ?: throw ApiException("Telegram 配对状态格式无效", 502)
             when ((json.opt("status") as? String)?.trim()?.lowercase()) {
                 "waiting" -> TelegramOnboardingPollState.Waiting((json.opt("expires_at") as? String).orEmpty())
                 "ready" ->
@@ -637,8 +718,9 @@ internal class MessagingChannelsClient(
             JSONObject()
                 .put("allowed_user_ids", JSONArray(validIds))
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) } }
-        val json = executeJson(endpoint, method = "POST", body = body) as? JSONObject
-            ?: throw ApiException("保存 Telegram 配置回执无效", 502)
+        val json =
+            executeJson(endpoint, method = "POST", body = body) as? JSONObject
+                ?: throw ApiException("保存 Telegram 配置回执无效", 502)
         return OnboardingApplyResult(
             ok = json.optBoolean("ok", false),
             platform = (json.opt("platform") as? String).orEmpty().ifBlank { "telegram" },
@@ -678,8 +760,9 @@ internal class MessagingChannelsClient(
                 .put("allowed_users", allowedUsers.trim())
                 .put("reset_session", resetSession)
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) } }
-        val json = executeJson(url("/api/messaging/whatsapp/onboarding/start", profile), method = "POST", body = body) as? JSONObject
-            ?: throw ApiException("WhatsApp 扫码初始化回执无效", 502)
+        val json =
+            executeJson(url("/api/messaging/whatsapp/onboarding/start", profile), method = "POST", body = body) as? JSONObject
+                ?: throw ApiException("WhatsApp 扫码初始化回执无效", 502)
         return parseWhatsAppOnboardingState(json)
     }
 
@@ -691,8 +774,9 @@ internal class MessagingChannelsClient(
                 .addPathSegment(cleanId)
                 .build()
         return try {
-            val json = executeJson(endpoint, method = "GET") as? JSONObject
-                ?: throw ApiException("WhatsApp 配对状态无效", 502)
+            val json =
+                executeJson(endpoint, method = "GET") as? JSONObject
+                    ?: throw ApiException("WhatsApp 配对状态无效", 502)
             parseWhatsAppOnboardingState(json)
         } catch (error: ApiException) {
             if (error.httpCode == 410) {
@@ -734,8 +818,9 @@ internal class MessagingChannelsClient(
                 if (allowedUsers != null) put("allowed_users", allowedUsers.trim())
                 profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) }
             }
-        val json = executeJson(endpoint, method = "POST", body = body) as? JSONObject
-            ?: throw ApiException("保存 WhatsApp 配置回执无效", 502)
+        val json =
+            executeJson(endpoint, method = "POST", body = body) as? JSONObject
+                ?: throw ApiException("保存 WhatsApp 配置回执无效", 502)
         return OnboardingApplyResult(
             ok = json.optBoolean("ok", false),
             platform = (json.opt("platform") as? String).orEmpty().ifBlank { "whatsapp" },
@@ -759,8 +844,9 @@ internal class MessagingChannelsClient(
     // ── Team Gateway Relay Linking ─────────────────────────────
 
     suspend fun getRelayLinks(): RelayLinksSnapshot {
-        val json = executeJson(url("/api/messaging/relay"), method = "GET") as? JSONObject
-            ?: throw ApiException("团队中继状态格式无效", 502)
+        val json =
+            executeJson(url("/api/messaging/relay"), method = "GET") as? JSONObject
+                ?: throw ApiException("团队中继状态格式无效", 502)
         val platformsObj = json.optJSONObject("platforms")
         val list =
             buildList {
@@ -778,14 +864,19 @@ internal class MessagingChannelsClient(
                                 RelayLinkedAccount(
                                     platform = plat,
                                     platformUserId = uid,
-                                    displayName = (a.opt("display_name") as? String ?: a.opt("username") as? String).orEmpty().ifBlank { uid },
+                                    displayName =
+                                        (a.opt("display_name") as? String ?: a.opt("username") as? String)
+                                            .orEmpty()
+                                            .ifBlank { uid },
                                     linkedAt = (a.opt("linked_at") as? String)?.takeIf(String::isNotBlank),
                                 )
                             }
                         add(
                             RelayPlatformInfo(
                                 platform = plat,
-                                botDmLink = (entry.opt("dm_link") as? String ?: entry.opt("bot_dm_link") as? String)?.takeIf(String::isNotBlank),
+                                botDmLink =
+                                    (entry.opt("dm_link") as? String ?: entry.opt("bot_dm_link") as? String)
+                                        ?.takeIf(String::isNotBlank),
                                 accounts = accounts,
                             ),
                         )
@@ -803,8 +894,9 @@ internal class MessagingChannelsClient(
                 .addPathSegment(cleanPlatform)
                 .addPathSegment("link")
                 .build()
-        val json = executeJson(endpoint, method = "POST", body = JSONObject()) as? JSONObject
-            ?: throw ApiException("生成中继绑定码失败", 502)
+        val json =
+            executeJson(endpoint, method = "POST", body = JSONObject()) as? JSONObject
+                ?: throw ApiException("生成中继绑定码失败", 502)
         val code = (json.opt("code") as? String)?.trim().orEmpty()
         if (code.isEmpty()) throw ApiException("中继服务未返回绑定码", 502)
         return RelayLinkCodeResult(
@@ -823,8 +915,9 @@ internal class MessagingChannelsClient(
                 .newBuilder()
                 .addPathSegment(cleanCode)
                 .build()
-        val json = executeJson(endpoint, method = "GET") as? JSONObject
-            ?: throw ApiException("中继绑定状态格式无效", 502)
+        val json =
+            executeJson(endpoint, method = "GET") as? JSONObject
+                ?: throw ApiException("中继绑定状态格式无效", 502)
         return RelayLinkPollResult(
             code = cleanCode,
             status = (json.opt("status") as? String).orEmpty().ifBlank { "waiting" },
@@ -853,8 +946,9 @@ internal class MessagingChannelsClient(
     // ── Pairing Management ─────────────────────────────────────
 
     suspend fun getPairing(profile: String? = null): PairingSnapshot {
-        val json = executeJson(url("/api/pairing", profile), method = "GET") as? JSONObject
-            ?: throw ApiException("配对列表格式无效", 502)
+        val json =
+            executeJson(url("/api/pairing", profile), method = "GET") as? JSONObject
+                ?: throw ApiException("配对列表格式无效", 502)
         val pendingArr = json.optJSONArray("pending") ?: JSONArray()
         val pending =
             buildList {
@@ -913,8 +1007,9 @@ internal class MessagingChannelsClient(
                 .put("request_id", cleanReq)
                 .put("code", cleanCode)
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) } }
-        val json = executeJson(url("/api/pairing/approve"), method = "POST", body = body) as? JSONObject
-            ?: throw ApiException("审批配对回执无效", 502)
+        val json =
+            executeJson(url("/api/pairing/approve"), method = "POST", body = body) as? JSONObject
+                ?: throw ApiException("审批配对回执无效", 502)
         val user = json.optJSONObject("user")
         return PairingApproveResult(
             ok = json.optBoolean("ok", false),
@@ -956,7 +1051,10 @@ internal class MessagingChannelsClient(
             accountId = (json.opt("account_id") as? String)?.takeIf(String::isNotBlank),
             accountName = (json.opt("account_name") as? String)?.takeIf(String::isNotBlank),
             accountPhone = (json.opt("account_phone") as? String)?.takeIf(String::isNotBlank),
-            error = (json.opt("error") as? String)?.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths),
+            error =
+                (json.opt("error") as? String)
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(::sanitizeFreeTextHostPaths),
         )
 
     private suspend fun executeJson(
@@ -981,56 +1079,30 @@ internal class MessagingChannelsClient(
                 .apply { if (write) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite)) }
                 .build()
         if (write) beforeWrite()
-        return suspendCancellableCoroutine { cont ->
-            val call = http.newCall(request)
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            cont.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        cont.resumeWith(Result.failure(ApiException("消息渠道服务暂不可用", retryable = true, maybeAccepted = write)))
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { res ->
-                                    if (!res.isSuccessful) {
-                                        val detail = extractErrorDetail(res)
-                                        throw ApiException(
-                                            detail ?: httpMessage(res.code),
-                                            httpCode = res.code,
-                                            retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
-                                            maybeAccepted = write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
-                                        )
-                                    }
-                                    val source = res.body.source()
-                                    if (res.body.contentLength() > MAX_MESSAGING_HTTP_BYTES ||
-                                        source.request(MAX_MESSAGING_HTTP_BYTES + 1)
-                                    ) {
-                                        throw ApiException("消息渠道返回超出大小限制", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
-                                }
-                            }
-                        cont.resumeWith(result)
-                    }
-                },
-            )
+        return http.newCall(request).awaitResponse(
+            onFailure = { ApiException("消息渠道服务暂不可用", retryable = true, maybeAccepted = write) },
+        ) { res ->
+            if (!res.isSuccessful) {
+                val detail = extractErrorDetail(res)
+                throw ApiException(
+                    detail ?: httpMessage(res.code),
+                    httpCode = res.code,
+                    retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
+                    maybeAccepted = write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                )
+            }
+            val source = res.body.source()
+            if (res.body.contentLength() > MAX_MESSAGING_HTTP_BYTES ||
+                source.request(MAX_MESSAGING_HTTP_BYTES + 1)
+            ) {
+                throw ApiException("消息渠道返回超出大小限制", 503, retryable = true)
+            }
+            val raw =
+                Charsets.UTF_8
+                    .newDecoder()
+                    .decode(ByteBuffer.wrap(source.readByteArray()))
+                    .toString()
+            if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
         }
     }
 
@@ -1039,9 +1111,13 @@ internal class MessagingChannelsClient(
             runCatching {
                 val src = response.body.source()
                 src.request(16_384)
-                src.buffer.clone().readByteArray().decodeToString()
+                src.buffer
+                    .clone()
+                    .readByteArray()
+                    .decodeToString()
             }.getOrNull() ?: return null
-        val json = runCatching { StrictJsonReader(raw).read() as? JSONObject }.getOrNull() ?: return null
+        val json =
+            runCatching { StrictJsonReader(raw).read() as? JSONObject }.getOrNull() ?: return null
         val detail =
             when (val d = json.opt("detail")) {
                 is String -> d

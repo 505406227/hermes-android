@@ -290,6 +290,30 @@ internal class ServiceAvailability(
         return sample
     }
 
+    private fun sharedWsHandshakePeer(target: ServiceTarget): ServiceTarget? {
+        if (target.service != ServiceId.HERMES_WS_RPC ||
+            target.action != ServiceAction.CONNECT ||
+            target.profile == null
+        ) {
+            return null
+        }
+        return when (target.operation) {
+            null -> target.copy(operation = wsProbeOperationScope)
+            wsProbeOperationScope -> target.copy(operation = null)
+            else -> null
+        }
+    }
+
+    private fun activePeerServerDelay(
+        target: ServiceTarget,
+        now: Long,
+    ): Sample? {
+        val peer = sharedWsHandshakePeer(target) ?: return null
+        if (!permitted(peer)) return null
+        val peerSample = sample(peer, now) ?: return null
+        return peerSample.takeIf { it.serverDelay && it.state.retryAtMs?.let { at -> at > now } == true }
+    }
+
     fun state(target: ServiceTarget): ServiceState =
         synchronized(lock) {
             if (!permitted(target)) return ServiceState()
@@ -323,11 +347,23 @@ internal class ServiceAvailability(
     ): Boolean =
         synchronized(lock) {
             if (!permitted(target)) return false
+            val now = elapsed()
+            if (activePeerServerDelay(target, now) != null) return false
             if (target.path != ServicePath.LOOPBACK && target.path != ServicePath.REMOTE_HERMES && network.disconnected) return false
             val state = state(target)
             if (state.issue == ServiceIssue.OFFLINE || state.issue == ServiceIssue.APP_RESTRICTED) return false
             if (state.issue == ServiceIssue.CAPTIVE_PORTAL && !manual) return false
-            state.retryAtMs == null || (manual && state.issue !in routeIndependentIssues && sample(target, elapsed())?.serverDelay != true)
+            state.retryAtMs == null || (manual && state.issue !in routeIndependentIssues && sample(target, now)?.serverDelay != true)
+        }
+
+    private fun maxRetryAt(
+        first: Long?,
+        second: Long?,
+    ): Long? =
+        when {
+            first == null -> second
+            second == null -> first
+            else -> maxOf(first, second)
         }
 
     /** Remaining server/transport backoff wait in milliseconds, or null when not currently delayed. */
@@ -335,7 +371,9 @@ internal class ServiceAvailability(
         synchronized(lock) {
             if (!permitted(target)) return null
             val now = elapsed()
-            val retryAt = state(target).retryAtMs ?: return null
+            val ownRetryAt = state(target).retryAtMs
+            val peerRetryAt = activePeerServerDelay(target, now)?.state?.retryAtMs
+            val retryAt = maxRetryAt(ownRetryAt, peerRetryAt) ?: return null
             (retryAt - now).takeIf { it > 0L }
         }
 
@@ -344,6 +382,7 @@ internal class ServiceAvailability(
         synchronized(lock) {
             if (!permitted(target)) return false
             val now = elapsed()
+            if (activePeerServerDelay(target, now) != null) return true
             val current = sample(target, now) ?: return false
             current.serverDelay && (current.state.retryAtMs?.let { it > now } == true)
         }
@@ -356,8 +395,18 @@ internal class ServiceAvailability(
         synchronized(lock) {
             if (!permitted(target)) throw CancellationException("读取范围已变化")
             if (mayRead(target, manual)) return
-            val sample = state(target)
-            throw ServiceReadDeferred(sample.issue ?: ServiceIssue.CONNECTION, sample.retryAtMs)
+            val now = elapsed()
+            val peer = activePeerServerDelay(target, now)
+            val own = state(target)
+            if (peer != null) {
+                val peerAt = peer.state.retryAtMs
+                val ownAt = own.retryAtMs
+                val retryAt = maxRetryAt(ownAt, peerAt)
+                val usePeerIssue = ownAt == null || (peerAt != null && peerAt >= ownAt)
+                val issue = if (usePeerIssue) peer.state.issue ?: ServiceIssue.RATE_LIMITED else own.issue ?: ServiceIssue.CONNECTION
+                throw ServiceReadDeferred(issue, retryAt)
+            }
+            throw ServiceReadDeferred(own.issue ?: ServiceIssue.CONNECTION, own.retryAtMs)
         }
     }
 
@@ -380,7 +429,27 @@ internal class ServiceAvailability(
             }
             for (target in targets) {
                 if (!mayRead(target, manual)) {
+                    val now = elapsed()
+                    val peer = activePeerServerDelay(target, now)
                     val current = state(target)
+                    if (peer != null) {
+                        val peerAt = peer.state.retryAtMs
+                        val ownAt = current.retryAtMs
+                        val retryAt = maxRetryAt(ownAt, peerAt)
+                        val usePeerIssue = ownAt == null || (peerAt != null && peerAt >= ownAt)
+                        val issue =
+                            if (usePeerIssue) {
+                                peer.state.issue ?: ServiceIssue.RATE_LIMITED
+                            } else {
+                                current.issue ?: ServiceIssue.CONNECTION
+                            }
+                        return ServiceAdmission(
+                            allowed = false,
+                            issue = issue,
+                            retryAtMs = retryAt,
+                            blockingTarget = target,
+                        )
+                    }
                     return ServiceAdmission(
                         allowed = false,
                         issue = current.issue ?: ServiceIssue.CONNECTION,
@@ -423,7 +492,7 @@ internal class ServiceAvailability(
                 mayRead(target)
             }
 
-        if (!ready()) observe(target).first { ready() }
+        if (!ready()) observeTicks(target).first { ready() }
     }
 
     /** No dependencies means a completely local action. Only pass a cache already authorized for the current user. */
@@ -462,17 +531,25 @@ internal class ServiceAvailability(
 
     /** Only a live observer owns a timer. Expiration emits UNKNOWN without polling or replay. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observe(target: ServiceTarget): Flow<ServiceState> =
+    private fun observeTicks(target: ServiceTarget): Flow<ServiceState> =
         combine(revision, routes) { _, _ -> Unit }
             .transformLatest {
                 while (true) {
                     val state = state(target)
                     emit(state)
-                    val expires = synchronized(lock) { sample(target, elapsed())?.expires } ?: break
-                    val deadline = minOf(expires, state.retryAtMs ?: expires)
+                    val deadline =
+                        synchronized(lock) {
+                            val now = elapsed()
+                            val ownExpires = sample(target, now)?.expires
+                            val peerRetryAt = activePeerServerDelay(target, now)?.state?.retryAtMs
+                            val base = ownExpires ?: peerRetryAt ?: return@synchronized null
+                            minOf(base, state.retryAtMs ?: base, peerRetryAt ?: base)
+                        } ?: break
                     delay((deadline - elapsed()).coerceAtLeast(1L))
                 }
-            }.distinctUntilChanged()
+            }
+
+    fun observe(target: ServiceTarget): Flow<ServiceState> = observeTicks(target).distinctUntilChanged()
 
     private companion object {
         const val MAX_ENTRIES = 256

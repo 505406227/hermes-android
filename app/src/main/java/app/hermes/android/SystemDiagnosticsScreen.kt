@@ -71,6 +71,7 @@ internal data class SystemDiagnosticsUiState(
     val securityAuditStatus: BackgroundActionStatus? = null,
     val securityAuditFindings: List<DiagnosticFinding> = emptyList(),
     val lastBackupReceipt: SpawnedActionReceipt? = null,
+    val lastImportReceipt: SpawnedActionReceipt? = null,
     val backupStatus: BackgroundActionStatus? = null,
     val importStatus: BackgroundActionStatus? = null,
     val debugShareOutcome: DebugShareOutcome? = null,
@@ -94,7 +95,9 @@ internal fun SystemDiagnosticsScreen(
     onRunSecurityAudit: () -> Unit = {},
     onCreateBackup: (routinesPaused: Boolean) -> Unit = {},
     onDownloadBackup: (archive: String) -> Unit = {},
-    onPickImportBackup: (keepHost: Boolean) -> Unit = {},
+    onPickImportBackup: () -> Unit = {},
+    onPollBackupTask: (() -> Unit)? = null,
+    onPollImportTask: (() -> Unit)? = null,
     onConfirmDebugShare: (DebugShareConsent) -> Unit = {},
     onCopyText: (String) -> Unit = {},
     onOpenLogsViewer: () -> Unit = {},
@@ -108,7 +111,6 @@ internal fun SystemDiagnosticsScreen(
     var confirmAction by rememberSaveable { mutableStateOf<String?>(null) }
     var stopInterrupt by rememberSaveable { mutableStateOf(false) }
     var backupRoutinesPaused by rememberSaveable { mutableStateOf(false) }
-    var importKeepHost by rememberSaveable { mutableStateOf(false) }
     var showImportConfirm by rememberSaveable { mutableStateOf(false) }
     var showDebugShareConsent by rememberSaveable { mutableStateOf(false) }
 
@@ -204,6 +206,8 @@ internal fun SystemDiagnosticsScreen(
                                     onCreateBackup = { onCreateBackup(backupRoutinesPaused) },
                                     onDownloadBackup = onDownloadBackup,
                                     onRequestImport = { showImportConfirm = true },
+                                    onPollBackupTask = onPollBackupTask,
+                                    onPollImportTask = onPollImportTask,
                                 )
                             }
                         DiagnosticSection.Share ->
@@ -281,33 +285,21 @@ internal fun SystemDiagnosticsScreen(
     // High-impact Import Backup confirmation
     if (showImportConfirm) {
         SettingsConfirmDialog(
-            title = "确认导入并恢复备份",
+            title = "确认导入并恢复整实例备份",
             confirmLabel = "选择 ZIP 并恢复",
             destructive = true,
             onDismiss = { showImportConfirm = false },
             onConfirm = {
                 showImportConfirm = false
-                onPickImportBackup(importKeepHost)
+                onPickImportBackup()
             },
             body = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "恢复备份会覆盖当前 Profile（${state.profileLabel}）的配置、技能、记忆与会话数据。操作具有高影响，建议先创建当前备份。",
-                        fontSize = 13.sp,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("保留当前宿主机部署配置", fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = importKeepHost,
-                            onCheckedChange = { importKeepHost = it },
-                            colors = hermesSwitchColors(LocalPalette.current),
-                        )
-                    }
-                }
+                Text(
+                    "恢复备份将使用所选 ZIP 覆盖当前实例/Bot 目录（含配置文件、技能、记忆与会话数据）；" +
+                        "上传恢复不会主动停用正在运行的消息通道或定时任务，相关配置与任务将随备份内容变化。" +
+                        "当前后端不支持保留宿主机部署配置；建议先创建当前备份。",
+                    fontSize = 13.sp,
+                )
             },
         )
     }
@@ -653,6 +645,8 @@ private fun BackupRestoreCard(
     onCreateBackup: () -> Unit,
     onDownloadBackup: (String) -> Unit,
     onRequestImport: () -> Unit,
+    onPollBackupTask: (() -> Unit)? = null,
+    onPollImportTask: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(16.dp)
@@ -671,12 +665,18 @@ private fun BackupRestoreCard(
         if (!supported) {
             Text("当前后端为无本地配置文件模式（Remote Config），不支持备份与导入。", color = scheme.onSurfaceVariant, fontSize = 12.sp)
         } else {
+            Text(
+                "导出 ZIP 覆盖当前实例范围（含其他 Bot 与私密配置）；导出时暂停定时任务仅作用于归档副本。" +
+                    "导入恢复将覆盖当前所选实例/Bot 目录，配置与任务会随备份内容变化。",
+                color = scheme.onSurfaceVariant,
+                fontSize = 11.5.sp,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("导出时暂停定时任务", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                Text("导出副本中暂停定时任务", fontSize = 12.sp, color = scheme.onSurfaceVariant)
                 Switch(
                     checked = routinesPaused,
                     onCheckedChange = onToggleRoutinesPaused,
@@ -699,12 +699,34 @@ private fun BackupRestoreCard(
                 )
             }
             val archive = state.lastBackupReceipt?.archive
-            if (!archive.isNullOrBlank()) {
+            val backupReady =
+                state.lastBackupReceipt?.let { receipt ->
+                    state.backupStatus?.let { status -> status.isTerminalSuccess && status.matchesReceipt(receipt) }
+                } == true
+            val importReady =
+                state.lastImportReceipt?.let { receipt ->
+                    state.importStatus?.let { status -> status.isTerminalSuccess && status.matchesReceipt(receipt) }
+                } == true
+            if (backupReady && !archive.isNullOrBlank()) {
                 HermesButton(
                     text = "下载最近备份",
                     style = HermesButtonStyle.Text,
                     leadingIcon = AppIconName.Download,
                     onClick = { onDownloadBackup(archive) },
+                )
+            }
+            if (state.lastBackupReceipt != null && !backupReady && onPollBackupTask != null) {
+                HermesButton(
+                    text = "查询打包进度",
+                    style = HermesButtonStyle.Text,
+                    onClick = onPollBackupTask,
+                )
+            }
+            if (state.lastImportReceipt != null && !importReady && onPollImportTask != null) {
+                HermesButton(
+                    text = "查询恢复进度",
+                    style = HermesButtonStyle.Text,
+                    onClick = onPollImportTask,
                 )
             }
         }

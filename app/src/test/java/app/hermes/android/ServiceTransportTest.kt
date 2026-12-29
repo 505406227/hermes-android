@@ -1,7 +1,10 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.CipherSuite
 import okhttp3.Dns
 import okhttp3.Handshake
@@ -13,9 +16,13 @@ import okhttp3.Response
 import okhttp3.TlsVersion
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,7 +35,12 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.UnknownHostException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class ServiceTransportTest {
     private val owner = ServiceAvailability()
@@ -458,4 +470,777 @@ class ServiceTransportTest {
             owner.rpcTarget("file.attach", "alpha", JSONObject().put("session_id", "s1").put("name", "note.txt")),
         )
     }
+
+    private class MemoryCredentialStore(
+        @Volatile var value: NativeCredentials?,
+    ) : NativeCredentialStore {
+        override fun read(): NativeCredentials? = value
+
+        override fun write(credentials: NativeCredentials?) {
+            value = credentials
+        }
+    }
+
+    private suspend fun withNativeAuthServer(
+        elapsedMs: () -> Long,
+        dispatcher: Dispatcher,
+        block: suspend (okhttp3.HttpUrl, HermesNativeAuth, OkHttpClient) -> Unit,
+    ) {
+        val loopback = InetAddress.getLoopbackAddress()
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val baseHttp =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                .proxy(Proxy.NO_PROXY)
+                .dns(
+                    object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                    },
+                ).retryOnConnectionFailure(false)
+                .followRedirects(false)
+                .callTimeout(5, TimeUnit.SECONDS)
+                .build()
+        MockWebServer().use { server ->
+            server.useHttps(serverKeys.sslSocketFactory(), false)
+            server.dispatcher = dispatcher
+            server.start(loopback, 0)
+            val origin =
+                server
+                    .url("/")
+                    .newBuilder()
+                    .host("localhost")
+                    .build()
+            val futureExp = System.currentTimeMillis() / 1000L + 3600L
+            val initial = NativeCredentials("tok-1", "ref-1", futureExp, "user-1", provider = "nous")
+            val auth = HermesNativeAuth(origin, baseHttp, MemoryCredentialStore(initial), elapsedMs = elapsedMs)
+            val authed = auth.authenticated(baseHttp)
+            try {
+                block(origin, auth, authed)
+            } finally {
+                baseHttp.dispatcher.executorService.shutdown()
+                baseHttp.connectionPool.evictAll()
+            }
+        }
+    }
+
+    @Test(timeout = 15_000L)
+    fun auth401RecordsFailureOnlyOnFinalOutcomeAndSharesRefreshRetryAfterBackoff() =
+        runBlocking {
+            val futureExp = System.currentTimeMillis() / 1000L + 3600L
+
+            // 1. GET 401 -> refresh 200 -> GET 200: mayRead stays true DURING refresh and ends AVAILABLE.
+            val now1 = AtomicLong(1_000L)
+            val refreshEntered = CountDownLatch(1)
+            val releaseRefresh = CountDownLatch(1)
+            val count1 = AtomicInteger(0)
+            withNativeAuthServer(
+                elapsedMs = now1::get,
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            count1.incrementAndGet()
+                            return when (request.path) {
+                                "/auth/native/refresh" -> {
+                                    refreshEntered.countDown()
+                                    releaseRefresh.await(5, TimeUnit.SECONDS)
+                                    MockResponse().setBody(
+                                        """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                            """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                    )
+                                }
+                                "/api/sessions" ->
+                                    if (request.getHeader("Authorization") == "Bearer tok-1") {
+                                        MockResponse().setResponseCode(401)
+                                    } else {
+                                        MockResponse().setBody("""{"ok":true}""")
+                                    }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                        }
+                    },
+            ) { origin, auth, authed ->
+                val target = auth.services.rest("/api/sessions", "GET")
+                val call =
+                    async(Dispatchers.IO) {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).execute().use { it.code }
+                    }
+                assertTrue(refreshEntered.await(5, TimeUnit.SECONDS))
+                assertTrue(auth.services.mayRead(target))
+                assertNotEquals(ServiceIssue.AUTHENTICATION, auth.services.state(target).issue)
+                releaseRefresh.countDown()
+                assertEquals(200, withTimeout(5_000L) { call.await() })
+                assertEquals(ServiceStatus.AVAILABLE, auth.services.state(target).status)
+                assertEquals(3, count1.get())
+            }
+
+            // 2. GET 401 -> refresh 200 -> GET 401: throws RenewedAuthenticationRejectedException & records AUTHENTICATION.
+            withNativeAuthServer(
+                elapsedMs = { 1_000L },
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            if (request.path == "/auth/native/refresh") {
+                                MockResponse().setBody(
+                                    """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                        """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                )
+                            } else {
+                                MockResponse().setResponseCode(401)
+                            }
+                    },
+            ) { origin, auth, authed ->
+                val target = auth.services.rest("/api/sessions", "GET")
+                val err =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).execute().close()
+                    }.exceptionOrNull()
+                assertTrue(err is RenewedAuthenticationRejectedException)
+                assertEquals("服务器未接受续期后的登录，请重新登录。", err?.message)
+                assertEquals(ServiceIssue.AUTHENTICATION, auth.services.state(target).issue)
+            }
+
+            // 3 & #962. GET 401 -> refresh 429 Retry-After: 45 blocks subsequent & concurrent refresh calls,
+            // without poisoning getTarget with AUTHENTICATION.
+            val now3 = AtomicLong(2_000L)
+            val refreshHits = AtomicInteger(0)
+            withNativeAuthServer(
+                elapsedMs = now3::get,
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/auth/native/refresh" -> {
+                                    val hit = refreshHits.incrementAndGet()
+                                    if (hit == 1) {
+                                        MockResponse().setResponseCode(429).setHeader("Retry-After", "45")
+                                    } else {
+                                        MockResponse().setBody(
+                                            """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                                """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                        )
+                                    }
+                                }
+                                "/api/sessions" ->
+                                    if (request.getHeader("Authorization") == "Bearer tok-1") {
+                                        MockResponse().setResponseCode(401)
+                                    } else {
+                                        MockResponse().setBody("""{"ok":true}""")
+                                    }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    },
+            ) { origin, auth, authed ->
+                val getTarget = auth.services.rest("/api/sessions", "GET")
+                val refreshTarget = auth.services.rest("/api/auth/native/refresh", "POST")
+                val err1 =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred().close()
+                    }.exceptionOrNull()
+                assertTrue(err1 is AuthRefreshBackoffException)
+                assertEquals(ServiceIssue.RATE_LIMITED, auth.services.state(refreshTarget).issue)
+                assertEquals(45_000L, auth.services.remainingRetryAfterMs(refreshTarget))
+                assertNotEquals(ServiceIssue.AUTHENTICATION, auth.services.state(getTarget).issue)
+                assertEquals(1, refreshHits.get())
+
+                // Immediate retry & concurrent calls during 45s window must NOT send a 2nd /auth/native/refresh.
+                val concurrent =
+                    listOf(
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                authed
+                                    .newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build())
+                                    .executeUnwrappingDeferred()
+                                    .close()
+                            }.exceptionOrNull()
+                        },
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                authed
+                                    .newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build())
+                                    .executeUnwrappingDeferred()
+                                    .close()
+                            }.exceptionOrNull()
+                        },
+                    )
+                val errors = withTimeout(5_000L) { concurrent.map { it.await() } }
+                assertTrue(errors.all { it is AuthRefreshBackoffException })
+                assertEquals(1, refreshHits.get())
+
+                // After 45s elapses, renewal proceeds cleanly.
+                now3.addAndGet(45_000L)
+                val code = authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).execute().use { it.code }
+                assertEquals(200, code)
+                assertEquals(2, refreshHits.get())
+            }
+
+            // 4. POST 401 -> refresh 200: zero write replay, exact message preserved, postTarget not marked AUTHENTICATION.
+            val postHits = AtomicInteger(0)
+            withNativeAuthServer(
+                elapsedMs = { 1_000L },
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/auth/native/refresh" ->
+                                    MockResponse().setBody(
+                                        """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                            """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                    )
+                                "/api/sessions" -> {
+                                    postHits.incrementAndGet()
+                                    MockResponse().setResponseCode(401)
+                                }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    },
+            ) { origin, auth, authed ->
+                val postTarget = auth.services.rest("/api/sessions", "POST")
+                val err =
+                    runCatching {
+                        authed
+                            .newCall(
+                                Request
+                                    .Builder()
+                                    .url(origin.resolve("/api/sessions")!!)
+                                    .post("{}".toRequestBody())
+                                    .build(),
+                            ).execute()
+                            .close()
+                    }.exceptionOrNull()
+                assertEquals("登录已续期，请重试刚才的操作", err?.message)
+                assertEquals(1, postHits.get())
+                assertNotEquals(ServiceIssue.AUTHENTICATION, auth.services.state(postTarget).issue)
+            }
+
+            // 5. GET 401 -> refresh 401 (revoked): services retired/replaced, credentials cleared.
+            withNativeAuthServer(
+                elapsedMs = { 1_000L },
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setResponseCode(401)
+                    },
+            ) { origin, auth, authed ->
+                val oldServices = auth.services
+                val code = authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).execute().use { it.code }
+                assertEquals(401, code)
+                assertNotSame(oldServices, auth.services)
+                assertFalse(auth.hasSession())
+            }
+        }
+
+    @Test(timeout = 10_000L)
+    fun awaitResponseOnGuardAbortedMapsNonApiGuardCause() =
+        runBlocking {
+            val client =
+                transport()
+                    .addInterceptor { chain ->
+                        verifyNativeWriteGuard(chain.request())
+                        error("should not proceed")
+                    }.build()
+            val req =
+                Request
+                    .Builder()
+                    .url("https://synthetic.invalid/write")
+                    .tag(NativeWriteGuard::class.java, NativeWriteGuard { throw IllegalStateException("owner moved") })
+                    .build()
+            val err =
+                runCatching {
+                    client.newCall(req).awaitResponse(
+                        onGuardAborted = { ApiException("account changed", 403) },
+                    ) { it.code }
+                }.exceptionOrNull() as? ApiException
+            assertEquals(403, err?.httpCode)
+            assertEquals("account changed", err?.message)
+        }
+
+    @Test(timeout = 15_000L)
+    fun negativeMonotonicClockHonorsRefreshRetryAfterAndPreservesNon429ServiceIssue() =
+        runBlocking {
+            val futureExp = System.currentTimeMillis() / 1000L + 3600L
+            // M1: negative System.nanoTime()-style clock must still gate 429 Retry-After until expiry.
+            val negClock = AtomicLong(-100_000L)
+            val hits = AtomicInteger(0)
+            withNativeAuthServer(
+                elapsedMs = negClock::get,
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/auth/native/refresh" -> {
+                                    if (hits.incrementAndGet() == 1) {
+                                        MockResponse().setResponseCode(429).setHeader("Retry-After", "45")
+                                    } else {
+                                        MockResponse().setBody(
+                                            """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                                """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                        )
+                                    }
+                                }
+                                "/api/sessions" ->
+                                    if (request.getHeader("Authorization") == "Bearer tok-1") {
+                                        MockResponse().setResponseCode(401)
+                                    } else {
+                                        MockResponse().setBody("""{"ok":true}""")
+                                    }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    },
+            ) { origin, auth, authed ->
+                val err1 =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred().close()
+                    }.exceptionOrNull()
+                assertTrue(err1 is AuthRefreshBackoffException)
+                assertEquals(1, hits.get())
+                assertEquals(45_000L, auth.services.remainingRetryAfterMs(auth.services.rest("/api/auth/native/refresh", "POST")))
+
+                negClock.set(-60_000L) // still 5s remaining before -55_000L
+                val err2 =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred().close()
+                    }.exceptionOrNull()
+                assertTrue(err2 is AuthRefreshBackoffException)
+                assertEquals(1, hits.get())
+
+                negClock.set(-55_000L)
+                val code = authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).execute().use { it.code }
+                assertEquals(200, code)
+                assertEquals(2, hits.get())
+            }
+
+            // M1: non-429/503 ServiceAvailability backoff (e.g. TIMEOUT) preserves ServiceReadDeferred issue instead of fake 429.
+            val clock = AtomicLong(-20_000L)
+            val refreshHits = AtomicInteger(0)
+            withNativeAuthServer(
+                elapsedMs = clock::get,
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            if (request.path == "/auth/native/refresh") {
+                                refreshHits.incrementAndGet()
+                                MockResponse().setResponseCode(500)
+                            } else {
+                                MockResponse().setResponseCode(401)
+                            }
+                    },
+            ) { origin, auth, authed ->
+                val refreshTarget = auth.services.rest("/api/auth/native/refresh", "POST")
+                auth.services.begin(refreshTarget).failure(ServiceIssue.TIMEOUT)
+                val err =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).execute().close()
+                    }.exceptionOrNull()
+                assertTrue(err is DeferredServiceReadIOException)
+                assertEquals(ServiceIssue.TIMEOUT, (err as DeferredServiceReadIOException).deferred.issue)
+                assertEquals(0, refreshHits.get())
+            }
+        }
+
+    @Test(timeout = 15_000L)
+    fun asyncCatalogReadDuringRefreshBackoffUnwrapsDeferredWithoutCrashingDispatcher() =
+        runBlocking {
+            val futureExp = System.currentTimeMillis() / 1000L + 3600L
+
+            suspend fun runWithDispatcher(
+                elapsedMs: () -> Long,
+                readTimeoutMs: Long = 5_000L,
+                maxThreads: Int = 1,
+                dispatcher: Dispatcher,
+                block: suspend (okhttp3.HttpUrl, HermesNativeAuth, OkHttpClient, List<Throwable>) -> Unit,
+            ) {
+                val loopback = InetAddress.getLoopbackAddress()
+                val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+                val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+                val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+                val uncaught = CopyOnWriteArrayList<Throwable>()
+                val executor =
+                    Executors.newFixedThreadPool(maxThreads) { runnable ->
+                        Thread(runnable, "hermes-test-okhttp").apply {
+                            uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, error -> uncaught += error }
+                        }
+                    }
+                val baseHttp =
+                    OkHttpClient
+                        .Builder()
+                        .dispatcher(okhttp3.Dispatcher(executor))
+                        .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                        .proxy(Proxy.NO_PROXY)
+                        .dns(
+                            object : Dns {
+                                override fun lookup(hostname: String) = listOf(loopback)
+                            },
+                        ).retryOnConnectionFailure(false)
+                        .followRedirects(false)
+                        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+                        .callTimeout(5, TimeUnit.SECONDS)
+                        .build()
+                MockWebServer().use { server ->
+                    server.useHttps(serverKeys.sslSocketFactory(), false)
+                    server.dispatcher = dispatcher
+                    server.start(loopback, 0)
+                    val origin =
+                        server
+                            .url("/")
+                            .newBuilder()
+                            .host("localhost")
+                            .build()
+                    val initial = NativeCredentials("tok-1", "ref-1", futureExp, "user-1", provider = "nous")
+                    val auth = HermesNativeAuth(origin, baseHttp, MemoryCredentialStore(initial), elapsedMs = elapsedMs)
+                    val authed = auth.authenticated(baseHttp)
+                    try {
+                        block(origin, auth, authed, uncaught)
+                    } finally {
+                        executor.shutdownNow()
+                        executor.awaitTermination(2, TimeUnit.SECONDS)
+                        baseHttp.connectionPool.evictAll()
+                    }
+                }
+            }
+
+            // A. Refresh returns 500 without Retry-After -> async catalog read during 3s backoff unwraps ServiceReadDeferred.
+            val clock500 = AtomicLong(10_000L)
+            val hits500 = AtomicInteger(0)
+            runWithDispatcher(
+                elapsedMs = clock500::get,
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/auth/native/refresh" ->
+                                    if (hits500.incrementAndGet() == 1) {
+                                        MockResponse().setResponseCode(500)
+                                    } else {
+                                        MockResponse().setBody(
+                                            """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                                """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                        )
+                                    }
+                                "/api/sessions" ->
+                                    if (request.getHeader("Authorization") == "Bearer tok-1") {
+                                        MockResponse().setResponseCode(401)
+                                    } else {
+                                        MockResponse().setBody("""{"ok":true}""")
+                                    }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    },
+            ) { origin, auth, authed, uncaught ->
+                val getTarget = auth.services.rest("/api/sessions", "GET")
+                val refreshTarget = auth.services.rest("/api/auth/native/refresh", "POST")
+                val firstErr =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                    }.exceptionOrNull()
+                assertTrue(firstErr is IOException)
+                assertEquals(1, hits500.get())
+                assertEquals(ServiceIssue.SERVER, auth.services.state(refreshTarget).issue)
+                assertFalse(auth.services.isServerDelayed(refreshTarget))
+                val stateAfterFirst = auth.services.state(getTarget)
+
+                // Second async catalog read during 3s backoff must NOT crash dispatcher, send refresh, or record disconnect/429.
+                val secondErr =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                    }.exceptionOrNull()
+                assertTrue("Expected ServiceReadDeferred, got $secondErr", secondErr is ServiceReadDeferred)
+                assertEquals(ServiceIssue.SERVER, (secondErr as ServiceReadDeferred).issue)
+                assertEquals(1, hits500.get())
+                assertEquals(stateAfterFirst, auth.services.state(getTarget))
+                assertNotEquals(ServiceIssue.RATE_LIMITED, auth.services.state(getTarget).issue)
+                assertNotEquals(ServiceIssue.AUTHENTICATION, auth.services.state(getTarget).issue)
+                assertTrue("Unexpected uncaught dispatcher errors: $uncaught", uncaught.isEmpty())
+
+                // After 3s backoff expires, next async read succeeds cleanly.
+                clock500.addAndGet(3_000L)
+                val code = authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                assertEquals(200, code)
+                assertEquals(2, hits500.get())
+                assertTrue(uncaught.isEmpty())
+            }
+
+            // B. Refresh times out -> async catalog read during backoff unwraps ServiceReadDeferred(TIMEOUT), zero crash.
+            val clockTimeout = AtomicLong(20_000L)
+            val hitsTimeout = AtomicInteger(0)
+            runWithDispatcher(
+                elapsedMs = clockTimeout::get,
+                readTimeoutMs = 150L,
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/auth/native/refresh" ->
+                                    if (hitsTimeout.incrementAndGet() == 1) {
+                                        MockResponse()
+                                            .setHeadersDelay(600L, TimeUnit.MILLISECONDS)
+                                            .setBody("{}")
+                                    } else {
+                                        MockResponse().setBody(
+                                            """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                                """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                        )
+                                    }
+                                "/api/sessions" ->
+                                    if (request.getHeader("Authorization") == "Bearer tok-1") {
+                                        MockResponse().setResponseCode(401)
+                                    } else {
+                                        MockResponse().setBody("""{"ok":true}""")
+                                    }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    },
+            ) { origin, auth, authed, uncaught ->
+                val getTarget = auth.services.rest("/api/sessions", "GET")
+                val refreshTarget = auth.services.rest("/api/auth/native/refresh", "POST")
+                val firstErr =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                    }.exceptionOrNull()
+                assertTrue(firstErr is IOException)
+                assertEquals(1, hitsTimeout.get())
+                assertEquals(ServiceIssue.TIMEOUT, auth.services.state(refreshTarget).issue)
+                val firstGetState = auth.services.state(getTarget)
+                val firstRefreshRetry = auth.services.state(refreshTarget).retryAtMs
+
+                val secondErr =
+                    runCatching {
+                        authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                    }.exceptionOrNull()
+                assertTrue("Expected ServiceReadDeferred, got $secondErr", secondErr is ServiceReadDeferred)
+                assertEquals(ServiceIssue.TIMEOUT, (secondErr as ServiceReadDeferred).issue)
+                assertEquals(1, hitsTimeout.get())
+                assertEquals(firstGetState, auth.services.state(getTarget))
+                assertEquals(firstRefreshRetry, auth.services.state(refreshTarget).retryAtMs)
+                assertTrue("Unexpected uncaught dispatcher errors: $uncaught", uncaught.isEmpty())
+
+                clockTimeout.addAndGet(3_000L)
+                val code = authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                assertEquals(200, code)
+                assertEquals(2, hitsTimeout.get())
+                assertTrue(uncaught.isEmpty())
+            }
+
+            // C. Refresh 429/503 Retry-After stops subsequent async reads with AuthRefreshBackoffException, zero crash.
+            for ((httpCode, retrySec) in listOf(429 to 45L, 503 to 30L)) {
+                val clockRetry = AtomicLong(50_000L)
+                val hitsRetry = AtomicInteger(0)
+                runWithDispatcher(
+                    elapsedMs = clockRetry::get,
+                    dispatcher =
+                        object : Dispatcher() {
+                            override fun dispatch(request: RecordedRequest): MockResponse =
+                                when (request.path) {
+                                    "/auth/native/refresh" ->
+                                        if (hitsRetry.incrementAndGet() == 1) {
+                                            MockResponse()
+                                                .setResponseCode(httpCode)
+                                                .setHeader("Retry-After", retrySec.toString())
+                                        } else {
+                                            MockResponse().setBody(
+                                                """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                                    """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                            )
+                                        }
+                                    "/api/sessions" ->
+                                        if (request.getHeader("Authorization") == "Bearer tok-1") {
+                                            MockResponse().setResponseCode(401)
+                                        } else {
+                                            MockResponse().setBody("""{"ok":true}""")
+                                        }
+                                    else -> MockResponse().setResponseCode(404)
+                                }
+                        },
+                ) { origin, auth, authed, uncaught ->
+                    val getTarget = auth.services.rest("/api/sessions", "GET")
+                    val firstErr =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                        }.exceptionOrNull()
+                    assertTrue(firstErr is AuthRefreshBackoffException)
+                    assertEquals(httpCode, (firstErr as AuthRefreshBackoffException).httpCode)
+                    val secondErr =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                        }.exceptionOrNull()
+                    assertTrue(secondErr is AuthRefreshBackoffException)
+                    assertEquals(1, hitsRetry.get())
+                    assertNotEquals(ServiceIssue.AUTHENTICATION, auth.services.state(getTarget).issue)
+                    assertNotEquals(ServiceIssue.RATE_LIMITED, auth.services.state(getTarget).issue)
+                    assertTrue("Unexpected uncaught dispatcher errors: $uncaught", uncaught.isEmpty())
+
+                    clockRetry.addAndGet(retrySec * 1_000L)
+                    val code = authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                    assertEquals(200, code)
+                    assertEquals(2, hitsRetry.get())
+                    assertTrue(uncaught.isEmpty())
+                }
+            }
+
+            // D. Coalesced concurrent follower + SystemOpsClient write during backoff preserve exact exception without maybeAccepted=true.
+            val coalClock = AtomicLong(80_000L)
+            val coalHits = AtomicInteger(0)
+            val coalRefreshEntered = CountDownLatch(1)
+            val coalRefreshRelease = CountDownLatch(1)
+            runWithDispatcher(
+                elapsedMs = coalClock::get,
+                maxThreads = 2,
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when {
+                                request.path == "/auth/native/refresh" -> {
+                                    coalHits.incrementAndGet()
+                                    coalRefreshEntered.countDown()
+                                    coalRefreshRelease.await(5, TimeUnit.SECONDS)
+                                    MockResponse().setResponseCode(429).setHeader("Retry-After", "45")
+                                }
+                                request.path == "/api/sessions" ||
+                                    request.path?.startsWith("/api/gateway/restart") == true ->
+                                    MockResponse().setResponseCode(401)
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    },
+            ) { origin, _, authed, uncaught ->
+                val leader =
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                        }.exceptionOrNull()
+                    }
+                assertTrue(coalRefreshEntered.await(5, TimeUnit.SECONDS))
+                val follower =
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).awaitResponse { it.code }
+                        }.exceptionOrNull()
+                    }
+                // Give follower a brief beat to coalesce onto the single in-flight refresh CompletableFuture.
+                Thread.sleep(60L)
+                coalRefreshRelease.countDown()
+                val leaderErr = withTimeout(5_000L) { leader.await() }
+                val followerErr = withTimeout(5_000L) { follower.await() }
+                assertTrue("Leader expected AuthRefreshBackoffException, got $leaderErr", leaderErr is AuthRefreshBackoffException)
+                assertTrue("Follower expected AuthRefreshBackoffException, got $followerErr", followerErr is AuthRefreshBackoffException)
+                assertEquals(45_000L, (followerErr as AuthRefreshBackoffException).retryAfterMs)
+                assertEquals(1, coalHits.get())
+                assertTrue("Unexpected uncaught dispatcher errors: $uncaught", uncaught.isEmpty())
+
+                // SystemOpsClient write during 429 refresh backoff must unwrap AuthRefreshBackoffException (not maybeAccepted=true).
+                val ops = SystemOpsClient(origin, authed)
+                val opsErr = runCatching { ops.restartGateway("default") }.exceptionOrNull()
+                assertTrue("Expected AuthRefreshBackoffException, got $opsErr", opsErr is AuthRefreshBackoffException)
+                assertEquals(1, coalHits.get())
+                assertTrue("Unexpected uncaught dispatcher errors: $uncaught", uncaught.isEmpty())
+            }
+
+            // E. transportIssue treats all 3 local interceptor wrappers as null (never network faults).
+            assertNull(transportIssue(NativeWriteGuardAbortedException(IOException("guard"))))
+            assertNull(transportIssue(DeferredServiceReadIOException(ServiceReadDeferred(ServiceIssue.TIMEOUT, 1_000L))))
+            assertNull(transportIssue(AuthRefreshBackoffIOException(AuthRefreshBackoffException(429, 30_000L))))
+        }
+
+    @Test(timeout = 10_000L)
+    fun awaitResponseRoutesUnwrappedAuthRefreshBackoffThroughOnFailureAndGuardThroughOnGuardAborted() =
+        runBlocking {
+            // #1126: AuthRefreshBackoffIOException must pass the unwrapped AuthRefreshBackoffException into onFailure
+            // (so Api.kt's DashboardTransportFailure wrapper produces ApiException instead of crashing history UI coroutines).
+            for ((code, retryMs) in listOf(429 to 45_000L, 503 to 30_000L)) {
+                val client =
+                    transport()
+                        .addInterceptor {
+                            throw AuthRefreshBackoffIOException(AuthRefreshBackoffException(code, retryMs))
+                        }.build()
+                var seenByOnFailure: IOException? = null
+                var guardCalled = 0
+                val err =
+                    runCatching {
+                        client.newCall(Request.Builder().url("https://synthetic.invalid/history").build()).awaitResponse(
+                            onFailure = { io ->
+                                seenByOnFailure = io
+                                ApiException("mapped:$code", httpCode = code, retryable = true)
+                            },
+                            onGuardAborted = {
+                                guardCalled++
+                                ApiException("wrong-guard", 403)
+                            },
+                        ) { it.code }
+                    }.exceptionOrNull() as? ApiException
+                assertEquals(0, guardCalled)
+                assertTrue(seenByOnFailure is AuthRefreshBackoffException)
+                assertEquals(code, (seenByOnFailure as AuthRefreshBackoffException).httpCode)
+                assertEquals(retryMs, (seenByOnFailure as AuthRefreshBackoffException).retryAfterMs)
+                assertEquals(code, err?.httpCode)
+                assertEquals("mapped:$code", err?.message)
+            }
+
+            // NativeWriteGuardAbortedException must STILL route exclusively through onGuardAborted, never onFailure.
+            val guardClient =
+                transport()
+                    .addInterceptor {
+                        throw NativeWriteGuardAbortedException(IllegalStateException("owner moved"))
+                    }.build()
+            var failureCalled = 0
+            var guardCalled = 0
+            val guardErr =
+                runCatching {
+                    guardClient.newCall(Request.Builder().url("https://synthetic.invalid/write").build()).awaitResponse(
+                        onFailure = {
+                            failureCalled++
+                            ApiException("wrong-failure", 500)
+                        },
+                        onGuardAborted = {
+                            guardCalled++
+                            ApiException("guard-routed", 403)
+                        },
+                    ) { it.code }
+                }.exceptionOrNull() as? ApiException
+            assertEquals(0, failureCalled)
+            assertEquals(1, guardCalled)
+            assertEquals(403, guardErr?.httpCode)
+            assertEquals("guard-routed", guardErr?.message)
+        }
+
+    @Test(timeout = 10_000L)
+    fun dashboardHistoryAndSessionReadReturnRecoverableFailureOnRefresh429And503() =
+        runBlocking {
+            for ((refreshCode, retrySec) in listOf(429 to 45, 503 to 30)) {
+                withDashboardTestApi { server, api ->
+                    val refreshHits = AtomicInteger(0)
+                    server.dispatcher =
+                        object : Dispatcher() {
+                            override fun dispatch(request: RecordedRequest): MockResponse =
+                                when {
+                                    request.path == "/auth/native/refresh" -> {
+                                        refreshHits.incrementAndGet()
+                                        MockResponse()
+                                            .setResponseCode(refreshCode)
+                                            .setHeader("Retry-After", retrySec.toString())
+                                    }
+                                    request.path?.startsWith("/api/sessions/") == true ->
+                                        MockResponse().setResponseCode(401)
+                                    else -> MockResponse().setResponseCode(404)
+                                }
+                        }
+                    val outcome = api.getSessionMessagesOutcome("sess-1", "default")
+                    assertTrue(outcome is SessionMessagesOutcome.Failure)
+                    val failure = outcome as SessionMessagesOutcome.Failure
+                    assertTrue(failure.retryable)
+                    assertEquals(refreshCode, failure.httpCode)
+                    assertTrue(failure.message.contains("续期"))
+                    assertFalse(failure.message.contains("中断"))
+
+                    val info = api.getSession("sess-1", "default")
+                    assertTrue(info.isFailure)
+                    val err = info.exceptionOrNull()
+                    assertTrue(err is DashboardTransportFailure)
+                    assertEquals(refreshCode, (err as ApiException).httpCode)
+                    assertTrue(err.retryable)
+                    assertTrue(err.message.orEmpty().contains("续期"))
+                    // Backoff prevents firing a second refresh request on getSession.
+                    assertEquals(1, refreshHits.get())
+                }
+            }
+        }
 }

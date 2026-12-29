@@ -116,6 +116,7 @@ internal fun SidebarUpdateBanner(
         when (state.stage) {
             UpdateStage.Ready -> "v${target.version} 已就绪 · 安装"
             UpdateStage.Downloading -> "下载更新中 · ${state.progress}%"
+            UpdateStage.Paused -> "更新已暂停 · ${state.progress}%"
             else -> "新版本 v${target.version} · 更新"
         }
     Row(
@@ -186,6 +187,7 @@ internal fun AppUpdateEntry(
                 when {
                     state.stage == UpdateStage.Ready -> "待安装"
                     state.stage == UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "${state.progress}%"
+                    state.stage == UpdateStage.Paused -> "已暂停"
                     target != null -> "${target.version}（${target.code}）"
                     else -> null
                 }
@@ -196,6 +198,7 @@ internal fun AppUpdateEntry(
             when (state.stage) {
                 UpdateStage.Ready -> "更新已就绪"
                 UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "下载更新"
+                UpdateStage.Paused -> "更新已暂停"
                 else -> "有新版本"
             }
         val value =
@@ -365,6 +368,7 @@ private fun AppUpdateSheet(
                             when (state.issue) {
                                 UpdateIssue.Signer, UpdateIssue.InstalledSigner -> "签名不匹配，无法安装"
                                 UpdateIssue.Sdk -> "此版本需要更新的 Android 系统"
+                                UpdateIssue.Withdrawn -> "该版本安装包已撤回，请点击「检查更新」获取最新可用版本"
                                 else -> "安装包与当前应用不匹配"
                             }
                         SettingsNoticeCard(text = reason, tone = HermesBadgeTone.Danger)
@@ -473,8 +477,10 @@ private fun UpdatePackageActions(
                 }
                 val shouldInstall =
                     lifecycle.withResumed {
-                        updates.state.value.release
-                            ?.fileId == target.fileId &&
+                        val snap = updates.state.value
+                        snap.release?.fileId == target.fileId &&
+                            snap.stage == UpdateStage.Ready &&
+                            !updates.isWithdrawn(target.fileId) &&
                             file.exists()
                     }
                 if (!shouldInstall) {
@@ -598,7 +604,7 @@ private fun UpdatePackageActions(
                 HermesButton(
                     text = "暂停下载",
                     style = HermesButtonStyle.Tonal,
-                    onClick = { updates.pauseManualDownload() },
+                    onClick = { updates.pauseManualDownload(target.fileId) },
                     modifier = Modifier.fillMaxWidth().testTag("update-pause"),
                 )
             }
@@ -608,8 +614,9 @@ private fun UpdatePackageActions(
 
     val ready = state.stage == UpdateStage.Ready
     val recheck = state.stage == UpdateStage.Recheck
+    val paused = state.stage == UpdateStage.Paused
     val preparing = ready && (busy || state.preparingInstall)
-    val resume = state.progress in 1..99
+    val resume = paused || state.progress in 1..99
     val size = AndroidUpdates.formatTransferBytes(target.bytes)
     val action =
         when {
@@ -619,6 +626,8 @@ private fun UpdatePackageActions(
             else ->
                 (if (online && !unmetered) "用流量" else "") +
                     when {
+                        paused && state.progress in 1..99 -> "继续下载 · ${state.progress}%"
+                        paused -> "继续下载 · $size"
                         resume -> "继续下载 · ${state.progress}%"
                         state.stage == UpdateStage.Retry -> "重新下载 · $size"
                         else -> "下载更新 · $size"
@@ -646,7 +655,13 @@ private fun UpdatePackageActions(
         }
     if (preparing) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), trackColor = scheme.surfaceContainerHighest)
-    } else if (resume) {
+    } else if (paused && state.progress !in 1..99) {
+        Text(
+            "已暂停",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+    } else if (state.progress in 1..99) {
         val total = if (state.totalBytes > 0L) state.totalBytes else target.bytes
         val done = state.downloadedBytes.coerceIn(0L, total)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

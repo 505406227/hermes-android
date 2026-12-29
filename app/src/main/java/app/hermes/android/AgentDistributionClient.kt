@@ -59,6 +59,7 @@ internal val DEFAULT_EXPORT_EXCLUDE_ROOT_NAMES: Set<String> =
         "node_modules",
         ".hermes-runtime",
         "config.yaml.lock",
+        "logs",
     )
 
 internal val PERSONAL_DATA_ROOT_NAMES: Set<String> =
@@ -140,6 +141,7 @@ internal data class AgentExportSelection(
     val includePersonalMemory: Boolean = false,
     val includeUserProfile: Boolean = false,
     val includeSessions: Boolean = false,
+    val excludedMcpServers: Set<String> = emptySet(),
 )
 
 @Immutable
@@ -358,16 +360,22 @@ internal object AgentExportScrubber {
         val firstLower = first.lowercase()
         if (firstLower in DEFAULT_EXPORT_EXCLUDE_ROOT_NAMES || privateProfilePath(parts)) return true
         if (gatewayConnectionStoreRegex.matches(first) || stateDbRegex.matches(first)) return true
-        // Never allow auth.json or .env at any nested depth.
+        // Never allow auth.json, .env, or runtime logs at any nested depth.
         for (segment in parts) {
             val lower = segment.lowercase()
-            if (lower == ".env" || lower == "auth.json" || lower.endsWith(".key") || lower == "credentials.json") {
+            if (lower == ".env" ||
+                lower == "auth.json" ||
+                lower == "logs" ||
+                lower.endsWith(".key") ||
+                lower == "credentials.json"
+            ) {
                 return true
             }
             if (gatewayConnectionStoreRegex.matches(segment) || stateDbRegex.matches(segment)) {
                 return true
             }
         }
+        if (parts.last().lowercase().endsWith(".log")) return true
         // Under cron/, only cron/jobs.json is shareable; all sibling runtime state is excluded.
         if (first == "cron" && parts.size >= 2 && parts[1] != "jobs.json") return true
         // Under skills/, dot-bookkeeping files (.hub, .usage.json, locks) are runtime-owned.
@@ -951,7 +959,19 @@ internal fun scrubProfileArchive(
                 excluded.add(relPath)
                 continue
             } else {
-                val (cleanText, count) = AgentExportScrubber.redactSecretsText(decoded)
+                val sectionFiltered =
+                    when {
+                        isConfigYamlPath(relPath) && !selection.includeMcp ->
+                            stripYamlTopLevelSection(decoded, "mcp_servers")
+                        isConfigYamlPath(relPath) && selection.excludedMcpServers.isNotEmpty() ->
+                            stripYamlSubSectionEntries(decoded, "mcp_servers", selection.excludedMcpServers)
+                        relPath.equals("mcp.json", ignoreCase = true) &&
+                            selection.includeMcp &&
+                            selection.excludedMcpServers.isNotEmpty() ->
+                            stripMcpJsonServers(decoded, selection.excludedMcpServers)
+                        else -> decoded
+                    }
+                val (cleanText, count) = AgentExportScrubber.redactSecretsText(sectionFiltered)
                 if (count > 0 || cleanText != decoded) {
                     finalBytes = cleanText.encodeToByteArray()
                     scrubbed.add(relPath)
@@ -1819,6 +1839,20 @@ internal class AgentDistributionClient(
                                 cont.resumeWith(Result.failure(e.originalCause))
                                 return
                             }
+                            if (e is DeferredServiceReadIOException) {
+                                if (submission != null && !submission.reachedNetwork) {
+                                    submission.outcome = BotIdentityOutcome.NotSent
+                                }
+                                cont.resumeWith(Result.failure(e.deferred))
+                                return
+                            }
+                            if (e is AuthRefreshBackoffIOException) {
+                                if (submission != null && !submission.reachedNetwork) {
+                                    submission.outcome = BotIdentityOutcome.NotSent
+                                }
+                                cont.resumeWith(Result.failure(e.backoff))
+                                return
+                            }
                             cont.resumeWith(Result.failure(ApiException("网络或服务暂不可用", retryable = true, maybeAccepted = write)))
                         }
 
@@ -1893,47 +1927,435 @@ internal class AgentDistributionClient(
                 .build()
         checkOwner()
         val bytes =
-            suspendCancellableCoroutine<ByteArray> { cont ->
-                val call = http.newCall(request)
-                cont.invokeOnCancellation { call.cancel() }
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) {
-                            if (e is NativeWriteGuardAbortedException) {
-                                cont.resumeWith(Result.failure(e.originalCause))
-                                return
-                            }
-                            cont.resumeWith(Result.failure(ApiException("下载导出归档失败，请稍后重试", retryable = true)))
-                        }
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            val result =
-                                runCatching {
-                                    response.use { res ->
-                                        if (!res.isSuccessful) {
-                                            throw ApiException(httpMessage(res.code), httpCode = res.code)
-                                        }
-                                        val source = res.body.source()
-                                        if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
-                                            source.request(MAX_ARCHIVE_DOWNLOAD_BYTES + 1)
-                                        ) {
-                                            throw ApiException("导出归档超过 32 MiB 限制", 413)
-                                        }
-                                        source.readByteArray()
-                                    }
-                                }
-                            cont.resumeWith(result)
-                        }
-                    },
-                )
+            http.newCall(request).awaitResponse(
+                onFailure = { ApiException("下载导出归档失败，请稍后重试", retryable = true) },
+            ) { res ->
+                if (!res.isSuccessful) {
+                    throw ApiException(httpMessage(res.code), httpCode = res.code)
+                }
+                val source = res.body.source()
+                if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
+                    source.request(MAX_ARCHIVE_DOWNLOAD_BYTES + 1)
+                ) {
+                    throw ApiException("导出归档超过 32 MiB 限制", 413)
+                }
+                source.readByteArray()
             }
         checkOwner()
         return bytes
     }
+}
+
+private fun yamlTopLevelKeyMatch(
+    line: String,
+    key: String,
+): String? {
+    if (line.isEmpty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#') return null
+    val escaped = Regex.escape(key)
+    val match = Regex("""^(?:["']?)$escaped(?:["']?)[ \t]*:(.*)$""").matchEntire(line) ?: return null
+    return match.groupValues[1]
+}
+
+private fun yamlFlowDelta(value: String): Int {
+    var depth = 0
+    var quote: Char? = null
+    var escaped = false
+    for (ch in value) {
+        if (quote != null) {
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\' && quote == '"') {
+                escaped = true
+            } else if (ch == quote) {
+                quote = null
+            }
+            continue
+        }
+        when (ch) {
+            '#' -> break
+            '\'', '"' -> quote = ch
+            '{', '[' -> depth++
+            '}', ']' -> depth--
+        }
+    }
+    return depth
+}
+
+private fun isConfigYamlPath(relPath: String): Boolean {
+    val fileName = relPath.substringAfterLast('/').lowercase()
+    return fileName == "config.yaml" || fileName.startsWith("config.yaml.")
+}
+
+private fun yamlLineIndent(line: String): Int {
+    var count = 0
+    while (count < line.length && (line[count] == ' ' || line[count] == '\t')) count++
+    return count
+}
+
+private fun yamlChildKeyName(
+    line: String,
+    expectedIndent: Int,
+): String? {
+    val trimmed = line.trimStart(' ', '\t')
+    if (trimmed.isEmpty() || trimmed.startsWith('#') || yamlLineIndent(line) != expectedIndent) return null
+    val parsed = parseYamlKeyAt(trimmed, 0) ?: return null
+    return parsed.first
+}
+
+/** Parses a plain, single-quoted, or double-quoted YAML mapping key followed by `:`. Returns (key, indexAfterColon). */
+private fun parseYamlKeyAt(
+    text: String,
+    start: Int,
+): Pair<String, Int>? {
+    var i = start
+    while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+    if (i >= text.length) return null
+    val key: String
+    when (text[i]) {
+        '"' -> {
+            val sb = StringBuilder()
+            i++
+            var closed = false
+            while (i < text.length) {
+                val ch = text[i++]
+                if (ch == '\\') {
+                    if (i >= text.length) return null
+                    val esc = text[i++]
+                    sb.append(
+                        when (esc) {
+                            'n' -> '\n'
+                            'r' -> '\r'
+                            't' -> '\t'
+                            '"' -> '"'
+                            '\\' -> '\\'
+                            else -> esc
+                        },
+                    )
+                } else if (ch == '"') {
+                    closed = true
+                    break
+                } else {
+                    sb.append(ch)
+                }
+            }
+            if (!closed) return null
+            key = sb.toString()
+        }
+        '\'' -> {
+            val sb = StringBuilder()
+            i++
+            var closed = false
+            while (i < text.length) {
+                val ch = text[i++]
+                if (ch == '\'') {
+                    if (i < text.length && text[i] == '\'') {
+                        sb.append('\'')
+                        i++
+                    } else {
+                        closed = true
+                        break
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            if (!closed) return null
+            key = sb.toString()
+        }
+        else -> {
+            val colon = text.indexOf(':', i)
+            if (colon <= i) return null
+            key = text.substring(i, colon).trim()
+            if (key.isEmpty()) return null
+            i = colon
+        }
+    }
+    while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+    if (i >= text.length || text[i] != ':') return null
+    return key to (i + 1)
+}
+
+private fun isYamlSequenceLine(trimmed: String): Boolean = trimmed == "-" || trimmed.startsWith("- ") || trimmed.startsWith("-\t")
+
+private fun hasYamlDirectivePrefix(rhsTrimmed: String): Boolean =
+    rhsTrimmed.startsWith("&") || rhsTrimmed.startsWith("*") || rhsTrimmed.startsWith("!")
+
+/** Deterministically removes a top-level YAML mapping/flow/sequence section without touching sibling keys or unrelated comments. */
+internal fun stripYamlTopLevelSection(
+    yaml: String,
+    key: String,
+): String {
+    val newline = if (yaml.contains("\r\n")) "\r\n" else "\n"
+    val hadTrailingNewline = yaml.endsWith("\n")
+    val lines = yaml.replace("\r\n", "\n").split('\n').toMutableList()
+    if (hadTrailingNewline && lines.isNotEmpty() && lines.last().isEmpty()) {
+        lines.removeAt(lines.lastIndex)
+    }
+    val out = mutableListOf<String>()
+    var i = 0
+    var removed = false
+    while (i < lines.size) {
+        val line = lines[i]
+        val rhs = yamlTopLevelKeyMatch(line, key)
+        if (rhs == null) {
+            out.add(line)
+            i++
+            continue
+        }
+        removed = true
+        var flowDepth = yamlFlowDelta(rhs)
+        i++
+        while (flowDepth > 0 && i < lines.size) {
+            flowDepth += yamlFlowDelta(lines[i])
+            i++
+        }
+        val pendingTrivia = mutableListOf<String>()
+        var hitSibling = false
+        while (i < lines.size) {
+            val next = lines[i]
+            val trimmed = next.trim()
+            when {
+                trimmed.isEmpty() -> {
+                    pendingTrivia.add(next)
+                    i++
+                }
+                next[0] == ' ' || next[0] == '\t' || isYamlSequenceLine(trimmed) -> {
+                    pendingTrivia.clear()
+                    i++
+                }
+                trimmed.startsWith("#") -> {
+                    pendingTrivia.add(next)
+                    i++
+                }
+                else -> {
+                    hitSibling = true
+                    break
+                }
+            }
+        }
+        val commentLines = pendingTrivia.filter { it.trim().startsWith("#") }
+        val hadBlank = pendingTrivia.any { it.trim().isEmpty() }
+        if (hitSibling && out.isNotEmpty() && hadBlank) out.add("")
+        out.addAll(commentLines)
+    }
+    if (!removed) return yaml
+    val joined = out.joinToString(newline)
+    return if (hadTrailingNewline && joined.isNotEmpty()) joined + newline else joined
+}
+
+private fun stripYamlFlowMapEntries(
+    flowText: String,
+    excludedNames: Set<String>,
+): Pair<String, Boolean> {
+    val trimmed = flowText.trim()
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+        throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+    }
+    val inner = trimmed.substring(1, trimmed.length - 1)
+    if (inner.trim().isEmpty()) return "{}" to false
+    val parts = mutableListOf<String>()
+    var depth = 0
+    var quote: Char? = null
+    var escaped = false
+    var segStart = 0
+    for (idx in inner.indices) {
+        val ch = inner[idx]
+        if (quote != null) {
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\' && quote == '"') {
+                escaped = true
+            } else if (ch == '\'' && quote == '\'' && idx + 1 < inner.length && inner[idx + 1] == '\'') {
+                escaped = true
+            } else if (ch == quote) {
+                quote = null
+            }
+            continue
+        }
+        when (ch) {
+            '\'', '"' -> quote = ch
+            '{', '[' -> depth++
+            '}', ']' -> {
+                depth--
+                if (depth < 0) {
+                    throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+                }
+            }
+            ',' ->
+                if (depth == 0) {
+                    parts.add(inner.substring(segStart, idx))
+                    segStart = idx + 1
+                }
+        }
+    }
+    if (quote != null || depth != 0) {
+        throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+    }
+    parts.add(inner.substring(segStart))
+    val kept = mutableListOf<String>()
+    var changed = false
+    for (part in parts) {
+        val entry = part.trim()
+        if (entry.isEmpty()) continue
+        val parsed =
+            parseYamlKeyAt(entry, 0)
+                ?: throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+        val entryKey = parsed.first
+        val entryVal = entry.substring(parsed.second).trim()
+        if (entryKey == "<<" || hasYamlDirectivePrefix(entryVal)) {
+            throw ApiException("无法安全剔除含 YAML 锚点或引用的 MCP 配置，请取消勾选 MCP", 422)
+        }
+        if (entryKey in excludedNames) {
+            changed = true
+        } else {
+            kept.add(entry)
+        }
+    }
+    return if (!changed) {
+        trimmed to false
+    } else if (kept.isEmpty()) {
+        "{}" to true
+    } else {
+        "{${kept.joinToString(", ")}}" to true
+    }
+}
+
+/** Deterministically removes selected child entries from a top-level YAML block or flow mapping; fails closed on unsafe forms. */
+internal fun stripYamlSubSectionEntries(
+    yaml: String,
+    parentKey: String,
+    excludedNames: Set<String>,
+): String {
+    if (excludedNames.isEmpty()) return yaml
+    val newline = if (yaml.contains("\r\n")) "\r\n" else "\n"
+    val hadTrailingNewline = yaml.endsWith("\n")
+    val lines = yaml.replace("\r\n", "\n").split('\n').toMutableList()
+    if (hadTrailingNewline && lines.isNotEmpty() && lines.last().isEmpty()) {
+        lines.removeAt(lines.lastIndex)
+    }
+    val out = mutableListOf<String>()
+    var i = 0
+    var changed = false
+    while (i < lines.size) {
+        val line = lines[i]
+        val rhs = yamlTopLevelKeyMatch(line, parentKey)
+        if (rhs == null) {
+            out.add(line)
+            i++
+            continue
+        }
+        val rhsTrimmed = rhs.trim()
+        if (rhsTrimmed.isNotEmpty() && !rhsTrimmed.startsWith("#")) {
+            if (hasYamlDirectivePrefix(rhsTrimmed)) {
+                throw ApiException("无法安全剔除含 YAML 锚点或标签的 MCP 配置，请取消勾选 MCP", 422)
+            }
+            if (rhsTrimmed.startsWith("{")) {
+                val flowBuilder = StringBuilder(rhsTrimmed)
+                var depth = yamlFlowDelta(rhsTrimmed)
+                i++
+                while (depth > 0 && i < lines.size) {
+                    flowBuilder.append(' ').append(lines[i].trim())
+                    depth += yamlFlowDelta(lines[i])
+                    i++
+                }
+                if (depth != 0) {
+                    throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+                }
+                val (strippedFlow, flowChanged) = stripYamlFlowMapEntries(flowBuilder.toString(), excludedNames)
+                if (flowChanged) changed = true
+                out.add("$parentKey: $strippedFlow")
+                continue
+            }
+            throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+        }
+        val sectionLines = mutableListOf<String>()
+        i++
+        while (i < lines.size) {
+            val next = lines[i]
+            val trimmed = next.trim()
+            if (trimmed.isEmpty() || next[0] == ' ' || next[0] == '\t' || trimmed.startsWith("#") || isYamlSequenceLine(trimmed)) {
+                sectionLines.add(next)
+                i++
+            } else {
+                break
+            }
+        }
+        val childIndent =
+            sectionLines
+                .firstOrNull { it.trim().isNotEmpty() && !it.trim().startsWith("#") }
+                ?.let(::yamlLineIndent)
+        if (childIndent == null) {
+            out.add(line)
+            out.addAll(sectionLines)
+            continue
+        }
+        if (childIndent == 0) {
+            throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+        }
+        val keptLines = mutableListOf<String>()
+        var j = 0
+        var skipping = false
+        while (j < sectionLines.size) {
+            val secLine = sectionLines[j]
+            val trimmed = secLine.trim()
+            val indent = yamlLineIndent(secLine)
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                if (!skipping) keptLines.add(secLine)
+                j++
+                continue
+            }
+            if (indent <= childIndent) {
+                val childName = yamlChildKeyName(secLine, childIndent)
+                if (childName == null || childName == "<<") {
+                    throw ApiException("无法安全剔除指定的 MCP 配置，请取消勾选 MCP 或检查 config.yaml 格式", 422)
+                }
+                if (childName in excludedNames) {
+                    skipping = true
+                    changed = true
+                    j++
+                    continue
+                }
+                skipping = false
+            }
+            if (!skipping) keptLines.add(secLine)
+            j++
+        }
+        val hasRemainingChild = keptLines.any { it.trim().isNotEmpty() && !it.trim().startsWith("#") }
+        out.add(line)
+        if (hasRemainingChild) {
+            out.addAll(keptLines)
+        } else if (changed) {
+            out[out.lastIndex] = "$parentKey: {}"
+        }
+    }
+    if (!changed) return yaml
+    val joined = out.joinToString(newline)
+    return if (hadTrailingNewline && joined.isNotEmpty()) joined + newline else joined
+}
+
+internal fun stripMcpJsonServers(
+    jsonText: String,
+    excludedNames: Set<String>,
+): String {
+    if (excludedNames.isEmpty()) return jsonText
+    val parsed =
+        try {
+            StrictJsonReader(jsonText.trim()).read() as? JSONObject
+        } catch (_: Exception) {
+            null
+        } ?: throw ApiException("无法安全解析 mcp.json 以剔除指定 MCP 服务，已中止导出", 422)
+    var changed = false
+    for (containerKey in listOf("mcpServers", "mcp_servers")) {
+        if (!parsed.has(containerKey) || parsed.isNull(containerKey)) continue
+        val servers =
+            parsed.optJSONObject(containerKey)
+                ?: throw ApiException("无法安全解析 mcp.json 以剔除指定 MCP 服务，已中止导出", 422)
+        for (name in excludedNames) {
+            if (servers.has(name)) {
+                servers.remove(name)
+                changed = true
+            }
+        }
+    }
+    return if (changed) parsed.toString(2) else jsonText
 }

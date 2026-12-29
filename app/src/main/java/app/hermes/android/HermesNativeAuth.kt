@@ -52,6 +52,7 @@ internal class HermesNativeAuth(
     private val origin: HttpUrl,
     transport: OkHttpClient,
     private val store: NativeCredentialStore,
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     init {
         require(origin.isHttps && origin.username.isEmpty() && origin.password.isEmpty() && origin == origin.resolve("/"))
@@ -80,6 +81,9 @@ internal class HermesNativeAuth(
     val upgradeOwner = current?.takeIf { it.beforeProviderIsolation }?.account
     private var login: Job? = null
     private var rotating: CompletableFuture<NativeCredentials?>? = null
+    private var refreshBlockedUntilMs: Long? = null
+    private var refreshBlockedCode: Int? = null
+    private var refreshBackoffFailures: Int = 0
 
     // An open response body or upgraded socket outlives its interceptor. Keep its call
     // revocable for as long as the transport still owns it, without retaining completed calls.
@@ -106,14 +110,22 @@ internal class HermesNativeAuth(
         return current
     }
 
-    private fun servicesForOrigin() = ServiceAvailability(loopback = DashboardServer(origin).networkPath == ServicePath.LOOPBACK)
+    private fun servicesForOrigin() =
+        ServiceAvailability(loopback = DashboardServer(origin).networkPath == ServicePath.LOOPBACK, elapsed = elapsedMs)
 
     private fun resetServices() {
         services.retire()
         if (active) services = servicesForOrigin()
     }
 
+    private fun clearRefreshBackoffLocked() {
+        refreshBlockedUntilMs = null
+        refreshBlockedCode = null
+        refreshBackoffFailures = 0
+    }
+
     private fun clearCredentials() {
+        synchronized(lock) { clearRefreshBackoffLocked() }
         resetServices()
         current = null
         store.write(null)
@@ -223,6 +235,7 @@ internal class HermesNativeAuth(
         generation++
         rotating?.completeExceptionally(IOException("登录状态已更改"))
         rotating = null
+        clearRefreshBackoffLocked()
         gateways.forEach(NativeGateway::invalidateAuthentication)
         resetServices()
         return pending.toList().also { pending.clear() }
@@ -236,8 +249,8 @@ internal class HermesNativeAuth(
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
-            .addInterceptor(::intercept)
             .addInterceptor { chain -> services.observeHermes(chain, origin) }
+            .addInterceptor(::intercept)
             .addNetworkInterceptor { chain ->
                 verifyNativeWriteGuard(chain.request())
                 val attempt = chain.request().tag(NativeWriteAttempt::class.java)
@@ -245,7 +258,21 @@ internal class HermesNativeAuth(
                 chain.proceed(chain.request())
             }.build()
 
-    private fun intercept(chain: Interceptor.Chain): Response {
+    private fun intercept(chain: Interceptor.Chain): Response =
+        try {
+            interceptInternal(chain)
+        } catch (deferred: ServiceReadDeferred) {
+            throw DeferredServiceReadIOException(deferred)
+        } catch (backoff: AuthRefreshBackoffException) {
+            throw AuthRefreshBackoffIOException(backoff)
+        } catch (wrapped: AuthRefreshBackoffIOException) {
+            throw wrapped
+        } catch (api: ApiException) {
+            // OkHttp async enqueue() rethrows non-IOException from interceptors to UncaughtExceptionHandler.
+            throw NativeWriteGuardAbortedException(api)
+        }
+
+    private fun interceptInternal(chain: Interceptor.Chain): Response {
         val request = chain.request()
         if (request.header("Upgrade")?.equals("websocket", ignoreCase = true) == true) {
             throw IOException("原生聊天升级需要单次票据")
@@ -277,7 +304,7 @@ internal class HermesNativeAuth(
         if (request.method !in setOf("GET", "HEAD") || request.header("Upgrade") != null) {
             throw IOException("登录已续期，请重试刚才的操作")
         }
-        return send(chain, expected, renewed) ?: throw IOException("服务器未接受续期后的登录，请重新登录。")
+        return send(chain, expected, renewed) ?: throw RenewedAuthenticationRejectedException()
     }
 
     /** A rejected renewable token returns null so the caller can try one rotation. */
@@ -322,7 +349,45 @@ internal class HermesNativeAuth(
             synchronized(lock) {
                 requireGeneration(expected)
                 if (current !== rejected) return current
-                rotating.also { if (it == null) rotating = flight }
+                val inFlight = rotating
+                if (inFlight != null) {
+                    inFlight
+                } else {
+                    val nowMs = elapsedMs()
+                    val blockedUntil = refreshBlockedUntilMs
+                    if (blockedUntil != null && nowMs < blockedUntil) {
+                        throw AuthRefreshBackoffException(
+                            httpCode = refreshBlockedCode ?: 429,
+                            retryAfterMs = (blockedUntil - nowMs).coerceAtLeast(1L),
+                            message = "Hermes 暂时无法续期登录，请稍后重试",
+                        )
+                    }
+                    val refreshTarget = services.rest("/api/auth/native/refresh", "POST")
+                    val serviceState = services.state(refreshTarget)
+                    val serviceWait = services.remainingRetryAfterMs(refreshTarget)
+                    if (serviceWait != null && serviceWait > 0L) {
+                        when {
+                            serviceState.issue == ServiceIssue.RATE_LIMITED ->
+                                throw AuthRefreshBackoffException(
+                                    httpCode = 429,
+                                    retryAfterMs = serviceWait,
+                                    message = "Hermes 暂时无法续期登录，请稍后重试",
+                                )
+                            serviceState.issue == ServiceIssue.SERVER && services.isServerDelayed(refreshTarget) ->
+                                throw AuthRefreshBackoffException(
+                                    httpCode = 503,
+                                    retryAfterMs = serviceWait,
+                                    message = "Hermes 暂时无法续期登录，请稍后重试",
+                                )
+                            else ->
+                                throw DeferredServiceReadIOException(
+                                    ServiceReadDeferred(serviceState.issue ?: ServiceIssue.CONNECTION, serviceState.retryAtMs),
+                                )
+                        }
+                    }
+                    rotating = flight
+                    null
+                }
             }
         if (existing != null) return existing.awaitRefresh()
         val call = protocol.refreshCall(rejected)
@@ -338,6 +403,7 @@ internal class HermesNativeAuth(
             synchronized(lock) {
                 requireGeneration(expected)
                 if (current !== rejected) throw IOException("登录状态已更改")
+                clearRefreshBackoffLocked()
                 store.write(renewed)
                 if (renewed == null) resetServices()
                 current = renewed
@@ -345,6 +411,18 @@ internal class HermesNativeAuth(
             }
             return renewed
         } catch (e: Exception) {
+            if (e is AuthRefreshBackoffException) {
+                synchronized(lock) {
+                    if (generation == expected) {
+                        refreshBackoffFailures = (refreshBackoffFailures + 1).coerceAtMost(6)
+                        val fallbackBackoff = (3_000L shl (refreshBackoffFailures - 1)).coerceAtMost(60_000L)
+                        val waitMs = maxOf(e.retryAfterMs?.coerceIn(0L, 86_400_000L) ?: 0L, fallbackBackoff)
+                        val nextUntil = elapsedMs() + waitMs
+                        refreshBlockedUntilMs = refreshBlockedUntilMs?.let { maxOf(it, nextUntil) } ?: nextUntil
+                        refreshBlockedCode = e.httpCode
+                    }
+                }
+            }
             flight.completeExceptionally(e)
             throw e
         } finally {
@@ -359,7 +437,15 @@ internal class HermesNativeAuth(
         try {
             get()
         } catch (e: ExecutionException) {
-            throw e.cause as? IOException ?: IOException("登录续期失败")
+            when (val cause = e.cause) {
+                is DeferredServiceReadIOException -> throw cause
+                is AuthRefreshBackoffIOException -> throw cause
+                is ServiceReadDeferred -> throw DeferredServiceReadIOException(cause)
+                is AuthRefreshBackoffException -> throw AuthRefreshBackoffIOException(cause)
+                is ApiException -> throw cause
+                is IOException -> throw cause
+                else -> throw IOException("登录续期失败")
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             throw IOException("登录续期已中断")

@@ -46,6 +46,7 @@ internal object AndroidUpdates {
     internal const val ACTION_INSTALL_STATUS = "app.hermes.android.action.UPDATE_INSTALL_STATUS"
     internal const val ACTION_PAUSE_DOWNLOAD = "app.hermes.android.action.UPDATE_PAUSE_DOWNLOAD"
     internal const val EXTRA_FILE_ID = "update_file_id"
+    internal const val EXTRA_INSTALL_SESSION_ID = "update_install_session_id"
     internal const val EXTRA_VERSION_LABEL = "update_version_label"
     internal const val EXTRA_DOWNLOADED_BYTES = "update_downloaded_bytes"
     internal const val EXTRA_TOTAL_BYTES = "update_total_bytes"
@@ -59,6 +60,8 @@ internal object AndroidUpdates {
     private const val PREFS_NAME = "app_updates"
     private const val PREFERENCE = "auto_updates_opt_in"
     private const val PENDING_INSTALL_KEY = "pending_install_after_permission"
+    private const val ACTIVE_INSTALL_SESSION_ID_KEY = "active_install_session_id"
+    private const val ACTIVE_INSTALL_FILE_ID_KEY = "active_install_file_id"
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     @Volatile private var instance: AppUpdates? = null
@@ -161,6 +164,14 @@ internal object AndroidUpdates {
             }
         scope.launch { store.migrateLegacyCache(legacyCacheDir) }
         val publisher by lazy { signedByPublisher(app) }
+        val initialSessionId = settings.getInt(ACTIVE_INSTALL_SESSION_ID_KEY, PackageInstaller.SessionInfo.INVALID_ID)
+        val initialSessionFileId = settings.getString(ACTIVE_INSTALL_FILE_ID_KEY, null)
+        val initialActiveSession =
+            if (initialSessionId != PackageInstaller.SessionInfo.INVALID_ID && !initialSessionFileId.isNullOrBlank()) {
+                ActiveInstallSession(initialSessionId, initialSessionFileId)
+            } else {
+                null
+            }
         return AppUpdates(
             scope,
             BuildConfig.VERSION_CODE.toLong(),
@@ -190,7 +201,50 @@ internal object AndroidUpdates {
                         if (fileId == null) remove(PENDING_INSTALL_KEY) else putString(PENDING_INSTALL_KEY, fileId)
                     }.apply()
             },
+            initialActiveInstallSession = initialActiveSession,
+            persistActiveInstallSession = { session ->
+                persistActiveInstallSession(app, session)
+            },
+            abandonInstallSession = { sessionId, fileId ->
+                cancelInstallConfirmationNotification(app, sessionId, fileId)
+                runCatching { app.packageManager.packageInstaller.abandonSession(sessionId) }
+            },
         )
+    }
+
+    private fun clearActiveInstallSessionIfMatches(
+        app: Context,
+        sessionId: Int,
+        fileId: String,
+    ) {
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val storedId = prefs.getInt(ACTIVE_INSTALL_SESSION_ID_KEY, PackageInstaller.SessionInfo.INVALID_ID)
+        val storedFile = prefs.getString(ACTIVE_INSTALL_FILE_ID_KEY, null)
+        if (storedId == sessionId && storedFile == fileId) {
+            prefs
+                .edit()
+                .remove(ACTIVE_INSTALL_SESSION_ID_KEY)
+                .remove(ACTIVE_INSTALL_FILE_ID_KEY)
+                .apply()
+        }
+    }
+
+    private fun persistActiveInstallSession(
+        app: Context,
+        session: ActiveInstallSession?,
+    ) {
+        app
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .apply {
+                if (session == null) {
+                    remove(ACTIVE_INSTALL_SESSION_ID_KEY)
+                    remove(ACTIVE_INSTALL_FILE_ID_KEY)
+                } else {
+                    putInt(ACTIVE_INSTALL_SESSION_ID_KEY, session.sessionId)
+                    putString(ACTIVE_INSTALL_FILE_ID_KEY, session.fileId)
+                }
+            }.apply()
     }
 
     @Volatile
@@ -231,12 +285,40 @@ internal object AndroidUpdates {
                 } == true
         }.getOrDefault(false)
 
+    internal fun installNotificationTag(
+        sessionId: Int,
+        fileId: String,
+    ): String = "install:$sessionId:$fileId"
+
+    internal fun cancelInstallConfirmationNotification(
+        context: Context,
+        sessionId: Int,
+        fileId: String,
+    ) {
+        runCatching {
+            context.applicationContext
+                .getSystemService(NotificationManager::class.java)
+                ?.cancel(installNotificationTag(sessionId, fileId), INSTALL_NOTIFICATION_ID)
+        }
+    }
+
     internal fun postInstallConfirmationNotification(
         context: Context,
         confirmIntent: Intent,
         target: ClientRelease?,
+        sessionId: Int? = null,
+        updates: AppUpdates? = null,
+        fileId: String? = target?.fileId,
     ): Boolean {
         val app = context.applicationContext
+        val resolvedFileId = fileId?.takeIf(String::isNotBlank) ?: target?.fileId
+        if (sessionId != null &&
+            !resolvedFileId.isNullOrBlank() &&
+            updates != null &&
+            !updates.matchesActiveInstallSession(sessionId, resolvedFileId)
+        ) {
+            return false
+        }
         if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             return false
         }
@@ -254,7 +336,7 @@ internal object AndroidUpdates {
         val pending =
             PendingIntent.getActivity(
                 app,
-                INSTALL_NOTIFICATION_ID,
+                sessionId ?: INSTALL_NOTIFICATION_ID,
                 confirmIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -274,8 +356,18 @@ internal object AndroidUpdates {
                 .setAutoCancel(true)
                 .setContentIntent(pending)
                 .build()
+        val tag =
+            if (sessionId != null && !resolvedFileId.isNullOrBlank()) {
+                installNotificationTag(sessionId, resolvedFileId)
+            } else {
+                null
+            }
         return runCatching {
-            manager.notify(INSTALL_NOTIFICATION_ID, notification)
+            if (tag != null) {
+                manager.notify(tag, INSTALL_NOTIFICATION_ID, notification)
+            } else {
+                manager.notify(INSTALL_NOTIFICATION_ID, notification)
+            }
             true
         }.getOrDefault(false)
     }
@@ -287,30 +379,143 @@ internal object AndroidUpdates {
         updates: AppUpdates?,
         isForeground: Boolean = isAppProcessForeground(context),
         startConfirmActivity: (Intent) -> Unit = { intent -> context.startActivity(intent) },
-        postFallbackNotification: (Intent) -> Boolean = { intent ->
-            postInstallConfirmationNotification(context, intent, target)
-        },
+        postFallbackNotification: ((Intent) -> Boolean)? = null,
+        fileId: String? = target?.fileId,
+        sessionId: Int? = null,
     ): Boolean {
         if (updates != null && target != null) updates.setPreparingInstall(target, false)
         if (confirmIntent == null) {
-            updates?.reportInstallOutcome(target, "系统未返回安装确认页面，请重试")
+            updates?.reportInstallOutcome(
+                target = target,
+                error = "系统未返回安装确认页面，请重试",
+                fileId = fileId,
+                sessionId = sessionId,
+            )
             return false
+        }
+        val notifyFallback: (Intent) -> Boolean = { intent ->
+            postFallbackNotification?.invoke(intent)
+                ?: postInstallConfirmationNotification(
+                    context = context,
+                    confirmIntent = intent,
+                    target = target,
+                    sessionId = sessionId,
+                    updates = updates,
+                    fileId = fileId,
+                )
         }
         confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (isForeground) {
             val launched = runCatching { startConfirmActivity(confirmIntent) }
             if (launched.isSuccess) return true
-            if (postFallbackNotification(confirmIntent)) return true
+            if (notifyFallback(confirmIntent)) return true
             updates?.reportInstallOutcome(
-                target,
-                "未能打开系统安装确认界面，请返回应用重试",
-                launched.exceptionOrNull() as? Exception,
+                target = target,
+                error = "未能打开系统安装确认界面，请返回应用重试",
+                failure = launched.exceptionOrNull() as? Exception,
+                fileId = fileId,
+                sessionId = sessionId,
             )
             return false
         }
-        if (postFallbackNotification(confirmIntent)) return true
-        updates?.reportInstallOutcome(target, "应用处于后台，请返回应用再次点击「立即安装」")
+        if (notifyFallback(confirmIntent)) return true
+        updates?.reportInstallOutcome(
+            target = target,
+            error = "应用处于后台，请返回应用再次点击「立即安装」",
+            fileId = fileId,
+            sessionId = sessionId,
+        )
         return false
+    }
+
+    internal fun dispatchInstallStatusValues(
+        action: String?,
+        sessionId: Int,
+        fileId: String?,
+        status: Int,
+        statusMessage: String?,
+        updates: AppUpdates?,
+        onPendingUserAction: (ClientRelease?) -> Boolean,
+        cancelInstallNotification: () -> Unit,
+    ): Boolean {
+        if (action != ACTION_INSTALL_STATUS) return false
+        if (updates == null || !updates.matchesActiveInstallSession(sessionId, fileId)) return false
+        val target =
+            updates.state.value.release
+                ?.takeIf { it.fileId == fileId }
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            return onPendingUserAction(target)
+        }
+        cancelInstallNotification()
+        val message = installSessionErrorMessage(status, statusMessage)
+        updates.reportInstallOutcome(
+            target = target,
+            error = message,
+            failure = if (message != null) UpdateFailure(UpdateIssue.Unavailable) else null,
+            fileId = fileId,
+            sessionId = sessionId,
+        )
+        return true
+    }
+
+    internal fun dispatchInstallStatus(
+        context: Context,
+        intent: Intent,
+        updates: AppUpdates? = get(context),
+        isForeground: Boolean = isAppProcessForeground(context),
+        startConfirmActivity: (Intent) -> Unit = { confirm -> context.startActivity(confirm) },
+        postFallbackNotification: ((Intent, ClientRelease?) -> Boolean)? = null,
+        cancelInstallNotification: () -> Unit = {
+            val sid =
+                intent.getIntExtra(
+                    PackageInstaller.EXTRA_SESSION_ID,
+                    intent.getIntExtra(EXTRA_INSTALL_SESSION_ID, PackageInstaller.SessionInfo.INVALID_ID),
+                )
+            val fid = intent.getStringExtra(EXTRA_FILE_ID)
+            if (sid != PackageInstaller.SessionInfo.INVALID_ID && !fid.isNullOrBlank()) {
+                cancelInstallConfirmationNotification(context, sid, fid)
+            }
+        },
+    ): Boolean {
+        val sessionId =
+            intent.getIntExtra(
+                PackageInstaller.EXTRA_SESSION_ID,
+                intent.getIntExtra(EXTRA_INSTALL_SESSION_ID, PackageInstaller.SessionInfo.INVALID_ID),
+            )
+        val fileId = intent.getStringExtra(EXTRA_FILE_ID)
+        return dispatchInstallStatusValues(
+            action = intent.action,
+            sessionId = sessionId,
+            fileId = fileId,
+            status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
+            statusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
+            updates = updates,
+            onPendingUserAction = { target ->
+                val confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                handlePendingUserActionInstall(
+                    context = context,
+                    confirmIntent = confirmIntent,
+                    target = target,
+                    updates = updates,
+                    isForeground = isForeground,
+                    startConfirmActivity = startConfirmActivity,
+                    postFallbackNotification = { confirm ->
+                        postFallbackNotification?.invoke(confirm, target)
+                            ?: postInstallConfirmationNotification(
+                                context = context,
+                                confirmIntent = confirm,
+                                target = target,
+                                sessionId = sessionId,
+                                updates = updates,
+                                fileId = fileId,
+                            )
+                    },
+                    fileId = fileId,
+                    sessionId = sessionId,
+                )
+            },
+            cancelInstallNotification = cancelInstallNotification,
+        )
     }
 
     internal fun buildDownloadNotification(
@@ -319,6 +524,7 @@ internal object AndroidUpdates {
         downloaded: Long,
         total: Long,
         bps: Long,
+        fileId: String? = null,
     ): Notification {
         val percent = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
         val speed = formatTransferSpeed(bps)
@@ -331,11 +537,17 @@ internal object AndroidUpdates {
                 }
                 if (speed.isNotEmpty()) append(" · $speed")
             }
+        val pauseActionIntent =
+            Intent(context, AppUpdateDownloadService::class.java)
+                .setAction(ACTION_PAUSE_DOWNLOAD)
+                .apply {
+                    if (!fileId.isNullOrBlank()) putExtra(EXTRA_FILE_ID, fileId)
+                }
         val pauseIntent =
             PendingIntent.getService(
                 context,
                 0,
-                Intent(context, AppUpdateDownloadService::class.java).setAction(ACTION_PAUSE_DOWNLOAD),
+                pauseActionIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         val openApp =
@@ -378,6 +590,7 @@ internal object AndroidUpdates {
             lastDownloadNotifyMs = now
             val intent =
                 Intent(app, AppUpdateDownloadService::class.java)
+                    .putExtra(EXTRA_FILE_ID, target.fileId)
                     .putExtra(EXTRA_VERSION_LABEL, version)
                     .putExtra(EXTRA_DOWNLOADED_BYTES, downloaded)
                     .putExtra(EXTRA_TOTAL_BYTES, total)
@@ -391,7 +604,10 @@ internal object AndroidUpdates {
         runCatching {
             app
                 .getSystemService(NotificationManager::class.java)
-                ?.notify(DOWNLOAD_NOTIFICATION_ID, buildDownloadNotification(app, version, downloaded, total, bps))
+                ?.notify(
+                    DOWNLOAD_NOTIFICATION_ID,
+                    buildDownloadNotification(app, version, downloaded, total, bps, fileId = target.fileId),
+                )
         }
     }
 
@@ -484,12 +700,11 @@ internal object AndroidUpdates {
         file: File,
         target: ClientRelease,
     ) {
-        val installer = app.packageManager.packageInstaller
-        runCatching {
-            installer.mySessions.forEach { info ->
-                runCatching { installer.abandonSession(info.sessionId) }
-            }
+        val activeUpdates = get(app)
+        if (activeUpdates != null && activeUpdates.isWithdrawn(target.fileId)) {
+            throw CancellationException("安装包已撤回")
         }
+        val installer = app.packageManager.packageInstaller
         val params =
             PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(app.packageName)
@@ -498,17 +713,47 @@ internal object AndroidUpdates {
             }
         val sessionId = installer.createSession(params)
         var committed = false
+        val copyHandle =
+            if (activeUpdates != null) {
+                activeUpdates.beginInstallSessionCopy(sessionId, target.fileId)
+                    ?: run {
+                        runCatching { installer.abandonSession(sessionId) }
+                        throw CancellationException("安装包已撤回或已被新版本替换")
+                    }
+            } else {
+                persistActiveInstallSession(app, ActiveInstallSession(sessionId, target.fileId))
+                null
+            }
         try {
             installer.openSession(sessionId).use { session ->
                 session.openWrite("base.apk", 0L, file.length()).use { out ->
                     file.inputStream().use { input ->
-                        input.copyTo(out, bufferSize = 128 * 1024)
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            if (copyHandle?.cancelled == true ||
+                                (activeUpdates != null && !activeUpdates.matchesActiveInstallSession(sessionId, target.fileId))
+                            ) {
+                                throw CancellationException("安装包已撤回或已被新版本替换")
+                            }
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (copyHandle?.cancelled == true ||
+                                (activeUpdates != null && !activeUpdates.matchesActiveInstallSession(sessionId, target.fileId))
+                            ) {
+                                throw CancellationException("安装包已撤回或已被新版本替换")
+                            }
+                            out.write(buffer, 0, read)
+                        }
                     }
                     session.fsync(out)
+                }
+                if (activeUpdates != null && !activeUpdates.canCommitInstallSession(sessionId, target.fileId)) {
+                    throw CancellationException("安装包已撤回或已被新版本替换")
                 }
                 val statusIntent =
                     Intent(ACTION_INSTALL_STATUS)
                         .setComponent(ComponentName(app, AppUpdateInstallReceiver::class.java))
+                        .putExtra(EXTRA_INSTALL_SESSION_ID, sessionId)
                         .putExtra(EXTRA_FILE_ID, target.fileId)
                 val pending =
                     PendingIntent.getBroadcast(
@@ -522,6 +767,12 @@ internal object AndroidUpdates {
             }
         } finally {
             if (!committed) {
+                cancelInstallConfirmationNotification(app, sessionId, target.fileId)
+                if (activeUpdates != null) {
+                    activeUpdates.clearActiveInstallSession(sessionId = sessionId, fileId = target.fileId)
+                } else {
+                    clearActiveInstallSessionIfMatches(app, sessionId, target.fileId)
+                }
                 runCatching { installer.abandonSession(sessionId) }
             }
         }
@@ -549,32 +800,7 @@ class AppUpdateInstallReceiver : BroadcastReceiver() {
         context: Context,
         intent: Intent,
     ) {
-        if (intent.action != AndroidUpdates.ACTION_INSTALL_STATUS) return
-        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        val fileId = intent.getStringExtra(AndroidUpdates.EXTRA_FILE_ID)
-        val updates = AndroidUpdates.get(context)
-        val target =
-            updates
-                ?.state
-                ?.value
-                ?.release
-                ?.takeIf { fileId == null || it.fileId == fileId }
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            val confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-            AndroidUpdates.handlePendingUserActionInstall(
-                context = context,
-                confirmIntent = confirmIntent,
-                target = target,
-                updates = updates,
-            )
-            return
-        }
-        val message = AndroidUpdates.installSessionErrorMessage(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
-        updates?.reportInstallOutcome(
-            target,
-            message,
-            if (message != null) UpdateFailure(UpdateIssue.Unavailable) else null,
-        )
+        AndroidUpdates.dispatchInstallStatus(context, intent)
     }
 }
 
@@ -588,7 +814,7 @@ class AppUpdateDownloadService : Service() {
         startId: Int,
     ): Int {
         if (intent?.action == AndroidUpdates.ACTION_PAUSE_DOWNLOAD) {
-            AndroidUpdates.get(applicationContext)?.pauseManualDownload()
+            AndroidUpdates.get(applicationContext)?.pauseManualDownload(intent.getStringExtra(AndroidUpdates.EXTRA_FILE_ID))
             AndroidUpdates.markDownloadServiceStopped()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -605,11 +831,12 @@ class AppUpdateDownloadService : Service() {
                 description = "手动下载新版 Hermes Android 安装包时显示进度"
             },
         )
+        val fileId = intent?.getStringExtra(AndroidUpdates.EXTRA_FILE_ID)
         val version = intent?.getStringExtra(AndroidUpdates.EXTRA_VERSION_LABEL).orEmpty()
         val downloaded = intent?.getLongExtra(AndroidUpdates.EXTRA_DOWNLOADED_BYTES, 0L) ?: 0L
         val total = intent?.getLongExtra(AndroidUpdates.EXTRA_TOTAL_BYTES, 0L) ?: 0L
         val bps = intent?.getLongExtra(AndroidUpdates.EXTRA_BYTES_PER_SECOND, 0L) ?: 0L
-        val notification = AndroidUpdates.buildDownloadNotification(this, version, downloaded, total, bps)
+        val notification = AndroidUpdates.buildDownloadNotification(this, version, downloaded, total, bps, fileId = fileId)
         runCatching {
             startForeground(
                 AndroidUpdates.DOWNLOAD_NOTIFICATION_ID,

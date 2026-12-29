@@ -539,4 +539,174 @@ class AgentDistributionTest {
             assertEquals("proc-9", calls[6].third.getString("process_id"))
             assertTrue(calls.none { it.second == "process.stop" })
         }
+
+    @Test
+    fun exportScrubberExcludesLogsAndStripsMcpServersFromConfigYamlAndMcpJson() =
+        runTest {
+            val rawConfigYaml =
+                """
+                model: claude-sonnet-4-6
+                provider: anthropic
+                mcp_servers:
+                  keep-mcp:
+                    command: npx
+                    args: ["-y", "keep-server"]
+                  secret-mcp:
+                    url: https://secret.example/mcp
+                    headers:
+                      Authorization: Bearer sk-secret-1234567890
+                display:
+                  compact: true
+                """.trimIndent() + "\n"
+            val rawMcpJson =
+                """
+                {
+                  "mcpServers": {
+                    "keep-mcp": {"command": "npx"},
+                    "secret-mcp": {"url": "https://secret.example/mcp"}
+                  }
+                }
+                """.trimIndent()
+            val rawArchive =
+                TarGzCodec.writeTarGz(
+                    listOf(
+                        TarArchiveEntry("work/SOUL.md", '0'.code.toByte(), "# Work".encodeToByteArray()),
+                        TarArchiveEntry("work/config.yaml", '0'.code.toByte(), rawConfigYaml.encodeToByteArray()),
+                        TarArchiveEntry("work/mcp.json", '0'.code.toByte(), rawMcpJson.encodeToByteArray()),
+                        TarArchiveEntry("work/logs/gateway.log", '0'.code.toByte(), "secret log line".encodeToByteArray()),
+                        TarArchiveEntry("work/logs/agent.log", '0'.code.toByte(), "agent trace".encodeToByteArray()),
+                        TarArchiveEntry("work/nested/debug.log", '0'.code.toByte(), "nested trace".encodeToByteArray()),
+                    ),
+                )
+
+            // B100 + B101: includeMcp = false excludes logs/*.log, mcp.json, AND mcp_servers block from config.yaml.
+            val noMcp = scrubProfileArchive(rawArchive, AgentExportSelection(includeMcp = false))
+            val noMcpEntries = TarGzCodec.readTarGz(noMcp.archiveBytes).associateBy { it.path }
+            assertFalse("work/logs/gateway.log" in noMcpEntries)
+            assertFalse("work/logs/agent.log" in noMcpEntries)
+            assertFalse("work/nested/debug.log" in noMcpEntries)
+            assertTrue("logs/gateway.log" in noMcp.report.excludedFiles)
+            assertTrue("logs/agent.log" in noMcp.report.excludedFiles)
+            assertFalse("work/mcp.json" in noMcpEntries)
+            val cleanedYaml = noMcpEntries.getValue("work/config.yaml").bytes.decodeToString()
+            assertFalse(cleanedYaml.contains("mcp_servers"))
+            assertFalse(cleanedYaml.contains("secret-mcp"))
+            assertTrue(cleanedYaml.contains("model: claude-sonnet-4-6"))
+            assertTrue(cleanedYaml.contains("provider: anthropic"))
+            assertTrue(cleanedYaml.contains("display:"))
+            assertTrue("config.yaml" in noMcp.report.scrubbedFiles)
+
+            // Selective per-server MCP exclusion strips secret-mcp from both config.yaml and mcp.json.
+            val partialMcp =
+                scrubProfileArchive(
+                    rawArchive,
+                    AgentExportSelection(includeMcp = true, excludedMcpServers = setOf("secret-mcp")),
+                )
+            val partialEntries = TarGzCodec.readTarGz(partialMcp.archiveBytes).associateBy { it.path }
+            val partialYaml = partialEntries.getValue("work/config.yaml").bytes.decodeToString()
+            assertTrue(partialYaml.contains("keep-mcp:"))
+            assertFalse(partialYaml.contains("secret-mcp:"))
+            val partialMcpJson = JSONObject(partialEntries.getValue("work/mcp.json").bytes.decodeToString())
+            assertTrue(partialMcpJson.getJSONObject("mcpServers").has("keep-mcp"))
+            assertFalse(partialMcpJson.getJSONObject("mcpServers").has("secret-mcp"))
+
+            // Flow-style inline mcp_servers: { ... } stripped cleanly without disturbing siblings or unrelated comments.
+            val flowStripped =
+                stripYamlTopLevelSection(
+                    "model: gpt-5\nmcp_servers: {\n  a: 1\n}\n\n# Display section\nprovider: openai\n",
+                    "mcp_servers",
+                )
+            assertEquals("model: gpt-5\n\n# Display section\nprovider: openai\n", flowStripped)
+
+            // H2 / L3: zero-indented sequence under mcp_servers is removed while preserving sibling.
+            val seqStripped =
+                stripYamlTopLevelSection(
+                    "model: gpt-5\nmcp_servers:\n- secret-item\nprovider: openai\n",
+                    "mcp_servers",
+                )
+            assertEquals("model: gpt-5\nprovider: openai\n", seqStripped)
+
+            // H2: col-0 comment inside excluded block must NOT leak subsequent indented lines; quoted colon keys work.
+            val trickyYaml =
+                """
+                model: claude-sonnet-4-6
+                mcp_servers:
+                  "my:mcp":
+                    url: https://secret.example/mcp
+                # col-0 comment inside excluded entry
+                    headers:
+                      Authorization: Bearer sk-secret-leak
+                  keep-mcp:
+                    command: npx
+                display:
+                  compact: true
+                """.trimIndent() + "\n"
+            val trickyStripped = stripYamlSubSectionEntries(trickyYaml, "mcp_servers", setOf("my:mcp"))
+            assertFalse(trickyStripped.contains("my:mcp"))
+            assertFalse(trickyStripped.contains("sk-secret-leak"))
+            assertFalse(trickyStripped.contains("headers:"))
+            assertTrue(trickyStripped.contains("keep-mcp:"))
+            assertTrue(trickyStripped.contains("display:"))
+
+            // H2: flow map selective removal & quoted colon key.
+            val flowPartial =
+                stripYamlSubSectionEntries(
+                    "mcp_servers: { \"my:mcp\": { url: https://secret.example }, keep: { cmd: npx } }\n",
+                    "mcp_servers",
+                    setOf("my:mcp"),
+                )
+            assertFalse(flowPartial.contains("my:mcp"))
+            assertTrue(flowPartial.contains("keep: { cmd: npx }"))
+
+            // H2: anchor & invalid mcp.json fail closed (ApiException 422).
+            val anchorErr =
+                runCatching {
+                    stripYamlSubSectionEntries("mcp_servers: &mcps\n  secret:\n    url: x\n", "mcp_servers", setOf("secret"))
+                }.exceptionOrNull() as? ApiException
+            assertEquals(422, anchorErr?.httpCode)
+            val badJsonErr =
+                runCatching {
+                    stripMcpJsonServers("{not-valid-json", setOf("secret"))
+                }.exceptionOrNull() as? ApiException
+            assertEquals(422, badJsonErr?.httpCode)
+
+            // #1094: ProfileArchiveRules intentionally excludes config.yaml.bak before body filtering;
+            // verify backup file is omitted while normal config.yaml obeys includeMcp selection and content scrubbing.
+            val bakArchive =
+                TarGzCodec.writeTarGz(
+                    listOf(
+                        TarArchiveEntry("work/SOUL.md", '0'.code.toByte(), "# Work".encodeToByteArray()),
+                        TarArchiveEntry("work/config.yaml", '0'.code.toByte(), rawConfigYaml.encodeToByteArray()),
+                        TarArchiveEntry("work/config.yaml.bak", '0'.code.toByte(), rawConfigYaml.encodeToByteArray()),
+                    ),
+                )
+            val bakNoMcp = scrubProfileArchive(bakArchive, AgentExportSelection(includeMcp = false))
+            val bakNoMcpEntries = TarGzCodec.readTarGz(bakNoMcp.archiveBytes).associateBy { it.path }
+            assertFalse("work/config.yaml.bak" in bakNoMcpEntries)
+            assertTrue("config.yaml.bak" in bakNoMcp.report.excludedFiles)
+            val normalNoMcp = bakNoMcpEntries.getValue("work/config.yaml").bytes.decodeToString()
+            assertFalse(normalNoMcp.contains("mcp_servers"))
+            assertTrue(normalNoMcp.contains("model: claude-sonnet-4-6"))
+
+            val bakWithMcp = scrubProfileArchive(bakArchive, AgentExportSelection(includeMcp = true))
+            val bakWithMcpEntries = TarGzCodec.readTarGz(bakWithMcp.archiveBytes).associateBy { it.path }
+            assertFalse("work/config.yaml.bak" in bakWithMcpEntries)
+            assertTrue("config.yaml.bak" in bakWithMcp.report.excludedFiles)
+            val normalWithMcp = bakWithMcpEntries.getValue("work/config.yaml").bytes.decodeToString()
+            assertTrue(normalWithMcp.contains("mcp_servers:"))
+            assertTrue(normalWithMcp.contains("keep-mcp:"))
+
+            // #1019: executeBinary write guard abort unwraps original cause with zero HTTP requests.
+            MockWebServer().use { server ->
+                val guarded =
+                    AgentDistributionClient(
+                        server.url("/"),
+                        httpClient,
+                        beforeWrite = { throw ApiException("owner changed", 403) },
+                    )
+                val err = runCatching { guarded.downloadProfileArchive("work") }.exceptionOrNull() as? ApiException
+                assertEquals(403, err?.httpCode)
+                assertEquals(0, server.requestCount)
+            }
+        }
 }

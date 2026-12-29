@@ -20,11 +20,45 @@ class ProfileRoutingTest {
             assertEquals(route.grant, later.grant)
         }
         assertFalse(sample.summary().toString().contains(sample.key))
-        assertFalse(sample.copy(route = route).summary().toString().contains(route.grant))
+        assertFalse(
+            sample
+                .copy(route = route)
+                .summary()
+                .toString()
+                .contains(route.grant),
+        )
         val previous = sample.copy(route = route)
         assertEquals(route, previous.edit(sample.url, "b", sample.key, "Example").route)
         assertNull(previous.edit(sample.url, "b", "changed", "Example").route)
         assertNull(previous.edit("https://other.example/v1".toHttpUrl(), "b", sample.key, "Other").route)
+    }
+
+    @Test
+    fun consecutiveCloseAndRebindPreservesPortAndGrant() {
+        val route = ModelRelay(sample).use { it.route }
+        val loaded = Provider.decode(sample.encode(route)).route!!
+        repeat(5) {
+            ModelRelay(sample.copy(model = "b-$it", route = loaded)).use { later ->
+                assertEquals(route.port, later.port)
+                assertEquals(route.grant, later.grant)
+            }
+        }
+    }
+
+    @Test
+    fun occupiedPortFallsBackToFreeLoopbackPortWhilePreservingGrant() {
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        java.net.ServerSocket().use { holder ->
+            holder.reuseAddress = false
+            holder.bind(java.net.InetSocketAddress(loopback, 0), 1)
+            val syntheticGrant = "a".repeat(64)
+            val occupiedRoute = RelayRoute(holder.localPort, syntheticGrant)
+            ModelRelay(sample.copy(model = "b", route = occupiedRoute)).use { later ->
+                assertNotEquals(occupiedRoute.port, later.port)
+                assertEquals(true, later.port in 1..65535)
+                assertEquals(syntheticGrant, later.grant)
+            }
+        }
     }
 
     @Test

@@ -42,6 +42,84 @@ internal class AppUpdateStore(
     }
 
     private val paused = File(root, "paused")
+    private val userPaused = File(root, "user-paused")
+    private val withdrawn = File(root, "withdrawn-ids")
+    private val withdrawnLock = Any()
+
+    fun loadWithdrawnIds(): Set<String> = synchronized(withdrawnLock) { loadWithdrawnIdsUnlocked() }
+
+    private fun loadWithdrawnIdsUnlocked(): Set<String> =
+        runCatching {
+            if (!withdrawn.isFile || withdrawn.length() !in 1..16_384L) return emptySet()
+            withdrawn
+                .readLines()
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .toSet()
+        }.getOrDefault(emptySet())
+
+    fun recordWithdrawn(fileId: String) {
+        val clean = fileId.trim()
+        if (clean.isEmpty()) return
+        synchronized(withdrawnLock) {
+            root.mkdirs()
+            val updated = (loadWithdrawnIdsUnlocked() + clean).toList().takeLast(64)
+            writeWithdrawnUnlocked(updated.joinToString("\n"))
+        }
+    }
+
+    fun clearWithdrawn(fileId: String) {
+        val clean = fileId.trim()
+        if (clean.isEmpty()) return
+        synchronized(withdrawnLock) {
+            val existing = loadWithdrawnIdsUnlocked()
+            if (clean !in existing) return
+            val remaining = existing - clean
+            if (remaining.isEmpty()) {
+                runCatching { withdrawn.delete() }
+                return
+            }
+            writeWithdrawnUnlocked(remaining.joinToString("\n"))
+        }
+    }
+
+    private fun writeWithdrawnUnlocked(payload: String) {
+        val pending = File(root, "withdrawn-ids.tmp")
+        runCatching {
+            pending.writeText(payload)
+            Files.move(pending.toPath(), withdrawn.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }.onFailure {
+            runCatching { pending.delete() }
+            runCatching { withdrawn.writeText(payload) }
+        }
+    }
+
+    fun isUserPaused(target: ClientRelease): Boolean =
+        runCatching {
+            if (!userPaused.isFile || userPaused.length() !in 1..256L) return false
+            userPaused.readText().trim() == target.fileId
+        }.getOrDefault(false)
+
+    fun markUserPaused(target: ClientRelease) {
+        root.mkdirs()
+        runCatching {
+            val pending = File(root, "user-paused.tmp")
+            pending.writeText(target.fileId)
+            Files.move(pending.toPath(), userPaused.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }.onFailure { runCatching { userPaused.writeText(target.fileId) } }
+    }
+
+    fun clearUserPaused(target: ClientRelease? = null) {
+        if (target == null || isUserPaused(target)) {
+            runCatching { userPaused.delete() }
+        }
+    }
+
+    fun clearPausedIfMatches(target: ClientRelease) {
+        if (pauseReason(target) != null) {
+            runCatching { paused.delete() }
+        }
+    }
 
     // Old pause markers contained only the file ID. An unknown reason still blocks automatic retries.
     fun pauseReason(target: ClientRelease): UpdateIssue? =
@@ -80,10 +158,23 @@ internal class AppUpdateStore(
 
     fun staged(target: ClientRelease) = partial(target).length() == target.bytes || ready(target)
 
-    fun prune(keep: ClientRelease?) {
+    fun deletePackageFiles(target: ClientRelease) {
+        apk(target).delete()
+        partial(target).delete()
+    }
+
+    fun prune(
+        keep: ClientRelease?,
+        preservePaused: Boolean = false,
+    ) {
         // Never read then delete a marker belonging to an active release during pruning.
         // A previous build may be replacing it. pauseReason already matches the exact file.
-        if (keep == null) paused.delete()
+        if (keep == null) {
+            if (!preservePaused) paused.delete()
+            userPaused.delete()
+        } else if (!isUserPaused(keep)) {
+            userPaused.delete()
+        }
         val retained = keep?.let { setOf(apk(it), partial(it)) }.orEmpty()
         for (dir in listOf(root, installedFiles)) {
             dir.listFiles()?.forEach { file ->
@@ -127,6 +218,7 @@ internal class AppUpdateStore(
         if (!file.exists()) return null
         verify(file, target)
         paused.delete()
+        userPaused.delete()
         return file
     }
 
@@ -169,6 +261,7 @@ internal class AppUpdateStore(
                             }
                             true
                         }
+                        404, 410 -> throw UpdateFailure(UpdateIssue.Withdrawn, response.code)
                         416 -> {
                             part.delete()
                             throw UpdateFailure(UpdateIssue.Range, response.code)
@@ -244,6 +337,7 @@ internal class AppUpdateStore(
         return apk(target).also {
             if (!part.renameTo(it)) throw UpdateFailure(UpdateIssue.Move)
             paused.delete()
+            userPaused.delete()
         }
     }
 

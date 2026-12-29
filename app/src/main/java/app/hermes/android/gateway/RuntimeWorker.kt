@@ -118,7 +118,7 @@ internal class RuntimeWorker(
                                 relays.add(relay)
                             }
                     }
-                if (apiProfiles.any { it.route == null }) {
+                if (apiProfiles.any { it.route != routes[it.id]?.route }) {
                     persist(profiles.map { it.copy(route = routes[it.id]?.route) })
                 }
                 // The document feed still needs an app-side endpoint for an OAuth-only home.

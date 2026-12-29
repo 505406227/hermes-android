@@ -2,7 +2,16 @@ package app.hermes.android
 
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -26,7 +35,9 @@ import java.nio.charset.CharacterCodingException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TreeMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val DEBUG_SHARE_MAX_FILE_BYTES = 512_000
 internal const val DEBUG_SHARE_PASTE_AUTO_DELETE_SECONDS = 21_600 // 6 hours
@@ -227,7 +238,45 @@ internal data class BackgroundActionStatus(
     val pid: Int?,
     val actionId: String?,
     val lines: List<String>,
-)
+    val status: String = "",
+    val interrupted: Boolean = false,
+) {
+    val isTerminalSuccess: Boolean
+        get() =
+            !running &&
+                !interrupted &&
+                exitCode == 0 &&
+                status !in
+                setOf(
+                    "running",
+                    "pending",
+                    "queued",
+                    "interrupted",
+                    "cancelled",
+                    "canceled",
+                    "aborted",
+                    "failed",
+                    "error",
+                    "timeout",
+                    "timed_out",
+                    "killed",
+                )
+
+    fun matchesReceipt(receipt: SpawnedActionReceipt): Boolean {
+        val expectedActionId = receipt.actionId?.trim()?.takeIf { it.isNotEmpty() }
+        val actualActionId = actionId?.trim()?.takeIf { it.isNotEmpty() }
+        if (expectedActionId != null && actualActionId != null && expectedActionId != actualActionId) {
+            return false
+        }
+        if (receipt.pid != null && pid != null && receipt.pid != pid) {
+            return false
+        }
+        if (receipt.pid != null && pid == null && expectedActionId == null) {
+            return false
+        }
+        return true
+    }
+}
 
 @Immutable
 internal data class DiagnosticFinding(
@@ -589,6 +638,10 @@ internal class SystemOpsClient(
         if (!profile.isNullOrBlank()) builder.addQueryParameter("profile", profile.trim())
         val obj = parseStrictObject(executeString(Request.Builder().url(builder.build()).get()))
         val rawLines = obj.optJSONArray("lines").toOpsStringList()
+        val actionStatus = (obj.opt("status") as? String)?.trim()?.lowercase().orEmpty()
+        val interrupted =
+            obj.optBoolean("interrupted", false) ||
+                actionStatus in setOf("interrupted", "cancelled", "canceled", "aborted", "stopped")
         return BackgroundActionStatus(
             name = (obj.opt("name") as? String).orEmpty().ifEmpty { cleanName },
             running = obj.optBoolean("running", false),
@@ -596,6 +649,8 @@ internal class SystemOpsClient(
             pid = obj.nativeInteger("pid")?.toInt(),
             actionId = (obj.opt("action_id") as? String)?.trim()?.takeIf { it.isNotEmpty() },
             lines = rawLines,
+            status = actionStatus,
+            interrupted = interrupted,
         )
     }
 
@@ -627,60 +682,345 @@ internal class SystemOpsClient(
                 .header("Cache-Control", "no-store")
                 .get()
                 .build()
-        return suspendCancellableCoroutine { continuation ->
+        return coroutineScope {
+            val ownerJob = currentCoroutineContext().job
             val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        continuation.resumeWith(Result.failure(ApiException("下载备份失败", retryable = true)))
+            val finished = AtomicBoolean(false)
+            // Cancel ONLY this OkHttp Call promptly off the main thread when the caller cancels.
+            val cancelWatcher =
+                launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!finished.get()) call.cancel()
                     }
+                }
+            try {
+                // Single owning IO thread handles read, write, and flush; caller closes destination
+                // strictly after this returns. runInterruptible unblocks interruptible writes
+                // immediately; non-cooperative providers still finish the single in-flight write
+                // before returning so destination is never closed concurrently with an active write.
+                runInterruptible(Dispatchers.IO) {
+                    ownerJob.ensureActive()
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw ApiException(httpMessage(resp.code), httpCode = resp.code)
+                        }
+                        val expectedLen = resp.body.contentLength()
+                        if (expectedLen > MAX_BACKUP_DOWNLOAD_BYTES) {
+                            throw ApiException("备份文件超过下载大小限制", 502)
+                        }
+                        if (expectedLen in 0..21) {
+                            throw ApiException("下载的备份不是有效的 ZIP 文件", 502)
+                        }
+                        val stream = resp.body.byteStream()
+                        val buffer = ByteArray(16 * 1024)
+                        val header = ByteArray(4)
+                        var headerLen = 0
+                        var headerVerified = false
+                        // Retain up to 512 KiB of the archive tail to inspect EOCD and central directory entries.
+                        val tailCap = 512 * 1024
+                        val tailRing = ByteArray(tailCap)
+                        var tailPos = 0
+                        var tailSize = 0
+                        val cdTracker = ZipCentralDirStreamTracker()
+                        var total = 0L
 
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { resp ->
-                                    if (!resp.isSuccessful) {
-                                        throw ApiException(httpMessage(resp.code), httpCode = resp.code)
-                                    }
-                                    val stream = resp.body.byteStream()
-                                    val buffer = ByteArray(16 * 1024)
-                                    var total = 0L
-                                    var checkedMagic = false
-                                    while (true) {
-                                        val read = stream.read(buffer)
-                                        if (read <= 0) break
-                                        if (!checkedMagic) {
-                                            checkedMagic = true
-                                            if (read < 2 || buffer[0] != 'P'.code.toByte() || buffer[1] != 'K'.code.toByte()) {
-                                                throw ApiException("下载的备份不是有效的 ZIP 文件", 502)
-                                            }
-                                        }
-                                        total += read
-                                        if (total > MAX_BACKUP_DOWNLOAD_BYTES) {
-                                            throw ApiException("备份文件超过下载大小限制", 502)
-                                        }
-                                        destination.write(buffer, 0, read)
-                                    }
-                                    destination.flush()
-                                    if (total == 0L) {
-                                        throw ApiException("下载的备份文件为空或无效", 502)
-                                    }
-                                    total
-                                }
+                        fun appendTail(
+                            src: ByteArray,
+                            offset: Int,
+                            length: Int,
+                        ) {
+                            if (length <= 0) return
+                            cdTracker.feed(src, offset, length)
+                            if (length >= tailCap) {
+                                System.arraycopy(src, offset + length - tailCap, tailRing, 0, tailCap)
+                                tailPos = 0
+                                tailSize = tailCap
+                                return
                             }
-                        continuation.resumeWith(result)
+                            val firstPart = minOf(length, tailCap - tailPos)
+                            System.arraycopy(src, offset, tailRing, tailPos, firstPart)
+                            val remaining = length - firstPart
+                            if (remaining > 0) {
+                                System.arraycopy(src, offset + firstPart, tailRing, 0, remaining)
+                            }
+                            tailPos = (tailPos + length) % tailCap
+                            tailSize = minOf(tailCap, tailSize + length)
+                        }
+
+                        fun snapshotTail(): ByteArray {
+                            val out = ByteArray(tailSize)
+                            val start = if (tailSize < tailCap) 0 else tailPos
+                            val firstPart = minOf(tailSize, tailCap - start)
+                            System.arraycopy(tailRing, start, out, 0, firstPart)
+                            val remaining = tailSize - firstPart
+                            if (remaining > 0) {
+                                System.arraycopy(tailRing, 0, out, firstPart, remaining)
+                            }
+                            return out
+                        }
+
+                        while (true) {
+                            ownerJob.ensureActive()
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            ownerJob.ensureActive()
+                            total += read
+                            if (total > MAX_BACKUP_DOWNLOAD_BYTES) {
+                                throw ApiException("备份文件超过下载大小限制", 502)
+                            }
+                            if (!headerVerified) {
+                                val take = minOf(4 - headerLen, read)
+                                System.arraycopy(buffer, 0, header, headerLen, take)
+                                headerLen += take
+                                if (headerLen < 4) continue
+                                if (!isValidZipHeader(header)) {
+                                    throw ApiException("下载的备份不是有效的 ZIP 文件", 502)
+                                }
+                                headerVerified = true
+                                ownerJob.ensureActive()
+                                destination.write(header, 0, 4)
+                                appendTail(header, 0, 4)
+                                val remainder = read - take
+                                if (remainder > 0) {
+                                    ownerJob.ensureActive()
+                                    destination.write(buffer, take, remainder)
+                                    appendTail(buffer, take, remainder)
+                                }
+                            } else {
+                                ownerJob.ensureActive()
+                                destination.write(buffer, 0, read)
+                                appendTail(buffer, 0, read)
+                            }
+                        }
+                        ownerJob.ensureActive()
+                        if (!headerVerified || total == 0L) {
+                            throw ApiException("下载的备份文件为空或无效", 502)
+                        }
+                        if (expectedLen >= 0L && total != expectedLen) {
+                            throw ApiException("下载的备份文件不完整", 502)
+                        }
+                        if (!hasValidZipStructure(snapshotTail(), total, cdTracker)) {
+                            throw ApiException("下载的备份文件不完整或已损坏", 502)
+                        }
+                        destination.flush()
+                        total
                     }
-                },
-            )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: IOException) {
+                if (!ownerJob.isActive) throw CancellationException("下载备份已取消", e)
+                throw ApiException("下载备份失败", retryable = true)
+            } finally {
+                finished.set(true)
+                cancelWatcher.cancel()
+            }
         }
     }
+
+    private fun isValidZipHeader(header: ByteArray): Boolean =
+        header.size >= 4 &&
+            header[0] == 0x50.toByte() &&
+            header[1] == 0x4B.toByte() &&
+            (
+                (header[2] == 0x03.toByte() && header[3] == 0x04.toByte()) ||
+                    (header[2] == 0x05.toByte() && header[3] == 0x06.toByte())
+            )
+
+    private data class ZipCdChain(
+        val startOffset: Long,
+        val count: Int,
+        val maxLocalOffset: Long,
+    )
+
+    /**
+     * Streaming central-directory chain validator with no size ceiling so valid >512 KiB
+     * central directories are verified entry-by-entry without buffering the whole archive.
+     */
+    private class ZipCentralDirStreamTracker {
+        private val overlap = ByteArray(45)
+        private var overlapLen = 0
+        private var overlapStartOffset = 0L
+        private val activeChains = TreeMap<Long, MutableList<ZipCdChain>>()
+        private var scanBuf = ByteArray(16 * 1024 + 45)
+
+        fun feed(
+            src: ByteArray,
+            offset: Int,
+            length: Int,
+        ) {
+            if (length <= 0) return
+            val scanLen = overlapLen + length
+            if (scanBuf.size < scanLen) {
+                scanBuf = ByteArray(scanLen)
+            }
+            if (overlapLen > 0) {
+                System.arraycopy(overlap, 0, scanBuf, 0, overlapLen)
+            }
+            System.arraycopy(src, offset, scanBuf, overlapLen, length)
+            if (scanLen >= 46) {
+                val lastStart = scanLen - 46
+                for (idx in 0..lastStart) {
+                    if (scanBuf[idx] != 0x50.toByte() ||
+                        scanBuf[idx + 1] != 0x4B.toByte() ||
+                        scanBuf[idx + 2] != 0x01.toByte() ||
+                        scanBuf[idx + 3] != 0x02.toByte()
+                    ) {
+                        continue
+                    }
+                    val pos = overlapStartOffset + idx
+                    val diskStart = readU16(scanBuf, idx + 34)
+                    val localOffset = readU32(scanBuf, idx + 42)
+                    if (diskStart != 0 || localOffset >= pos) continue
+                    val nameLen = readU16(scanBuf, idx + 28)
+                    val extraLen = readU16(scanBuf, idx + 30)
+                    val commentLen = readU16(scanBuf, idx + 32)
+                    val nextOffset = pos + 46L + nameLen + extraLen + commentLen
+                    val nextList = activeChains.getOrPut(nextOffset) { mutableListOf() }
+                    val continuing = activeChains.remove(pos)
+                    if (continuing != null) {
+                        for (chain in continuing) {
+                            if (nextList.size < 8) {
+                                nextList.add(
+                                    ZipCdChain(
+                                        startOffset = chain.startOffset,
+                                        count = chain.count + 1,
+                                        maxLocalOffset = maxOf(chain.maxLocalOffset, localOffset),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    if (nextList.size < 8 && nextList.none { it.startOffset == pos }) {
+                        nextList.add(ZipCdChain(startOffset = pos, count = 1, maxLocalOffset = localOffset))
+                    }
+                }
+            }
+            val nextOverlapLen = minOf(45, scanLen)
+            System.arraycopy(scanBuf, scanLen - nextOverlapLen, overlap, 0, nextOverlapLen)
+            overlapStartOffset += (scanLen - nextOverlapLen)
+            overlapLen = nextOverlapLen
+            // Keep chains ending within the max ZIP comment + EOCD window (65,557 bytes).
+            val pruneBefore = overlapStartOffset - 65_557L
+            if (pruneBefore > 0L) {
+                activeChains.headMap(pruneBefore, false).clear()
+            }
+        }
+
+        fun matches(
+            cdOffset: Long,
+            eocdPos: Long,
+            totalEntries: Int,
+        ): Boolean =
+            activeChains[eocdPos]?.any { chain ->
+                chain.startOffset == cdOffset &&
+                    chain.count == totalEntries &&
+                    chain.maxLocalOffset < cdOffset
+            } == true
+
+        private fun readU16(
+            bytes: ByteArray,
+            offset: Int,
+        ): Int = (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+
+        private fun readU32(
+            bytes: ByteArray,
+            offset: Int,
+        ): Long =
+            (bytes[offset].toLong() and 0xFFL) or
+                ((bytes[offset + 1].toLong() and 0xFFL) shl 8) or
+                ((bytes[offset + 2].toLong() and 0xFFL) shl 16) or
+                ((bytes[offset + 3].toLong() and 0xFFL) shl 24)
+    }
+
+    private fun hasValidZipStructure(
+        tail: ByteArray,
+        totalSize: Long,
+        cdTracker: ZipCentralDirStreamTracker,
+    ): Boolean {
+        if (totalSize < 22L || tail.size < 22) return false
+        val tailStart = totalSize - tail.size
+        for (i in (tail.size - 22) downTo 0) {
+            if (tail[i] != 0x50.toByte() ||
+                tail[i + 1] != 0x4B.toByte() ||
+                tail[i + 2] != 0x05.toByte() ||
+                tail[i + 3] != 0x06.toByte()
+            ) {
+                continue
+            }
+            val commentLen = readZipU16(tail, i + 20)
+            if (commentLen != tail.size - (i + 22)) continue
+            val diskNo = readZipU16(tail, i + 4)
+            val cdDiskNo = readZipU16(tail, i + 6)
+            val entriesOnDisk = readZipU16(tail, i + 8)
+            val totalEntries = readZipU16(tail, i + 10)
+            val cdSize = readZipU32(tail, i + 12)
+            val cdOffset = readZipU32(tail, i + 16)
+            val eocdPos = tailStart + i
+            if (cdSize == 0xFFFF_FFFFL || cdOffset == 0xFFFF_FFFFL || totalEntries == 0xFFFF) {
+                return i >= 20 &&
+                    tail[i - 20] == 0x50.toByte() &&
+                    tail[i - 19] == 0x4B.toByte() &&
+                    tail[i - 18] == 0x06.toByte() &&
+                    tail[i - 17] == 0x07.toByte()
+            }
+            if (diskNo != 0 || cdDiskNo != 0 || entriesOnDisk != totalEntries) return false
+            if (cdOffset > eocdPos || cdSize != eocdPos - cdOffset) return false
+            if (cdSize == 0L) return totalEntries == 0
+            if (totalEntries <= 0) return false
+            if (cdOffset >= tailStart) {
+                var cursor = (cdOffset - tailStart).toInt()
+                repeat(totalEntries) {
+                    if (cursor + 46 > i) return false
+                    if (tail[cursor] != 0x50.toByte() ||
+                        tail[cursor + 1] != 0x4B.toByte() ||
+                        tail[cursor + 2] != 0x01.toByte() ||
+                        tail[cursor + 3] != 0x02.toByte()
+                    ) {
+                        return false
+                    }
+                    val nameLen = readZipU16(tail, cursor + 28)
+                    val extraLen = readZipU16(tail, cursor + 30)
+                    val entryCommentLen = readZipU16(tail, cursor + 32)
+                    val localOffset = readZipU32(tail, cursor + 42)
+                    if (localOffset >= cdOffset) return false
+                    if (localOffset >= tailStart) {
+                        val localIdx = (localOffset - tailStart).toInt()
+                        if (localIdx + 30 > cursor) return false
+                        if (tail[localIdx] != 0x50.toByte() ||
+                            tail[localIdx + 1] != 0x4B.toByte() ||
+                            tail[localIdx + 2] != 0x03.toByte() ||
+                            tail[localIdx + 3] != 0x04.toByte()
+                        ) {
+                            return false
+                        }
+                    }
+                    cursor += 46 + nameLen + extraLen + entryCommentLen
+                    if (cursor > i) return false
+                }
+                return cursor == i
+            }
+            return cdTracker.matches(cdOffset = cdOffset, eocdPos = eocdPos, totalEntries = totalEntries)
+        }
+        return false
+    }
+
+    private fun readZipU16(
+        bytes: ByteArray,
+        offset: Int,
+    ): Int = (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun readZipU32(
+        bytes: ByteArray,
+        offset: Int,
+    ): Long =
+        (bytes[offset].toLong() and 0xFFL) or
+            ((bytes[offset + 1].toLong() and 0xFFL) shl 8) or
+            ((bytes[offset + 2].toLong() and 0xFFL) shl 16) or
+            ((bytes[offset + 3].toLong() and 0xFFL) shl 24)
 
     suspend fun importBackupByPath(
         archive: String,
@@ -843,19 +1183,21 @@ internal class SystemOpsClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
+                        when (e) {
+                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
+                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
+                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.backoff))
+                            else ->
+                                continuation.resumeWith(
+                                    Result.failure(
+                                        ApiException(
+                                            "系统管理服务暂不可用",
+                                            retryable = !isWrite,
+                                            maybeAccepted = isWrite,
+                                        ),
+                                    ),
+                                )
                         }
-                        continuation.resumeWith(
-                            Result.failure(
-                                ApiException(
-                                    "系统管理服务暂不可用",
-                                    retryable = !isWrite,
-                                    maybeAccepted = isWrite,
-                                ),
-                            ),
-                        )
                     }
 
                     override fun onResponse(

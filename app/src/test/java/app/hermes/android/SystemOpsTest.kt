@@ -1,14 +1,24 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import okio.Buffer
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,12 +26,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class SystemOpsTest {
     private suspend fun withOpsServer(
         localLogs: LocalAndroidLogBuffer = LocalAndroidLogBuffer(),
+        protocols: List<Protocol>? = null,
         block: suspend (MockWebServer, SystemOpsClient) -> Unit,
     ) {
         val loopback = InetAddress.getLoopbackAddress()
@@ -41,6 +59,7 @@ class SystemOpsTest {
                 .Builder()
                 .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
                 .proxy(Proxy.NO_PROXY)
+                .apply { if (protocols != null) protocols(protocols) }
                 .dns(
                     object : Dns {
                         override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
@@ -158,10 +177,12 @@ class SystemOpsTest {
                 server.enqueue(
                     MockResponse().setBody("""{"ok":true,"pid":103,"name":"backup","archive":"/home/u/.hermes/backups/b1.zip"}"""),
                 )
-                val fakeZip = byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 3, 4, 0, 0)
-                server.enqueue(MockResponse().setBody(Buffer().write(fakeZip)))
+                val realZip = createMinimalZip("config.yaml", "model: gpt-5\n")
+                server.enqueue(MockResponse().setBody(Buffer().write(realZip)))
                 server.enqueue(
-                    MockResponse().setBody("""{"ok":true,"pid":104,"name":"import","action_id":"aid123","uploaded_bytes":6}"""),
+                    MockResponse().setBody(
+                        """{"ok":true,"pid":104,"name":"import","action_id":"aid123","uploaded_bytes":${realZip.size}}""",
+                    ),
                 )
 
                 assertEquals("doctor", client.runDoctor("default").name)
@@ -173,6 +194,7 @@ class SystemOpsTest {
                 val docStatus = client.pollActionStatus("doctor", lines = 100, profile = "default")
                 assertFalse(docStatus.running)
                 assertEquals(0, docStatus.exitCode)
+                assertTrue(docStatus.isTerminalSuccess)
                 val findings = parseDiagnosticFindings(docStatus.lines)
                 assertEquals(DiagnosticSeverity.PASS, findings[0].severity)
                 assertEquals(DiagnosticSeverity.WARNING, findings[1].severity)
@@ -187,14 +209,14 @@ class SystemOpsTest {
 
                 val out = ByteArrayOutputStream()
                 val downloaded = client.downloadBackup("/home/u/.hermes/backups/b1.zip", out, profile = "default")
-                assertEquals(6L, downloaded)
-                assertEquals('P'.code.toByte(), out.toByteArray()[0])
+                assertEquals(realZip.size.toLong(), downloaded)
+                assertArrayEquals(realZip, out.toByteArray())
                 server.takeRequest()
 
                 val imported =
                     client.importBackupUpload(
                         "b1.zip",
-                        fakeZip,
+                        realZip,
                         profile = "default",
                         force = true,
                         keepHost = true,
@@ -438,6 +460,348 @@ class SystemOpsTest {
                     http.dispatcher.executorService.shutdown()
                     http.connectionPool.evictAll()
                 }
+            }
+        }
+
+    private fun createMinimalZip(
+        entryName: String,
+        content: String,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry(entryName))
+            zip.write(content.encodeToByteArray())
+            zip.closeEntry()
+        }
+        return out.toByteArray()
+    }
+
+    @Test(timeout = 15_000L)
+    fun downloadBackupHandlesOneByteChunksRejectsTruncatedZipsAndClosesOnOwner() =
+        runBlocking {
+            val realZip = createMinimalZip("config.yaml", "model: gpt-5\nprovider: openai\n")
+            // HTTP/1.1 is required so MockWebServer's Transfer-Encoding: chunked framing is decoded instead of sent as raw h2 DATA.
+            withOpsServer(protocols = listOf(Protocol.HTTP_1_1)) { server, client ->
+                // 1. 1-byte chunks ('P', 'K', 3, 4, ...) succeed with exact bytes.
+                server.enqueue(MockResponse().setChunkedBody(Buffer().write(realZip), 1))
+                val chunkedOut = ByteArrayOutputStream()
+                val downloaded = client.downloadBackup("/backups/b1.zip", chunkedOut)
+                assertEquals(realZip.size.toLong(), downloaded)
+                assertArrayEquals(realZip, chunkedOut.toByteArray())
+
+                // 2a. 6-byte fake PK header rejected with 502 and zero bytes written.
+                val fakeShort = byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 3, 4, 0, 0)
+                server.enqueue(MockResponse().setBody(Buffer().write(fakeShort)))
+                val shortOut = ByteArrayOutputStream()
+                val shortErr = runCatching { client.downloadBackup("/backups/short.zip", shortOut) }.exceptionOrNull() as? ApiException
+                assertEquals(502, shortErr?.httpCode)
+                assertEquals(0, shortOut.size())
+
+                // 2b. Valid ZIP truncated mid-EOCD (chunked clean EOF) rejected with 502.
+                val truncatedEocd = realZip.copyOf(realZip.size - 4)
+                server.enqueue(MockResponse().setChunkedBody(Buffer().write(truncatedEocd), 32))
+                val truncErr =
+                    runCatching { client.downloadBackup("/backups/trunc.zip", ByteArrayOutputStream()) }.exceptionOrNull() as? ApiException
+                assertEquals(502, truncErr?.httpCode)
+
+                // 2c. Short declared Content-Length (<= 21) rejected before writing.
+                server.enqueue(MockResponse().setBody(Buffer().write(ByteArray(20))).setHeader("Content-Length", "20"))
+                val clOut = ByteArrayOutputStream()
+                val clErr = runCatching { client.downloadBackup("/backups/cl.zip", clOut) }.exceptionOrNull() as? ApiException
+                assertEquals(502, clErr?.httpCode)
+                assertEquals(0, clOut.size())
+
+                // 2d. Valid PK header + EOCD offsets with corrupted central directory (no PK\x01\x02) rejected with 502.
+                val badCd = realZip.copyOf()
+                val cdSigPos =
+                    (0..badCd.size - 4).first { idx ->
+                        badCd[idx] == 0x50.toByte() &&
+                            badCd[idx + 1] == 0x4B.toByte() &&
+                            badCd[idx + 2] == 0x01.toByte() &&
+                            badCd[idx + 3] == 0x02.toByte()
+                    }
+                badCd[cdSigPos] = 0x00
+                badCd[cdSigPos + 1] = 0x00
+                server.enqueue(MockResponse().setBody(Buffer().write(badCd)))
+                val badCdErr =
+                    runCatching { client.downloadBackup("/backups/bad-cd.zip", ByteArrayOutputStream()) }.exceptionOrNull() as? ApiException
+                assertEquals(502, badCdErr?.httpCode)
+
+                // 3a. Blocked write cancel: exits under 2s BEFORE releasing 30s latch, never calls close(), zero writes after close.
+                server.enqueue(MockResponse().setBody(Buffer().write(realZip)))
+                val enteredWrite = CountDownLatch(1)
+                val releaseWrite = CountDownLatch(1)
+                val closed = AtomicBoolean(false)
+                val closedByDownload = AtomicBoolean(false)
+                val writesAfterClose = AtomicInteger(0)
+                val stream =
+                    object : OutputStream() {
+                        override fun write(b: Int) {
+                            if (closed.get()) writesAfterClose.incrementAndGet()
+                            enteredWrite.countDown()
+                            releaseWrite.await(30, TimeUnit.SECONDS)
+                        }
+
+                        override fun write(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int,
+                        ) {
+                            if (closed.get()) writesAfterClose.incrementAndGet()
+                            enteredWrite.countDown()
+                            releaseWrite.await(30, TimeUnit.SECONDS)
+                        }
+
+                        override fun close() {
+                            closedByDownload.set(true)
+                            closed.set(true)
+                        }
+                    }
+                val writeJob =
+                    launch(Dispatchers.IO) {
+                        try {
+                            client.downloadBackup("/backups/slow-write.zip", stream)
+                        } finally {
+                            assertFalse("downloadBackup must never close caller stream", closedByDownload.get())
+                            closed.set(true)
+                        }
+                    }
+                assertTrue(withTimeout(5_000L) { enteredWrite.await(5, TimeUnit.SECONDS) })
+                writeJob.cancel(CancellationException("user cancelled"))
+                withTimeout(2_000L) { writeJob.join() }
+                assertTrue(closed.get())
+                assertEquals(0, writesAfterClose.get())
+                releaseWrite.countDown()
+
+                // 3b. Blocked headers cancel: exits under 2s BEFORE releasing 30s server header latch.
+                val enteredHeaders = CountDownLatch(1)
+                val releaseHeaders = CountDownLatch(1)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            enteredHeaders.countDown()
+                            releaseHeaders.await(30, TimeUnit.SECONDS)
+                            return MockResponse().setBody(Buffer().write(realZip))
+                        }
+                    }
+                val headerJob =
+                    launch(Dispatchers.IO) {
+                        client.downloadBackup("/backups/slow-headers.zip", ByteArrayOutputStream())
+                    }
+                assertTrue(withTimeout(5_000L) { enteredHeaders.await(5, TimeUnit.SECONDS) })
+                headerJob.cancel(CancellationException("cancel headers"))
+                withTimeout(2_000L) { headerJob.join() }
+                releaseHeaders.countDown()
+
+                // 3c. Blocked fixed-length body cancel: all 4 header bytes arrive immediately, then body stalls 30s.
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            MockResponse()
+                                .setBody(Buffer().write(realZip))
+                                .throttleBody(4, 30, TimeUnit.SECONDS)
+                    }
+                val enteredBody = CountDownLatch(1)
+                val bodyOut =
+                    object : OutputStream() {
+                        override fun write(b: Int) {
+                            enteredBody.countDown()
+                        }
+
+                        override fun write(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int,
+                        ) {
+                            enteredBody.countDown()
+                        }
+                    }
+                val bodyJob =
+                    launch(Dispatchers.IO) {
+                        client.downloadBackup("/backups/slow-body.zip", bodyOut)
+                    }
+                assertTrue(withTimeout(5_000L) { enteredBody.await(5, TimeUnit.SECONDS) })
+                bodyJob.cancel(CancellationException("cancel body"))
+                withTimeout(2_000L) { bodyJob.join() }
+
+                // 3d. Chunked slow-body streaming: rate cap accommodates chunk header + 4-byte ZIP magic, then stalls.
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            MockResponse()
+                                .setChunkedBody(Buffer().write(realZip), 16)
+                                .throttleBody(32, 30, TimeUnit.SECONDS)
+                    }
+                val enteredChunkedBody = CountDownLatch(1)
+                val chunkedBodyOut =
+                    object : OutputStream() {
+                        override fun write(b: Int) {
+                            enteredChunkedBody.countDown()
+                        }
+
+                        override fun write(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int,
+                        ) {
+                            enteredChunkedBody.countDown()
+                        }
+                    }
+                val chunkedBodyJob =
+                    launch(Dispatchers.IO) {
+                        client.downloadBackup("/backups/slow-chunked.zip", chunkedBodyOut)
+                    }
+                assertTrue(withTimeout(5_000L) { enteredChunkedBody.await(5, TimeUnit.SECONDS) })
+                chunkedBodyJob.cancel(CancellationException("cancel chunked body"))
+                withTimeout(2_000L) { chunkedBodyJob.join() }
+
+                // Large central directory (> 512 KiB): valid ZIP passes, corrupted first CD record fails 502.
+                val largeCdOut = ByteArrayOutputStream()
+                ZipOutputStream(largeCdOut).use { zip ->
+                    val namePad = "d".repeat(160)
+                    repeat(2_800) { idx ->
+                        zip.putNextEntry(ZipEntry("dir/$idx-$namePad.txt"))
+                        zip.closeEntry()
+                    }
+                }
+                val largeCdZip = largeCdOut.toByteArray()
+                assertTrue("Expected ZIP > 512 KiB CD, got ${largeCdZip.size} bytes", largeCdZip.size > 512 * 1024)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.requestUrl?.queryParameter("archive")) {
+                                "/backups/large-ok.zip" -> MockResponse().setBody(Buffer().write(largeCdZip))
+                                else -> {
+                                    val badLarge = largeCdZip.copyOf()
+                                    val firstCd =
+                                        (0..badLarge.size - 4).first { idx ->
+                                            badLarge[idx] == 0x50.toByte() &&
+                                                badLarge[idx + 1] == 0x4B.toByte() &&
+                                                badLarge[idx + 2] == 0x01.toByte() &&
+                                                badLarge[idx + 3] == 0x02.toByte()
+                                        }
+                                    badLarge[firstCd] = 0x00
+                                    MockResponse().setBody(Buffer().write(badLarge))
+                                }
+                            }
+                    }
+                val largeOkDest = ByteArrayOutputStream()
+                val largeBytes = client.downloadBackup("/backups/large-ok.zip", largeOkDest)
+                assertEquals(largeCdZip.size.toLong(), largeBytes)
+                assertArrayEquals(largeCdZip, largeOkDest.toByteArray())
+
+                val largeBadErr =
+                    runCatching {
+                        client.downloadBackup("/backups/large-bad.zip", ByteArrayOutputStream())
+                    }.exceptionOrNull() as? ApiException
+                assertEquals(502, largeBadErr?.httpCode)
+            }
+        }
+
+    @Test
+    fun backgroundActionStatusParsesInterruptedAndComputesTerminalSuccessStrictly() =
+        runTest {
+            withOpsServer { server, client ->
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"import","running":false,"exit_code":0,"action_id":"a1","status":"interrupted","lines":[]}""",
+                    ),
+                )
+                val interrupted = client.pollActionStatus("import", actionId = "a1")
+                assertTrue(interrupted.interrupted)
+                assertEquals("interrupted", interrupted.status)
+                assertFalse(interrupted.isTerminalSuccess)
+
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"import","running":false,"exit_code":null,"action_id":"a2","status":"completed","lines":[]}""",
+                    ),
+                )
+                val missingExit = client.pollActionStatus("import", actionId = "a2")
+                assertFalse(missingExit.isTerminalSuccess)
+
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"import","running":false,"exit_code":0,"action_id":"a3","status":"completed","lines":[]}""",
+                    ),
+                )
+                val ok = client.pollActionStatus("import", actionId = "a3")
+                assertTrue(ok.isTerminalSuccess)
+
+                // L1: timeout / timed_out / killed must NEVER report isTerminalSuccess even with exit_code=0.
+                for (terminalBad in listOf("timeout", "timed_out", "killed")) {
+                    server.enqueue(
+                        MockResponse().setBody(
+                            """{"name":"import","running":false,"exit_code":0,"action_id":"b","status":"$terminalBad","lines":[]}""",
+                        ),
+                    )
+                    val bad = client.pollActionStatus("import", actionId = "b")
+                    assertFalse("Expected $terminalBad not to be terminal success", bad.isTerminalSuccess)
+                }
+
+                // H3: verify worker thread interrupt flag is always cleared after cancel-near-exit.
+                val realZip = createMinimalZip("config.yaml", "model: gpt-5\n")
+                repeat(5) {
+                    server.enqueue(MockResponse().setBody(Buffer().write(realZip)))
+                    val dlJob =
+                        launch(Dispatchers.IO) {
+                            try {
+                                client.downloadBackup("/backups/race.zip", ByteArrayOutputStream())
+                            } catch (_: Exception) {
+                                // Expected under immediate cancellation.
+                            }
+                        }
+                    dlJob.cancel(CancellationException("race cancel"))
+                    withContext(Dispatchers.Default.limitedParallelism(1)) {
+                        withTimeout(5_000L) { dlJob.join() }
+                    }
+                }
+                assertFalse(Thread.currentThread().isInterrupted)
+            }
+        }
+
+    @Test
+    fun backupPollUsesExactIdentifiersAndRejectsMismatchedPid() =
+        runTest {
+            withOpsServer { server, client ->
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"backup","running":true,"exit_code":null,"pid":1001,"action_id":"b-9","status":"running","lines":[]}""",
+                    ),
+                )
+                val receipt = SpawnedActionReceipt(ok = true, pid = 1001, name = "backup", actionId = "b-9")
+                val running = client.pollActionStatus("backup", actionId = "b-9", profile = "work")
+                val runningReq = server.takeRequest()
+                assertTrue(runningReq.path?.contains("action_id=b-9") == true)
+                assertTrue(runningReq.path?.contains("profile=work") == true)
+                assertTrue(running.matchesReceipt(receipt))
+                assertFalse(running.isTerminalSuccess)
+
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"backup","running":false,"exit_code":0,"pid":1001,"action_id":"b-9","status":"ok","lines":[]}""",
+                    ),
+                )
+                val done = client.pollActionStatus("backup", actionId = "b-9", profile = "work")
+                assertTrue(done.matchesReceipt(receipt))
+                assertTrue(done.isTerminalSuccess)
+
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"backup","running":false,"exit_code":0,"pid":2002,"action_id":"b-9","status":"completed","lines":[]}""",
+                    ),
+                )
+                val wrongPid = client.pollActionStatus("backup", actionId = "b-9", profile = "work")
+                assertFalse(wrongPid.matchesReceipt(receipt))
+
+                val pidOnlyReceipt = SpawnedActionReceipt(ok = true, pid = 1001, name = "backup", actionId = null)
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"name":"backup","running":false,"exit_code":0,"status":"completed","lines":[]}""",
+                    ),
+                )
+                val missingPid = client.pollActionStatus("backup", profile = "work")
+                assertFalse(missingPid.matchesReceipt(pidOnlyReceipt))
             }
         }
 }

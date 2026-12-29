@@ -86,41 +86,119 @@ class NetworkBackoffBatch3B2aTest {
         )
 
     @Test
-    fun probeSocket429RetryAfterBlocksSubsequentProbeWithoutBlockingChat() {
+    fun wsHandshakeRetryAfterSharesBidirectionallyWithoutBreakingOpenChatOrNonRetryAfter() {
         var nowMs = 1_000L
         val services = ServiceAvailability(local = false, elapsed = { nowMs })
         val probeTarget = services.socket("dev", probe = true)
         val chatTarget = services.socket("dev", probe = false)
+        val otherProbe = services.socket("other", probe = true)
+        val otherChat = services.socket("other", probe = false)
         assertNotEquals(probeTarget, chatTarget)
         services.begin(chatTarget).success()
 
-        val obs = services.begin(probeTarget)
-        val fakeResp =
+        fun httpErrorResp(
+            code: Int,
+            retryAfter: String? = null,
+        ): Response =
             Response
                 .Builder()
-                .request(
-                    Request
-                        .Builder()
-                        .url("https://hermes.invalid/api/ws")
-                        .build(),
-                ).protocol(Protocol.HTTP_1_1)
-                .code(429)
-                .message("Too Many Requests")
-                .header("Retry-After", "120")
+                .request(Request.Builder().url("https://hermes.invalid/api/ws").build())
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message("err")
+                .apply { if (retryAfter != null) header("Retry-After", retryAfter) }
                 .build()
-        obs.httpFailure(fakeResp)
 
+        // 1. Probe 429 Retry-After: 120 blocks BOTH probeTarget and new chatTarget dials,
+        // while keeping the already-open chatTarget's observed state AVAILABLE.
+        services.begin(probeTarget).httpFailure(httpErrorResp(429, "120"))
         assertTrue(services.isServerDelayed(probeTarget))
         assertEquals(120_000L, services.remainingRetryAfterMs(probeTarget))
+        assertFalse(services.mayRead(probeTarget, manual = true))
+        assertFalse(services.mayRead(chatTarget, manual = true))
+        assertTrue(services.isServerDelayed(chatTarget))
+        assertEquals(120_000L, services.remainingRetryAfterMs(chatTarget))
         assertTrue(runCatching { services.requireRead(probeTarget, manual = true) }.exceptionOrNull() is ServiceReadDeferred)
-        // Normal chat route remains completely available during probe backoff.
-        assertTrue(services.mayRead(chatTarget, manual = true))
+        assertTrue(runCatching { services.requireRead(chatTarget, manual = true) }.exceptionOrNull() is ServiceReadDeferred)
         assertEquals(ServiceStatus.AVAILABLE, services.state(chatTarget).status)
+        // Cross-Bot isolation.
+        assertTrue(services.mayRead(otherProbe, manual = true))
+        assertTrue(services.mayRead(otherChat, manual = true))
 
         nowMs += 120_000L
         assertFalse(services.isServerDelayed(probeTarget))
+        assertFalse(services.isServerDelayed(chatTarget))
         assertTrue(services.mayRead(probeTarget, manual = true))
+        assertTrue(services.mayRead(chatTarget, manual = true))
+
+        // 2. Reverse direction: chatTarget 503 Retry-After: 90 blocks probeTarget.
+        services.begin(chatTarget).httpFailure(httpErrorResp(503, "90"))
+        assertFalse(services.mayRead(probeTarget, manual = true))
+        assertTrue(services.isServerDelayed(probeTarget))
+        assertEquals(90_000L, services.remainingRetryAfterMs(probeTarget))
+        assertTrue(services.mayRead(otherProbe, manual = true))
+        nowMs += 90_000L
+        assertTrue(services.mayRead(probeTarget, manual = true))
+
+        // 3. Non-Retry-After probe failures stay completely isolated from chatTarget.
+        val fresh = ServiceAvailability(local = false, elapsed = { nowMs })
+        val freshProbe = fresh.socket("dev", probe = true)
+        val freshChat = fresh.socket("dev", probe = false)
+        fresh.begin(freshChat).success()
+        for (nonRetry in listOf<ServiceObservation.() -> Unit>(
+            { httpFailure(httpErrorResp(429)) },
+            { httpFailure(httpErrorResp(503)) },
+            { failure(ServiceIssue.TIMEOUT) },
+            { failure(ServiceIssue.PERMISSION) },
+        )) {
+            fresh.begin(freshProbe).nonRetry()
+            assertTrue(fresh.mayRead(freshChat, manual = true))
+            assertFalse(fresh.isServerDelayed(freshChat))
+            assertNull(fresh.remainingRetryAfterMs(freshChat))
+        }
     }
+
+    @Test
+    fun probeOnly429WakesAwaitReadOnChatTargetAtExpiryWithZeroWrites() =
+        runTest {
+            val services = ServiceAvailability(local = false, elapsed = { testScheduler.currentTime })
+            val probeTarget = services.socket("dev", probe = true)
+            val chatTarget = services.socket("dev", probe = false)
+            val fake429 =
+                Response
+                    .Builder()
+                    .request(Request.Builder().url("https://hermes.invalid/api/ws").build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .header("Retry-After", "5")
+                    .build()
+            // Only probe gets 429; chatTarget stays UNKNOWN with no entry of its own.
+            services.begin(probeTarget).httpFailure(fake429)
+            assertEquals(ServiceStatus.UNKNOWN, services.state(chatTarget).status)
+            assertFalse(services.mayRead(chatTarget))
+
+            val groupReads = AtomicInteger(0)
+            val writes = AtomicInteger(0)
+            val reader =
+                launch {
+                    services.awaitRead(chatTarget)
+                    groupReads.incrementAndGet()
+                }
+            runCurrent()
+            assertEquals(0, groupReads.get())
+            assertEquals(0, writes.get())
+
+            advanceTimeBy(4_999L)
+            runCurrent()
+            assertEquals(0, groupReads.get())
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertTrue(reader.isCompleted)
+            assertEquals(1, groupReads.get())
+            assertEquals(0, writes.get())
+        }
 
     @Test(timeout = 15_000L)
     fun phoneMcpDeleteDetectsSameHostPathDriftAdd409IsNotSuccessAndToggleCancelRestoresHost() =
