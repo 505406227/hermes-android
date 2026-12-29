@@ -84,6 +84,7 @@ internal fun openAndroidTtsSettings(context: Context): Boolean {
 internal class LiveVoiceClient(
     private val origin: HttpUrl,
     authenticatedClient: OkHttpClient,
+    private val services: (() -> ServiceAvailability)? = null,
 ) {
     init {
         require(isAllowedWorkspaceOrigin(origin)) { "语音服务地址无效" }
@@ -660,6 +661,11 @@ internal class LiveVoiceClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
         val isWrite = request.method in setOf("POST", "PUT", "DELETE", "PATCH")
+        val srv = services?.invoke()
+        val target = srv?.requestTarget(request)
+        if (srv != null && target != null) {
+            srv.requireRead(target, manual = true)
+        }
         beforeSend()
         return http.newCall(request).awaitResponse(
             onFailure = {
@@ -672,6 +678,15 @@ internal class LiveVoiceClient(
         ) { resp ->
             try {
                 if (!resp.isSuccessful) {
+                    val retryAfter = resp.header("Retry-After")
+                    if (resp.code in setOf(429, 503) &&
+                        srv != null &&
+                        target != null &&
+                        !srv.isServerDelayed(target) &&
+                        retryAfterMillis(retryAfter, resp.header("Date")) != null
+                    ) {
+                        srv.begin(target).httpFailure(resp)
+                    }
                     val errBody = runCatching { resp.peekBody(8192L).string() }.getOrDefault("")
                     val errObj = runCatching { StrictJsonReader(errBody).read() as? JSONObject }.getOrNull()
                     val detailObj = errObj?.optJSONObject("detail")
@@ -702,6 +717,7 @@ internal class LiveVoiceClient(
                                 ?: httpMessage(resp.code),
                         httpCode = resp.code,
                         retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                        retryAfterHeader = retryAfter,
                     )
                 }
                 val source = resp.body.source()

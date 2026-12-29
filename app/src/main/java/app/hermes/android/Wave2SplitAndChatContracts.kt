@@ -101,6 +101,7 @@ internal enum class ListeningTtsEngineMode(
 internal sealed interface VoiceTranscribeResult {
     data class Transcript(
         val text: String,
+        val truncated: Boolean = false,
     ) : VoiceTranscribeResult
 
     data class Failed(

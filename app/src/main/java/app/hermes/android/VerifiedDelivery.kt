@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.InputStream
@@ -51,11 +52,30 @@ internal fun InputStream.matchesDelivery(
     return read() == -1 && MessageDigest.isEqual(check.digest(), digest)
 }
 
+internal class DeliveryPublishedCancellationException(
+    val publishedMessage: String,
+    cause: CancellationException,
+) : CancellationException("文件已保存，结果待核对") {
+    init {
+        initCause(cause)
+    }
+}
+
+internal class DeliveryPublishedUnverifiedException(
+    val publishedMessage: String,
+    cause: Throwable? = null,
+) : ApiException(publishedMessage, retryable = false) {
+    init {
+        if (cause != null) initCause(cause)
+    }
+}
+
 /** Do not equate closing a provider's stream with receipt of all the bytes.
  * Preserve the acknowledged prefix, including short low-level writes. */
 internal suspend fun PendingDelivery.saveVerified(
     currentOwner: () -> String,
     destination: DeliveryDestination,
+    onPublished: (String) -> Unit = {},
     checking: suspend () -> Unit = {},
 ): String {
     val task = currentCoroutineContext()
@@ -110,7 +130,14 @@ internal suspend fun PendingDelivery.saveVerified(
         verify()
         val result = destination.publish(::verify)
         published = true
-        verify()
+        onPublished(result)
+        try {
+            verify()
+        } catch (cancelled: CancellationException) {
+            throw DeliveryPublishedCancellationException(result, cancelled)
+        } catch (failure: Exception) {
+            throw DeliveryPublishedUnverifiedException(result, failure)
+        }
         return result
     } finally {
         if (opened && !published) {

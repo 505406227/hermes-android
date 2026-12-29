@@ -19,6 +19,7 @@ internal fun OkHttpClient.openObservedSocket(
 ): WebSocket {
     if (services == null || target == null) return newWebSocket(request, listener)
     if (!services.isCurrent(target)) throw ApiException("访问范围已变化。请重新打开。", 403)
+    services.requireRead(target, manual = true)
     val attempt = services.begin(target)
     val opened = AtomicBoolean()
     val stopped = AtomicBoolean()
@@ -121,14 +122,24 @@ internal fun OkHttpClient.openObservedSocket(
                 t: Throwable,
                 response: Response?,
             ) {
-                if (stopped.compareAndSet(false, true)) attempt.socketFailed(t, response, opened.get())
+                if (stopped.compareAndSet(false, true)) {
+                    if (t is NativeWriteGuardAbortedException) {
+                        attempt.abandon()
+                    } else {
+                        attempt.socketFailed(t, response, opened.get())
+                    }
+                }
                 listener.onFailure(tracked(webSocket), t, response)
             }
         }
     return try {
         tracked(newWebSocket(request, callbacks))
     } catch (failure: IOException) {
-        transportIssue(failure)?.let { attempt.failure(it) }
+        if (failure is NativeWriteGuardAbortedException) {
+            attempt.abandon()
+        } else {
+            transportIssue(failure)?.let { attempt.failure(it) }
+        }
         throw failure
     }
 }

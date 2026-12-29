@@ -54,12 +54,100 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.ByteString
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private val botScreenTeardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+internal data class BotScreenStopOutcome(
+    val status: BotDesktopStatus?,
+    val stopped: Boolean,
+    val requiresForceConfirm: Boolean = false,
+    val notice: String? = null,
+    val error: String? = null,
+)
+
+internal suspend fun performNormalDesktopStop(
+    client: BotScreenClient,
+    iHoldControl: Boolean,
+    activeViewerId: String?,
+    beforeSend: () -> Unit = {},
+): BotScreenStopOutcome {
+    var latestStatus: BotDesktopStatus? = null
+    if (iHoldControl && !activeViewerId.isNullOrBlank()) {
+        val released = client.releaseLease(viewerId = activeViewerId, force = false, beforeSend = beforeSend)
+        if (released.humanHasControl) {
+            val verified = runCatching { client.fetchStatus(beforeSend) }.getOrNull()
+            return BotScreenStopOutcome(
+                status = verified,
+                stopped = false,
+                requiresForceConfirm = true,
+                error = "桌面已由其他人工观察者接管（epoch ${released.epoch}），未停止桌面",
+            )
+        }
+    }
+    client.stopDesktop(force = false, beforeSend = beforeSend)
+    val verified = client.fetchStatus(beforeSend)
+    latestStatus = verified
+    return when {
+        !verified.running ->
+            BotScreenStopOutcome(
+                status = latestStatus,
+                stopped = true,
+                notice = "Bot 桌面已停止（租约：${verified.lease.holder.label} · epoch ${verified.lease.epoch}）",
+            )
+        verified.lease.humanHasControl ->
+            BotScreenStopOutcome(
+                status = latestStatus,
+                stopped = false,
+                requiresForceConfirm = true,
+                error = "桌面仍由其他人工观察者接管（epoch ${verified.lease.epoch}），未强制停止",
+            )
+        else ->
+            BotScreenStopOutcome(
+                status = latestStatus,
+                stopped = false,
+                error = "桌面仍在运行（${verified.lease.holder.label} · epoch ${verified.lease.epoch}），请刷新核对",
+            )
+    }
+}
+
+internal suspend fun performForceDesktopStop(
+    client: BotScreenClient,
+    beforeSend: () -> Unit = {},
+): BotScreenStopOutcome {
+    client.stopDesktop(force = true, beforeSend = beforeSend)
+    val verified = client.fetchStatus(beforeSend)
+    return if (!verified.running) {
+        BotScreenStopOutcome(
+            status = verified,
+            stopped = true,
+            notice = "已强制停止 Bot 桌面（租约：${verified.lease.holder.label} · epoch ${verified.lease.epoch}）",
+        )
+    } else {
+        BotScreenStopOutcome(
+            status = verified,
+            stopped = false,
+            error = "强制停止后桌面仍在运行（${verified.lease.holder.label} · epoch ${verified.lease.epoch}），请刷新核对",
+        )
+    }
+}
+
+internal suspend fun releaseOwnLeaseOnStreamFailure(
+    client: BotScreenClient,
+    viewerId: String?,
+    beforeSend: () -> Unit = {},
+): BotDesktopStatus? {
+    if (!viewerId.isNullOrBlank()) {
+        runCatching { client.releaseLease(viewerId = viewerId, force = false, beforeSend = beforeSend) }
+    }
+    return runCatching { client.fetchStatus(beforeSend) }.getOrNull()
+}
 
 /**
  * Portrait-first touch viewer for Hermes v1.0.8 Bot Desktop ("Bot Screen"):
@@ -79,7 +167,8 @@ internal fun BotScreenView(
 ) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<BotDesktopStatus?>(null) }
-    var observeGrant by remember { mutableStateOf<BotScreenObserveGrant?>(null) }
+    var activeViewerId by remember { mutableStateOf<String?>(null) }
+    var viewerRpcGen by remember { mutableLongStateOf(0L) }
     var streamSession by remember { mutableStateOf<BotScreenStreamSession?>(null) }
     var streamConnected by remember { mutableStateOf(false) }
     var rfbReady by remember { mutableStateOf(false) }
@@ -97,13 +186,15 @@ internal fun BotScreenView(
     var error by remember { mutableStateOf<String?>(null) }
     var confirmForceStop by remember { mutableStateOf(false) }
 
-    val currentViewerId = observeGrant?.viewerId
+    val currentViewerId = activeViewerId
     val lease = status?.lease ?: BotScreenLease()
     val iHoldControl = lease.isHeldByViewer(currentViewerId)
     val otherHoldsControl = lease.isHeldByAnotherHuman(currentViewerId)
     val latestHoldingControl by rememberUpdatedState(iHoldControl)
     val latestViewerId by rememberUpdatedState(currentViewerId)
     val latestOnRfbFrame by rememberUpdatedState(onRfbFrame)
+    val disposedFlag = remember(client) { AtomicBoolean(false) }
+    val acquireInFlightViewerId = remember(client) { AtomicReference<String?>(null) }
 
     fun disconnectStream() {
         streamSession?.close()
@@ -114,20 +205,25 @@ internal fun BotScreenView(
         liveDimensions = null
     }
 
-    fun releaseLeaseAndDisconnectOnExit() {
+    fun releaseLeaseAndDisconnectOnExit(closeClient: Boolean = false) {
+        if (closeClient) disposedFlag.set(true)
+        val inFlightViewer = acquireInFlightViewerId.getAndSet(null)
         val held = latestHoldingControl
-        val viewer = latestViewerId
-        val hadOpenStream = streamSession?.isOpen == true
+        val viewer = if (held) latestViewerId else inFlightViewer
+        activeViewerId = null
         disconnectStream()
-        if (held && viewer != null && !hadOpenStream) {
-            botScreenTeardownScope.launch {
-                runCatching { client.releaseLease(viewerId = viewer) }
+        botScreenTeardownScope.launch {
+            if (!viewer.isNullOrBlank()) {
+                runCatching { client.releaseLease(viewerId = viewer, force = false) }
+            }
+            if (closeClient) {
+                runCatching { client.close() }
             }
         }
     }
 
     DisposableEffect(client) {
-        onDispose { releaseLeaseAndDisconnectOnExit() }
+        onDispose { releaseLeaseAndDisconnectOnExit(closeClient = true) }
     }
 
     suspend fun refreshThumbnail() {
@@ -184,10 +280,15 @@ internal fun BotScreenView(
         refreshStatus()
     }
 
-    suspend fun attachLiveStreamInternal(existingGrant: BotScreenObserveGrant? = null) {
+    suspend fun attachLiveStreamInternal(freshUnusedGrant: BotScreenObserveGrant? = null) {
         disconnectStream()
-        val grant = existingGrant ?: client.observe(viewerId = observeGrant?.viewerId, beforeSend = beforeSend)
-        observeGrant = grant
+        if (client.rpcConnectionGeneration != viewerRpcGen) {
+            activeViewerId = null
+        }
+        client.requireStreamReady()
+        val grant = freshUnusedGrant ?: client.observe(viewerId = activeViewerId, beforeSend = beforeSend)
+        activeViewerId = grant.viewerId
+        viewerRpcGen = client.rpcConnectionGeneration
         status = grant.status
         var createdSession: BotScreenStreamSession? = null
         val session =
@@ -265,10 +366,16 @@ internal fun BotScreenView(
                         override fun onFailure(message: String) {
                             scope.launch {
                                 if (streamSession !== createdSession) return@launch
+                                val heldAtFailure = latestHoldingControl
                                 streamConnected = false
                                 rfbReady = false
                                 streamSession = null
                                 error = message
+                                if (heldAtFailure) {
+                                    releaseOwnLeaseOnStreamFailure(client, grant.viewerId, beforeSend)?.let { next ->
+                                        status = next
+                                    } ?: refreshStatus()
+                                }
                             }
                         }
                     },
@@ -537,14 +644,64 @@ internal fun BotScreenView(
                         FilledTonalButton(
                             enabled = !busy,
                             onClick = {
-                                runAction("已接管桌面控制权（Agent 已暂停操作）") {
-                                    val grant =
-                                        observeGrant
-                                            ?: client.observe(beforeSend = beforeSend).also { observeGrant = it }
-                                    val nextLease = client.acquireLease(grant.viewerId, beforeSend = beforeSend)
-                                    status = (status ?: grant.status).copy(lease = nextLease)
-                                    if (!streamConnected) {
-                                        attachLiveStreamInternal(grant.copy(status = grant.status.copy(lease = nextLease)))
+                                if (busy) return@FilledTonalButton
+                                busy = true
+                                error = null
+                                notice = null
+                                scope.launch {
+                                    var acquiredViewerId: String? = null
+                                    try {
+                                        if (client.rpcConnectionGeneration != viewerRpcGen) {
+                                            activeViewerId = null
+                                        }
+                                        client.requireStreamReady()
+                                        val freshGrant = client.observe(viewerId = activeViewerId, beforeSend = beforeSend)
+                                        if (disposedFlag.get()) return@launch
+                                        activeViewerId = freshGrant.viewerId
+                                        viewerRpcGen = client.rpcConnectionGeneration
+                                        acquireInFlightViewerId.set(freshGrant.viewerId)
+                                        val nextLease = client.acquireLease(freshGrant.viewerId, beforeSend = beforeSend)
+                                        acquiredViewerId = freshGrant.viewerId
+                                        if (disposedFlag.get()) {
+                                            withContext(NonCancellable) {
+                                                runCatching { client.releaseLease(viewerId = freshGrant.viewerId, force = false) }
+                                            }
+                                            return@launch
+                                        }
+                                        status = (status ?: freshGrant.status).copy(lease = nextLease)
+                                        acquireInFlightViewerId.compareAndSet(freshGrant.viewerId, null)
+                                        if (!streamConnected) {
+                                            try {
+                                                val updatedGrant = freshGrant.copy(status = freshGrant.status.copy(lease = nextLease))
+                                                attachLiveStreamInternal(updatedGrant)
+                                            } catch (attachError: Exception) {
+                                                withContext(NonCancellable) {
+                                                    runCatching {
+                                                        client.releaseLease(viewerId = freshGrant.viewerId, force = false)
+                                                    }
+                                                    runCatching { status = client.fetchStatus(beforeSend) }
+                                                }
+                                                throw attachError
+                                            }
+                                        }
+                                        notice = "已接管桌面控制权（Agent 已暂停操作）"
+                                    } catch (cancelled: CancellationException) {
+                                        if (disposedFlag.get() && acquiredViewerId != null) {
+                                            withContext(NonCancellable) {
+                                                runCatching { client.releaseLease(viewerId = acquiredViewerId, force = false) }
+                                            }
+                                        }
+                                        throw cancelled
+                                    } catch (e: Exception) {
+                                        if (disposedFlag.get() && acquiredViewerId != null) {
+                                            withContext(NonCancellable) {
+                                                runCatching { client.releaseLease(viewerId = acquiredViewerId, force = false) }
+                                            }
+                                        }
+                                        error = e.message ?: "无法接管桌面控制权"
+                                    } finally {
+                                        acquireInFlightViewerId.set(null)
+                                        busy = false
                                     }
                                 }
                             },
@@ -555,7 +712,7 @@ internal fun BotScreenView(
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                             onClick = {
                                 runAction("已交还控制权给 Agent") {
-                                    val nextLease = client.releaseLease(viewerId = currentViewerId, beforeSend = beforeSend)
+                                    val nextLease = client.releaseLease(viewerId = currentViewerId, force = false, beforeSend = beforeSend)
                                     status = status?.copy(lease = nextLease)
                                 }
                             },
@@ -567,9 +724,31 @@ internal fun BotScreenView(
                             if (otherHoldsControl) {
                                 confirmForceStop = true
                             } else {
-                                runAction("Bot 桌面已停止") {
-                                    disconnectStream()
-                                    client.stopDesktop(force = iHoldControl, beforeSend = beforeSend)
+                                if (busy) return@OutlinedButton
+                                busy = true
+                                error = null
+                                notice = null
+                                scope.launch {
+                                    try {
+                                        disconnectStream()
+                                        val outcome =
+                                            performNormalDesktopStop(
+                                                client = client,
+                                                iHoldControl = iHoldControl,
+                                                activeViewerId = currentViewerId,
+                                                beforeSend = beforeSend,
+                                            )
+                                        outcome.status?.let { status = it }
+                                        if (outcome.requiresForceConfirm) confirmForceStop = true
+                                        notice = outcome.notice
+                                        error = outcome.error
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "停止桌面失败"
+                                    } finally {
+                                        busy = false
+                                    }
                                 }
                             }
                         },
@@ -621,16 +800,45 @@ internal fun BotScreenView(
     }
 
     if (confirmForceStop) {
+        val currentStatus = status
+        val targetSummary =
+            buildList {
+                currentStatus?.profile?.takeIf { it.isNotBlank() }?.let { add("Bot：$it") }
+                currentStatus?.display?.takeIf { it.isNotBlank() }?.let { add("显示：$it") }
+            }.joinToString(" · ").ifBlank { "当前 Bot 桌面" }
+        val leaseSummary =
+            currentStatus?.lease?.let { l -> "${l.holder.label} · epoch ${l.epoch}" } ?: "未知"
         AlertDialog(
             onDismissRequest = { confirmForceStop = false },
             title = { Text("强制停止被他人接管的桌面？") },
-            text = { Text("当前有其他人工观察者正在接管此 Bot 桌面。强制停止将立即终止 Xvnc 会话并丢弃未保存界面。") },
+            text = {
+                Text(
+                    "目标：$targetSummary\n" +
+                        "当前租约：$leaseSummary\n" +
+                        "后果：强制停止将立即终止 Xvnc 会话并丢弃当前控制者的未保存界面。",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmForceStop = false
-                    runAction("已强制停止 Bot 桌面") {
-                        disconnectStream()
-                        client.stopDesktop(force = true, beforeSend = beforeSend)
+                    if (busy) return@TextButton
+                    busy = true
+                    error = null
+                    notice = null
+                    scope.launch {
+                        try {
+                            disconnectStream()
+                            val outcome = performForceDesktopStop(client, beforeSend)
+                            outcome.status?.let { status = it }
+                            notice = outcome.notice
+                            error = outcome.error
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            error = e.message ?: "强制停止桌面失败"
+                        } finally {
+                            busy = false
+                        }
                     }
                 }) { Text("强制停止", color = MaterialTheme.colorScheme.error) }
             },

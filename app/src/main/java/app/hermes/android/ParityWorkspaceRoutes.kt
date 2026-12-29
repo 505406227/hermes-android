@@ -2055,16 +2055,7 @@ internal fun ParityRouteHost(
             ParityRoute.BotScreen -> {
                 val client =
                     remember(api, api.services, activeProfile) {
-                        runCatching {
-                            val rpc = buildGatewayRpcCaller(api, activeProfile)
-                            BotScreenClient(
-                                services = api.services,
-                                origin = api.origin,
-                                authenticatedClient = api.authenticatedHttpClient,
-                                rpc = BotScreenRpcCaller { method, params, beforeSend -> rpc.call(method, params, beforeSend) },
-                                profile = activeProfile,
-                            )
-                        }.getOrNull()
+                        runCatching { api.botScreenClient(activeProfile) }.getOrNull()
                     }
                 if (client != null) {
                     BotScreenView(client = client, onBack = onDismiss)
@@ -2936,7 +2927,7 @@ private fun ParityLiveVoiceRoute(
     val scope = rememberCoroutineScope()
     val client =
         remember(api) {
-            runCatching { LiveVoiceClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
+            runCatching { LiveVoiceClient(api.origin, api.authenticatedHttpClient, services = { api.services }) }.getOrNull()
         }
     if (client == null) {
         ParityOriginNoticeScreen("实时全双工语音通话", onBack)
@@ -3007,7 +2998,8 @@ private fun ParityLiveVoiceRoute(
             ),
         )
     }
-    val activeReleaseRef = remember(client, profile) { AtomicReference<LiveVoiceReleaseHandle?>(null) }
+    val activeReleaseRef = remember(client, profile) { LiveVoiceActiveReleaseRef() }
+    val dialGeneration = remember(client, profile) { AtomicLong(0L) }
     val startJobRef = remember(client, profile) { AtomicReference<Job?>(null) }
     val cancelledDuringStart = remember(client, profile) { AtomicBoolean(false) }
     val refreshGeneration = remember(client, profile) { AtomicLong(0L) }
@@ -3019,15 +3011,28 @@ private fun ParityLiveVoiceRoute(
     }
     var micPermanentlyDenied by remember(context, profile) { mutableStateOf(false) }
 
-    fun releaseActiveHandleAsync() {
-        val handle = activeReleaseRef.getAndSet(null) ?: return
-        if (!handle.applicable) return
+    fun releaseHandleAsync(handle: LiveVoiceReleaseHandle?) {
+        if (handle == null || !handle.applicable) return
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             cancellableRunCatching { handle.releaseOnce(currentOwner = ::currentOwnerScope) }
         }
     }
 
+    fun releaseActiveHandleAsync(
+        expected: LiveVoiceReleaseHandle? = null,
+        generation: Long? = null,
+    ) {
+        val handle =
+            when {
+                expected != null -> activeReleaseRef.takeIfSame(expected)
+                generation != null -> activeReleaseRef.takeForGeneration(generation)
+                else -> activeReleaseRef.current()?.let { activeReleaseRef.takeForGeneration(it.generation) }
+            }
+        releaseHandleAsync(handle)
+    }
+
     fun endOrCancelActiveCall(reason: String) {
+        dialGeneration.incrementAndGet()
         cancelledDuringStart.set(true)
         startJobRef.getAndSet(null)?.cancel()
         creatingSession = false
@@ -3081,11 +3086,13 @@ private fun ParityLiveVoiceRoute(
             uiState = uiState.copy(error = netProblem)
             return
         }
+        val myDialGen = dialGeneration.incrementAndGet()
         cancelledDuringStart.set(false)
         creatingSession = true
         uiState = uiState.copy(error = null, pendingStartConfirmation = null)
         val job =
             scope.launch {
+                var callReleaseHandle: LiveVoiceReleaseHandle? = null
                 try {
                     when (plan.targetEngine) {
                         LiveVoiceChatMode.GPT_LIVE -> {
@@ -3096,9 +3103,22 @@ private fun ParityLiveVoiceRoute(
                                 plan = plan,
                                 userConfirmedStart = true,
                                 scope = scope,
-                                isCancelledBeforeReturn = { cancelledDuringStart.get() },
-                                onReleaseHandleReady = { handle -> activeReleaseRef.set(handle) },
-                                onEnded = { releaseActiveHandleAsync() },
+                                isCancelledBeforeReturn = { cancelledDuringStart.get() || dialGeneration.get() != myDialGen },
+                                onReleaseHandleReady = { handle ->
+                                    callReleaseHandle = handle
+                                    val installed = activeReleaseRef.install(myDialGen, handle) { dialGeneration.get() }
+                                    if (!installed) {
+                                        releaseHandleAsync(handle)
+                                    }
+                                },
+                                onEnded = {
+                                    val target = callReleaseHandle
+                                    if (target != null) {
+                                        releaseActiveHandleAsync(expected = target)
+                                    } else {
+                                        releaseActiveHandleAsync(generation = myDialGen)
+                                    }
+                                },
                             )
                         }
                         else -> {
@@ -3110,14 +3130,21 @@ private fun ParityLiveVoiceRoute(
                                     userConfirmedStart = true,
                                     geminiModel = uiState.selectedGeminiModel.ifBlank { null },
                                     geminiVoice = uiState.selectedElevenLabsVoiceId.ifBlank { null },
-                                    isCancelledBeforeReturn = { cancelledDuringStart.get() },
+                                    isCancelledBeforeReturn = { cancelledDuringStart.get() || dialGeneration.get() != myDialGen },
                                 )
-                            activeReleaseRef.set(outcome.releaseHandle)
-                            if (outcome.releasedOnLateCancel != null ||
+                            callReleaseHandle = outcome.releaseHandle
+                            val installed = activeReleaseRef.install(myDialGen, outcome.releaseHandle) { dialGeneration.get() }
+                            if (!installed ||
+                                outcome.releasedOnLateCancel != null ||
                                 cancelledDuringStart.get() ||
+                                dialGeneration.get() != myDialGen ||
                                 !expectedOwner.matches(currentOwnerScope())
                             ) {
-                                releaseActiveHandleAsync()
+                                if (installed) {
+                                    releaseActiveHandleAsync(expected = outcome.releaseHandle)
+                                } else {
+                                    releaseHandleAsync(outcome.releaseHandle)
+                                }
                                 return@launch
                             }
                             mediaSession.start(
@@ -3125,19 +3152,31 @@ private fun ParityLiveVoiceRoute(
                                 profile = profile,
                                 chatSessionId = sessionId,
                                 scope = scope,
-                                onEnded = { releaseActiveHandleAsync() },
+                                onEnded = { releaseActiveHandleAsync(expected = outcome.releaseHandle) },
                             )
                         }
                     }
                 } catch (cancelled: CancellationException) {
-                    releaseActiveHandleAsync()
+                    val target = callReleaseHandle
+                    if (target != null) {
+                        releaseActiveHandleAsync(expected = target)
+                    } else {
+                        releaseActiveHandleAsync(generation = myDialGen)
+                    }
                     throw cancelled
                 } catch (err: Exception) {
-                    releaseActiveHandleAsync()
+                    val target = callReleaseHandle
+                    if (target != null) {
+                        releaseActiveHandleAsync(expected = target)
+                    } else {
+                        releaseActiveHandleAsync(generation = myDialGen)
+                    }
                     val msg = err.message?.let(::sanitizeLiveVoiceErrorMessage)?.takeIf { it.isNotBlank() } ?: "无法发起实时语音"
                     uiState = uiState.copy(error = msg)
                 } finally {
-                    creatingSession = false
+                    if (dialGeneration.get() == myDialGen) {
+                        creatingSession = false
+                    }
                 }
             }
         startJobRef.set(job)
@@ -3713,10 +3752,7 @@ private fun ParityTerminalRoute(
     val client =
         remember(api, api.services, accountKey, serverLabel) {
             runCatching {
-                TerminalClient(
-                    services = api.services,
-                    origin = api.origin,
-                    httpClient = api.authenticatedHttpClient,
+                api.terminalClient(
                     serverLabel = serverLabel,
                     store = SharedPrefsTerminalSessionStore(context.accountPreferences("terminal_sessions", accountKey)),
                 )
@@ -3743,6 +3779,7 @@ private fun ParityTerminalRoute(
         onSelectTab = { client.selectTab(it) },
         onNewTab = { mode -> client.openTab(mode = mode, profile = profile) },
         onCloseTab = { client.closeTab(it) },
+        onTerminateRemoteTerminal = { client.terminateRemoteTerminal(it) },
         onReconnectTab = { client.connectTab(it) },
         onSendInput = { tabId, payload, record -> client.sendInput(tabId, payload, record) },
         onConfirmConsole = { client.confirmConsoleCommand(it) },

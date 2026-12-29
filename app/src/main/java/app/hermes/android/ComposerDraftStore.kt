@@ -290,6 +290,63 @@ internal class ComposerDraftStore(
         }
     }
 
+    internal data class AbsorbedExternalDraftResult(
+        val queue: ComposerQueue,
+        val draft: String,
+        val attachments: List<ComposerAttachment>,
+        val absorbedCount: Int,
+    )
+
+    /** Atomically absorb preserved external quick replies into live in-memory composer state without overwriting edits or auto-sending. */
+    fun absorbExternalDraftsIntoLiveState(
+        slot: String,
+        currentQueue: ComposerQueue,
+        currentDraft: String,
+        currentAttachments: List<ComposerAttachment>,
+        hasRewrite: Boolean = false,
+    ): AbsorbedExternalDraftResult? {
+        var result: AbsorbedExternalDraftResult? = null
+        val ok =
+            prefs.writing {
+                val external = readExternalDrafts(slot)
+                if (external.isEmpty()) {
+                    result = AbsorbedExternalDraftResult(currentQueue, currentDraft, currentAttachments, 0)
+                    return@writing true
+                }
+                val cleanEmpty =
+                    !hasRewrite &&
+                        currentDraft.isEmpty() &&
+                        currentAttachments.isEmpty() &&
+                        currentQueue == ComposerQueue(firstTurn = currentQueue.firstTurn)
+                if (cleanEmpty && external.size == 1) {
+                    val nextDraft = external.single().text
+                    val editor = prefs.edit()
+                    writeTo(editor, slot, currentQueue, nextDraft, currentAttachments)
+                    editor.remove(quickReplyDraftsKey(slot))
+                    val committed = editor.commit()
+                    if (committed) {
+                        result = AbsorbedExternalDraftResult(currentQueue, nextDraft, currentAttachments, 1)
+                    }
+                    committed
+                } else {
+                    var combined = currentQueue
+                    for (entry in external) {
+                        combined = combined.holdForReview(entry.copy(draftOnly = true, separateDraft = true))
+                    }
+                    val committed =
+                        prefs.commitRevocation {
+                            writeTo(this, slot, combined, currentDraft, currentAttachments)
+                            remove(quickReplyDraftsKey(slot))
+                        }
+                    if (committed) {
+                        result = AbsorbedExternalDraftResult(combined, currentDraft, currentAttachments, external.size)
+                    }
+                    committed
+                }
+            }
+        return if (ok) result else null
+    }
+
     /** Atomically absorb preserved external quick replies into the active slot without overwriting drafts or auto-sending. */
     fun absorbExternalDrafts(slot: String): Boolean =
         prefs.writing {

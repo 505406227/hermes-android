@@ -529,14 +529,14 @@ internal class LiveVoiceSessionController(
         interrupted = null
         interruptedById.clear()
         bargeInCount = 0
+        muted = false
         phase = LiveVoiceCallPhase.CONNECTING
     }
 
     fun onSessionEstablished(grant: LiveVoiceSessionGrant) {
         if (phase != LiveVoiceCallPhase.CONNECTING) beginConnecting()
         activeGrant = grant
-        muted = false
-        phase = LiveVoiceCallPhase.LISTENING
+        phase = if (muted) LiveVoiceCallPhase.MUTED else LiveVoiceCallPhase.LISTENING
         appendSystemCaption("已连接 ${grant.resolvedEngine.label}")
     }
 
@@ -593,7 +593,12 @@ internal class LiveVoiceSessionController(
             return
         }
         speakingId = if (isFinal) null else responseId ?: speakingId
-        phase = if (isFinal) LiveVoiceCallPhase.LISTENING else LiveVoiceCallPhase.SPEAKING
+        phase =
+            if (isFinal) {
+                if (muted) LiveVoiceCallPhase.MUTED else LiveVoiceCallPhase.LISTENING
+            } else {
+                LiveVoiceCallPhase.SPEAKING
+            }
         upsertLiveCaption(LiveCaptionSpeaker.ASSISTANT, clean, isFinal = isFinal)
     }
 

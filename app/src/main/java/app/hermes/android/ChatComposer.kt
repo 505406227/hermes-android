@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -852,6 +853,7 @@ internal fun ChatComposer(
                 }
                 VoiceFailedBanner(
                     reason = voiceState.shortReason,
+                    recoverableTranscript = voiceState.recoverableTranscript,
                     canRetry = voiceState.canRetry && onRetryVoiceTranscribe != null,
                     onRetry = {
                         if (allowLiveComposerMutation(voiceValid, voiceAccess, voiceSlot)) {
@@ -1417,7 +1419,7 @@ internal fun ChatComposer(
                             modifier = Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        if (voiceState.tempFilePath == null && onCancelVoiceRecording != null) {
+                        if (onCancelVoiceRecording != null) {
                             val transcribingValid = remember(session, composerAccess, composerSlot, voiceState) { booleanArrayOf(true) }
                             DisposableEffect(session, composerAccess, composerSlot, voiceState) {
                                 onDispose { transcribingValid[0] = false }
@@ -2148,41 +2150,68 @@ private fun VoiceWaveformIndicator(
 @Composable
 private fun VoiceFailedBanner(
     reason: String,
+    recoverableTranscript: String? = null,
     canRetry: Boolean,
     onRetry: () -> Unit,
     onDiscard: () -> Unit,
 ) {
     val semantic = LocalHermesSemanticColors.current
     val shape = MaterialTheme.shapes.medium
-    Row(
+    Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp)
                 .clip(shape)
                 .background(semantic.dangerContainer, shape)
-                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(
-            text = reason,
-            color = semantic.onDangerContainer,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.weight(1f),
-        )
-        if (canRetry) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = reason,
+                color = semantic.onDangerContainer,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            if (canRetry) {
+                HermesButton(
+                    text = "重试",
+                    style = HermesButtonStyle.Text,
+                    onClick = onRetry,
+                )
+            }
             HermesButton(
-                text = "重试",
+                text = "丢弃",
                 style = HermesButtonStyle.Text,
-                onClick = onRetry,
+                destructive = true,
+                onClick = onDiscard,
             )
         }
-        HermesButton(
-            text = "丢弃",
-            style = HermesButtonStyle.Text,
-            destructive = true,
-            onClick = onDiscard,
-        )
+        if (!recoverableTranscript.isNullOrEmpty()) {
+            Text(
+                text = "草稿未能保存，请手动复制（未自动发送）",
+                color = semantic.onDangerContainer,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+            SelectionContainer {
+                Text(
+                    text = recoverableTranscript,
+                    color = semantic.onDangerContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 140.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(end = 6.dp),
+                )
+            }
+        }
     }
 }

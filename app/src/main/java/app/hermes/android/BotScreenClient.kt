@@ -1,6 +1,11 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.Authenticator
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,6 +50,82 @@ internal fun interface BotScreenRpcCaller {
             BotScreenRpcCaller { method, params, beforeSend ->
                 connection.call(method, params, beforeSend)
             }
+    }
+}
+
+internal class BotScreenGatewaySession(
+    private val profile: String,
+    private val openConnection: suspend () -> NativeGatewayConnection,
+) : BotScreenRpcCaller,
+    AutoCloseable {
+    private val mutex = Mutex()
+    private val access = NativeWorkspaceAccess.ParityTools(profile)
+    private val closed = AtomicBoolean(false)
+    private val held = AtomicReference<NativeGatewayConnection?>(null)
+
+    @Volatile
+    var connectionGeneration: Long = 0L
+        private set
+
+    override suspend fun call(
+        method: String,
+        params: JSONObject,
+        beforeSend: () -> Unit,
+    ): JSONObject {
+        val copy = boundRpcInput(method, params, profile)
+        if (!access.allows(method, copy)) throw NativeGatewayRpcException(4003, "permission_denied")
+        if (closed.get()) throw CancellationException("BotScreen RPC session closed")
+        val connection =
+            mutex.withLock {
+                if (closed.get()) {
+                    held.getAndSet(null)?.close()
+                    throw CancellationException("BotScreen RPC session closed")
+                }
+                val existing = held.get()
+                val selected =
+                    if (existing != null && !existing.ended.isCompleted) {
+                        existing
+                    } else {
+                        val fresh = openConnection()
+                        if (closed.get()) {
+                            fresh.close()
+                            held.getAndSet(null)?.close()
+                            throw CancellationException("BotScreen RPC session closed")
+                        }
+                        held.set(fresh)
+                        connectionGeneration++
+                        fresh
+                    }
+                if (closed.get()) {
+                    held.compareAndSet(selected, null)
+                    selected.close()
+                    throw CancellationException("BotScreen RPC session closed")
+                }
+                selected
+            }
+        // Close the window where close() observed tryLock() == false just before mutex unlock.
+        if (closed.get()) {
+            held.compareAndSet(connection, null)
+            connection.close()
+            throw CancellationException("BotScreen RPC session closed")
+        }
+        return connection.call(method, copy, beforeSend)
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val toClose =
+            if (mutex.tryLock()) {
+                try {
+                    held.getAndSet(null)
+                } finally {
+                    mutex.unlock()
+                }
+            } else {
+                // An in-flight call holds mutex and will close the held/fresh connection before returning.
+                null
+            }
+        toClose?.close()
     }
 }
 
@@ -889,21 +970,58 @@ internal class BotScreenClient(
     private val rpc: BotScreenRpcCaller,
     private val profile: String? = null,
     private val services: ServiceAvailability? = null,
-) {
+    wsClient: OkHttpClient? = null,
+    private val onCloseRpc: (() -> Unit)? = null,
+    private val rpcGenerationProvider: () -> Long = {
+        (rpc as? BotScreenGatewaySession)?.connectionGeneration ?: 0L
+    },
+) : AutoCloseable {
     init {
         val loopback = origin.host in setOf("127.0.0.1", "localhost", "::1", "[::1]")
         require((origin.isHttps || loopback) && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
         require(origin.username.isEmpty() && origin.password.isEmpty())
     }
 
-    private val wsClient =
-        authenticatedClient
+    private val wsClient: OkHttpClient =
+        wsClient ?: authenticatedClient
             .newBuilder()
+            .apply {
+                interceptors().clear()
+                networkInterceptors().clear()
+            }.authenticator(Authenticator.NONE)
+            .cookieJar(CookieJar.NO_COOKIES)
             .cache(null)
             .followRedirects(false)
             .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
+
+    val rpcConnectionGeneration: Long
+        get() = rpcGenerationProvider()
+
+    fun displayStreamTarget(): ServiceTarget? =
+        services?.let {
+            ServiceTarget(
+                ServiceId.HERMES_WS_DISPLAY,
+                ServiceAction.STREAM,
+                it.instancePath,
+                profile = profile?.let { name -> ServiceScope.of(name) },
+            )
+        }
+
+    fun requireStreamReady() {
+        val target = displayStreamTarget() ?: return
+        services?.requireRead(target, manual = true)
+    }
+
+    override fun close() {
+        if (onCloseRpc != null) {
+            onCloseRpc.invoke()
+        } else {
+            (rpc as? AutoCloseable)?.close()
+        }
+    }
 
     private fun profileParams(): JSONObject =
         JSONObject().apply {
@@ -1019,6 +1137,8 @@ internal class BotScreenClient(
         canSendInput: () -> Boolean,
         callbacks: BotScreenStreamCallbacks,
     ): BotScreenStreamSession {
+        val target = displayStreamTarget()
+        requireStreamReady()
         val wsUrl = buildDisplayWebSocketUrl(grant)
         val request =
             Request
@@ -1028,15 +1148,6 @@ internal class BotScreenClient(
                 .build()
         val session = BotScreenStreamSession(canSendInput = canSendInput)
         val closeNotified = AtomicBoolean(false)
-        val target =
-            services?.let {
-                ServiceTarget(
-                    ServiceId.HERMES_WS_DISPLAY,
-                    ServiceAction.STREAM,
-                    it.instancePath,
-                    profile = profile?.let { name -> ServiceScope.of(name) },
-                )
-            }
         val socket =
             wsClient.openObservedSocket(
                 services,

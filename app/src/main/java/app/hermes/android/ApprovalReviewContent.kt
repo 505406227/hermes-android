@@ -26,13 +26,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,9 +66,120 @@ internal data class ApprovalReviewContext(
     val sessionId: String? = null,
     val contract: NativeChatContract? = null,
     val countdownText: String? = null,
+    val accountKey: String? = null,
+    val turnId: String? = null,
 )
 
 internal val LocalApprovalReviewContext = compositionLocalOf<ApprovalReviewContext?> { null }
+
+internal data class ApprovalJobSelectionKey(
+    val accountKey: String,
+    val botProfile: String,
+    val sessionId: String,
+    val turnId: String,
+    val approvalId: String,
+    val jobsSignature: List<String>,
+) {
+    internal data class BaseIdentity(
+        val accountKey: String,
+        val botProfile: String,
+        val sessionId: String,
+        val turnId: String,
+        val approvalId: String,
+    )
+
+    internal fun baseIdentity(): BaseIdentity = BaseIdentity(accountKey, botProfile, sessionId, turnId, approvalId)
+
+    companion object {
+        fun of(
+            context: ApprovalReviewContext?,
+            part: Part.Approval,
+        ): ApprovalJobSelectionKey? {
+            val account = context?.accountKey?.takeIf(String::isNotBlank) ?: return null
+            val profile = context.botProfile?.takeIf(String::isNotBlank) ?: return null
+            val session = context.sessionId?.takeIf(String::isNotBlank) ?: return null
+            val turn = context.turnId?.takeIf(String::isNotBlank) ?: return null
+            val approvalId = part.requestId.takeIf(String::isNotBlank) ?: return null
+            if (part.jobs.isEmpty()) return null
+            if (part.jobs.any { !it.hasVisibleTarget() }) return null
+            val indices = part.jobs.mapTo(LinkedHashSet()) { it.index }
+            if (indices.size != part.jobs.size) return null
+            val signature = part.jobs.map { "${it.index}\u0000${it.name}\u0000${it.summary}" }
+            return ApprovalJobSelectionKey(
+                accountKey = account,
+                botProfile = profile,
+                sessionId = session,
+                turnId = turn,
+                approvalId = approvalId,
+                jobsSignature = signature,
+            )
+        }
+    }
+}
+
+internal class ApprovalJobSelectionStore {
+    private val selections = mutableStateMapOf<ApprovalJobSelectionKey, Set<Int>>()
+    private val originalSignatures = mutableMapOf<ApprovalJobSelectionKey.BaseIdentity, List<String>>()
+
+    var unrecoverable: Boolean = false
+
+    fun resolveSelection(
+        key: ApprovalJobSelectionKey?,
+        jobs: List<ApprovalJobInfo>,
+    ): Set<Int> {
+        if (key == null || jobs.isEmpty() || unrecoverable) return emptySet()
+        val validIndices = jobs.mapTo(LinkedHashSet()) { it.index }
+        selections[key]?.let { existing ->
+            return existing.filterTo(LinkedHashSet()) { it in validIndices }
+        }
+        val priorSignature = originalSignatures[key.baseIdentity()]
+        if (priorSignature != null && priorSignature != key.jobsSignature) {
+            return emptySet()
+        }
+        return validIndices
+    }
+
+    fun seedSelection(
+        key: ApprovalJobSelectionKey?,
+        jobs: List<ApprovalJobInfo>,
+    ) {
+        if (key == null || jobs.isEmpty() || unrecoverable) return
+        if (key in selections) return
+        val base = key.baseIdentity()
+        val priorSignature = originalSignatures[base]
+        if (priorSignature != null && priorSignature != key.jobsSignature) {
+            selections[key] = emptySet()
+            return
+        }
+        originalSignatures[base] = key.jobsSignature
+        selections[key] = jobs.mapTo(LinkedHashSet()) { it.index }
+    }
+
+    fun updateSelection(
+        key: ApprovalJobSelectionKey?,
+        jobs: List<ApprovalJobInfo>,
+        next: Set<Int>,
+    ): Set<Int> {
+        if (key == null || jobs.isEmpty() || unrecoverable) return emptySet()
+        val validIndices = jobs.mapTo(LinkedHashSet()) { it.index }
+        val filtered = next.filterTo(LinkedHashSet()) { it in validIndices }
+        selections[key] = filtered
+        return filtered
+    }
+
+    fun clearSelectionForApproval(approvalId: String) {
+        val toRemove = selections.keys.filter { it.approvalId == approvalId }
+        toRemove.forEach { selections.remove(it) }
+    }
+
+    fun clearAll() {
+        selections.clear()
+        originalSignatures.clear()
+        unrecoverable = false
+    }
+}
+
+internal val LocalApprovalJobSelectionStore = compositionLocalOf<ApprovalJobSelectionStore?> { null }
 
 internal enum class ApprovalExpansionScope {
     Session,
@@ -921,15 +1032,27 @@ internal fun ApprovalJobInfo.hasVisibleTarget(): Boolean {
 
 @Composable
 internal fun rememberSelectedApprovalJobIndices(part: Part.Approval): MutableState<Set<Int>> {
-    val jobsKey = remember(part.jobs) { part.jobs.map { "${it.index}\u0000${it.name}\u0000${it.summary}" } }
-    val saver =
-        listSaver<Set<Int>, Int>(
-            save = { it.sorted() },
-            restore = { it.toCollection(LinkedHashSet()) },
-        )
-    return rememberSaveable(part.requestId, jobsKey, stateSaver = saver) {
-        mutableStateOf(part.jobs.mapTo(LinkedHashSet()) { it.index })
+    val context = LocalApprovalReviewContext.current
+    val store = LocalApprovalJobSelectionStore.current
+    val key = remember(context, part) { ApprovalJobSelectionKey.of(context, part) }
+    if (store != null && key != null) {
+        SideEffect { store.seedSelection(key, part.jobs) }
+        return remember(store, key, part.jobs) {
+            object : MutableState<Set<Int>> {
+                override var value: Set<Int>
+                    get() = store.resolveSelection(key, part.jobs)
+                    set(next) {
+                        store.updateSelection(key, part.jobs, next)
+                    }
+
+                override fun component1(): Set<Int> = value
+
+                override fun component2(): (Set<Int>) -> Unit = { value = it }
+            }
+        }
     }
+    val jobsKey = remember(part.jobs) { part.jobs.map { "${it.index}\u0000${it.name}\u0000${it.summary}" } }
+    return remember(part.requestId, jobsKey) { mutableStateOf(emptySet()) }
 }
 
 @Composable

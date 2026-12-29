@@ -139,13 +139,84 @@ class VerifiedDeliveryTest {
     fun cancelledVerificationAbortsAnUnpublishedRowAndPropagatesCancellation() =
         runBlocking {
             val destination = Destination()
+            var publishedCalled = false
             val failure =
                 runCatching {
-                    pending.saveVerified({ current }, destination) { throw CancellationException("stop") }
+                    pending.saveVerified(
+                        currentOwner = { current },
+                        destination = destination,
+                        onPublished = { publishedCalled = true },
+                    ) { throw CancellationException("stop") }
                 }.exceptionOrNull()
             assertTrue(failure is CancellationException)
+            assertFalse(failure is DeliveryPublishedCancellationException)
+            assertFalse(publishedCalled)
             assertEquals(1, destination.aborts)
             assertEquals(0, destination.publishes)
+        }
+
+    @Test
+    fun postPublishCancellationReportsPublishedInsteadOfAborting() =
+        runBlocking {
+            val destination = Destination()
+            var publishedNotice: String? = null
+            var cancelAfterPublish = false
+            val wrapped =
+                object : DeliveryDestination by destination {
+                    override fun publish(verify: () -> Unit): String {
+                        val result = destination.publish(verify)
+                        cancelAfterPublish = true
+                        return result
+                    }
+                }
+            val failure =
+                runCatching {
+                    pending.saveVerified(
+                        currentOwner = {
+                            if (cancelAfterPublish) throw CancellationException("post-publish cancel")
+                            current
+                        },
+                        destination = wrapped,
+                        onPublished = { publishedNotice = it },
+                    )
+                }.exceptionOrNull()
+            assertTrue(failure is DeliveryPublishedCancellationException)
+            assertEquals("ok", (failure as DeliveryPublishedCancellationException).publishedMessage)
+            assertEquals("ok", publishedNotice)
+            assertEquals(1, destination.publishes)
+            assertEquals(0, destination.aborts)
+        }
+
+    @Test
+    fun postPublishVerificationFailureReportsUnverifiedWithoutAborting() =
+        runBlocking {
+            val destination = Destination()
+            var publishedNotice: String? = null
+            var failAfterPublish = false
+            val wrapped =
+                object : DeliveryDestination by destination {
+                    override fun publish(verify: () -> Unit): String {
+                        val result = destination.publish(verify)
+                        failAfterPublish = true
+                        return result
+                    }
+                }
+            val failure =
+                runCatching {
+                    pending.saveVerified(
+                        currentOwner = {
+                            if (failAfterPublish) throw IllegalStateException("post-publish verify failed")
+                            current
+                        },
+                        destination = wrapped,
+                        onPublished = { publishedNotice = it },
+                    )
+                }.exceptionOrNull()
+            assertTrue(failure is DeliveryPublishedUnverifiedException)
+            assertEquals("ok", (failure as DeliveryPublishedUnverifiedException).publishedMessage)
+            assertEquals("ok", publishedNotice)
+            assertEquals(1, destination.publishes)
+            assertEquals(0, destination.aborts)
         }
 
     @Test

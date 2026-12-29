@@ -22,12 +22,15 @@ internal class LiveVoiceDictation(
     private val open: () -> LiveMicrophone,
     private val options: VoiceOptions,
     private val current: () -> Boolean,
-    private val transfer: suspend (ReceiveChannel<ByteString>, () -> Boolean, (String) -> Unit) -> String,
+    private val transfer: suspend (ReceiveChannel<ByteString>, () -> Boolean, (String) -> Unit) -> String = { _, _, _ -> "" },
     private val keepAsDraft: () -> Unit,
     private val onState: (VoiceDictationState) -> Unit,
-    private val onFinal: (String) -> Unit,
+    private val onFinal: (String) -> Unit = {},
     private val onUnauthorized: () -> Unit,
     private val now: () -> Long = { SystemClock.elapsedRealtime() },
+    private val transferDetailed: (suspend (ReceiveChannel<ByteString>, () -> Boolean, (String) -> Unit) -> VoiceLiveTranscript)? = null,
+    private val onFinalDetailed: ((String, Boolean) -> Unit)? = null,
+    private val onDeliverDetailed: ((String, Boolean) -> Boolean)? = null,
 ) {
     private val samples = Channel<ByteString>(125)
     private val detector = if (options.stopOnSilence) VoicePauseDetector(options.pauseMs) else null
@@ -52,10 +55,30 @@ internal class LiveVoiceDictation(
         job =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
-                    val text = runCapture()
-                    if (valid() && text.isNotBlank()) {
-                        end(VoiceDictationState.Idle)
-                        onFinal(text)
+                    val outcome = runCapture()
+                    val clean = outcome.text.trim()
+                    if (valid() && clean.isNotEmpty()) {
+                        if (onDeliverDetailed != null) {
+                            val saved = onDeliverDetailed.invoke(clean, outcome.truncated)
+                            if (saved) {
+                                end(VoiceDictationState.Idle)
+                            } else {
+                                end(
+                                    VoiceDictationState.Failed(
+                                        shortReason = "草稿未能保存，请检查手机存储",
+                                        canRetry = false,
+                                        recoverableTranscript = clean,
+                                    ),
+                                )
+                            }
+                        } else {
+                            end(VoiceDictationState.Idle)
+                            if (onFinalDetailed != null) {
+                                onFinalDetailed.invoke(clean, outcome.truncated)
+                            } else {
+                                onFinal(clean)
+                            }
+                        }
                     } else {
                         end(VoiceDictationState.Failed("未识别到文字，请重新录音"))
                     }
@@ -83,7 +106,14 @@ internal class LiveVoiceDictation(
         coroutineScope {
             val start = now()
             var lastRead = start
-            val response = async { transfer(samples, ::valid, ::preview) }
+            val response =
+                async {
+                    if (transferDetailed != null) {
+                        transferDetailed.invoke(samples, ::valid, ::preview)
+                    } else {
+                        VoiceLiveTranscript(transfer(samples, ::valid, ::preview), truncated = false)
+                    }
+                }
             while (isActive && microphone != null) {
                 if (!valid()) throw CancellationException()
                 if (response.isCompleted) voiceStreamFailed()

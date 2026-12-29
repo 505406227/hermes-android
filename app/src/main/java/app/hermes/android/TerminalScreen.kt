@@ -93,8 +93,9 @@ internal fun TerminalScreen(
     onSelectTab: (String) -> Unit = {},
     onNewTab: (TerminalChannelMode) -> Unit = {},
     onCloseTab: (String) -> Unit = {},
+    onTerminateRemoteTerminal: (String) -> Unit = {},
     onReconnectTab: (String) -> Unit = {},
-    onSendInput: (tabId: String, payload: String, recordCommand: Boolean) -> Unit = { _, _, _ -> },
+    onSendInput: (tabId: String, payload: String, recordCommand: Boolean) -> Boolean = { _, _, _ -> false },
     onConfirmConsole: (tabId: String) -> Unit = {},
     onCancelConsole: (tabId: String) -> Unit = {},
     onClearBuffer: (tabId: String) -> Unit = {},
@@ -112,11 +113,13 @@ internal fun TerminalScreen(
     var fontSizeSp by rememberSaveable { mutableFloatStateOf(12.5f) }
     var ctrlSticky by rememberSaveable { mutableStateOf(false) }
     var inputText by rememberSaveable(activeTab?.tabId) { mutableStateOf("") }
+    var sentConsoleDraft by rememberSaveable(activeTab?.tabId) { mutableStateOf<String?>(null) }
     var historyCursor by rememberSaveable(activeTab?.tabId) { mutableIntStateOf(-1) }
     var selectionStartLine by rememberSaveable(activeTab?.tabId) { mutableStateOf<Int?>(null) }
     var selectionEndLine by rememberSaveable(activeTab?.tabId) { mutableStateOf<Int?>(null) }
     var showNewTabDialog by rememberSaveable { mutableStateOf(false) }
     var showAppearanceDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingCloseHostTab by remember { mutableStateOf<TerminalTabSnapshot?>(null) }
 
     val termBg =
         when (themePreset) {
@@ -145,6 +148,20 @@ internal fun TerminalScreen(
         val count = activeTab?.lines?.size ?: 0
         if (count > 0 && selectionStartLine == null) {
             listState.scrollToItem(count - 1)
+        }
+    }
+    LaunchedEffect(activeTab?.tabId, activeTab?.pendingDraft, activeTab?.pendingDraftInFlight) {
+        val tab = activeTab ?: return@LaunchedEffect
+        val tracked = sentConsoleDraft ?: return@LaunchedEffect
+        if (tab.mode == TerminalChannelMode.CONSOLE_EXEC &&
+            tab.pendingDraft == null &&
+            !tab.pendingDraftInFlight &&
+            inputText.trim() == tracked
+        ) {
+            inputText = ""
+            ctrlSticky = false
+            historyCursor = -1
+            sentConsoleDraft = null
         }
     }
 
@@ -221,7 +238,7 @@ internal fun TerminalScreen(
                 ) {
                     Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor, CircleShape))
                     Text(
-                        text = tab.title,
+                        text = tab.title + (tab.profile?.takeIf(String::isNotBlank)?.let { " @$it" } ?: ""),
                         color = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface,
                         fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -232,8 +249,13 @@ internal fun TerminalScreen(
                         modifier =
                             Modifier
                                 .clip(CircleShape)
-                                .clickable { onCloseTab(tab.tabId) }
-                                .padding(4.dp),
+                                .clickable {
+                                    if (tab.mode == TerminalChannelMode.HOST_TERMINAL && !tab.terminalId.isNullOrBlank()) {
+                                        pendingCloseHostTab = tab
+                                    } else {
+                                        onCloseTab(tab.tabId)
+                                    }
+                                }.padding(4.dp),
                     ) {
                         AppIcon(
                             name = AppIconName.Close,
@@ -279,6 +301,7 @@ internal fun TerminalScreen(
                     Text(
                         text =
                             "${activeTab.serverLabel} · ${activeTab.mode.label}" +
+                                (activeTab.profile?.takeIf(String::isNotBlank)?.let { " · @$it" } ?: "") +
                                 if (activeTab.shell.isNotBlank()) " (${activeTab.shell})" else "",
                         color = scheme.onSurface,
                         fontSize = 11.5.sp,
@@ -312,8 +335,10 @@ internal fun TerminalScreen(
                     if (activeTab.connectionState != TerminalConnectionState.CONNECTED &&
                         activeTab.connectionState != TerminalConnectionState.CONNECTING
                     ) {
+                        val reconnectLabel =
+                            if (!activeTab.profile.isNullOrBlank()) "重连 @${activeTab.profile}" else "重连"
                         HermesButton(
-                            text = "重连",
+                            text = reconnectLabel,
                             style = HermesButtonStyle.Tonal,
                             onClick = { onReconnectTab(activeTab.tabId) },
                         )
@@ -343,12 +368,21 @@ internal fun TerminalScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "确认执行: ${activeTab.pendingConfirmCommand}",
-                        color = semantic.onWarningContainer,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "确认执行: ${activeTab.pendingConfirmCommand}",
+                            color = semantic.onWarningContainer,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (!activeTab.pendingConfirmMessage.isNullOrBlank()) {
+                            Text(
+                                text = activeTab.pendingConfirmMessage,
+                                color = semantic.onWarningContainer,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
                     HermesButton(
                         text = "允许",
                         style = HermesButtonStyle.Primary,
@@ -520,8 +554,9 @@ internal fun TerminalScreen(
                             if (historyStep != null) {
                                 historyCursor = historyStep.first
                                 inputText = historyStep.second
-                            } else {
+                            } else if (activeTab.connectionState == TerminalConnectionState.CONNECTED &&
                                 onSendInput(activeTab.tabId, key.wireSequence, false)
+                            ) {
                                 ctrlSticky = false
                             }
                         },
@@ -562,6 +597,14 @@ internal fun TerminalScreen(
                     keyboardActions =
                         KeyboardActions(
                             onSend = {
+                                val trimmedInput = inputText.trim()
+                                val duplicateConsolePending =
+                                    activeTab.mode == TerminalChannelMode.CONSOLE_EXEC &&
+                                        !ctrlSticky &&
+                                        trimmedInput.isNotEmpty() &&
+                                        activeTab.pendingDraftInFlight &&
+                                        activeTab.pendingDraft == trimmedInput
+                                if (duplicateConsolePending) return@KeyboardActions
                                 val payload =
                                     if (ctrlSticky) {
                                         encodeTerminalKey(inputText, ctrlActive = true)
@@ -570,15 +613,35 @@ internal fun TerminalScreen(
                                     } else {
                                         "$inputText\r"
                                     }
-                                onSendInput(activeTab.tabId, payload, !ctrlSticky)
-                                inputText = ""
-                                ctrlSticky = false
-                                historyCursor = -1
+                                val sent =
+                                    activeTab.connectionState == TerminalConnectionState.CONNECTED &&
+                                        onSendInput(activeTab.tabId, payload, !ctrlSticky)
+                                if (sent) {
+                                    if (activeTab.mode == TerminalChannelMode.CONSOLE_EXEC) {
+                                        if (payload == "\u0003") {
+                                            ctrlSticky = false
+                                        } else if (payload.trim().isNotEmpty()) {
+                                            sentConsoleDraft = payload.trim()
+                                        }
+                                    } else {
+                                        inputText = ""
+                                        ctrlSticky = false
+                                        historyCursor = -1
+                                    }
+                                }
                             },
                         ),
                 )
                 HermesSendFab(
                     onClick = {
+                        val trimmedInput = inputText.trim()
+                        val duplicateConsolePending =
+                            activeTab.mode == TerminalChannelMode.CONSOLE_EXEC &&
+                                !ctrlSticky &&
+                                trimmedInput.isNotEmpty() &&
+                                activeTab.pendingDraftInFlight &&
+                                activeTab.pendingDraft == trimmedInput
+                        if (duplicateConsolePending) return@HermesSendFab
                         val payload =
                             if (ctrlSticky) {
                                 encodeTerminalKey(inputText, ctrlActive = true)
@@ -587,14 +650,73 @@ internal fun TerminalScreen(
                             } else {
                                 "$inputText\r"
                             }
-                        onSendInput(activeTab.tabId, payload, !ctrlSticky)
-                        inputText = ""
-                        ctrlSticky = false
-                        historyCursor = -1
+                        val sent =
+                            activeTab.connectionState == TerminalConnectionState.CONNECTED &&
+                                onSendInput(activeTab.tabId, payload, !ctrlSticky)
+                        if (sent) {
+                            if (activeTab.mode == TerminalChannelMode.CONSOLE_EXEC) {
+                                if (payload == "\u0003") {
+                                    ctrlSticky = false
+                                } else if (payload.trim().isNotEmpty()) {
+                                    sentConsoleDraft = payload.trim()
+                                }
+                            } else {
+                                inputText = ""
+                                ctrlSticky = false
+                                historyCursor = -1
+                            }
+                        }
                     },
                 )
             }
         }
+    }
+
+    pendingCloseHostTab?.let { closingTab ->
+        val targetInfo =
+            buildList {
+                add("主机：${closingTab.serverLabel}")
+                if (!closingTab.profile.isNullOrBlank()) add("Bot：@${closingTab.profile}")
+                if (closingTab.cwd.isNotBlank()) add("目录：${closingTab.cwd}")
+            }.joinToString(" · ")
+        AlertDialog(
+            onDismissRequest = { pendingCloseHostTab = null },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("关闭宿主机终端标签页？", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(targetInfo, fontSize = 12.5.sp, color = scheme.onSurfaceVariant)
+                    Text(
+                        "关闭标签页会从手机端移除此标签（不再从本页直接重连），远端进程将按服务器保留策略继续运行或超时回收；" +
+                            "结束远端终端将立即终止该 shell 进程。如只需暂时离开以保留重连入口，直接返回即可（重连会回放输出缓存，不代表重跑命令）。",
+                        fontSize = 13.sp,
+                        color = scheme.onSurface,
+                    )
+                    HermesButton(
+                        text = "仅关闭标签页",
+                        style = HermesButtonStyle.Tonal,
+                        onClick = {
+                            pendingCloseHostTab = null
+                            onCloseTab(closingTab.tabId)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    HermesButton(
+                        text = "结束远端终端",
+                        style = HermesButtonStyle.Danger,
+                        onClick = {
+                            pendingCloseHostTab = null
+                            onTerminateRemoteTerminal(closingTab.tabId)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                HermesButton(text = "取消", style = HermesButtonStyle.Text, onClick = { pendingCloseHostTab = null })
+            },
+        )
     }
 
     if (showNewTabDialog) {

@@ -374,6 +374,21 @@ internal fun ComposerPromptMinimizedBar(
     }
 }
 
+internal fun resolveApprovalTurnId(
+    live: LiveTurn,
+    native: NativeTurnStream?,
+    admission: String?,
+    generation: Long?,
+): String? =
+    when {
+        !admission.isNullOrBlank() -> "adm:$admission"
+        generation != null && generation >= 0L -> "gen:$generation"
+        native != null && native.admissionId.isNotBlank() -> "adm:${native.admissionId}"
+        live.createKey.isNotBlank() -> "create:${live.createKey}"
+        live.startedAt > 0L -> "turn:${live.startedAt}"
+        else -> null
+    }
+
 @Composable
 internal fun TargetPromptCard(
     p: Palette,
@@ -443,6 +458,8 @@ internal fun TargetPromptCard(
                             sessionId = activeSessionId,
                             contract = connection?.contract,
                             countdownText = timing.label.takeIf(String::isNotEmpty),
+                            accountKey = inherited?.accountKey?.takeIf(String::isNotBlank),
+                            turnId = resolveApprovalTurnId(live, native, admission, generation),
                         )
                     val available = connected && authorized && !timing.expired
                     val submitWithReason: ((String, String?) -> Unit)? =

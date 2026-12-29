@@ -10,6 +10,7 @@ import android.os.Environment
 import android.provider.BaseColumns
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
+import kotlinx.coroutines.CancellationException
 
 internal const val PENDING_DOWNLOADS = "delivery_pending_downloads"
 private const val FAILED_DOWNLOAD = "无法核对下载目录中的文件，请检查可用空间或选择其他保存位置"
@@ -135,19 +136,34 @@ internal class PendingDownloads(
             val values = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
             verify()
             if (resolver.update(uri(id), values, initial.selection()) != 1) throw ApiException(FAILED_DOWNLOAD)
-            val finished = row(id) ?: throw ApiException(FAILED_DOWNLOAD)
-            if (finished.pending ||
-                finished.owner != initial.owner ||
-                finished.folder != initial.folder ||
-                finished.volume != initial.volume ||
-                finished.generation != initial.generation ||
-                safeAttachmentBasename(finished.name) != finished.name
-            ) {
-                throw ApiException(FAILED_DOWNLOAD)
-            }
-            prefs.edit().remove(id.toString()).commit()
-            activeDownloads.remove(id)
-            "已保存并核对 · 下载/Hermes/" + finished.name
+            val publishedMessage =
+                try {
+                    val finished = row(id) ?: throw ApiException(FAILED_DOWNLOAD)
+                    if (finished.pending ||
+                        finished.owner != initial.owner ||
+                        finished.folder != initial.folder ||
+                        finished.volume != initial.volume ||
+                        finished.generation != initial.generation ||
+                        safeAttachmentBasename(finished.name) != finished.name
+                    ) {
+                        throw ApiException(FAILED_DOWNLOAD)
+                    }
+                    "已保存并核对 · 下载/Hermes/" + finished.name
+                } catch (cancelled: CancellationException) {
+                    throw DeliveryPublishedCancellationException(
+                        "文件已写入下载目录，但未能完成最终核对，请到下载目录核对",
+                        cancelled,
+                    )
+                } catch (failure: Exception) {
+                    throw DeliveryPublishedUnverifiedException(
+                        "文件已写入下载目录，但未能完成最终核对，请到下载目录核对",
+                        failure,
+                    )
+                } finally {
+                    prefs.edit().remove(id.toString()).commit()
+                    activeDownloads.remove(id)
+                }
+            publishedMessage
         }
 
     fun abort(initial: PendingDownloadRow) {

@@ -54,6 +54,7 @@ internal sealed interface VoiceDictationState {
         val shortReason: String,
         val canRetry: Boolean = false,
         val retryTempFilePath: String? = null,
+        val recoverableTranscript: String? = null,
     ) : VoiceDictationState
 }
 
@@ -78,7 +79,7 @@ internal fun appendVoiceTranscriptToDraft(
     currentDraft: String,
     rawTranscript: String,
 ): String {
-    val clean = boundedTranscript(rawTranscript)
+    val clean = rawTranscript.trim()
     if (clean.isEmpty()) return currentDraft
     if (currentDraft.isBlank()) return clean
     val separator = if (currentDraft.endsWith(" ") || currentDraft.endsWith("\n")) "" else " "
@@ -125,6 +126,8 @@ internal class VoiceDictationController(
     private val fileSizeBytes: (File) -> Long = { if (it.exists()) it.length() else 0L },
     private val onStateChanged: (VoiceDictationState) -> Unit = {},
     private val onAppendTranscriptToDraft: (String) -> Unit = {},
+    private val onDeliverTranscript: ((String, Boolean) -> Boolean)? = null,
+    private val isDeliveryTargetCurrent: (() -> Boolean)? = null,
 ) {
     var state: VoiceDictationState = VoiceDictationState.Idle
         private set
@@ -321,12 +324,35 @@ internal class VoiceDictationController(
             return when (outcome) {
                 is VoiceTranscribeResult.Transcript -> {
                     deleteFile(file)
-                    val clean = boundedTranscript(outcome.text)
-                    updateState(VoiceDictationState.Idle)
-                    if (clean.isNotEmpty()) {
-                        onAppendTranscriptToDraft(clean)
+                    val clean = outcome.text.trim()
+                    if (clean.isEmpty()) {
+                        updateState(VoiceDictationState.Failed("未识别到文字，请重新录音", canRetry = false))
+                        return false
                     }
-                    true
+                    val delivered =
+                        if (onDeliverTranscript != null) {
+                            onDeliverTranscript.invoke(clean, outcome.truncated)
+                        } else {
+                            onAppendTranscriptToDraft(clean)
+                            true
+                        }
+                    if (!delivered) {
+                        if (isDeliveryTargetCurrent?.invoke() != false) {
+                            updateState(
+                                VoiceDictationState.Failed(
+                                    shortReason = "草稿未能保存，请检查手机存储",
+                                    canRetry = false,
+                                    recoverableTranscript = clean,
+                                ),
+                            )
+                        } else {
+                            updateState(VoiceDictationState.Idle)
+                        }
+                        false
+                    } else {
+                        updateState(VoiceDictationState.Idle)
+                        true
+                    }
                 }
                 is VoiceTranscribeResult.Failed -> {
                     val shortMsg = voiceTranscriptionFailure(outcome.reason)

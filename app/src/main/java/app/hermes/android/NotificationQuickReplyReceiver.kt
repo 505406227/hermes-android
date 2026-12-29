@@ -21,7 +21,9 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val ACTION_NOTIFICATION_QUICK_REPLY: String = "app.hermes.android.NOTIFICATION_QUICK_REPLY"
+internal const val ACTION_OPEN_QUICK_REPLY_SESSION: String = "app.hermes.android.OPEN_QUICK_REPLY_SESSION"
 internal const val KEY_NOTIFICATION_QUICK_REPLY_TEXT: String = "hermes_quick_reply_text"
+internal const val EXTRA_QUICK_REPLY_RETURN_TOKEN: String = "hermes_qr_return_token"
 internal const val EXTRA_QUICK_REPLY_ACCOUNT_HASH: String = "hermes_qr_account_hash"
 internal const val EXTRA_QUICK_REPLY_ORIGIN: String = "hermes_qr_origin"
 internal const val EXTRA_QUICK_REPLY_PROFILE: String = "hermes_qr_profile"
@@ -98,6 +100,87 @@ internal class QuickReplyRejectedException(
     message: String,
 ) : Exception(message)
 
+internal class QuickReplyDeferredToSessionException(
+    message: String,
+) : Exception(message)
+
+internal fun parseQuickReplyInput(raw: CharSequence?): Pair<String, Boolean> {
+    if (raw == null) return "" to false
+    val buf = StringBuilder(minOf(raw.length, MAX_QUICK_REPLY_CHARS + 1))
+    var started = false
+    val pendingWhitespace = StringBuilder()
+    for (ch in raw) {
+        if (ch != '\n' && ch != '\t' && ch.isISOControl()) continue
+        if (!started && ch.isWhitespace()) continue
+        started = true
+        if (ch.isWhitespace()) {
+            if (pendingWhitespace.length <= MAX_QUICK_REPLY_CHARS) {
+                pendingWhitespace.append(ch)
+            }
+            continue
+        }
+        if (pendingWhitespace.isNotEmpty()) {
+            if (buf.length + pendingWhitespace.length > MAX_QUICK_REPLY_CHARS) {
+                return "" to true
+            }
+            buf.append(pendingWhitespace)
+            pendingWhitespace.setLength(0)
+        }
+        if (buf.length >= MAX_QUICK_REPLY_CHARS) {
+            return "" to true
+        }
+        buf.append(ch)
+    }
+    return buf.toString().dropLastWhile { it.isHighSurrogate() }.trim() to false
+}
+
+/** A81: reject/defer before prompt.submit if session.resume shows held, paused, or ambiguous queue state. */
+internal fun quickReplyResumeHoldReason(attached: NativeAttachment): String? {
+    val snapshot = attached.snapshot
+    if (attached.contract == NativeChatContract.PlainDesktop) {
+        return if (snapshot.optBoolean("running")) "此会话正在运行，请稍后发送" else null
+    }
+    val infoHeld = snapshot.optJSONObject("info")?.let { it.has("queue_held") && it.opt("queue_held") != false } == true
+    if ((snapshot.has("queue_held") && snapshot.opt("queue_held") != false) || infoHeld) {
+        return "原会话排队已暂停，未自动继续；原文已保留在原会话草稿，请打开原会话核对"
+    }
+    val execState = snapshot.opt("execution_state")
+    if (execState is String && execState.trim().lowercase() in setOf("paused", "held", "waiting", "unknown")) {
+        return "原会话当前状态暂不能直接发送，原文已保留在原会话草稿，请打开原会话核对"
+    }
+    val snapshotGen = snapshot.nativeInteger("execution_generation")
+    val invalidGen =
+        snapshot.has("execution_generation") &&
+            !snapshot.isNull("execution_generation") &&
+            (snapshotGen == null || snapshotGen < 0L)
+    val runningMissingGen = snapshot.opt("running") == true && (snapshotGen == null || snapshotGen < 0L)
+    if (invalidGen || runningMissingGen) {
+        return "原会话执行代次无法核对，未发送；原文已保留在原会话草稿，请打开原会话核对"
+    }
+    if (snapshot.has("pending") && !snapshot.isNull("pending")) {
+        val pending =
+            snapshot.opt("pending") as? JSONArray
+                ?: return "原会话排队状态异常，未发送；原文已保留在原会话草稿，请打开原会话核对"
+        for (i in 0 until pending.length()) {
+            val row =
+                pending.optJSONObject(i)
+                    ?: return "原会话排队项格式异常，未发送；原文已保留在原会话草稿，请打开原会话核对"
+            val status = (row.opt("status") as? String)?.trim()?.lowercase().orEmpty()
+            when (status) {
+                "unknown" -> return "原会话存在状态未明的消息，排队已暂停；原文已保留在原会话草稿，请打开原会话核对"
+                "queued" -> return "原会话存在待发排队消息，未自动继续；原文已保留在原会话草稿，请打开原会话核对"
+                "started" -> {
+                    val rowGen = row.nativeInteger("execution_generation")
+                    if (rowGen == null || rowGen < 0L || (snapshotGen != null && rowGen != snapshotGen)) {
+                        return "原会话执行中的消息代次不匹配，未发送；原文已保留在原会话草稿，请打开原会话核对"
+                    }
+                }
+            }
+        }
+    }
+    return null
+}
+
 internal fun preserveQuickReplyDraft(
     store: ComposerDraftStore,
     profile: String,
@@ -139,8 +222,8 @@ internal suspend fun submitNativeQuickReply(
         if (!attached.matches(sessionId, emptySet()) || attached.resumeSessionId != sessionId) {
             throw ApiException("目标会话已变化，未发送快捷回复", maybeAccepted = false)
         }
-        if (connection.contract == NativeChatContract.PlainDesktop && attached.snapshot.optBoolean("running")) {
-            throw ApiException("此会话正在运行，请稍后发送", maybeAccepted = false)
+        quickReplyResumeHoldReason(attached)?.let { reason ->
+            throw QuickReplyDeferredToSessionException(reason)
         }
 
         fun beforeSubmitWireSend() {
@@ -342,11 +425,131 @@ internal sealed interface QuickReplyOutcome {
 
     data class Failed(
         val reason: String,
+        val routeBackToSession: Boolean = false,
     ) : QuickReplyOutcome
 }
 
 private const val QUICK_REPLY_NONCE_PREFS: String = "hermes_quick_reply_nonces_v1"
 private const val KEY_QUICK_REPLY_NONCES: String = "nonces_v1"
+private const val QUICK_REPLY_RETURN_PREFS: String = "hermes_quick_reply_returns_v1"
+private const val KEY_QUICK_REPLY_RETURNS: String = "returns_v1"
+
+internal data class QuickReplyReturnRecord(
+    val accountKeyHash: String,
+    val origin: String,
+    val profile: String,
+    val sessionId: String,
+)
+
+/** One-shot return token bound to (accountKeyHash, origin, profile, sessionId). */
+internal class QuickReplyReturnStore(
+    private val prefs: SharedPreferences? = null,
+    private val maxEntries: Int = 32,
+    private val ttlMs: Long = 24L * 60L * 60L * 1000L,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private data class Entry(
+        val record: QuickReplyReturnRecord,
+        val issuedAtMs: Long,
+    )
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, Entry>()
+
+    init {
+        synchronized(lock) { loadLocked() }
+    }
+
+    fun issue(
+        accountKeyHash: String,
+        origin: String,
+        profile: String,
+        sessionId: String,
+    ): String =
+        synchronized(lock) {
+            loadLocked()
+            pruneLocked()
+            val token = UUID.randomUUID().toString()
+            entries[token] = Entry(QuickReplyReturnRecord(accountKeyHash, origin, profile, sessionId), clock())
+            while (entries.size > maxEntries) {
+                val oldest = entries.keys.firstOrNull() ?: break
+                entries.remove(oldest)
+            }
+            persistLocked()
+            token
+        }
+
+    fun consume(token: String?): QuickReplyReturnRecord? {
+        val clean = token?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        return synchronized(lock) {
+            loadLocked()
+            val pruned = pruneLocked()
+            val removed = entries.remove(clean)
+            if (removed != null || pruned) persistLocked()
+            removed?.record
+        }
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            entries.clear()
+            persistLocked()
+        }
+    }
+
+    private fun pruneLocked(): Boolean {
+        val cutoff = clock() - ttlMs
+        return entries.entries.removeAll { it.value.issuedAtMs < cutoff }
+    }
+
+    private fun loadLocked() {
+        val storage = prefs ?: return
+        entries.clear()
+        val raw = storage.getString(KEY_QUICK_REPLY_RETURNS, null) ?: return
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONObject(i) ?: continue
+            val token = row.optString("k").trim()
+            val accountHash = row.optString("a").trim()
+            val origin = row.optString("o").trim()
+            val profile = row.optString("p").trim()
+            val sessionId = row.optString("s").trim()
+            val issuedAt = row.optLong("t", 0L)
+            if (token.isEmpty() || accountHash.isEmpty() || origin.isEmpty() || profile.isEmpty() || sessionId.isEmpty()) {
+                continue
+            }
+            entries[token] = Entry(QuickReplyReturnRecord(accountHash, origin, profile, sessionId), issuedAt)
+        }
+    }
+
+    private fun persistLocked() {
+        val storage = prefs ?: return
+        val arr = JSONArray()
+        for ((token, entry) in entries) {
+            arr.put(
+                JSONObject()
+                    .put("k", token)
+                    .put("a", entry.record.accountKeyHash)
+                    .put("o", entry.record.origin)
+                    .put("p", entry.record.profile)
+                    .put("s", entry.record.sessionId)
+                    .put("t", entry.issuedAtMs),
+            )
+        }
+        storage.edit().putString(KEY_QUICK_REPLY_RETURNS, arr.toString()).commit()
+    }
+
+    companion object {
+        fun consume(
+            context: Context,
+            intent: Intent?,
+        ): QuickReplyReturnRecord? {
+            if (intent?.action != ACTION_OPEN_QUICK_REPLY_SESSION) return null
+            val token = intent.getStringExtra(EXTRA_QUICK_REPLY_RETURN_TOKEN)
+            return NotificationQuickReplySupport.returnStore(context).consume(token)
+        }
+    }
+}
 
 /**
  * Persistent single-use nonce registry bound to `(accountKeyHash, origin, profile, sessionId)`.
@@ -525,7 +728,10 @@ internal suspend fun processNotificationQuickReply(
     wasSubmitDispatched: () -> Boolean = { false },
     onPreserveUnsentText: ((String) -> Boolean)? = null,
 ): QuickReplyOutcome {
-    val cleanText = sanitizeCapturedExternalText(rawReplyText).take(MAX_QUICK_REPLY_CHARS)
+    val (cleanText, exceededLimit) = parseQuickReplyInput(rawReplyText)
+    if (exceededLimit) {
+        return QuickReplyOutcome.Rejected("快捷回复超过 $MAX_QUICK_REPLY_CHARS 字上限，未发送；请打开应用完整发送")
+    }
     if (cleanText.isEmpty()) {
         return QuickReplyOutcome.Rejected("回复内容不能为空")
     }
@@ -535,6 +741,15 @@ internal suspend fun processNotificationQuickReply(
     if (target.sessionId.isBlank() || target.sessionId.any(Char::isISOControl)) {
         return QuickReplyOutcome.Rejected("目标会话无效")
     }
+    val preserveAttempted = AtomicBoolean(false)
+
+    fun preserveOnce(): Boolean =
+        if (preserveAttempted.compareAndSet(false, true)) {
+            runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+        } else {
+            false
+        }
+
     var authorizedAndConsumed = false
     return withTimeoutOrNull(timeoutMs) {
         val active = activeScopeProvider() ?: return@withTimeoutOrNull QuickReplyOutcome.Rejected("当前未登录原账号，已拒绝快捷回复")
@@ -562,51 +777,66 @@ internal suspend fun processNotificationQuickReply(
             throw cancelled
         } catch (rejected: QuickReplyRejectedException) {
             QuickReplyOutcome.Rejected(rejected.message ?: "账号或 Bot 权限在发送前已变化，已拒绝快捷回复")
+        } catch (deferred: QuickReplyDeferredToSessionException) {
+            val preserved = preserveOnce()
+            QuickReplyOutcome.Failed(
+                reason =
+                    if (preserved) {
+                        deferred.message ?: "原会话排队已暂停，原文已保留在原会话草稿"
+                    } else {
+                        "原会话排队已暂停，请打开原会话核对"
+                    },
+                routeBackToSession = true,
+            )
         } catch (rpc: NativeGatewayRpcException) {
             if (isQuickReplyAuthDeniedRpc(rpc)) {
                 QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
-            } else if (isQuickReplyAmbiguousRpc(rpc)) {
-                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
-            } else if (isQuickReplyPreservableRpc(rpc)) {
-                val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+            } else if (isQuickReplyAmbiguousRpc(rpc) && wasSubmitDispatched()) {
+                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）", routeBackToSession = true)
+            } else if (!wasSubmitDispatched() || isQuickReplyPreservableRpc(rpc)) {
+                val preserved = preserveOnce()
                 QuickReplyOutcome.Failed(
-                    if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                    reason = if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                    routeBackToSession = true,
                 )
             } else {
-                QuickReplyOutcome.Failed("发送快捷回复失败，请打开应用核对")
+                QuickReplyOutcome.Failed("发送快捷回复失败，请打开应用核对", routeBackToSession = true)
             }
         } catch (api: ApiException) {
-            if (api.maybeAccepted) {
-                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
-            } else if (api.httpCode == 401) {
+            if (api.httpCode == 401) {
                 QuickReplyOutcome.Rejected("当前登录状态已失效，已拒绝快捷回复")
             } else if (api.httpCode == 403) {
                 QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
+            } else if (api.maybeAccepted && wasSubmitDispatched()) {
+                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）", routeBackToSession = true)
             } else {
-                val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+                val preserved = preserveOnce()
                 QuickReplyOutcome.Failed(
-                    if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                    reason = if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                    routeBackToSession = true,
                 )
             }
         } catch (_: Exception) {
             if (!wasSubmitDispatched()) {
-                val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+                val preserved = preserveOnce()
                 QuickReplyOutcome.Failed(
-                    if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                    reason = if (preserved) "发送快捷回复失败，原文已保留在原会话草稿" else "发送快捷回复失败，请打开应用核对",
+                    routeBackToSession = true,
                 )
             } else {
-                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
+                QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）", routeBackToSession = true)
             }
         }
     } ?: if (wasSubmitDispatched()) {
-        QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）")
+        QuickReplyOutcome.Failed("快捷回复结果未确认，请打开应用核对（不会自动重发）", routeBackToSession = true)
     } else if (authorizedAndConsumed) {
-        val preserved = runCatching { onPreserveUnsentText?.invoke(cleanText) == true }.getOrDefault(false)
+        val preserved = preserveOnce()
         QuickReplyOutcome.Failed(
-            if (preserved) "发送快捷回复超时，原文已保留在原会话草稿" else "发送快捷回复超时，请打开应用核对",
+            reason = if (preserved) "发送快捷回复超时，原文已保留在原会话草稿" else "发送快捷回复超时，请打开应用核对",
+            routeBackToSession = true,
         )
     } else {
-        QuickReplyOutcome.Failed("发送快捷回复超时，请打开应用核对")
+        QuickReplyOutcome.Failed("发送快捷回复超时，请打开应用核对", routeBackToSession = true)
     }
 }
 
@@ -615,6 +845,9 @@ internal object NotificationQuickReplySupport {
 
     @Volatile
     private var persistentStore: QuickReplyNonceStore? = null
+
+    @Volatile
+    private var persistentReturnStore: QuickReplyReturnStore? = null
 
     @Volatile
     var customSender: QuickReplySender? = null
@@ -626,13 +859,25 @@ internal object NotificationQuickReplySupport {
             ).also { persistentStore = it }
         }
 
+    fun returnStore(context: Context): QuickReplyReturnStore =
+        persistentReturnStore ?: synchronized(storeLock) {
+            persistentReturnStore ?: QuickReplyReturnStore(
+                prefs = context.applicationContext.getSharedPreferences(QUICK_REPLY_RETURN_PREFS, Context.MODE_PRIVATE),
+            ).also { persistentReturnStore = it }
+        }
+
     fun clearOnAccountChange(context: Context? = null) {
         customSender = null
         persistentStore?.clearAll()
+        persistentReturnStore?.clearAll()
         context
             ?.applicationContext
             ?.getSharedPreferences(QUICK_REPLY_NONCE_PREFS, Context.MODE_PRIVATE)
             ?.let { QuickReplyNonceStore(it).clearAll() }
+        context
+            ?.applicationContext
+            ?.getSharedPreferences(QUICK_REPLY_RETURN_PREFS, Context.MODE_PRIVATE)
+            ?.let { QuickReplyReturnStore(it).clearAll() }
     }
 
     fun buildQuickReplyAction(
@@ -921,7 +1166,7 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                 is QuickReplyOutcome.Rejected -> outcome.reason
                 is QuickReplyOutcome.Failed -> outcome.reason
             }
-        val notice =
+        val builder =
             Notification
                 .Builder(context, ResultReminders.CHANNEL)
                 .setSmallIcon(R.drawable.ic_comment)
@@ -930,7 +1175,29 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setAutoCancel(true)
                 .setTimeoutAfter(8_000L)
-                .build()
+        if (outcome is QuickReplyOutcome.Failed && outcome.routeBackToSession) {
+            val token =
+                NotificationQuickReplySupport.returnStore(context).issue(
+                    accountKeyHash = target.accountKeyHash,
+                    origin = target.origin,
+                    profile = target.profile,
+                    sessionId = target.sessionId,
+                )
+            val openIntent =
+                Intent(ACTION_OPEN_QUICK_REPLY_SESSION)
+                    .setComponent(ComponentName(context, MainActivity::class.java))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(EXTRA_QUICK_REPLY_RETURN_TOKEN, token)
+            val contentIntent =
+                PendingIntent.getActivity(
+                    context,
+                    stableQuickReplyRequestCode("ret:${target.notificationTag}", target.notificationId),
+                    openIntent,
+                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            builder.setContentIntent(contentIntent)
+        }
+        val notice = builder.build()
         runCatching {
             if (target.notificationTag.isNotEmpty()) {
                 manager.notify(target.notificationTag, target.notificationId, notice)

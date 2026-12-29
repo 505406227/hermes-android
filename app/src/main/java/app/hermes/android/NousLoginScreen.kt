@@ -260,6 +260,10 @@ internal fun NousLoginScreen(
                         passwordVisible = false
                         complete()
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: NativeSignInException) {
+                    error = failure.message?.takeIf(String::isNotBlank) ?: "本机暂时无法保存或清除登录状态，请重试。"
                 } finally {
                     secretChars.fill('\u0000')
                     if (job === coroutineContext[Job]) job = null

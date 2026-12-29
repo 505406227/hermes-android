@@ -93,13 +93,21 @@ internal class VoiceDraftTarget(
         endCapture()
     }
 
-    fun deliver(transcript: String): Boolean {
-        if (!current() || transcript.isBlank()) return false
-        val clean = boundedTranscript(transcript)
-        val submit = sendFinal && !clean.startsWith("/") && clean.codePointCount(0, clean.length) < MAX_VOICE_TRANSCRIPT_CHARS
+    fun deliver(
+        transcript: String,
+        truncated: Boolean = false,
+    ): Boolean {
+        val full = transcript.trim()
+        if (!current() || full.isEmpty()) return false
+        val exceeded = truncated || full.codePointCount(0, full.length) >= MAX_VOICE_TRANSCRIPT_CHARS
+        val submit = sendFinal && !exceeded && !full.startsWith("/")
+        val nextDraft = appendVoiceTranscriptToDraft(session.input, full)
+        if (!session.saveComposer(session.queue, nextDraft)) {
+            endCapture()
+            return false
+        }
         cancel()
-        if (!session.saveComposer(session.queue, appendVoiceTranscriptToDraft(session.input, clean))) return false
-        if (submit && session.input == clean) onSend?.invoke(clean)
+        if (submit && session.input == full && nextDraft == full) onSend?.invoke(full)
         return true
     }
 }
@@ -113,6 +121,7 @@ internal fun rememberSystemDictation(
     enabled: Boolean,
     options: VoiceOptions = VoiceOptions(input = VoiceInputMode.System),
     onSend: ((String) -> Unit)? = null,
+    onSaveFailed: ((String) -> Unit)? = null,
     grant: () -> Long?,
     canRecord: () -> Boolean,
 ): () -> Unit {
@@ -143,7 +152,11 @@ internal fun rememberSystemDictation(
                     result.resultCode == Activity.RESULT_CANCELED -> Unit
                     result.resultCode == Activity.RESULT_OK && words != null -> {
                         session.queueNotice = null
-                        target.deliver(words)
+                        val delivered = target.deliver(words)
+                        if (!delivered && target.current()) {
+                            onSaveFailed?.invoke(words.trim())
+                                ?: run { session.queueNotice = "草稿未能保存，请检查手机存储（未自动发送）" }
+                        }
                     }
                     result.resultCode == Activity.RESULT_OK || result.resultCode == RecognizerIntent.RESULT_NO_MATCH ->
                         session.queueNotice = "没有识别到文字，请重新口述"
@@ -208,7 +221,18 @@ internal fun rememberVoiceInput(
     val sendConfirmed: (String) -> Unit = { text ->
         if (selected() && ListeningVoiceSettings.effective(profile).sendFinal) send(text)
     }
-    val dictate = rememberSystemDictation(state, session, profile, allowed && system, options, sendConfirmed, grant, ::selected)
+    val dictate =
+        rememberSystemDictation(
+            state = state,
+            session = session,
+            profile = profile,
+            enabled = allowed && system,
+            options = options,
+            onSend = sendConfirmed,
+            onSaveFailed = controller::reportVoiceSaveFailure,
+            grant = grant,
+            canRecord = ::selected,
+        )
     var confirming by remember(controller) { mutableStateOf<VoiceDraftTarget?>(null) }
     var waiting by remember(controller) { mutableStateOf<VoiceDraftTarget?>(null) }
 

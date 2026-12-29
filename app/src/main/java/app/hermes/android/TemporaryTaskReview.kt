@@ -131,6 +131,8 @@ internal fun TemporaryTaskSheet(
     onStop: (CommandCenterItem) -> Unit,
     onEnter: (CommandCenterItem) -> Unit,
     onDismiss: () -> Unit,
+    approvalJobSelections: ApprovalJobSelectionStore? = null,
+    approvalAccountKey: String? = null,
 ) {
     val item = selection.item
     val source = item.source
@@ -181,12 +183,14 @@ internal fun TemporaryTaskSheet(
                 }
                 CompositionLocalProvider(
                     LocalPromptGuard provides guard,
+                    LocalApprovalJobSelectionStore provides approvalJobSelections,
                     LocalApprovalReviewContext provides
                         ApprovalReviewContext(
                             botName = source.agentLabel,
                             botProfile = source.profile,
                             sessionLabel = source.sessionTitle,
                             sessionId = sid,
+                            accountKey = owner?.let { approvalAccountKey?.takeIf(String::isNotBlank) ?: it.account },
                         ),
                     LocalNativeApprovalWithReason provides { turn, card, choice, reason ->
                         answerNativeApproval(scope, session, turn, card, choice, reason, allowed = guard)

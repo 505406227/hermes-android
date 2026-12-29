@@ -23,13 +23,18 @@ internal class VoiceLiveSttUnavailableException(
 
 internal const val LIVE_INPUT_RATE = 16_000
 
+internal data class VoiceLiveTranscript(
+    val text: String,
+    val truncated: Boolean = false,
+)
+
 /** Pure wire driver for `/api/audio/transcribe-stream`: only a final received after local EOS leaves this call. */
-internal suspend fun driveTranscribeLive(
+internal suspend fun driveTranscribeLiveDetailed(
     wire: NativeVoiceSocket,
     samples: ReceiveChannel<ByteString>,
     sampleRate: Int = LIVE_INPUT_RATE,
     onPartial: (String) -> Unit,
-): String {
+): VoiceLiveTranscript {
     if (sampleRate !in 8_000..48_000) voiceStreamFailed()
     return coroutineScope {
         wire.send(JSONObject().put("sample_rate", sampleRate))
@@ -43,11 +48,16 @@ internal suspend fun driveTranscribeLive(
                     wire.send(pcm)
                 }
                 if (bytes == 0L) voiceStreamFailed()
-                wire.send(JSONObject().put("eos", true))
                 endSent.set(true)
+                try {
+                    wire.send(JSONObject().put("eos", true))
+                } catch (error: Throwable) {
+                    endSent.set(false)
+                    throw error
+                }
             }
         try {
-            var final: String? = null
+            var final: VoiceLiveTranscript? = null
             while (final == null) {
                 val control = (wire.receive() as? VoiceFrame.Control)?.data ?: voiceStreamFailed()
                 when (control.opt("type") as? String) {
@@ -56,9 +66,11 @@ internal suspend fun driveTranscribeLive(
                         if (!endSent.get()) onPartial(boundedTranscript(text))
                     }
                     "final" -> {
+                        val err = (control.opt("error") as? String)?.trim()?.takeIf(String::isNotEmpty)
+                        if (err != null) throw ApiException("当前 Bot 暂时无法实时转写")
                         val text = control.opt("transcript") as? String ?: voiceStreamFailed()
                         if (!endSent.get()) voiceStreamFailed()
-                        final = boundedTranscript(text)
+                        final = VoiceLiveTranscript(text = text.trim(), truncated = control.optBoolean("truncated", false))
                     }
                     "error" -> {
                         val rawMsg = (control.opt("message") as? String).orEmpty()
@@ -78,15 +90,30 @@ internal suspend fun driveTranscribeLive(
     }
 }
 
+/** Pure wire driver for `/api/audio/transcribe-stream`: only a final received after local EOS leaves this call. */
+internal suspend fun driveTranscribeLive(
+    wire: NativeVoiceSocket,
+    samples: ReceiveChannel<ByteString>,
+    sampleRate: Int = LIVE_INPUT_RATE,
+    onPartial: (String) -> Unit,
+): String = driveTranscribeLiveDetailed(wire, samples, sampleRate, onPartial).text
+
+/** Only a final received after the local end of speech may leave this invocation. */
+internal suspend fun NativeGateway.transcribeLiveDetailed(
+    samples: ReceiveChannel<ByteString>,
+    permitted: () -> Boolean,
+    onPartial: (String) -> Unit,
+): VoiceLiveTranscript =
+    withVoiceSocket(VoiceStreamPath.Input, permitted) { wire ->
+        driveTranscribeLiveDetailed(wire, samples, LIVE_INPUT_RATE, onPartial)
+    }
+
 /** Only a final received after the local end of speech may leave this invocation. */
 internal suspend fun NativeGateway.transcribeLive(
     samples: ReceiveChannel<ByteString>,
     permitted: () -> Boolean,
     onPartial: (String) -> Unit,
-): String =
-    withVoiceSocket(VoiceStreamPath.Input, permitted) { wire ->
-        driveTranscribeLive(wire, samples, LIVE_INPUT_RATE, onPartial)
-    }
+): String = transcribeLiveDetailed(samples, permitted, onPartial).text
 
 /** Pure wire driver for single-shot `/api/audio/speak-stream`. Never resubmits after even one audible buffer. */
 internal suspend fun driveSpeakLive(

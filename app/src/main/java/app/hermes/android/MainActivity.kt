@@ -1176,6 +1176,45 @@ class SessionState(
         unsavedQueueOrder = false
     }
 
+    internal fun absorbPendingExternalDrafts(
+        store: ComposerDraftStore? = inputDraftStore,
+        expectedSlot: String? = inputSlot,
+    ): Boolean {
+        if (awaitingDraftCommit || previewUnavailable || placeholderSid || stale || hostedRoomKey != null) return false
+        val resolvedStore = store ?: inputDraftStore ?: return false
+        val slot = expectedSlot ?: inputSlot ?: return false
+        val owner = resolvedStore.slotOwner(slot)
+        if (owner != null && owner != botProfile) return false
+        if (inputSlot == null && inputDraftStore == null) {
+            if (hasComposerDraft) return false
+            bindDraft(resolvedStore, slot)
+            return inputSlot == slot
+        }
+        if (inputSlot != slot || inputDraftStore !== resolvedStore) return false
+        val absorbed =
+            resolvedStore.absorbExternalDraftsIntoLiveState(
+                slot = slot,
+                currentQueue = queue,
+                currentDraft = inputText,
+                currentAttachments = draftAttachments,
+                hasRewrite = rewriteText != null,
+            )
+        if (absorbed == null) {
+            feedback.report(SessionIssue.DraftStore, "快捷回复草稿未能合并，请检查手机存储", "quick_reply")
+            return false
+        }
+        if (absorbed.absorbedCount > 0) {
+            if (absorbed.draft != inputText) inputText = absorbed.draft
+            stagedInput = absorbed.draft
+            draftAttachments = absorbed.attachments
+            queue = absorbed.queue
+            unsavedQueueOrder = false
+            feedback.resolve(SessionIssue.DraftStore, "quick_reply")
+            verifyAutomaticQueue()
+        }
+        return true
+    }
+
     private fun unverifiedQueue() {
         feedback.report(SessionIssue.DraftStore, "未能核实上次待发授权，已暂停。请核对后手动继续。", "queue")
     }
@@ -2602,6 +2641,14 @@ class MainActivity : ComponentActivity() {
     internal val localeManager by lazy { AppLocaleManager(this) }
     internal var pendingParityAction by mutableStateOf<InboundDelivery?>(null)
         private set
+    internal var pendingQuickReplyReturn by mutableStateOf<QuickReplyReturnRecord?>(null)
+        private set
+
+    internal fun consumeQuickReplyReturn(record: QuickReplyReturnRecord): Boolean {
+        if (pendingQuickReplyReturn !== record) return false
+        pendingQuickReplyReturn = null
+        return true
+    }
 
     internal fun consumeInbound(receipt: InboundDelivery): Boolean {
         if (pendingParityAction !== receipt) return false
@@ -2652,6 +2699,7 @@ class MainActivity : ComponentActivity() {
                 it.state.lockAccount()
                 assistDraft = null
                 pendingParityAction = null
+                pendingQuickReplyReturn = null
             }
             workspace = account?.let { Workspace(it) }
         }
@@ -2689,10 +2737,14 @@ class MainActivity : ComponentActivity() {
         if (dashboard.account == null) {
             ResultReminders.take(intent, null)
             RelayNotifications.consume(intent)
+            if (savedInstanceState == null && intent.action == ACTION_OPEN_QUICK_REPLY_SESSION) {
+                receiveQuickReplyReturn(intent)
+            }
         }
         if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             receiveAssistPage(intent)
             receiveParityIntent(intent)
+            if (dashboard.account != null) receiveQuickReplyReturn(intent)
         }
         setContent {
             val current = currentWorkspace()
@@ -2837,6 +2889,24 @@ class MainActivity : ComponentActivity() {
         }
         receiveAssistPage(intent)
         receiveParityIntent(intent)
+        receiveQuickReplyReturn(intent)
+    }
+
+    private fun receiveQuickReplyReturn(intent: Intent?) {
+        val record = QuickReplyReturnStore.consume(this, intent) ?: return
+        val active = currentWorkspace()
+        val hashMatch =
+            active != null &&
+                active.state.logged &&
+                externalHandoffAccountHash(active.account.storage.identity) == record.accountKeyHash &&
+                active.account.api.origin
+                    .toString()
+                    .trimEnd('/') == record.origin.trimEnd('/')
+        if (hashMatch) {
+            pendingQuickReplyReturn = record
+        } else {
+            Toast.makeText(this, "请连接原账号后打开原会话核对草稿。", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun receiveParityIntent(intent: Intent?) {
@@ -3032,6 +3102,7 @@ internal fun Root(
     val compactChat = !minimal && compactChatWindow()
     val scheduleNavigation = remember(accountKey, state.authGeneration) { ScheduleNavigation() }
     val scheduledDrafts = remember(accountKey) { ScheduledDraftStore(ctx.accountPreferences("scheduledDrafts", accountKey)) }
+    val approvalJobSelections = remember(accountKey, state.authGeneration) { ApprovalJobSelectionStore() }
     val navigation =
         rememberMobileNavigation(
             accountKey,
@@ -9124,6 +9195,50 @@ internal fun Root(
         if (opened) reads.entering(state.current, snapshot)
         opened
     }
+    LaunchedEffect(activity.pendingQuickReplyReturn, profiles.directoryVerified, state.logged) {
+        val record = activity.pendingQuickReplyReturn ?: return@LaunchedEffect
+        if (!state.logged || !profiles.directoryVerified) return@LaunchedEffect
+        if (!activity.consumeQuickReplyReturn(record)) return@LaunchedEffect
+        val activeAccount = dashboardAccount
+        val matchesAccount =
+            activeAccount != null &&
+                externalHandoffAccountHash(activeAccount.storage.identity) == record.accountKeyHash &&
+                activeAccount.api.origin
+                    .toString()
+                    .trimEnd('/') == record.origin.trimEnd('/')
+        if (!matchesAccount ||
+            !canListSessions(record.profile) ||
+            sprint.isPhysicalSessionDenied(record.profile, record.sessionId)
+        ) {
+            Toast.makeText(ctx, "请连接原账号后打开原会话核对草稿。", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        val opened =
+            openWorkspaceSession(record.sessionId, profile = record.profile) { target, directory ->
+                target.botProfile == record.profile &&
+                    target.hostedRoomKey == null &&
+                    !target.previewUnavailable &&
+                    !isSessionDenied(target) &&
+                    directory?.archived != true &&
+                    directory?.allKnownKeys()?.any { sprint.isPhysicalSessionDenied(record.profile, it) } != true
+            }
+        if (opened) {
+            val current = state.current
+            if (current.botProfile == record.profile &&
+                current.sessionId == record.sessionId &&
+                current.hostedRoomKey == null &&
+                !current.placeholderSid &&
+                !current.previewUnavailable &&
+                !isSessionDenied(current) &&
+                !sprint.isPhysicalSessionDenied(record.profile, record.sessionId)
+            ) {
+                current.absorbPendingExternalDrafts(
+                    state.drafts,
+                    localSessionSlot(record.profile, record.sessionId, localArchive = false),
+                )
+            }
+        }
+    }
 
     fun reviewTask(
         item: CommandCenterItem,
@@ -9641,6 +9756,8 @@ internal fun Root(
                 }
             },
             onDismiss = { if (parity.review === selection) parity.review = null },
+            approvalJobSelections = approvalJobSelections,
+            approvalAccountKey = accountKey,
         )
     }
 
@@ -13153,6 +13270,15 @@ internal fun Root(
                                                     LocalBotProfileClient provides botProfileClient,
                                                     LocalSubagentControlClient provides subagentControlClient,
                                                     LocalAgentQuickPanelActions provides agentActions,
+                                                    LocalApprovalJobSelectionStore provides approvalJobSelections,
+                                                    LocalApprovalReviewContext provides
+                                                        ApprovalReviewContext(
+                                                            botName = activeChatProfile,
+                                                            botProfile = activeChatProfile,
+                                                            sessionLabel = session.title?.takeIf(String::isNotBlank),
+                                                            sessionId = session.sessionId,
+                                                            accountKey = accountKey,
+                                                        ),
                                                     LocalTeammateTargetOpener provides { wait ->
                                                         if (wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)) {
                                                             botPreferences.select(wait.targetProfile)
@@ -15167,6 +15293,7 @@ internal fun Root(
                 LocalBotProfileClient provides botProfileClient,
                 LocalSubagentControlClient provides subagentControlClient,
                 LocalAgentQuickPanelActions provides agentActions,
+                LocalApprovalJobSelectionStore provides approvalJobSelections,
                 LocalTeammateTargetOpener provides { wait ->
                     if (wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)) {
                         botPreferences.select(wait.targetProfile)

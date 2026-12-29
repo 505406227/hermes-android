@@ -4,6 +4,9 @@ import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Authenticator
+import okhttp3.CookieJar
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -85,6 +88,8 @@ class Api internal constructor(
         require(origin.username.isEmpty() && origin.password.isEmpty())
     }
 
+    private val rawTransport: OkHttpClient = transport
+
     private val client =
         phone?.client ?: requireNotNull(auth).authenticated(
             transport
@@ -144,7 +149,111 @@ class Api internal constructor(
         )
     }
 
-    internal fun voiceAudio(): VoiceAudioClient = VoiceAudioClient(origin, client) { nativeGateway.currentProfile }
+    internal fun voiceAudio(): VoiceAudioClient = VoiceAudioClient(origin, client, { nativeGateway.currentProfile }, { services })
+
+    /** Dedicated WebSocket transport that never inherits HermesNativeAuth/PhoneGateway interceptors. */
+    internal fun standaloneWebSocketTransport(
+        expectedAuthGeneration: Long = nativeGateway.authenticationGeneration,
+        permitted: () -> Boolean = { true },
+    ): OkHttpClient =
+        rawTransport
+            .newBuilder()
+            .apply {
+                interceptors().clear()
+                networkInterceptors().clear()
+            }.authenticator(Authenticator.NONE)
+            .proxyAuthenticator(Authenticator.NONE)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .eventListener(EventListener.NONE)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (!request.header("Upgrade").equals("websocket", ignoreCase = true)) {
+                    throw IOException("standalone websocket transport requires Upgrade: websocket")
+                }
+                if (request.header("Authorization") != null || request.header("Cookie") != null) {
+                    throw IOException("standalone websocket transport forbids ambient credentials")
+                }
+                val authorized =
+                    try {
+                        hasSession() && nativeGateway.authenticationGeneration == expectedAuthGeneration && permitted()
+                    } catch (alreadyWrapped: NativeWriteGuardAbortedException) {
+                        throw alreadyWrapped
+                    } catch (error: Exception) {
+                        throw NativeWriteGuardAbortedException(error)
+                    }
+                if (!authorized) {
+                    throw NativeWriteGuardAbortedException(ApiException("登录或访问权限已变化", 403))
+                }
+                val url = request.url
+                val allowedOrigin =
+                    if (phone == null) {
+                        url.scheme == origin.scheme &&
+                            url.host == origin.host &&
+                            url.port == origin.port &&
+                            url.username.isEmpty() &&
+                            url.password.isEmpty()
+                    } else {
+                        url.scheme == "http" &&
+                            url.host == "127.0.0.1" &&
+                            url.username.isEmpty() &&
+                            url.password.isEmpty()
+                    }
+                if (!allowedOrigin) {
+                    throw IOException("standalone websocket transport rejects cross-origin target")
+                }
+                chain.proceed(request)
+            }.build()
+
+    internal fun terminalClient(
+        serverLabel: String,
+        store: TerminalSessionStore?,
+        permitted: () -> Boolean = { true },
+    ): TerminalClient {
+        val expectedAuth = nativeGateway.authenticationGeneration
+        return TerminalClient(
+            origin = origin,
+            httpClient = authenticatedHttpClient,
+            wsClient = standaloneWebSocketTransport(expectedAuthGeneration = expectedAuth, permitted = permitted),
+            serverLabel = serverLabel,
+            store = store,
+            services = services,
+            phoneSocketRewriter = phone?.let { p -> { endpoint -> p.socket(endpoint) } },
+        )
+    }
+
+    internal fun botScreenClient(
+        profile: String?,
+        permitted: () -> Boolean = { true },
+    ): BotScreenClient {
+        val expectedAuth = nativeGateway.authenticationGeneration
+        val cleanProfile =
+            profile?.trim()?.takeIf { nativeProfileName.matches(it) && it !in setOf("all", "current") }
+                ?: nativeGateway.currentProfile
+                ?: "default"
+        // Deferred integration hunk: replace callParityTool wrapper with held BotScreenGatewaySession
+        // once NativeGateway.openParityToolConnection(cleanProfile, expectedAuth) is wired.
+        val rpc =
+            BotScreenRpcCaller { method, params, beforeSend ->
+                nativeGateway.callParityTool(
+                    profile = cleanProfile,
+                    method = method,
+                    params = params,
+                    beforeSend = beforeSend,
+                )
+            }
+        return BotScreenClient(
+            origin = origin,
+            authenticatedClient = authenticatedHttpClient,
+            rpc = rpc,
+            profile = cleanProfile,
+            services = services,
+            wsClient = standaloneWebSocketTransport(expectedAuthGeneration = expectedAuth, permitted = permitted),
+        )
+    }
 
     internal fun kanban(
         accountKey: String,

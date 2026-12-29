@@ -59,6 +59,7 @@ internal class VoiceAudioClient(
     origin: HttpUrl,
     client: OkHttpClient,
     private val currentProfile: () -> String? = { null },
+    private val services: (() -> ServiceAvailability)? = null,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -131,16 +132,26 @@ internal class VoiceAudioClient(
                     .put("data_url", dataUrl)
                     .put("mime_type", VOICE_TRANSCRIBE_MIME)
             val reply = executePostJson(url, body, MAX_TRANSCRIBE_RESPONSE_BYTES, beforeSend)
+            val serverError = (reply.opt("error") as? String)?.trim()?.takeIf(String::isNotEmpty)
+            if (serverError != null) {
+                return VoiceTranscribeResult.Failed("语音转写失败，请稍后重试", keepTempForRetry = allowKeepOnFailure)
+            }
             val rawTranscript = reply.opt("transcript") as? String
             if (rawTranscript == null) {
                 return VoiceTranscribeResult.Failed("服务端返回了无效的转写格式", keepTempForRetry = allowKeepOnFailure)
             }
-            val bounded = boundedTranscript(rawTranscript)
+            val truncated = reply.optBoolean("truncated", false)
             succeeded = true
-            return VoiceTranscribeResult.Transcript(bounded)
+            return VoiceTranscribeResult.Transcript(text = rawTranscript.trim(), truncated = truncated)
         } catch (cancelled: CancellationException) {
             allowKeepOnFailure = false
             throw cancelled
+        } catch (deferred: ServiceReadDeferred) {
+            return VoiceTranscribeResult.Failed(
+                deferred.message ?: "转写暂时不可用",
+                keepTempForRetry = allowKeepOnFailure,
+                unsupported = false,
+            )
         } catch (error: ApiException) {
             if (error.httpCode == 401 || error.httpCode == 403) {
                 allowKeepOnFailure = false
@@ -184,6 +195,8 @@ internal class VoiceAudioClient(
                 executePostJson(url, body, MAX_SPEAK_RESPONSE_BYTES, beforeSend)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (deferred: ServiceReadDeferred) {
+                return VoiceSpeakResult.Failed(deferred.message ?: "服务端朗读暂时不可用")
             } catch (error: ApiException) {
                 if (error.httpCode == 401 || error.httpCode == 403) throw error
                 return when (error.httpCode) {
@@ -262,16 +275,31 @@ internal class VoiceAudioClient(
                 .post(requestBody)
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
+        val srv = services?.invoke()
+        val target = srv?.requestTarget(request)
+        if (srv != null && target != null) {
+            srv.requireRead(target, manual = true)
+        }
         beforeSend()
         return http.newCall(request).awaitResponse(
             onFailure = { ApiException("网络或语音服务暂不可用", retryable = true) },
         ) { response ->
             try {
                 if (!response.isSuccessful) {
+                    val retryAfter = response.header("Retry-After")
+                    if (response.code in setOf(429, 503) &&
+                        srv != null &&
+                        target != null &&
+                        !srv.isServerDelayed(target) &&
+                        retryAfterMillis(retryAfter, response.header("Date")) != null
+                    ) {
+                        srv.begin(target).httpFailure(response)
+                    }
                     throw ApiException(
                         httpMessage(response.code),
                         httpCode = response.code,
                         retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                        retryAfterHeader = retryAfter,
                     )
                 }
                 val source = response.body.source()

@@ -261,6 +261,8 @@ internal class Wave2WorkspaceController(
             backend = voiceRecorder,
             onStateChanged = ::showVoiceState,
             onAppendTranscriptToDraft = { text -> activeVoice?.deliver(text) },
+            onDeliverTranscript = { text, truncated -> activeVoice?.deliver(text, truncated) == true },
+            isDeliveryTargetCurrent = { activeVoice?.current() == true },
         )
 
     var splitState by mutableStateOf(SplitWorkspaceState(accountKey = accountKey))
@@ -560,6 +562,18 @@ internal class Wave2WorkspaceController(
         voiceState = next
     }
 
+    fun reportVoiceSaveFailure(transcript: String) {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) return
+        showVoiceState(
+            VoiceDictationState.Failed(
+                shortReason = "草稿未能保存，请检查手机存储",
+                canRetry = false,
+                recoverableTranscript = clean,
+            ),
+        )
+    }
+
     fun supportsVoiceInput(profile: String): Boolean = voiceUnavailable[profile] != true
 
     fun startVoiceRecording(
@@ -581,12 +595,13 @@ internal class Wave2WorkspaceController(
                     open = voiceRecorder::openLive,
                     options = options,
                     current = { currentVoice(target, capturedEpoch) },
-                    transfer = { samples, allowed, preview ->
-                        api.nativeGateway.withProfile(target.profile).transcribeLive(samples, allowed, preview)
+                    transferDetailed = { samples, allowed, preview ->
+                        api.nativeGateway.withProfile(target.profile).transcribeLiveDetailed(samples, allowed, preview)
                     },
                     onState = { next -> if (activeVoice === target) showVoiceState(next) },
                     keepAsDraft = target::keepAsDraft,
                     onFinal = { text -> if (currentVoice(target, capturedEpoch)) target.deliver(text) },
+                    onDeliverDetailed = { text, truncated -> currentVoice(target, capturedEpoch) && target.deliver(text, truncated) },
                     onUnauthorized = { if (currentVoice(target, capturedEpoch)) onUnauthorized(target.auth) },
                 )
             liveDictation = live

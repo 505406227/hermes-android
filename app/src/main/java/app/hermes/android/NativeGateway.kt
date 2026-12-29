@@ -1498,6 +1498,7 @@ internal class NativeGateway private constructor(
     internal suspend fun <T> withVoiceSocket(
         stream: VoiceStreamPath,
         permitted: () -> Boolean,
+        purpose: VoiceStreamPurpose = VoiceStreamPurpose.Dictation,
         block: suspend (NativeVoiceSocket) -> T,
     ): T {
         val profile = routeProfile ?: throw ApiException("请选择语音 Bot")
@@ -1517,7 +1518,7 @@ internal class NativeGateway private constructor(
         if (!permitted()) throw nativeAuthenticationChanged()
         if (synchronized(poolLock) { family.directory == null }) profileDirectory()
         checkScope()
-        val url = requireNotNull(base.resolve(stream.path)).newBuilder().addQueryParameter("profile", profile).build()
+        val url = buildVoiceStreamUrl(base, stream, profile, purpose)
         val request = ticketedRequest(url)
         checkScope()
         val channel =

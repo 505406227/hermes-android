@@ -236,6 +236,7 @@ internal class GptLiveWebRtcTransport private constructor(
     private val audioActivatedRef = AtomicBoolean(false)
     private val audioCaptureActiveRef = AtomicBoolean(false)
     private val audioPlaybackActiveRef = AtomicBoolean(false)
+    private val explicitMicMuteRequested = AtomicBoolean(false)
     private val microphoneMutedRef = AtomicBoolean(true)
     private val playbackMutedRef = AtomicBoolean(true)
 
@@ -552,7 +553,8 @@ internal class GptLiveWebRtcTransport private constructor(
                 applyPlaybackEnabledOnRtcThread(handles, enabled = false)
             }
 
-            if (activation.enableCapture) {
+            val shouldEnableCapture = activation.enableCapture && !explicitMicMuteRequested.get()
+            if (shouldEnableCapture) {
                 try {
                     applyCaptureEnabledOnRtcThread(handles, enabled = true)
                 } catch (error: Throwable) {
@@ -570,6 +572,7 @@ internal class GptLiveWebRtcTransport private constructor(
     override suspend fun setMicrophoneMuted(muted: Boolean) {
         currentCoroutineContext().ensureActive()
         if (muted) {
+            explicitMicMuteRequested.set(true)
             microphoneMutedRef.set(true)
             audioCaptureActiveRef.set(false)
             runCatching { sessionHandles?.muteMicrophoneVolatileOnly() }
@@ -581,9 +584,11 @@ internal class GptLiveWebRtcTransport private constructor(
             return
         }
 
+        explicitMicMuteRequested.set(false)
         runOnRtcThread {
             ensureNotClosing()
             val handles = sessionHandles ?: throw IllegalStateException("PeerConnection is not initialized")
+            if (explicitMicMuteRequested.get()) return@runOnRtcThread
             if (!audioActivatedRef.get() || stateRef.get() != GptLiveTransportState.ANSWER_APPLIED) {
                 throw IllegalStateException("Audio has not been explicitly activated")
             }
@@ -800,6 +805,10 @@ internal class GptLiveWebRtcTransport private constructor(
             runCatching { handles.requestAdmStopRecording() }
             return
         }
+        if (explicitMicMuteRequested.get() || localCloseRequested.get()) {
+            applyCaptureEnabledOnRtcThread(handles, enabled = false)
+            return
+        }
         val startsBefore = recordStarts.get()
         handles.setAdmAudioRecordEnabled(true)
         handles.setAdmMicrophoneMute(false)
@@ -810,6 +819,10 @@ internal class GptLiveWebRtcTransport private constructor(
             if (!started && recordStarts.get() == startsBefore) {
                 throw GptLiveWebRtcException("Failed to start WebRTC audio recording")
             }
+        }
+        if (explicitMicMuteRequested.get() || localCloseRequested.get()) {
+            applyCaptureEnabledOnRtcThread(handles, enabled = false)
+            return
         }
         microphoneMutedRef.set(false)
         audioCaptureActiveRef.set(true)

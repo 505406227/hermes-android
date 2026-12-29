@@ -174,6 +174,13 @@ internal class SwitchSequenceGate {
     }
 }
 
+internal fun readIdentityForColdStart(readIdentity: () -> NativeAccountIdentity?): Pair<NativeAccountIdentity?, String?> =
+    try {
+        readIdentity() to null
+    } catch (_: NativeSignInException) {
+        null to "旧登录已过期，本机暂时无法清除旧凭据，请重新登录或切换服务器。"
+    }
+
 internal class DashboardSessions(
     private val context: Context,
     private val discoveryTransport: OkHttpClient = OkHttpClient(),
@@ -550,16 +557,20 @@ internal class DashboardSessions(
             password.fill('\u0000')
             return error
         }
-        if (!target.hasSession()) {
-            try {
+        try {
+            val hasExistingSession =
+                try {
+                    target.hasSession()
+                } catch (_: NativeSignInException) {
+                    return "本机暂时无法清除旧登录状态，请重试。"
+                }
+            if (!hasExistingSession) {
                 loginRequests
                     .signIn(server) { report ->
                         target.signInWithPassword(provider, username, password, report)
                     }?.let { return it }
-            } finally {
-                password.fill('\u0000')
             }
-        } else {
+        } finally {
             password.fill('\u0000')
         }
         if (target !== api) return "服务器已切换，请重新选择。"
@@ -653,7 +664,13 @@ internal class DashboardSessions(
         browser: LoginBrowser,
     ): String? {
         val target = connect(server) ?: return error
-        if (!target.hasSession()) {
+        val hasExistingSession =
+            try {
+                target.hasSession()
+            } catch (_: NativeSignInException) {
+                return "本机暂时无法清除旧登录状态，请重试。"
+            }
+        if (!hasExistingSession) {
             loginRequests.signIn(server) { report -> target.signInWithNous(browser, report) }?.let { return it }
         }
         if (target !== api) return "服务器已切换，请重新选择。"
@@ -668,10 +685,15 @@ internal class DashboardSessions(
         migration.canClaimLegacy(storage) && !storage.chatPreferences(context).getBoolean(DEFER_CLAIM, false)
 
     private fun openAccount(target: Api) {
-        val identity = target.identity ?: return
+        val (identity, identityError) = readIdentityForColdStart { target.identity }
+        if (identityError != null) {
+            error = identityError
+            return
+        }
+        val verifiedIdentity = identity ?: return
         try {
-            val storage = migration.open(target.origin, identity, target.upgradeOwner)
-            val next = DashboardAccount(target, storage, identity.userId)
+            val storage = migration.open(target.origin, verifiedIdentity, target.upgradeOwner)
+            val next = DashboardAccount(target, storage, verifiedIdentity.userId)
             account?.let { current ->
                 if (current.api === target && current.reminderOwner == next.reminderOwner) return
                 suspendAccount()

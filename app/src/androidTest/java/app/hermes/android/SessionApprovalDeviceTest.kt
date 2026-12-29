@@ -305,6 +305,16 @@ class SessionApprovalDeviceTest {
 
     @Test fun batchedCronJobsChecklistRendersAllJobsAndUsesRawIndicesWithoutDesktopPunt() {
         val submitted = mutableListOf<Triple<String, String?, List<Int>?>>()
+        val store = ApprovalJobSelectionStore()
+        val reviewContext =
+            ApprovalReviewContext(
+                accountKey = "acct-1",
+                botName = "rose",
+                botProfile = "rose",
+                sessionLabel = "session-1",
+                sessionId = "session-1",
+                turnId = "turn-1",
+            )
         val prompt =
             Part.Approval(
                 requestId = "cron-batch-1",
@@ -321,15 +331,20 @@ class SessionApprovalDeviceTest {
             )
         ui.setContent {
             HermesTheme {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    ApprovalCard(
-                        p = LocalPalette.current,
-                        part = prompt,
-                        busy = false,
-                        available = true,
-                        onSubmitWithInclude = { choice, reason, include -> submitted.add(Triple(choice, reason, include)) },
-                        onSubmit = { submitted.add(Triple(it, null, null)) },
-                    )
+                CompositionLocalProvider(
+                    LocalApprovalReviewContext provides reviewContext,
+                    LocalApprovalJobSelectionStore provides store,
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        ApprovalCard(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            available = true,
+                            onSubmitWithInclude = { choice, reason, include -> submitted.add(Triple(choice, reason, include)) },
+                            onSubmit = { submitted.add(Triple(it, null, null)) },
+                        )
+                    }
                 }
             }
         }
@@ -347,6 +362,92 @@ class SessionApprovalDeviceTest {
         ui.runOnIdle {
             assertEquals(Triple("deny", null, null), submitted.last())
         }
+    }
+
+    @Test fun batchedCronJobsSelectionSurvivesCollapseSwitchReconnectAndFailsClosedWhenChangedOrUnclear() {
+        val store = ApprovalJobSelectionStore()
+        val baseContext =
+            ApprovalReviewContext(
+                accountKey = "acct-1",
+                botName = "rose",
+                botProfile = "rose",
+                sessionLabel = "session-1",
+                sessionId = "session-1",
+                turnId = "turn-1",
+            )
+        val promptA =
+            Part.Approval(
+                requestId = "cron-a",
+                command = "cronjob_manage",
+                description = "批量任务A",
+                choices = listOf("deny", "once"),
+                jobs =
+                    listOf(
+                        ApprovalJobInfo(index = 2, name = "任务A", summary = "摘要A"),
+                        ApprovalJobInfo(index = 4, name = "任务B", summary = "摘要B"),
+                        ApprovalJobInfo(index = 6, name = "任务C", summary = "摘要C"),
+                    ),
+            )
+        val promptB =
+            Part.Approval(
+                requestId = "cron-b",
+                command = "cronjob_manage",
+                description = "批量任务B",
+                choices = listOf("deny", "once"),
+                jobs = listOf(ApprovalJobInfo(index = 1, name = "任务B1", summary = "摘要B1")),
+            )
+        val mutatedA =
+            promptA.copy(
+                jobs = promptA.jobs + ApprovalJobInfo(index = 8, name = "任务D", summary = "新增摘要D"),
+            )
+        val collapsed = mutableStateOf(false)
+        val currentContext = mutableStateOf<ApprovalReviewContext?>(baseContext)
+        val currentPrompt = mutableStateOf(promptA)
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(
+                    LocalApprovalReviewContext provides currentContext.value,
+                    LocalApprovalJobSelectionStore provides store,
+                ) {
+                    if (!collapsed.value) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            ApprovalCard(
+                                p = LocalPalette.current,
+                                part = currentPrompt.value,
+                                busy = false,
+                                available = true,
+                                onSubmitWithInclude = { _, _, _ -> },
+                                onSubmit = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        // Uncheck index 4 -> 2 selected.
+        ui.onNodeWithTag("approval-job-4").performScrollTo().performClick()
+        ui.onNodeWithText("允许所选 (2)").assertIsEnabled()
+
+        // Collapse and expand preserves exact selection.
+        ui.runOnIdle { collapsed.value = true }
+        ui.runOnIdle { collapsed.value = false }
+        ui.onNodeWithText("允许所选 (2)").assertIsEnabled()
+
+        // Switch to another approval card and back preserves exact selection.
+        ui.runOnIdle { currentPrompt.value = promptB }
+        ui.onNodeWithText("允许所选 (1)").assertIsEnabled()
+        ui.runOnIdle { currentPrompt.value = promptA }
+        ui.onNodeWithText("允许所选 (2)").assertIsEnabled()
+
+        // Transient disconnect (missing session/profile) fails closed to 0 without overwriting stored selection.
+        ui.runOnIdle { currentContext.value = baseContext.copy(botProfile = null, sessionId = null) }
+        ui.onNodeWithText("允许所选 (0)").assertIsNotEnabled()
+        ui.runOnIdle { currentContext.value = baseContext }
+        ui.onNodeWithText("允许所选 (2)").assertIsEnabled()
+
+        // Changed job list for same approval fails closed to 0 (never widens to select-all).
+        ui.runOnIdle { currentPrompt.value = mutatedA }
+        ui.onNodeWithText("允许所选 (0)").assertIsNotEnabled()
     }
 
     @Test fun batchedCronJobsWithoutIncludeHandlerOrUnavailableFailClosed() {

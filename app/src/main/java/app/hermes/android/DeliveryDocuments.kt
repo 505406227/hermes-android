@@ -164,6 +164,7 @@ internal fun rememberDeliveryTarget(
             scope.launch {
                 active?.invoke(coroutineContext.job)
                 var selected = false
+                var publishedMessage: String? = null
                 try {
                     val result =
                         withContext(Dispatchers.IO) {
@@ -172,7 +173,11 @@ internal fun rememberDeliveryTarget(
                             var complete = false
                             try {
                                 original
-                                    .saveVerified({ currentOwner }, PickedDocument(context, destination)) {
+                                    .saveVerified(
+                                        currentOwner = { currentOwner },
+                                        destination = PickedDocument(context, destination),
+                                        onPublished = { publishedMessage = it },
+                                    ) {
                                         if (onJob != null) {
                                             withContext(Dispatchers.Main.immediate) {
                                                 if (original.allowed(currentOwner)) report("正在回读核对…")
@@ -192,17 +197,23 @@ internal fun rememberDeliveryTarget(
                         }
                     }
                 } catch (cancelled: CancellationException) {
-                    if (currentOwner == owner) report(PARTIAL)
+                    if (currentOwner == owner) {
+                        val afterPublish = cancelled is DeliveryPublishedCancellationException || publishedMessage != null
+                        report(if (afterPublish) "文件已写入所选位置（取消发生在保存后），请核对文件" else PARTIAL)
+                    }
                     throw cancelled
                 } catch (failure: Exception) {
                     if (currentOwner == owner) {
                         val why =
                             when {
+                                failure is DeliveryPublishedUnverifiedException || publishedMessage != null ->
+                                    "文件可能已写入所选位置，请核对文件"
                                 !original.allowed(currentOwner) -> LOST_SOURCE
                                 failure is ApiException -> failure.message ?: "无法核实文件来源"
                                 else -> "无法确认保存结果"
                             }
-                        report(if (selected && why != PARTIAL) "$why。$PARTIAL" else why)
+                        val alreadyUnverified = failure is DeliveryPublishedUnverifiedException || publishedMessage != null
+                        report(if (selected && why != PARTIAL && !alreadyUnverified) "$why。$PARTIAL" else why)
                     }
                 } finally {
                     busy = false
@@ -220,6 +231,7 @@ internal fun rememberDeliveryTarget(
         busy = true
         scope.launch {
             active?.invoke(coroutineContext.job)
+            var publishedMessage: String? = null
             try {
                 val permitted = { grant() && allowed() && currentAllowed() }
                 check(permitted() && currentOwner == owner) { LOST_SOURCE }
@@ -240,7 +252,11 @@ internal fun rememberDeliveryTarget(
                     val destination = DownloadDestination(context, name, mime)
                     val result =
                         withContext(Dispatchers.IO) {
-                            delivery.saveVerified({ currentOwner }, destination) {
+                            delivery.saveVerified(
+                                currentOwner = { currentOwner },
+                                destination = destination,
+                                onPublished = { publishedMessage = it },
+                            ) {
                                 if (onJob != null) {
                                     withContext(Dispatchers.Main.immediate) {
                                         if (delivery.allowed(currentOwner)) report("正在回读核对…")
@@ -265,7 +281,10 @@ internal fun rememberDeliveryTarget(
                 )
                 report(null)
             } catch (cancelled: CancellationException) {
-                if (currentOwner == owner) report("已取消保存")
+                if (currentOwner == owner) {
+                    val afterPublish = cancelled is DeliveryPublishedCancellationException || publishedMessage != null
+                    report(if (afterPublish) "文件已保存到下载目录（取消发生在保存后），请在下载目录核对" else "已取消保存")
+                }
                 throw cancelled
             } catch (failure: Exception) {
                 staged = null
@@ -274,6 +293,8 @@ internal fun rememberDeliveryTarget(
                 if (currentOwner == owner) {
                     report(
                         when {
+                            failure is DeliveryPublishedUnverifiedException || publishedMessage != null ->
+                                "文件可能已保存到下载目录，请核对下载目录中的文件"
                             !grant() || !currentAllowed() -> LOST_SOURCE
                             failure is ApiException -> failure.message ?: "无法核实文件来源"
                             downloads -> "下载未确认，请检查下载目录和可用空间。"
