@@ -278,6 +278,9 @@ internal class ResultInboxStore private constructor(
     }
 
     @Synchronized
+    fun hasNotificationsSetting(): Boolean = prefs.contains(NOTIFICATIONS)
+
+    @Synchronized
     fun setNotificationsEnabled(
         owner: ResultReminderOwner,
         enabled: Boolean,

@@ -122,6 +122,22 @@ private fun Context.promptNoticePrefs(account: DashboardAccount) =
 
 internal fun Context.promptNoticesEnabled(account: DashboardAccount): Boolean = promptNoticePrefs(account).getBoolean(ENABLED, false)
 
+internal fun Context.hasPromptNoticesSetting(account: DashboardAccount): Boolean = promptNoticePrefs(account).contains(ENABLED)
+
+internal fun Context.setPromptNoticesEnabled(
+    account: DashboardAccount,
+    enabled: Boolean,
+): Boolean {
+    if (DashboardSessions.get(this).account !== account || !account.api.hasSession()) return false
+    if (enabled && !notificationAvailable(this, PROMPT_NOTICE_CHANNEL)) return false
+    val saved = promptNoticePrefs(account).commitOrRestore(mapOf(ENABLED to enabled))
+    if (saved) {
+        if (!enabled) PromptNotifications(this).clearOrphans()
+        PushRelayCoordinator.refreshFlags(this, account)
+    }
+    return saved
+}
+
 @Composable
 private fun rememberPromptNoticesEnabled(prefs: SharedPreferences): Boolean {
     var enabled by remember(prefs) { mutableStateOf(prefs.getBoolean(ENABLED, false)) }
@@ -151,11 +167,7 @@ internal fun PromptReminderSettings(account: DashboardAccount) {
     fun save(value: Boolean) {
         if (DashboardSessions.get(context).account !== account || !account.api.hasSession()) return
         if (value && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)) return
-        failed = !prefs.commitOrRestore(mapOf(ENABLED to value))
-        if (!failed) {
-            if (!value) PromptNotifications(context).clearOrphans()
-            PushRelayCoordinator.refreshFlags(context, account)
-        }
+        failed = !context.setPromptNoticesEnabled(account, value)
     }
     val request = rememberNotificationRequest(PROMPT_NOTICE_CHANNEL) { if (it) save(true) }
     SettingsControlSection("待处理通知") {

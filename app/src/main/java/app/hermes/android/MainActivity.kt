@@ -2839,6 +2839,11 @@ class MainActivity : ComponentActivity() {
     private fun AccountContent(current: Workspace) {
         val account = current.account
         val storage = account.storage
+        LaunchedEffect(account.storage.key) {
+            if (dashboard.account === account) {
+                applyPendingFirstLaunchNotificationOptIn(this@MainActivity, account)
+            }
+        }
         LaunchedEffect(unassigned.batches) {
             if (dashboard.account === account) current.inbox.acceptUnassigned(unassigned, storage.identity)
         }

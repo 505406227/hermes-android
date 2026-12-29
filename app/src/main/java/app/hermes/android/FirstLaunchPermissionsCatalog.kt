@@ -16,6 +16,20 @@ internal const val FIRST_LAUNCH_SET_ALARM_PERMISSION =
 internal const val FIRST_LAUNCH_RELEASE_UPDATE_NOTE =
     "正式版应用内更新会在需要时单独申请「安装未知应用」权限，不在本页默认清单内。"
 
+internal fun firstLaunchReleaseUpdateNote(
+    locale: HermesLocale,
+    includeUnknownAppSources: Boolean,
+): String =
+    when {
+        locale == HermesLocale.ZH_CN && includeUnknownAppSources ->
+            "当前正式版额外声明「安装未知应用」，仅在检查到客户端更新时使用。"
+        locale == HermesLocale.ZH_CN -> FIRST_LAUNCH_RELEASE_UPDATE_NOTE
+        includeUnknownAppSources ->
+            "This release build also declares \"Install unknown apps\", used only when installing client updates."
+        else ->
+            "Release builds request \"Install unknown apps\" separately when installing in-app updates."
+    }
+
 internal enum class FirstLaunchPermissionCategory(
     val titleZh: String,
     val summaryZh: String,
@@ -24,6 +38,31 @@ internal enum class FirstLaunchPermissionCategory(
     SPECIAL_OS_SETTINGS("系统专属授权页", "需前往 Android 系统设置页开启，返回后自动检测状态。"),
     HEALTH_CONNECT("Health Connect 健康数据", "读写运动、心率、睡眠、身体指标及后台或历史健康数据。"),
     INSTALL_TIME("安装时自动授予", "基础运行权限在安装时已自动获得，无需你手动操作。"),
+    ;
+
+    fun titleFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            titleZh
+        } else {
+            when (this) {
+                RUNTIME_BATCH -> "Common device permissions"
+                SPECIAL_OS_SETTINGS -> "Special Android settings"
+                HEALTH_CONNECT -> "Health Connect data"
+                INSTALL_TIME -> "Granted at install"
+            }
+        }
+
+    fun summaryFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            summaryZh
+        } else {
+            when (this) {
+                RUNTIME_BATCH -> "Request together in one prompt, or allow or skip per feature."
+                SPECIAL_OS_SETTINGS -> "Open each Android settings page to enable. Status refreshes when you return."
+                HEALTH_CONNECT -> "Read and write activity, heart rate, sleep, body metrics, and background or history data."
+                INSTALL_TIME -> "Core permissions are granted automatically when installed. No action needed."
+            }
+        }
 }
 
 internal enum class FirstLaunchPermissionGroup(
@@ -36,7 +75,12 @@ internal enum class FirstLaunchPermissionGroup(
     LOCATION("location", "位置", "按需获取大致或精确位置", FirstLaunchPermissionCategory.RUNTIME_BATCH),
     CALENDAR("calendar", "日历", "读取日程并在你允许时新建活动", FirstLaunchPermissionCategory.RUNTIME_BATCH),
     CONTACTS("contacts", "通讯录", "按关键词查找联系人信息", FirstLaunchPermissionCategory.RUNTIME_BATCH),
-    NOTIFICATIONS("notifications", "通知", "接收任务完成、审批和提醒通知", FirstLaunchPermissionCategory.RUNTIME_BATCH),
+    NOTIFICATIONS(
+        "notifications",
+        "通知",
+        "接收任务完成、审批与待处理追问通知（后台推送需另行开启）",
+        FirstLaunchPermissionCategory.RUNTIME_BATCH,
+    ),
     MICROPHONE("microphone", "麦克风", "语音输入与实时语音通话", FirstLaunchPermissionCategory.RUNTIME_BATCH),
     SPECIAL_OVERLAY("special_overlay", "悬浮窗", "在聊天外部显示会话气泡与快捷悬浮入口", FirstLaunchPermissionCategory.SPECIAL_OS_SETTINGS),
     SPECIAL_EXACT_ALARM("special_exact_alarm", "闹钟与提醒", "按准确时间触发本地提醒和倒计时", FirstLaunchPermissionCategory.SPECIAL_OS_SETTINGS),
@@ -46,6 +90,51 @@ internal enum class FirstLaunchPermissionGroup(
     HEALTH_WRITE("health_write", "健康数据写入", "体重、体脂率、营养、饮水与正念 5 项", FirstLaunchPermissionCategory.HEALTH_CONNECT),
     HEALTH_EXTENDED("health_extended", "健康历史与后台", "后台读取与超过 30 天的历史记录（2 项）", FirstLaunchPermissionCategory.HEALTH_CONNECT),
     INSTALL_BASE("install_base", "基础网络与后台运行", "联网、闹钟、唤醒与前台服务（9 项）", FirstLaunchPermissionCategory.INSTALL_TIME),
+    ;
+
+    fun titleFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            titleZh
+        } else {
+            when (this) {
+                MEDIA -> "Photos & media"
+                LOCATION -> "Location"
+                CALENDAR -> "Calendar"
+                CONTACTS -> "Contacts"
+                NOTIFICATIONS -> "Notifications"
+                MICROPHONE -> "Microphone"
+                SPECIAL_OVERLAY -> "Display over other apps"
+                SPECIAL_EXACT_ALARM -> "Alarms & reminders"
+                SPECIAL_ALL_FILES -> "All files access"
+                SPECIAL_ACCESSIBILITY -> "Accessibility service"
+                HEALTH_READ -> "Health data (read)"
+                HEALTH_WRITE -> "Health data (write)"
+                HEALTH_EXTENDED -> "Health history & background"
+                INSTALL_BASE -> "Core network & background"
+            }
+        }
+
+    fun descriptionFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            descriptionZh
+        } else {
+            when (this) {
+                MEDIA -> "Pick chat images or access selected photos"
+                LOCATION -> "Get approximate or precise location on demand"
+                CALENDAR -> "Read schedules and create events when allowed"
+                CONTACTS -> "Look up contacts by keyword"
+                NOTIFICATIONS -> "Receive task-finished, approval, and pending-question alerts (push when closed needs separate setup)"
+                MICROPHONE -> "Voice input and live voice calls"
+                SPECIAL_OVERLAY -> "Show bubbles and floating controls outside chat"
+                SPECIAL_EXACT_ALARM -> "Trigger local reminders and timers on time"
+                SPECIAL_ALL_FILES -> "Access shared storage folders and files you authorize"
+                SPECIAL_ACCESSIBILITY -> "Assist reading and operating the screen within your grants"
+                HEALTH_READ -> "24 metrics including steps, heart rate, sleep, exercise, and nutrition"
+                HEALTH_WRITE -> "5 records including weight, body fat, nutrition, hydration, and mindfulness"
+                HEALTH_EXTENDED -> "Background reads and history older than 30 days (2 items)"
+                INSTALL_BASE -> "Networking, alarms, wake lock, and foreground services (9 items)"
+            }
+        }
 }
 
 @Immutable
@@ -60,7 +149,21 @@ internal data class FirstLaunchPermissionEntry(
     val requiresUserAction: Boolean,
     val grantsBotAccess: Boolean = false,
     val manifestSource: String = "app/src/main/AndroidManifest.xml",
-)
+) {
+    fun labelFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            labelZh
+        } else {
+            firstLaunchEntryLabelEn(id, permissionName, labelZh)
+        }
+
+    fun purposeFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            purposeZh
+        } else {
+            firstLaunchEntryPurposeEn(id, permissionName, category, purposeZh)
+        }
+}
 
 @Immutable
 internal data class FirstLaunchCatalogCounts(
@@ -80,6 +183,21 @@ internal enum class FirstLaunchPermissionItemStatus(
     INSTALL_TIME_AUTO("安装自带"),
     UNAVAILABLE("当前不可用"),
     MANUAL_CHECK("待检测"),
+    ;
+
+    fun labelFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            labelZh
+        } else {
+            when (this) {
+                GRANTED -> "Allowed"
+                DENIED -> "Not allowed"
+                SKIPPED -> "Skipped"
+                INSTALL_TIME_AUTO -> "Automatic"
+                UNAVAILABLE -> "Unavailable"
+                MANUAL_CHECK -> "Pending check"
+            }
+        }
 }
 
 /**
@@ -108,7 +226,10 @@ internal data class FirstLaunchGroupSummary(
     val partialMediaAccess: Boolean = false,
     val unavailable: Boolean = false,
     val statusTextZh: String,
-)
+    val statusTextEn: String = statusTextZh,
+) {
+    fun statusTextFor(locale: HermesLocale): String = if (locale == HermesLocale.ZH_CN) statusTextZh else statusTextEn
+}
 
 @Immutable
 internal data class FirstLaunchProgressSummary(
@@ -206,7 +327,7 @@ internal object FirstLaunchPermissionsCatalog {
                 id = "runtime.post_notifications",
                 permissionName = Manifest.permission.POST_NOTIFICATIONS,
                 labelZh = "发送通知",
-                purposeZh = "接收任务完成、审批与提醒通知",
+                purposeZh = "接收任务完成、审批与待处理追问通知（后台推送需另行开启）",
                 category = FirstLaunchPermissionCategory.RUNTIME_BATCH,
                 group = FirstLaunchPermissionGroup.NOTIFICATIONS,
                 requiresUserAction = true,
@@ -545,6 +666,22 @@ internal object FirstLaunchPermissionsCatalog {
                 grantedCount > 0 -> "已开启 $grantedCount/${entries.size}"
                 else -> "未开启"
             }
+        val statusTextEn =
+            when {
+                group.category == FirstLaunchPermissionCategory.INSTALL_TIME -> "Automatic (${entries.size})"
+                grantedCount == entries.size -> "Allowed"
+                partialMediaAccess -> "Selected photos"
+                skipped -> "Skipped"
+                unavailable ->
+                    if (snapshot.healthAvailability == HealthConnectAvailability.ProviderUpdateRequired) {
+                        "Update Health Connect"
+                    } else {
+                        "Unavailable"
+                    }
+                group.category == FirstLaunchPermissionCategory.HEALTH_CONNECT && !snapshot.healthLoaded -> "Pending check"
+                grantedCount > 0 -> "Allowed $grantedCount/${entries.size}"
+                else -> "Not allowed"
+            }
         return FirstLaunchGroupSummary(
             group = group,
             grantedCount = grantedCount,
@@ -553,6 +690,7 @@ internal object FirstLaunchPermissionsCatalog {
             partialMediaAccess = partialMediaAccess,
             unavailable = unavailable,
             statusTextZh = statusTextZh,
+            statusTextEn = statusTextEn,
         )
     }
 
@@ -643,7 +781,7 @@ internal enum class FirstLaunchSelectableCapability(
     NOTIFICATIONS(
         id = "notifications",
         titleZh = "通知提醒",
-        summaryZh = "接收任务完成、审批与提醒",
+        summaryZh = "允许后，首个登录账号将自动开启任务完成与待处理审批/追问提醒（应用在线时提醒；退出后的推送需另行开启）",
         kind = FirstLaunchCapabilityKind.RUNTIME,
         runtimePermissions = listOf(Manifest.permission.POST_NOTIFICATIONS),
         groupIds = setOf(FirstLaunchPermissionGroup.NOTIFICATIONS.id),
@@ -753,7 +891,167 @@ internal enum class FirstLaunchSelectableCapability(
         groupIds = setOf("special_unknown_sources"),
         requiresReleaseInstallPermission = true,
     ),
+    ;
+
+    fun titleFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            titleZh
+        } else {
+            when (this) {
+                NOTIFICATIONS -> "Notifications"
+                MICROPHONE -> "Voice & microphone"
+                MEDIA -> "Photos & media"
+                LOCATION -> "Location"
+                CALENDAR -> "Calendar"
+                CONTACTS -> "Contacts"
+                HEALTH_CONNECT -> "Health data"
+                OVERLAY -> "Display over other apps"
+                EXACT_ALARM -> "Alarms & reminders"
+                ALL_FILES_ACCESS -> "All files access"
+                ACCESSIBILITY -> "Accessibility service"
+                UNKNOWN_APP_SOURCES -> "Install unknown apps"
+            }
+        }
+
+    fun summaryFor(locale: HermesLocale): String =
+        if (locale == HermesLocale.ZH_CN) {
+            summaryZh
+        } else {
+            when (this) {
+                NOTIFICATIONS ->
+                    "If allowed, your first signed-in account turns on task-finished and pending approval/question alerts " +
+                        "(while open; push when closed needs separate setup)"
+                MICROPHONE -> "Voice input and live calls"
+                MEDIA -> "Pick chat images or allow selected photos"
+                LOCATION -> "Get approximate or precise location on demand"
+                CALENDAR -> "Read schedules and create events when allowed"
+                CONTACTS -> "Look up contacts by keyword"
+                HEALTH_CONNECT -> "Read and write Health Connect activity, sleep, and body metrics"
+                OVERLAY -> "Show bubbles and floating controls outside chat"
+                EXACT_ALARM -> "Trigger local reminders at exact times"
+                ALL_FILES_ACCESS -> "Access shared storage folders you authorize"
+                ACCESSIBILITY -> "Assist reading and operating the screen within your grants"
+                UNKNOWN_APP_SOURCES -> "Install signature-verified official update packages"
+            }
+        }
 }
+
+private fun firstLaunchEntryLabelEn(
+    id: String,
+    permissionName: String,
+    fallback: String,
+): String =
+    when (id) {
+        "runtime.read_media_images" -> "Read photos"
+        "runtime.read_media_visual_user_selected" -> "Selected photos only"
+        "runtime.access_coarse_location" -> "Approximate location"
+        "runtime.access_fine_location" -> "Precise location"
+        "runtime.read_calendar" -> "Read calendar"
+        "runtime.write_calendar" -> "Write calendar"
+        "runtime.read_contacts" -> "Read contacts"
+        "runtime.post_notifications" -> "Notifications"
+        "runtime.record_audio" -> "Microphone"
+        "special.overlay" -> "Display over other apps"
+        "special.exact_alarm" -> "Alarms & reminders"
+        "special.all_files_access" -> "All files access"
+        "special.accessibility" -> "Accessibility service"
+        "install.internet" -> "Internet access"
+        "install.access_network_state" -> "Network status"
+        "install.set_alarm" -> "Open system clock"
+        "install.receive_boot_completed" -> "Restore reminders after restart"
+        "install.wake_lock" -> "Brief wake lock"
+        "install.foreground_service" -> "Foreground service"
+        "install.foreground_service_data_sync" -> "Background data sync"
+        "install.foreground_service_media_playback" -> "Live voice playback"
+        "install.modify_audio_settings" -> "Audio routing"
+        else ->
+            if (id.startsWith("health.")) {
+                healthPermissionLabelEn(permissionName)
+            } else {
+                fallback
+            }
+    }
+
+private fun firstLaunchEntryPurposeEn(
+    id: String,
+    permissionName: String,
+    category: FirstLaunchPermissionCategory,
+    fallback: String,
+): String =
+    when (id) {
+        "runtime.read_media_images" -> "Choose and read photos from your gallery"
+        "runtime.read_media_visual_user_selected" -> "Access only the photos you pick"
+        "runtime.access_coarse_location" -> "Get city or area location on demand"
+        "runtime.access_fine_location" -> "Get exact location for lookups and reminders"
+        "runtime.read_calendar" -> "View calendars and events on this device"
+        "runtime.write_calendar" -> "Create calendar events when you allow it"
+        "runtime.read_contacts" -> "Look up contacts by keyword"
+        "runtime.post_notifications" ->
+            "Receive task-finished, approval, and pending-question alerts (push when closed needs separate setup)"
+        "runtime.record_audio" -> "Voice input and live voice calls"
+        "special.overlay" -> "Show chat bubbles and quick floating controls"
+        "special.exact_alarm" -> "Trigger local reminders and timers on time"
+        "special.all_files_access" -> "Access shared storage folders and files you authorize"
+        "special.accessibility" -> "Assist reading and interacting with the screen within your grants"
+        "install.internet" -> "Connect to Hermes servers, model providers, and web pages"
+        "install.access_network_state" -> "Detect offline and recovery states accurately"
+        "install.set_alarm" -> "Ask the system clock app to create alarms and timers"
+        "install.receive_boot_completed" -> "Reschedule local reminders after device reboot"
+        "install.wake_lock" -> "Keep reminders or sync tasks from stopping midway"
+        "install.foreground_service" -> "Keep voice or sync running with a visible notification"
+        "install.foreground_service_data_sync" -> "Support authorized background connector sync tasks"
+        "install.foreground_service_media_playback" -> "Keep audio playback and live calls running smoothly"
+        "install.modify_audio_settings" -> "Switch between earpiece, speaker, or headset during calls"
+        else ->
+            when {
+                permissionName == HealthConnectPermissionCatalog.backgroundReadPermission ->
+                    "Read health data in background tasks within your grants"
+                permissionName == HealthConnectPermissionCatalog.historyReadPermission ->
+                    "Read health history older than 30 days"
+                category == FirstLaunchPermissionCategory.HEALTH_CONNECT &&
+                    permissionName.substringAfterLast('.').startsWith("WRITE_") ->
+                    "Write this health record to Health Connect"
+                category == FirstLaunchPermissionCategory.HEALTH_CONNECT ->
+                    "Read this health metric from Health Connect"
+                else -> fallback
+            }
+    }
+
+private fun healthPermissionLabelEn(permission: String): String =
+    when (permission.substringAfterLast('.')) {
+        "READ_STEPS" -> "Steps (read)"
+        "READ_DISTANCE" -> "Distance (read)"
+        "READ_EXERCISE" -> "Exercise (read)"
+        "READ_FLOORS_CLIMBED" -> "Floors climbed (read)"
+        "READ_ACTIVE_CALORIES_BURNED" -> "Active calories (read)"
+        "READ_BASAL_METABOLIC_RATE" -> "Basal metabolic rate (read)"
+        "READ_TOTAL_CALORIES_BURNED" -> "Total calories (read)"
+        "READ_HEART_RATE" -> "Heart rate (read)"
+        "READ_RESTING_HEART_RATE" -> "Resting heart rate (read)"
+        "READ_HEART_RATE_VARIABILITY" -> "Heart rate variability (read)"
+        "READ_VO2_MAX" -> "VO2 max (read)"
+        "READ_RESPIRATORY_RATE" -> "Respiratory rate (read)"
+        "READ_OXYGEN_SATURATION" -> "Oxygen saturation (read)"
+        "READ_BLOOD_PRESSURE" -> "Blood pressure (read)"
+        "READ_BLOOD_GLUCOSE" -> "Blood glucose (read)"
+        "READ_SKIN_TEMPERATURE" -> "Skin temperature (read)"
+        "READ_WEIGHT" -> "Weight (read)"
+        "READ_BODY_FAT" -> "Body fat (read)"
+        "READ_LEAN_BODY_MASS" -> "Lean body mass (read)"
+        "READ_HEIGHT" -> "Height (read)"
+        "READ_SLEEP" -> "Sleep (read)"
+        "READ_MINDFULNESS" -> "Mindfulness (read)"
+        "READ_NUTRITION" -> "Nutrition (read)"
+        "READ_HYDRATION" -> "Hydration (read)"
+        "WRITE_WEIGHT" -> "Weight (write)"
+        "WRITE_BODY_FAT" -> "Body fat (write)"
+        "WRITE_NUTRITION" -> "Nutrition (write)"
+        "WRITE_HYDRATION" -> "Hydration (write)"
+        "WRITE_MINDFULNESS" -> "Mindfulness (write)"
+        "READ_HEALTH_DATA_IN_BACKGROUND" -> "Background health read"
+        "READ_HEALTH_DATA_HISTORY" -> "Health history (over 30 days)"
+        else -> permission.substringAfterLast('.')
+    }
 
 internal fun firstLaunchSelectableCapabilities(includeUnknownAppSources: Boolean = false): List<FirstLaunchSelectableCapability> =
     FirstLaunchSelectableCapability.entries.filter {
@@ -764,12 +1062,16 @@ internal sealed interface FirstLaunchQueueStep {
     val id: String
     val labelZh: String
 
+    fun labelFor(locale: HermesLocale): String = labelZh
+
     data class RuntimeBatch(
         val capabilityIds: Set<String>,
         val permissions: List<String>,
     ) : FirstLaunchQueueStep {
         override val id: String = KIND_RUNTIME_BATCH
         override val labelZh: String = "常用设备权限"
+
+        override fun labelFor(locale: HermesLocale): String = if (locale == HermesLocale.ZH_CN) labelZh else "Common device permissions"
     }
 
     data class HealthConnectBatch(
@@ -777,6 +1079,8 @@ internal sealed interface FirstLaunchQueueStep {
     ) : FirstLaunchQueueStep {
         override val id: String = FirstLaunchSelectableCapability.HEALTH_CONNECT.id
         override val labelZh: String = FirstLaunchSelectableCapability.HEALTH_CONNECT.titleZh
+
+        override fun labelFor(locale: HermesLocale): String = FirstLaunchSelectableCapability.HEALTH_CONNECT.titleFor(locale)
     }
 
     data class SpecialSetting(
@@ -785,6 +1089,8 @@ internal sealed interface FirstLaunchQueueStep {
     ) : FirstLaunchQueueStep {
         override val id: String = capability.id
         override val labelZh: String = capability.titleZh
+
+        override fun labelFor(locale: HermesLocale): String = capability.titleFor(locale)
     }
 
     fun toPersistedState(): FirstLaunchPersistedQueueState =
@@ -849,7 +1155,10 @@ internal data class FirstLaunchQueueSummary(
     val unavailableCount: Int,
     val attemptedIds: Set<String>,
     val statusNoticeZh: String,
-)
+    val statusNoticeEn: String = statusNoticeZh,
+) {
+    fun noticeFor(locale: HermesLocale): String = if (locale == HermesLocale.ZH_CN) statusNoticeZh else statusNoticeEn
+}
 
 /**
  * Pure sequential authorization queue for the installation-wide first-launch flow:
@@ -884,6 +1193,8 @@ internal class FirstLaunchPermissionQueue {
 
     val isFinished: Boolean
         get() = started && currentStep == null
+
+    fun outcomeFor(capabilityId: String): FirstLaunchStepResolution? = outcomes[capabilityId]
 
     fun start(
         selectedIds: Set<String>,
@@ -935,6 +1246,7 @@ internal class FirstLaunchPermissionQueue {
         availableCapabilities: List<FirstLaunchSelectableCapability>,
     ) {
         when (persistedState.currentStepKind) {
+            // Android cannot distinguish user-denied from process-killed mid-dialog, so interrupted steps count as attempted.
             FirstLaunchQueueStep.KIND_RUNTIME_BATCH -> {
                 for (capability in availableCapabilities) {
                     if (capability.kind != FirstLaunchCapabilityKind.RUNTIME) continue
@@ -1186,6 +1498,21 @@ internal class FirstLaunchPermissionQueue {
                 parts.isEmpty() -> "所选权限均已就绪，可直接进入。"
                 else -> "已完成本次设置：${parts.joinToString("，")}。未开启项不影响使用。"
             }
+        val partsEn =
+            buildList {
+                if (grantedCount > 0) add("$grantedCount allowed")
+                if (partialCount > 0) add("$partialCount partial")
+                if (deniedCount > 0) add("$deniedCount not allowed")
+                if (skippedCount > 0) add("$skippedCount skipped")
+                if (unavailableCount > 0) add("$unavailableCount unavailable")
+            }
+        val noticeEn =
+            when {
+                cancelledByUser && partsEn.isEmpty() -> "Skipped permission setup. You can enable them anytime in Help."
+                cancelledByUser -> "Skipped remaining permissions (${partsEn.joinToString(", ")}). You can still enter the app."
+                partsEn.isEmpty() -> "Selected permissions are already ready."
+                else -> "Setup finished: ${partsEn.joinToString(", ")}. Disabled items do not block using the app."
+            }
         return FirstLaunchQueueSummary(
             completed = isFinished,
             cancelledByUser = cancelledByUser,
@@ -1196,6 +1523,7 @@ internal class FirstLaunchPermissionQueue {
             unavailableCount = unavailableCount,
             attemptedIds = attemptedIds,
             statusNoticeZh = notice,
+            statusNoticeEn = noticeEn,
         )
     }
 

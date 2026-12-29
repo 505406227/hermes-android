@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +82,205 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+internal enum class FirstLaunchNotificationOptInState(
+    val persistedValue: String,
+) {
+    NONE("none"),
+    PENDING("pending"),
+    CONSUMED("consumed"),
+    DECLINED("declined"),
+    ;
+
+    companion object {
+        fun fromPersisted(raw: String?): FirstLaunchNotificationOptInState = entries.firstOrNull { it.persistedValue == raw } ?: NONE
+    }
+}
+
+internal data class FirstLaunchNotificationOptInResult(
+    val attempted: Boolean,
+    val consumed: Boolean,
+    val enabledResultReminders: Boolean,
+    val enabledPromptReminders: Boolean,
+)
+
+/**
+ * Pure one-shot transition that applies a welcome-screen notification opt-in
+ * strictly to the first logged-in account, consuming the slot synchronously before
+ * toggling either preference so retries, opt-outs, or 2nd+ accounts never re-enable.
+ */
+internal fun applyFirstLaunchNotificationOptInIfPending(
+    introPrefs: SharedPreferences,
+    upgraded: Boolean,
+    hasActiveSession: Boolean,
+    hasExistingAccountHistory: Boolean = false,
+    resultChannelAvailable: Boolean,
+    promptChannelAvailable: Boolean,
+    hasExistingResultSetting: Boolean,
+    hasExistingPromptSetting: Boolean,
+    enableResultReminders: () -> Boolean,
+    enablePromptReminders: () -> Boolean,
+): FirstLaunchNotificationOptInResult {
+    synchronized(introPrefs) {
+        val currentState =
+            FirstLaunchNotificationOptInState.fromPersisted(
+                introPrefs.getString(ProjectIntroduction.KEY_NOTIF_OPT_IN_STATE, null),
+            )
+        if (currentState != FirstLaunchNotificationOptInState.PENDING) {
+            return FirstLaunchNotificationOptInResult(
+                attempted = false,
+                consumed = false,
+                enabledResultReminders = false,
+                enabledPromptReminders = false,
+            )
+        }
+        if (upgraded || hasExistingAccountHistory) {
+            introPrefs.edit(commit = true) {
+                putString(
+                    ProjectIntroduction.KEY_NOTIF_OPT_IN_STATE,
+                    FirstLaunchNotificationOptInState.CONSUMED.persistedValue,
+                )
+            }
+            return FirstLaunchNotificationOptInResult(
+                attempted = false,
+                consumed = true,
+                enabledResultReminders = false,
+                enabledPromptReminders = false,
+            )
+        }
+        if (!hasActiveSession) {
+            return FirstLaunchNotificationOptInResult(
+                attempted = false,
+                consumed = false,
+                enabledResultReminders = false,
+                enabledPromptReminders = false,
+            )
+        }
+        val claimed =
+            introPrefs
+                .edit()
+                .putString(
+                    ProjectIntroduction.KEY_NOTIF_OPT_IN_STATE,
+                    FirstLaunchNotificationOptInState.CONSUMED.persistedValue,
+                ).commit()
+        if (!claimed) {
+            return FirstLaunchNotificationOptInResult(
+                attempted = false,
+                consumed = false,
+                enabledResultReminders = false,
+                enabledPromptReminders = false,
+            )
+        }
+        val resultEnabled =
+            if (resultChannelAvailable && !hasExistingResultSetting) {
+                enableResultReminders()
+            } else {
+                false
+            }
+        val promptEnabled =
+            if (promptChannelAvailable && !hasExistingPromptSetting) {
+                enablePromptReminders()
+            } else {
+                false
+            }
+        return FirstLaunchNotificationOptInResult(
+            attempted = true,
+            consumed = true,
+            enabledResultReminders = resultEnabled,
+            enabledPromptReminders = promptEnabled,
+        )
+    }
+}
+
+internal fun isUpgradedInstall(
+    context: Context,
+    prefs: SharedPreferences,
+): Boolean =
+    !prefs.contains(ProjectIntroduction.KEY_CONTINUED) &&
+        !prefs.contains(ProjectIntroduction.KEY_PERMISSIONS_SETUP_DONE) &&
+        runCatching {
+            val info =
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            info.lastUpdateTime > info.firstInstallTime
+        }.getOrDefault(false)
+
+internal fun hasOtherPersistedAccountHistory(
+    localSpaceEntries: Map<String, *>,
+    preferenceFileNames: Set<String>,
+    currentIdentity: String,
+    currentStorageKey: String,
+): Boolean {
+    if (localSpaceEntries.any { (key, value) -> key != currentIdentity || (value != null && value != "primary") }) {
+        return true
+    }
+    val currentUuid = UUID.nameUUIDFromBytes(currentStorageKey.encodeToByteArray()).toString()
+    val currentResultPref = "mo.results.$currentUuid"
+    val currentPromptPref = "mo.private_prompt_notices.$currentUuid"
+    return preferenceFileNames.any { raw ->
+        val name = raw.removeSuffix(".bak").removeSuffix(".xml")
+        (name.startsWith("mo.results.") && name != currentResultPref) ||
+            (name.startsWith("mo.private_prompt_notices.") && name != currentPromptPref)
+    }
+}
+
+private fun hasPersistedOtherAccountHistory(
+    context: Context,
+    account: DashboardAccount,
+): Boolean {
+    val spaces = context.getSharedPreferences("mo_dashboard_local_spaces", Context.MODE_PRIVATE).all
+    val prefNames =
+        runCatching {
+            File(context.dataDir, "shared_prefs").list()?.toSet().orEmpty()
+        }.getOrDefault(emptySet())
+    return hasOtherPersistedAccountHistory(
+        localSpaceEntries = spaces,
+        preferenceFileNames = prefNames,
+        currentIdentity = account.storage.identity,
+        currentStorageKey = account.storage.key,
+    )
+}
+
+/**
+ * Applies a persisted first-launch notification opt-in once when the first account becomes active.
+ * Never registers relay push, Firebase, or any Bot grant.
+ */
+internal fun applyPendingFirstLaunchNotificationOptIn(
+    context: Context,
+    account: DashboardAccount,
+): FirstLaunchNotificationOptInResult {
+    val appContext = context.applicationContext
+    val introPrefs = appContext.getSharedPreferences(ProjectIntroduction.PREFS_NAME, Context.MODE_PRIVATE)
+    if (introPrefs.getString(ProjectIntroduction.KEY_NOTIF_OPT_IN_STATE, null) !=
+        FirstLaunchNotificationOptInState.PENDING.persistedValue
+    ) {
+        return FirstLaunchNotificationOptInResult(
+            attempted = false,
+            consumed = false,
+            enabledResultReminders = false,
+            enabledPromptReminders = false,
+        )
+    }
+    val owner = account.api.reminderOwner(account.storage.key)
+    val isActive = DashboardSessions.get(appContext).account === account && account.api.hasSession() && owner != null
+    val inbox = ResultInboxStore.get(appContext, account.storage.key)
+    return applyFirstLaunchNotificationOptInIfPending(
+        introPrefs = introPrefs,
+        upgraded = isUpgradedInstall(appContext, introPrefs),
+        hasActiveSession = isActive,
+        hasExistingAccountHistory = hasPersistedOtherAccountHistory(appContext, account),
+        resultChannelAvailable = notificationAvailable(appContext, ResultReminders.CHANNEL),
+        promptChannelAvailable = notificationAvailable(appContext, PROMPT_NOTICE_CHANNEL),
+        hasExistingResultSetting = inbox.hasNotificationsSetting(),
+        hasExistingPromptSetting = appContext.hasPromptNoticesSetting(account),
+        enableResultReminders = { owner != null && inbox.setNotificationsEnabled(owner, true) },
+        enablePromptReminders = { appContext.setPromptNoticesEnabled(account, true) },
+    )
+}
 
 /**
  * Installation-wide acknowledgement and first-install permission queue persistence.
@@ -86,7 +288,7 @@ import kotlinx.coroutines.withContext
  */
 internal class ProjectIntroduction(
     private val prefs: SharedPreferences,
-    upgraded: Boolean,
+    private val upgraded: Boolean,
 ) {
     var pending by mutableStateOf(!upgraded && !prefs.getBoolean(KEY_CONTINUED, false))
         private set
@@ -133,9 +335,27 @@ internal class ProjectIntroduction(
     )
         private set
 
+    var notificationOptInState by mutableStateOf(
+        if (upgraded) {
+            FirstLaunchNotificationOptInState.CONSUMED
+        } else {
+            FirstLaunchNotificationOptInState.fromPersisted(prefs.getString(KEY_NOTIF_OPT_IN_STATE, null))
+        },
+    )
+        private set
+
+    var notificationsGrantedInQueue by mutableStateOf(
+        queueActive && prefs.getBoolean(KEY_NOTIF_GRANTED_IN_QUEUE, false),
+    )
+        private set
+
     fun finish() {
-        val hadActiveQueue = queueActive || prefs.contains(KEY_QUEUE_ACTIVE)
+        val hadActiveQueue =
+            queueActive ||
+                prefs.contains(KEY_QUEUE_ACTIVE) ||
+                prefs.contains(KEY_NOTIF_GRANTED_IN_QUEUE)
         queueActive = false
+        notificationsGrantedInQueue = false
         persistedQueueState = FirstLaunchPersistedQueueState()
         if (!pending && !hadActiveQueue) return
         pending = false
@@ -146,6 +366,7 @@ internal class ProjectIntroduction(
                 remove(KEY_QUEUE_CURRENT_STEP_KIND)
                 remove(KEY_QUEUE_CURRENT_STEP_ID)
                 remove(KEY_QUEUE_CURRENT_STEP_PERMS)
+                remove(KEY_NOTIF_GRANTED_IN_QUEUE)
             }
         }
     }
@@ -164,6 +385,7 @@ internal class ProjectIntroduction(
         selectedIds: Set<String>,
         stepState: FirstLaunchPersistedQueueState,
         attemptedIds: Set<String>,
+        notificationsGranted: Boolean = notificationsGrantedInQueue,
     ) {
         if (!pending || permissionsSetupDone) return
         val cleanSelected = selectedIds.filterTo(linkedSetOf(), String::isNotBlank)
@@ -175,6 +397,7 @@ internal class ProjectIntroduction(
                 currentStepMemberIds = cleanMembers,
             )
         queueActive = true
+        notificationsGrantedInQueue = notificationsGranted
         persistedQueueState = normalized
         selectedCapabilityIds = cleanSelected
         attemptedPermissionIds = mergedAttempted
@@ -193,6 +416,11 @@ internal class ProjectIntroduction(
             putStringSet(KEY_QUEUE_CURRENT_STEP_PERMS, cleanMembers.toCollection(HashSet()))
             putStringSet(KEY_SELECTED_CAPABILITIES, cleanSelected.toCollection(HashSet()))
             putStringSet(KEY_ATTEMPTED_PERMISSIONS, mergedAttempted.toCollection(HashSet()))
+            if (notificationsGranted) {
+                putBoolean(KEY_NOTIF_GRANTED_IN_QUEUE, true)
+            } else {
+                remove(KEY_NOTIF_GRANTED_IN_QUEUE)
+            }
         }
     }
 
@@ -202,8 +430,10 @@ internal class ProjectIntroduction(
                 prefs.contains(KEY_QUEUE_ACTIVE) ||
                 prefs.contains(KEY_QUEUE_CURRENT_STEP_KIND) ||
                 prefs.contains(KEY_QUEUE_CURRENT_STEP_ID) ||
-                prefs.contains(KEY_QUEUE_CURRENT_STEP_PERMS)
+                prefs.contains(KEY_QUEUE_CURRENT_STEP_PERMS) ||
+                prefs.contains(KEY_NOTIF_GRANTED_IN_QUEUE)
         queueActive = false
+        notificationsGrantedInQueue = false
         persistedQueueState = FirstLaunchPersistedQueueState()
         if (!hadActive) return
         prefs.edit {
@@ -211,6 +441,7 @@ internal class ProjectIntroduction(
             remove(KEY_QUEUE_CURRENT_STEP_KIND)
             remove(KEY_QUEUE_CURRENT_STEP_ID)
             remove(KEY_QUEUE_CURRENT_STEP_PERMS)
+            remove(KEY_NOTIF_GRANTED_IN_QUEUE)
         }
     }
 
@@ -218,24 +449,44 @@ internal class ProjectIntroduction(
         selectedIds: Set<String>,
         attemptedIds: Set<String>,
         skipped: Boolean,
+        notificationsGranted: Boolean = false,
     ) {
         val mergedAttempted = attemptedPermissionIds + attemptedIds
         val cleanSelected = selectedIds.filterTo(linkedSetOf(), String::isNotBlank)
+        val shouldArmNotifOptIn =
+            !upgraded &&
+                notificationOptInState == FirstLaunchNotificationOptInState.NONE &&
+                !skipped &&
+                notificationsGranted &&
+                FirstLaunchSelectableCapability.NOTIFICATIONS.id in cleanSelected
+        val nextOptInState =
+            when {
+                upgraded -> FirstLaunchNotificationOptInState.CONSUMED
+                notificationOptInState != FirstLaunchNotificationOptInState.NONE -> notificationOptInState
+                shouldArmNotifOptIn -> FirstLaunchNotificationOptInState.PENDING
+                else -> FirstLaunchNotificationOptInState.DECLINED
+            }
         permissionsSetupDone = true
         permissionsSkipped = skipped
         queueActive = false
+        notificationsGrantedInQueue = false
+        notificationOptInState = nextOptInState
         persistedQueueState = FirstLaunchPersistedQueueState()
         selectedCapabilityIds = cleanSelected
         attemptedPermissionIds = mergedAttempted
-        prefs.edit {
+        prefs.edit(commit = true) {
             putBoolean(KEY_PERMISSIONS_SETUP_DONE, true)
             putBoolean(KEY_PERMISSIONS_SETUP_SKIPPED, skipped)
             putStringSet(KEY_SELECTED_CAPABILITIES, cleanSelected.toCollection(HashSet()))
             putStringSet(KEY_ATTEMPTED_PERMISSIONS, mergedAttempted.toCollection(HashSet()))
+            if (!upgraded) {
+                putString(KEY_NOTIF_OPT_IN_STATE, nextOptInState.persistedValue)
+            }
             remove(KEY_QUEUE_ACTIVE)
             remove(KEY_QUEUE_CURRENT_STEP_KIND)
             remove(KEY_QUEUE_CURRENT_STEP_ID)
             remove(KEY_QUEUE_CURRENT_STEP_PERMS)
+            remove(KEY_NOTIF_GRANTED_IN_QUEUE)
         }
     }
 
@@ -250,6 +501,8 @@ internal class ProjectIntroduction(
         internal const val KEY_QUEUE_CURRENT_STEP_KIND = "queue_current_step_kind"
         internal const val KEY_QUEUE_CURRENT_STEP_ID = "queue_current_step_id"
         internal const val KEY_QUEUE_CURRENT_STEP_PERMS = "queue_current_step_perms"
+        internal const val KEY_NOTIF_OPT_IN_STATE = "notif_opt_in_state"
+        internal const val KEY_NOTIF_GRANTED_IN_QUEUE = "notif_granted_in_queue"
     }
 }
 
@@ -280,14 +533,8 @@ internal fun rememberProjectIntroduction(dashboard: DashboardSessions): ProjectI
     val context = LocalContext.current.applicationContext
     val introduction =
         remember(context) {
-            val prefs = context.getSharedPreferences("project_introduction", Context.MODE_PRIVATE)
-            val upgraded =
-                !prefs.contains("continued") &&
-                    runCatching {
-                        val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-                        info.lastUpdateTime > info.firstInstallTime
-                    }.getOrDefault(false)
-            ProjectIntroduction(prefs, upgraded)
+            val prefs = context.getSharedPreferences(ProjectIntroduction.PREFS_NAME, Context.MODE_PRIVATE)
+            ProjectIntroduction(prefs, isUpgradedInstall(context, prefs))
         }
     if (!introduction.pending) return null
     val configured =
@@ -516,6 +763,9 @@ internal fun ProjectWelcome(
     val scroll = rememberScrollState()
     val largeText = HermesDesign.windowProfile.metrics.isLargeFont
     var about by rememberSaveable { mutableStateOf(false) }
+    var showAllDetails by rememberSaveable { mutableStateOf(false) }
+    var detailsExpandToken by rememberSaveable { mutableIntStateOf(0) }
+    var lastScrolledExpandToken by rememberSaveable { mutableIntStateOf(0) }
     var cancelActiveQueue by remember { mutableStateOf<(() -> Unit)?>(null) }
     val handleContinue: (Boolean) -> Unit = { local ->
         cancelActiveQueue?.invoke()
@@ -579,6 +829,17 @@ internal fun ProjectWelcome(
                 FirstLaunchCapabilitiesSection(
                     introduction = introduction,
                     permissionHarness = permissionHarness,
+                    showAllDetails = showAllDetails,
+                    onToggleAllDetails = {
+                        val expanding = !showAllDetails
+                        showAllDetails = expanding
+                        if (expanding) detailsExpandToken++
+                    },
+                    detailsExpandToken = detailsExpandToken,
+                    lastScrolledExpandToken = lastScrolledExpandToken,
+                    onExpandTokenHandled = { token ->
+                        if (token > lastScrolledExpandToken) lastScrolledExpandToken = token
+                    },
                     onRegisterCancel = { cancelActiveQueue = it },
                     onQueueFinished = {
                         if (targetLocalDefault != null) {
@@ -615,14 +876,81 @@ internal fun ProjectWelcome(
     }
 }
 
+internal data class FirstLaunchUiStrings(
+    val cardTitle: String,
+    val selectAll: String,
+    val clearAll: String,
+    val osVsBotHint: String,
+    val notificationsOptInHint: String,
+    val skipStep: String,
+    val skipAll: String,
+    val skipForNow: String,
+    val skippedNotice: String,
+    val showDetails: String,
+    val hideDetails: String,
+    val progressStep: (Int, Int, String) -> String,
+    val startSelected: (Int) -> String,
+    val categoryHeading: (String, Int) -> String,
+)
+
+internal fun firstLaunchUiStrings(locale: HermesLocale): FirstLaunchUiStrings =
+    if (locale == HermesLocale.ZH_CN) {
+        FirstLaunchUiStrings(
+            cardTitle = "可选手机功能与权限",
+            selectAll = "全选",
+            clearAll = "清空",
+            osVsBotHint = "仅开启手机系统权限，不自动授权给任何 Bot。",
+            notificationsOptInHint =
+                "已选通知提醒：允许后，首个登录账号将自动开启任务完成与待处理审批/追问提醒" +
+                    "（应用在线时提醒；退出后的推送需另行开启）。",
+            skipStep = "跳过当前",
+            skipAll = "稍后再说",
+            skipForNow = "暂不设置",
+            skippedNotice = "已暂不设置，可随时在帮助中调整权限。",
+            showDetails = "查看全部系统权限明细",
+            hideDetails = "收起全部系统权限明细",
+            progressStep = { index, total, label -> "正在处理 $index/$total：$label" },
+            startSelected = { count -> if (count == 0) "设置所选权限" else "设置所选权限（$count）" },
+            categoryHeading = { title, count -> "$title（$count）" },
+        )
+    } else {
+        FirstLaunchUiStrings(
+            cardTitle = "Optional phone features & permissions",
+            selectAll = "Select all",
+            clearAll = "Clear",
+            osVsBotHint = "OS permissions only. No Bot is granted access automatically.",
+            notificationsOptInHint =
+                "Notifications selected: if allowed, your first signed-in account turns on task-finished " +
+                    "and pending approval/question alerts (while open; push when closed needs separate setup).",
+            skipStep = "Skip this",
+            skipAll = "Later",
+            skipForNow = "Skip for now",
+            skippedNotice = "Skipped for now. You can adjust permissions anytime in Help.",
+            showDetails = "View all system permissions",
+            hideDetails = "Hide all system permissions",
+            progressStep = { index, total, label -> "Setting up $index/$total: $label" },
+            startSelected = { count -> if (count == 0) "Set up selected" else "Set up selected ($count)" },
+            categoryHeading = { title, count -> "$title ($count)" },
+        )
+    }
+
 @Composable
 private fun FirstLaunchCapabilitiesSection(
     introduction: ProjectIntroduction,
     permissionHarness: FirstLaunchPermissionHarness?,
+    showAllDetails: Boolean,
+    onToggleAllDetails: () -> Unit,
+    detailsExpandToken: Int,
+    lastScrolledExpandToken: Int,
+    onExpandTokenHandled: (Int) -> Unit,
     onRegisterCancel: ((() -> Unit)?) -> Unit,
     onQueueFinished: () -> Unit,
 ) {
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val strings = remember(locale) { firstLaunchUiStrings(locale) }
+    val zhStrings = remember { firstLaunchUiStrings(HermesLocale.ZH_CN) }
+    val enStrings = remember { firstLaunchUiStrings(HermesLocale.EN) }
     val scope = rememberCoroutineScope()
     val dims = HermesDesign.dimens
     val space = dims.spacing
@@ -650,8 +978,8 @@ private fun FirstLaunchCapabilitiesSection(
     var selectedIds by rememberSaveable {
         mutableStateOf(introduction.selectedCapabilityIds.toList())
     }
-    var queueSummaryNotice by rememberSaveable { mutableStateOf<String?>(null) }
-    var showAllDetails by rememberSaveable { mutableStateOf(false) }
+    var queueSummaryNoticeZh by rememberSaveable { mutableStateOf<String?>(null) }
+    var queueSummaryNoticeEn by rememberSaveable { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var healthAvailability by remember { mutableStateOf(HealthConnectAvailability.Unavailable) }
     var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -664,6 +992,22 @@ private fun FirstLaunchCapabilitiesSection(
     var didAttemptResume by remember { mutableStateOf(false) }
     val queue = remember { FirstLaunchPermissionQueue() }
 
+    fun latestNotificationsGranted(): Boolean =
+        if (permissionHarness != null) {
+            permissionHarness
+                .readSnapshot(context, capabilities)
+                .runtimeGranted[Manifest.permission.POST_NOTIFICATIONS] == true
+        } else {
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        }
+
+    fun notificationsOptInGrantedInQueue(): Boolean {
+        val selected = selectedIds.toSet()
+        if (FirstLaunchSelectableCapability.NOTIFICATIONS.id !in selected) return false
+        val outcome = queue.outcomeFor(FirstLaunchSelectableCapability.NOTIFICATIONS.id)
+        return outcome == FirstLaunchStepResolution.GRANTED || introduction.notificationsGrantedInQueue
+    }
+
     fun finishQueue(cancelled: Boolean) {
         stepInFlight = false
         startingQueue = false
@@ -671,11 +1015,17 @@ private fun FirstLaunchCapabilitiesSection(
         queuedStepToLaunch = null
         activeQueueStep = null
         val summary = queue.summary()
-        queueSummaryNotice = summary.statusNoticeZh
+        queueSummaryNoticeZh = summary.statusNoticeZh
+        queueSummaryNoticeEn = summary.statusNoticeEn
+        val notificationsGranted =
+            !cancelled &&
+                notificationsOptInGrantedInQueue() &&
+                latestNotificationsGranted()
         introduction.completePermissionsSetup(
             selectedIds = selectedIds.toSet(),
             attemptedIds = summary.attemptedIds,
             skipped = cancelled,
+            notificationsGranted = notificationsGranted,
         )
         refreshTick++
         onQueueFinished()
@@ -691,6 +1041,7 @@ private fun FirstLaunchCapabilitiesSection(
                 selectedIds = selectedIds.toSet(),
                 stepState = next.toPersistedState(),
                 attemptedIds = queue.attemptedIds,
+                notificationsGranted = notificationsOptInGrantedInQueue(),
             )
             queuedStepToLaunch = next
         }
@@ -805,6 +1156,13 @@ private fun FirstLaunchCapabilitiesSection(
                     selectedIds = savedSelected,
                     stepState = nextStep.toPersistedState(),
                     attemptedIds = queue.attemptedIds,
+                    notificationsGranted =
+                        FirstLaunchSelectableCapability.NOTIFICATIONS.id in savedSelected &&
+                            (
+                                queue.outcomeFor(FirstLaunchSelectableCapability.NOTIFICATIONS.id) ==
+                                    FirstLaunchStepResolution.GRANTED ||
+                                    introduction.notificationsGrantedInQueue
+                            ),
                 )
                 queuedStepToLaunch = nextStep
             }
@@ -850,11 +1208,13 @@ private fun FirstLaunchCapabilitiesSection(
                 stepInFlight = false
                 queuedStepToLaunch = null
                 activeQueueStep = null
-                queueSummaryNotice = summary.statusNoticeZh
+                queueSummaryNoticeZh = summary.statusNoticeZh
+                queueSummaryNoticeEn = summary.statusNoticeEn
                 introduction.completePermissionsSetup(
                     selectedIds = selectedIds.toSet(),
                     attemptedIds = summary.attemptedIds,
                     skipped = true,
+                    notificationsGranted = false,
                 )
             }
         }
@@ -868,6 +1228,7 @@ private fun FirstLaunchCapabilitiesSection(
             selectedIds = selectedIds.toSet(),
             stepState = step.toPersistedState(),
             attemptedIds = queue.attemptedIds,
+            notificationsGranted = notificationsOptInGrantedInQueue(),
         )
         when (step) {
             is FirstLaunchQueueStep.RuntimeBatch -> {
@@ -950,6 +1311,10 @@ private fun FirstLaunchCapabilitiesSection(
                 selectedIds = selectedSet,
                 stepState = firstStep.toPersistedState(),
                 attemptedIds = queue.attemptedIds,
+                notificationsGranted =
+                    FirstLaunchSelectableCapability.NOTIFICATIONS.id in selectedSet &&
+                        queue.outcomeFor(FirstLaunchSelectableCapability.NOTIFICATIONS.id) ==
+                        FirstLaunchStepResolution.GRANTED,
             )
             queuedStepToLaunch = firstStep
         }
@@ -1007,19 +1372,23 @@ private fun FirstLaunchCapabilitiesSection(
             stepInFlight = false
             queuedStepToLaunch = null
             activeQueueStep = null
-            queueSummaryNotice = summary.statusNoticeZh
+            queueSummaryNoticeZh = summary.statusNoticeZh
+            queueSummaryNoticeEn = summary.statusNoticeEn
             introduction.completePermissionsSetup(
                 selectedIds = selectedIds.toSet(),
                 attemptedIds = summary.attemptedIds,
                 skipped = true,
+                notificationsGranted = false,
             )
             onQueueFinished()
         } else {
-            queueSummaryNotice = "已暂不开通，可随时在帮助中调整权限。"
+            queueSummaryNoticeZh = zhStrings.skippedNotice
+            queueSummaryNoticeEn = enStrings.skippedNotice
             introduction.completePermissionsSetup(
                 selectedIds = selectedIds.toSet(),
                 attemptedIds = introduction.attemptedPermissionIds,
                 skipped = true,
+                notificationsGranted = false,
             )
             onQueueFinished()
         }
@@ -1046,7 +1415,7 @@ private fun FirstLaunchCapabilitiesSection(
                     horizontalArrangement = Arrangement.spacedBy(space.sm),
                 ) {
                     Text(
-                        text = "可选手机功能与权限",
+                        text = strings.cardTitle,
                         modifier = Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.titleMedium,
                         color = scheme.onSurface,
@@ -1058,14 +1427,22 @@ private fun FirstLaunchCapabilitiesSection(
                         enabled = !queue.isActive && !startingQueue,
                         modifier = Modifier.testTag("first-launch-select-all"),
                     ) {
-                        Text(if (allSelected) "清空" else "全选")
+                        Text(if (allSelected) strings.clearAll else strings.selectAll)
                     }
                 }
                 Text(
-                    text = "仅开启手机系统权限，不自动授权给任何 Bot。",
+                    text = strings.osVsBotHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
+                if (FirstLaunchSelectableCapability.NOTIFICATIONS.id in selectedSet) {
+                    Text(
+                        text = strings.notificationsOptInHint,
+                        modifier = Modifier.fillMaxWidth().testTag("first-launch-notif-opt-in-note"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.primary,
+                    )
+                }
 
                 activeQueueStep?.let { step ->
                     Surface(
@@ -1078,7 +1455,7 @@ private fun FirstLaunchCapabilitiesSection(
                             verticalArrangement = Arrangement.spacedBy(space.xs),
                         ) {
                             Text(
-                                text = "正在处理 ${queue.stepIndex}/${queue.totalSteps}：${step.labelZh}",
+                                text = strings.progressStep(queue.stepIndex, queue.totalSteps, step.labelFor(locale)),
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSecondaryContainer,
@@ -1094,7 +1471,7 @@ private fun FirstLaunchCapabilitiesSection(
                                     },
                                     modifier = Modifier.testTag("first-launch-queue-skip-step"),
                                 ) {
-                                    Text("跳过当前")
+                                    Text(strings.skipStep)
                                 }
                                 TextButton(
                                     onClick = {
@@ -1103,7 +1480,7 @@ private fun FirstLaunchCapabilitiesSection(
                                     },
                                     modifier = Modifier.testTag("first-launch-queue-skip-all"),
                                 ) {
-                                    Text("稍后再说")
+                                    Text(strings.skipAll)
                                 }
                             }
                         }
@@ -1118,12 +1495,14 @@ private fun FirstLaunchCapabilitiesSection(
                             snapshot = snapshot,
                             attemptedIds = introduction.attemptedPermissionIds,
                             showHealthLoading = permissionHarness == null,
+                            locale = locale,
                         )
                     FirstLaunchSelectableRow(
                         capability = capability,
                         checked = checked,
                         badge = badge,
                         enabled = !queue.isActive && !startingQueue,
+                        locale = locale,
                         onCheckedChange = { wantChecked ->
                             selectedIds =
                                 if (wantChecked) {
@@ -1138,12 +1517,7 @@ private fun FirstLaunchCapabilitiesSection(
                 if (stackActions) {
                     Column(verticalArrangement = Arrangement.spacedBy(space.xs)) {
                         HermesButton(
-                            text =
-                                if (selectedSet.isEmpty()) {
-                                    "开始授权并继续"
-                                } else {
-                                    "开始授权（${selectedSet.size}）并继续"
-                                },
+                            text = strings.startSelected(selectedSet.size),
                             onClick = ::startAuthorizationQueue,
                             enabled = selectedSet.isNotEmpty() && !queue.isActive && !startingQueue,
                             modifier = Modifier.fillMaxWidth().testTag("first-launch-start-queue"),
@@ -1151,7 +1525,7 @@ private fun FirstLaunchCapabilitiesSection(
                             centerWrappedLabel = true,
                         )
                         HermesButton(
-                            text = "暂不开通",
+                            text = strings.skipForNow,
                             onClick = ::skipPermissionsSetup,
                             style = HermesButtonStyle.Text,
                             modifier = Modifier.fillMaxWidth().testTag("first-launch-skip-permissions"),
@@ -1166,18 +1540,13 @@ private fun FirstLaunchCapabilitiesSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         HermesButton(
-                            text = "暂不开通",
+                            text = strings.skipForNow,
                             onClick = ::skipPermissionsSetup,
                             style = HermesButtonStyle.Text,
                             modifier = Modifier.testTag("first-launch-skip-permissions"),
                         )
                         HermesButton(
-                            text =
-                                if (selectedSet.isEmpty()) {
-                                    "开始授权并继续"
-                                } else {
-                                    "开始授权（${selectedSet.size}）并继续"
-                                },
+                            text = strings.startSelected(selectedSet.size),
                             onClick = ::startAuthorizationQueue,
                             enabled = selectedSet.isNotEmpty() && !queue.isActive && !startingQueue,
                             modifier = Modifier.testTag("first-launch-start-queue"),
@@ -1186,6 +1555,8 @@ private fun FirstLaunchCapabilitiesSection(
                 }
             }
 
+            val queueSummaryNotice =
+                if (locale == HermesLocale.ZH_CN) queueSummaryNoticeZh else queueSummaryNoticeEn
             queueSummaryNotice?.let { notice ->
                 Text(
                     text = notice,
@@ -1205,14 +1576,14 @@ private fun FirstLaunchCapabilitiesSection(
                         .fillMaxWidth()
                         .heightIn(min = dims.sizes.minTouchTarget)
                         .clip(RoundedCornerShape(dims.radii.md))
-                        .clickable(role = Role.Button) { showAllDetails = !showAllDetails }
+                        .clickable(role = Role.Button, onClick = onToggleAllDetails)
                         .testTag("first-launch-all-permissions-disclosure")
                         .padding(horizontal = space.xs, vertical = space.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(space.xs),
             ) {
                 Text(
-                    text = if (showAllDetails) "收起全部系统权限明细" else "查看全部系统权限明细",
+                    text = if (showAllDetails) strings.hideDetails else strings.showDetails,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge,
                     color = scheme.primary,
@@ -1226,7 +1597,14 @@ private fun FirstLaunchCapabilitiesSection(
             }
 
             if (showAllDetails) {
-                FirstLaunchPermissionsDetailsBlock(snapshot = snapshot, includeUnknownAppSources = includeUnknownAppSources)
+                FirstLaunchPermissionsDetailsBlock(
+                    snapshot = snapshot,
+                    includeUnknownAppSources = includeUnknownAppSources,
+                    locale = locale,
+                    expandRequestToken = detailsExpandToken,
+                    lastHandledExpandToken = lastScrolledExpandToken,
+                    onExpandTokenHandled = onExpandTokenHandled,
+                )
             }
         }
     }
@@ -1238,6 +1616,7 @@ private fun FirstLaunchSelectableRow(
     checked: Boolean,
     badge: String?,
     enabled: Boolean,
+    locale: HermesLocale,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val dims = HermesDesign.dimens
@@ -1269,12 +1648,12 @@ private fun FirstLaunchSelectableRow(
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = capability.titleZh,
+                text = capability.titleFor(locale),
                 style = MaterialTheme.typography.titleSmall,
                 color = scheme.onSurface,
             )
             Text(
-                text = capability.summaryZh,
+                text = capability.summaryFor(locale),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -1293,56 +1672,92 @@ private fun FirstLaunchSelectableRow(
 private fun FirstLaunchPermissionsDetailsBlock(
     snapshot: FirstLaunchPermissionSnapshot,
     includeUnknownAppSources: Boolean,
+    locale: HermesLocale,
+    expandRequestToken: Int,
+    lastHandledExpandToken: Int,
+    onExpandTokenHandled: (Int) -> Unit,
 ) {
     val space = HermesDesign.dimens.spacing
     val scheme = MaterialTheme.colorScheme
+    val strings = remember(locale) { firstLaunchUiStrings(locale) }
+    val firstSectionAnchor = remember { BringIntoViewRequester() }
+    LaunchedEffect(expandRequestToken) {
+        if (expandRequestToken > lastHandledExpandToken) {
+            withFrameNanos { }
+            firstSectionAnchor.bringIntoView()
+            onExpandTokenHandled(expandRequestToken)
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = space.xs).testTag("first-launch-all-permissions-details"),
         verticalArrangement = Arrangement.spacedBy(space.sm),
     ) {
-        FirstLaunchPermissionCategory.entries.forEach { category ->
+        FirstLaunchPermissionCategory.entries.forEachIndexed { catIndex, category ->
             val entries = FirstLaunchPermissionsCatalog.allEntries.filter { it.category == category }
             Column(verticalArrangement = Arrangement.spacedBy(space.xxs)) {
-                Text(
-                    text = "${category.titleZh}（${entries.size}）",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = scheme.primary,
-                )
-                entries.forEach { entry ->
-                    val status = FirstLaunchPermissionsCatalog.evaluateEntryStatus(entry, snapshot)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(space.xs),
-                        verticalAlignment = Alignment.Top,
+                if (catIndex == 0) {
+                    val anchorEntries = entries.take(1)
+                    Column(
+                        modifier = Modifier.bringIntoViewRequester(firstSectionAnchor),
+                        verticalArrangement = Arrangement.spacedBy(space.xxs),
                     ) {
                         Text(
-                            text = entry.labelZh,
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurface,
+                            text = strings.categoryHeading(category.titleFor(locale), entries.size),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.primary,
                         )
-                        Text(
-                            text = status.labelZh,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
+                        anchorEntries.forEach { entry ->
+                            FirstLaunchPermissionDetailRow(entry, snapshot, locale)
+                        }
+                    }
+                    entries.drop(1).forEach { entry ->
+                        FirstLaunchPermissionDetailRow(entry, snapshot, locale)
+                    }
+                } else {
+                    Text(
+                        text = strings.categoryHeading(category.titleFor(locale), entries.size),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.primary,
+                    )
+                    entries.forEach { entry ->
+                        FirstLaunchPermissionDetailRow(entry, snapshot, locale)
                     }
                 }
             }
         }
-        if (includeUnknownAppSources) {
-            Text(
-                text = "当前正式版额外声明「安装未知应用」，仅在检查到客户端更新时使用。",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
-        } else {
-            Text(
-                text = FIRST_LAUNCH_RELEASE_UPDATE_NOTE,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            text = firstLaunchReleaseUpdateNote(locale, includeUnknownAppSources),
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun FirstLaunchPermissionDetailRow(
+    entry: FirstLaunchPermissionEntry,
+    snapshot: FirstLaunchPermissionSnapshot,
+    locale: HermesLocale,
+) {
+    val space = HermesDesign.dimens.spacing
+    val scheme = MaterialTheme.colorScheme
+    val status = FirstLaunchPermissionsCatalog.evaluateEntryStatus(entry, snapshot)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(space.xs),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = entry.labelFor(locale),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurface,
+        )
+        Text(
+            text = status.labelFor(locale),
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1401,37 +1816,46 @@ internal fun firstLaunchCapabilityBadge(
     snapshot: FirstLaunchPermissionSnapshot,
     attemptedIds: Set<String>,
     showHealthLoading: Boolean = true,
-): String? =
-    when (capability.kind) {
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String? {
+    val isZh = locale == HermesLocale.ZH_CN
+    val allowed = if (isZh) "已开启" else "Allowed"
+    val selectedPhotos = if (isZh) "已允许所选图片" else "Selected photos"
+    val reviewed = if (isZh) "已处理" else "Reviewed"
+    val checking = if (isZh) "检测中" else "Checking"
+    val updateNeeded = if (isZh) "需更新" else "Update needed"
+    val unavailable = if (isZh) "设备未提供" else "Unavailable"
+    return when (capability.kind) {
         FirstLaunchCapabilityKind.RUNTIME ->
             when {
-                capability.runtimePermissions.all { snapshot.runtimeGranted[it] == true } -> "已开启"
+                capability.runtimePermissions.all { snapshot.runtimeGranted[it] == true } -> allowed
                 capability == FirstLaunchSelectableCapability.MEDIA &&
                     snapshot.runtimeGranted[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true &&
-                    snapshot.runtimeGranted[Manifest.permission.READ_MEDIA_IMAGES] != true -> "已允许所选图片"
-                capability.id in attemptedIds -> "已处理"
+                    snapshot.runtimeGranted[Manifest.permission.READ_MEDIA_IMAGES] != true -> selectedPhotos
+                capability.id in attemptedIds -> reviewed
                 else -> null
             }
         FirstLaunchCapabilityKind.HEALTH_CONNECT ->
             when {
-                showHealthLoading && !snapshot.healthLoaded -> "检测中"
-                snapshot.healthAvailability == HealthConnectAvailability.ProviderUpdateRequired -> "需更新"
-                snapshot.healthAvailability != HealthConnectAvailability.Available -> "设备未提供"
+                showHealthLoading && !snapshot.healthLoaded -> checking
+                snapshot.healthAvailability == HealthConnectAvailability.ProviderUpdateRequired -> updateNeeded
+                snapshot.healthAvailability != HealthConnectAvailability.Available -> unavailable
                 snapshot.healthLoaded &&
-                    FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames.all { it in snapshot.healthGranted } -> "已开启"
-                capability.id in attemptedIds -> "已处理"
+                    FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames.all { it in snapshot.healthGranted } -> allowed
+                capability.id in attemptedIds -> reviewed
                 else -> null
             }
         FirstLaunchCapabilityKind.SPECIAL_OS -> {
             val dest = capability.specialDestination
             when {
-                dest != null && snapshot.specialStatuses[dest] == SystemPermissionStatus.GRANTED -> "已开启"
-                dest != null && snapshot.specialStatuses[dest] == SystemPermissionStatus.UNAVAILABLE_ON_DEVICE -> "设备未提供"
-                capability.id in attemptedIds -> "已处理"
+                dest != null && snapshot.specialStatuses[dest] == SystemPermissionStatus.GRANTED -> allowed
+                dest != null && snapshot.specialStatuses[dest] == SystemPermissionStatus.UNAVAILABLE_ON_DEVICE -> unavailable
+                capability.id in attemptedIds -> reviewed
                 else -> null
             }
         }
     }
+}
 
 private fun readInstallRuntimePermissions(context: Context): Map<String, Boolean> =
     FirstLaunchPermissionsCatalog.allBatchableRuntimePermissions.associateWith { permission ->
