@@ -3868,6 +3868,16 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                         return listOf(HealthIntervalSample(start, start.plusSeconds(60), 100.0))
                     }
 
+                    override suspend fun readSummedIntervals(
+                        metric: String,
+                        start: Instant,
+                        end: Instant,
+                        checkActive: () -> Unit,
+                    ): List<HealthIntervalSample> {
+                        checkActive()
+                        return readSummedIntervals(metric, start, end)
+                    }
+
                     override suspend fun readMeasuredPoints(
                         metric: String,
                         start: Instant,
@@ -3875,6 +3885,16 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                     ): List<HealthPointSample> {
                         queriedMetrics.add(metric)
                         return emptyList()
+                    }
+
+                    override suspend fun readMeasuredPoints(
+                        metric: String,
+                        start: Instant,
+                        end: Instant,
+                        checkActive: () -> Unit,
+                    ): List<HealthPointSample> {
+                        checkActive()
+                        return readMeasuredPoints(metric, start, end)
                     }
                 }
             val dispatcher =
@@ -5099,6 +5119,16 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                         ): List<HealthIntervalSample> {
                             now += 35_000L
                             throw healthErr
+                        }
+
+                        override suspend fun readSummedIntervals(
+                            metric: String,
+                            start: Instant,
+                            end: Instant,
+                            checkActive: () -> Unit,
+                        ): List<HealthIntervalSample> {
+                            checkActive()
+                            return readSummedIntervals(metric, start, end)
                         }
                     }
                 store.upsert(

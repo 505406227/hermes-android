@@ -148,9 +148,21 @@ class CardBManifestAndLifecycleTest {
         val missingHealth = expectedHealthPermissions - permissions
         assertTrue("Missing Health Connect manifest permissions: $missingHealth", missingHealth.isEmpty())
 
-        // Queries includes Health Connect provider package
-        val queriedPackages = manifest.childElements("package").mapTo(mutableSetOf()) { it.androidAttr("name") }
+        // Queries includes Health Connect provider package and VIEW_PERMISSION_USAGE intent without QUERY_ALL_PACKAGES.
+        assertFalse("android.permission.QUERY_ALL_PACKAGES" in permissions)
+        val queries = manifest.childElements("queries").single()
+        val queriedPackages = queries.childElements("package").mapTo(mutableSetOf()) { it.androidAttr("name") }
         assertTrue("com.google.android.apps.healthdata" in queriedPackages)
+        assertTrue(
+            queries.childElements("intent").any { intentEl ->
+                intentEl.childElements("action").any {
+                    it.androidAttr("name") == "android.intent.action.VIEW_PERMISSION_USAGE"
+                } &&
+                    intentEl.childElements("category").any {
+                        it.androidAttr("name") == "android.intent.category.HEALTH_PERMISSIONS"
+                    }
+            },
+        )
 
         // Application localeConfig + RTL
         val application = manifest.childElements("application").single()

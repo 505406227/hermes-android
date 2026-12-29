@@ -11,7 +11,9 @@ import org.junit.Test
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 class MobileHealthConnectExecutorTest {
     private val utc = ZoneId.of("UTC")
@@ -26,17 +28,67 @@ class MobileHealthConnectExecutorTest {
                     HealthConnectPermissionCatalog.backgroundReadPermission +
                     HealthConnectPermissionCatalog.historyReadPermission
             ).toMutableSet(),
+        var nativeAggregation: Boolean = false,
     ) : HealthConnectBackend {
         val summed = mutableMapOf<String, List<HealthIntervalSample>>()
         val measured = mutableMapOf<String, List<HealthPointSample>>()
+        val aggregates = mutableMapOf<Triple<String, Instant, Instant>, HealthAggregateResult>()
+        val aggregateCalls = mutableListOf<Triple<String, Instant, Instant>>()
+        val batchAggregateCalls = mutableListOf<Set<String>>()
+        val groupedAggregateCalls = mutableListOf<Pair<Set<String>, HealthSummaryInterval>>()
+        var groupedBuckets: List<HealthGroupedAggregateBucket>? = null
+        var cyclingWindows: List<HealthTimeWindow> = emptyList()
         var bloodPressure: List<HealthBloodPressureSample> = emptyList()
         var sleepNights: List<HealthSleepNightRecord> = emptyList()
         var mindfulness: List<HealthIntervalSample> = emptyList()
         var workouts: List<HealthWorkoutRecord> = emptyList()
         val written = mutableListOf<HealthLogEntry>()
         var readCalls = 0
+        val readMetrics = mutableListOf<String>()
 
         override fun availability(): HealthConnectAvailability = availabilityState
+
+        override fun supportsNativeAggregation(): Boolean = nativeAggregation
+
+        override suspend fun aggregateMetric(
+            metric: String,
+            start: Instant,
+            end: Instant,
+        ): HealthAggregateResult? {
+            aggregateCalls.add(Triple(metric, start, end))
+            return aggregates[Triple(metric, start, end)]
+        }
+
+        override suspend fun aggregateMetrics(
+            metrics: Set<String>,
+            start: Instant,
+            end: Instant,
+        ): Map<String, HealthAggregateResult> {
+            batchAggregateCalls.add(metrics)
+            return metrics
+                .mapNotNull { metric ->
+                    aggregates[Triple(metric, start, end)]?.let { metric to it }
+                }.toMap()
+        }
+
+        override suspend fun aggregateGrouped(
+            metrics: Set<String>,
+            start: OffsetDateTime,
+            end: OffsetDateTime,
+            interval: HealthSummaryInterval,
+            checkActive: () -> Unit,
+        ): List<HealthGroupedAggregateBucket>? {
+            checkActive()
+            groupedAggregateCalls.add(metrics to interval)
+            val buckets = groupedBuckets ?: return null
+            buckets.forEach { _ -> checkActive() }
+            return buckets
+        }
+
+        override suspend fun readCyclingWindows(
+            start: Instant,
+            end: Instant,
+        ): List<HealthTimeWindow> = cyclingWindows
 
         override suspend fun grantedPermissions(): Set<String> = granted.toSet()
 
@@ -46,6 +98,7 @@ class MobileHealthConnectExecutorTest {
             end: Instant,
         ): List<HealthIntervalSample> {
             readCalls++
+            readMetrics.add(metric)
             return summed[metric].orEmpty()
         }
 
@@ -678,6 +731,598 @@ class MobileHealthConnectExecutorTest {
                     inBackground = true,
                 )
             assertTrue(bgOk.getJSONObject("metrics").has("steps"))
+        }
+
+    @Test
+    fun nativeAggregationDeduplicatesBatchesIpcAndStripsPackageNamesFromAgentJson() =
+        runTest {
+            val d1s = Instant.parse("2026-05-01T00:00:00Z")
+            val d1e = Instant.parse("2026-05-02T00:00:00Z")
+            val d2e = Instant.parse("2026-05-03T00:00:00Z")
+            val phone = "com.example.phone"
+            val watch = "com.example.watch"
+            val backend = FakeHealthBackend(nativeAggregation = true)
+
+            // Batched overall + 1 grouped request across all priority & non-priority metrics.
+            backend.aggregates[Triple("steps", d1s, d2e)] = HealthAggregateResult(8000.0, setOf(phone, watch))
+            backend.aggregates[Triple("flights_climbed", d1s, d2e)] = HealthAggregateResult(12.0, setOf(watch))
+            backend.aggregates[Triple("active_energy", d1s, d2e)] = HealthAggregateResult(420.0, setOf(phone, watch))
+            backend.aggregates[Triple("exercise_minutes", d1s, d2e)] = HealthAggregateResult(45.0, setOf(watch))
+            backend.aggregates[Triple("total_calories", d1s, d2e)] = HealthAggregateResult(2000.0, setOf(phone, watch))
+            backend.aggregates[Triple("mindful_minutes", d1s, d2e)] = HealthAggregateResult(30.0, setOf(phone, watch))
+            backend.aggregates[Triple("water", d1s, d2e)] = HealthAggregateResult(500.0, setOf(phone))
+            backend.aggregates[Triple("protein", d1s, d2e)] = HealthAggregateResult(80.0, setOf(phone, watch))
+            backend.aggregates[Triple("sleep", d1s, d2e)] = HealthAggregateResult(7.25, setOf(phone, watch))
+            backend.groupedBuckets =
+                listOf(
+                    HealthGroupedAggregateBucket(
+                        start = d1s,
+                        end = d1e,
+                        metrics =
+                            mapOf(
+                                "steps" to HealthAggregateResult(8000.0, setOf(phone, watch)),
+                                "flights_climbed" to HealthAggregateResult(12.0, setOf(watch)),
+                                "active_energy" to HealthAggregateResult(420.0, setOf(phone, watch)),
+                                "exercise_minutes" to HealthAggregateResult(45.0, setOf(watch)),
+                                "total_calories" to HealthAggregateResult(2000.0, setOf(phone, watch)),
+                                "mindful_minutes" to HealthAggregateResult(30.0, setOf(phone, watch)),
+                                "water" to HealthAggregateResult(500.0, setOf(phone)),
+                                "protein" to HealthAggregateResult(80.0, setOf(phone, watch)),
+                            ),
+                    ),
+                )
+            backend.summed["total_calories"] =
+                listOf(
+                    HealthIntervalSample(d1s, d1e, 2000.0, phone, ZoneOffset.ofHours(8), ZoneOffset.ofHours(8)),
+                    HealthIntervalSample(d1s, d1e, 1950.0, watch, ZoneOffset.ofHours(8), ZoneOffset.ofHours(8)),
+                )
+            backend.mindfulness =
+                listOf(
+                    HealthIntervalSample(
+                        Instant.parse("2026-05-01T07:00:00Z"),
+                        Instant.parse("2026-05-01T07:15:00Z"),
+                        15.0,
+                        phone,
+                    ),
+                    HealthIntervalSample(
+                        Instant.parse("2026-05-01T07:05:00Z"),
+                        Instant.parse("2026-05-01T07:20:00Z"),
+                        15.0,
+                        watch,
+                    ),
+                )
+            // Single-source water must NOT inherit multiple_sources from batched steps!
+            backend.summed["water"] =
+                listOf(
+                    HealthIntervalSample(
+                        Instant.parse("2026-05-01T09:00:00Z"),
+                        Instant.parse("2026-05-01T09:05:00Z"),
+                        500.0,
+                        phone,
+                    ),
+                )
+            backend.summed["protein"] =
+                listOf(
+                    HealthIntervalSample(
+                        Instant.parse("2026-05-01T12:00:00Z"),
+                        Instant.parse("2026-05-01T12:10:00Z"),
+                        40.0,
+                        phone,
+                    ),
+                    HealthIntervalSample(
+                        Instant.parse("2026-05-01T12:00:00Z"),
+                        Instant.parse("2026-05-01T12:10:00Z"),
+                        40.0,
+                        watch,
+                    ),
+                )
+            backend.sleepNights =
+                listOf(
+                    HealthSleepNightRecord(
+                        start = Instant.parse("2026-05-01T14:00:00Z"),
+                        end = Instant.parse("2026-05-01T22:00:00Z"),
+                        stages =
+                            listOf(
+                                HealthSleepStageSample(
+                                    Instant.parse("2026-05-01T14:00:00Z"),
+                                    Instant.parse("2026-05-01T19:00:00Z"),
+                                    HealthSleepStage.Core,
+                                ),
+                                HealthSleepStageSample(
+                                    Instant.parse("2026-05-01T19:00:00Z"),
+                                    Instant.parse("2026-05-01T22:00:00Z"),
+                                    HealthSleepStage.Deep,
+                                ),
+                            ),
+                        dataOrigin = phone,
+                        startZoneOffset = ZoneOffset.ofHours(8),
+                        endZoneOffset = ZoneOffset.ofHours(8),
+                    ),
+                    HealthSleepNightRecord(
+                        start = Instant.parse("2026-05-01T14:30:00Z"),
+                        end = Instant.parse("2026-05-01T21:45:00Z"),
+                        stages =
+                            listOf(
+                                HealthSleepStageSample(
+                                    Instant.parse("2026-05-01T14:30:00Z"),
+                                    Instant.parse("2026-05-01T19:45:00Z"),
+                                    HealthSleepStage.Core,
+                                ),
+                                HealthSleepStageSample(
+                                    Instant.parse("2026-05-01T19:45:00Z"),
+                                    Instant.parse("2026-05-01T21:45:00Z"),
+                                    HealthSleepStage.Rem,
+                                ),
+                            ),
+                        dataOrigin = watch,
+                        startZoneOffset = ZoneOffset.ofHours(-5),
+                        endZoneOffset = ZoneOffset.UTC,
+                    ),
+                )
+
+            val allMetrics =
+                listOf(
+                    "steps",
+                    "flights_climbed",
+                    "active_energy",
+                    "exercise_minutes",
+                    "resting_energy",
+                    "mindful_minutes",
+                    "water",
+                    "protein",
+                    "sleep",
+                    "stand_minutes",
+                )
+            val executor = MobileHealthConnectExecutor(backend, fixedClock)
+            val result =
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-03T00:00:00Z")
+                            .put("metrics", JSONArray(allMetrics)),
+                    allowedReadMetrics = allMetrics.toSet(),
+                )
+            val rawJson = result.toString()
+            assertTrue(rawJson.toByteArray(Charsets.UTF_8).size <= UPSTREAM_MAX_RESULT_BYTES)
+            // #1236-②: ZERO Android package names or internal implementation fields leaked to Agent JSON.
+            for (forbidden in listOf(
+                phone,
+                watch,
+                "data_origins",
+                "\"sources\"",
+                "overlapping_sources",
+                "\"aggregation\"",
+                "resting_method",
+                "cycling_window_count",
+                "cycling_windows_merged",
+                "\"deduplicated\"",
+            )) {
+                assertFalse("Unexpected leak '$forbidden' in $rawJson", forbidden in rawJson)
+            }
+
+            // #1236-③: 1 overall batch + 1 grouped call across all metrics.
+            assertEquals(1, backend.batchAggregateCalls.size)
+            assertEquals(1, backend.groupedAggregateCalls.size)
+            assertEquals(0, backend.aggregateCalls.size)
+            val priorityMetrics = setOf("steps", "flights_climbed", "active_energy", "exercise_minutes")
+            assertTrue(backend.readMetrics.none { it in priorityMetrics })
+            assertEquals(listOf("total_calories", "water", "protein"), backend.readMetrics)
+
+            val metrics = result.getJSONObject("metrics")
+            val steps = metrics.getJSONObject("steps")
+            assertEquals(8000.0, steps.getDouble("total"), 0.01)
+            assertTrue(steps.getJSONArray("series").getJSONObject(1).isNull("value"))
+            assertEquals(12.0, metrics.getJSONObject("flights_climbed").getDouble("total"), 0.01)
+            assertEquals(420.0, metrics.getJSONObject("active_energy").getDouble("total"), 0.01)
+            assertEquals(45.0, metrics.getJSONObject("exercise_minutes").getDouble("total"), 0.01)
+
+            val resting = metrics.getJSONObject("resting_energy")
+            assertEquals(1580.0, resting.getDouble("total"), 0.01)
+            assertEquals(1580.0, resting.getJSONArray("series").getJSONObject(0).getDouble("value"), 0.01)
+            assertTrue(resting.getJSONArray("series").getJSONObject(1).isNull("value"))
+            assertTrue(resting.getBoolean("multiple_sources"))
+            assertTrue(resting.getBoolean("source_overlap"))
+
+            val mindful = metrics.getJSONObject("mindful_minutes")
+            assertEquals(30.0, mindful.getDouble("total"), 0.01)
+            assertTrue(mindful.getBoolean("multiple_sources"))
+            assertTrue(mindful.getBoolean("source_overlap"))
+            assertEquals(2, mindful.getInt("source_count"))
+
+            val water = metrics.getJSONObject("water")
+            assertEquals(500.0, water.getDouble("total"), 0.01)
+            assertFalse(water.optBoolean("multiple_sources", false))
+            assertFalse(water.optBoolean("source_overlap", false))
+
+            val protein = metrics.getJSONObject("protein")
+            assertTrue(protein.getBoolean("multiple_sources"))
+            assertTrue(protein.getBoolean("source_overlap"))
+
+            val sleep = metrics.getJSONObject("sleep")
+            assertEquals(7.25, sleep.getDouble("asleep"), 0.01)
+            assertTrue(sleep.isNull("in_bed"))
+            assertTrue(sleep.isNull("awake"))
+            assertTrue(sleep.getJSONObject("stages").isNull("core"))
+            assertTrue(sleep.getBoolean("multiple_sources"))
+            assertTrue(sleep.getBoolean("source_overlap"))
+            val nights = sleep.getJSONArray("nights")
+            assertEquals("+08:00", nights.getJSONObject(0).getString("start_zone_offset"))
+            assertTrue(nights.getJSONObject(0).getString("start").endsWith("+08:00"))
+            assertTrue(nights.getJSONObject(0).getBoolean("overlaps_other_source"))
+            assertEquals("-05:00", nights.getJSONObject(1).getString("start_zone_offset"))
+            assertEquals("Z", nights.getJSONObject(1).getString("end_zone_offset"))
+            assertTrue(nights.getJSONObject(1).getString("start").endsWith("-05:00"))
+            assertTrue(nights.getJSONObject(1).getString("end").endsWith("Z"))
+
+            assertTrue(metrics.isNull("stand_minutes"))
+            assertEquals("stand_minutes", result.getJSONArray("unavailable_metrics").getString(0))
+        }
+
+    @Test
+    fun twoYearMultiMetricQueryUsesConstantGroupedIpcAndAbortsOnCheckActive() =
+        runTest {
+            val start = Instant.parse("2024-05-01T00:00:00Z")
+            val end = Instant.parse("2026-05-01T00:00:00Z")
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            backend.aggregates[Triple("steps", start, end)] = HealthAggregateResult(500_000.0, setOf("com.example.phone"))
+            backend.aggregates[Triple("active_energy", start, end)] = HealthAggregateResult(40_000.0, setOf("com.example.phone"))
+            backend.aggregates[Triple("distance", start, end)] = HealthAggregateResult(350_000.0, setOf("com.example.phone"))
+            backend.groupedBuckets =
+                (0 until 104).map { week ->
+                    val ws = start.plus(Duration.ofDays(week.toLong() * 7))
+                    val we = minOf(ws.plus(Duration.ofDays(7)), end)
+                    HealthGroupedAggregateBucket(
+                        start = ws,
+                        end = we,
+                        metrics =
+                            mapOf(
+                                "steps" to HealthAggregateResult(5_000.0, setOf("com.example.phone")),
+                                "active_energy" to HealthAggregateResult(400.0, setOf("com.example.phone")),
+                                "distance" to HealthAggregateResult(3_500.0, setOf("com.example.phone")),
+                            ),
+                    )
+                }
+
+            val executor = MobileHealthConnectExecutor(backend, fixedClock)
+            val result =
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2024-05-01T00:00:00Z")
+                            .put("end", "2026-05-01T00:00:00Z")
+                            .put("interval", "week")
+                            .put("metrics", JSONArray(listOf("steps", "active_energy", "walking_running_distance"))),
+                    allowedReadMetrics = setOf("steps", "active_energy", "walking_running_distance"),
+                )
+            assertEquals(1, backend.batchAggregateCalls.size)
+            assertEquals(1, backend.groupedAggregateCalls.size)
+            assertEquals(0, backend.aggregateCalls.size)
+            assertEquals(105, result.getJSONArray("buckets").length())
+            assertTrue(
+                result
+                    .getJSONObject("metrics")
+                    .getJSONObject("steps")
+                    .getJSONArray("series")
+                    .getJSONObject(104)
+                    .isNull("value"),
+            )
+
+            // Revocation mid-loop via checkActive() aborts immediately.
+            var ticks = 0
+            try {
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2024-05-01T00:00:00Z")
+                            .put("end", "2026-05-01T00:00:00Z")
+                            .put("interval", "week")
+                            .put("metrics", JSONArray(listOf("steps", "active_energy"))),
+                    allowedReadMetrics = setOf("steps", "active_energy"),
+                    checkActive = {
+                        ticks++
+                        if (ticks >= 12) throw IllegalStateException("revoked")
+                    },
+                )
+                fail("Expected cancellation from checkActive")
+            } catch (error: IllegalStateException) {
+                assertEquals("revoked", error.message)
+                assertEquals(12, ticks)
+            }
+        }
+
+    @Test
+    fun distancePartitionsOverlappingCyclingWindowsUsingMergedSinglePass() =
+        runTest {
+            val d1s = Instant.parse("2026-05-01T00:00:00Z")
+            val d1e = Instant.parse("2026-05-02T00:00:00Z")
+            val c1s = Instant.parse("2026-05-01T08:00:00Z")
+            val c1e = Instant.parse("2026-05-01T09:00:00Z")
+            val c2s = Instant.parse("2026-05-01T08:30:00Z")
+            val c2e = Instant.parse("2026-05-01T09:30:00Z")
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            backend.cyclingWindows =
+                listOf(
+                    HealthTimeWindow(c1s, c1e, "com.example.watch"),
+                    HealthTimeWindow(c2s, c2e, "com.example.phone"),
+                )
+            // Total distance 20_000m; merged cycling [08:00, 09:30] = 15_000m -> walking/running = 5_000m.
+            backend.aggregates[Triple("distance", d1s, d1e)] = HealthAggregateResult(20000.0, setOf("com.example.phone"))
+            backend.aggregates[Triple("distance", c1s, c2e)] = HealthAggregateResult(15000.0, setOf("com.example.watch"))
+
+            val executor = MobileHealthConnectExecutor(backend, fixedClock)
+            val result =
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-02T00:00:00Z")
+                            .put("metrics", JSONArray(listOf("walking_running_distance", "cycling_distance"))),
+                    allowedReadMetrics = setOf("walking_running_distance", "cycling_distance"),
+                )
+            assertEquals(1, backend.batchAggregateCalls.size)
+            assertEquals(1, backend.aggregateCalls.size)
+            val metrics = result.getJSONObject("metrics")
+            val walkRun = metrics.getJSONObject("walking_running_distance")
+            val cycling = metrics.getJSONObject("cycling_distance")
+            assertEquals(5000.0, walkRun.getDouble("total"), 0.01)
+            assertEquals(15000.0, cycling.getDouble("total"), 0.01)
+            assertTrue(walkRun.getBoolean("source_overlap"))
+            assertTrue(cycling.getBoolean("source_overlap"))
+            assertFalse("com.example.watch" in result.toString())
+            assertFalse("com.example.phone" in result.toString())
+        }
+
+    @Test
+    fun measuredPointsBpAndWorkoutsPreserveNativeZoneOffsetsWithoutLeakingPackageNames() =
+        runTest {
+            val phone = "com.example.phone"
+            val watch = "com.example.watch"
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            backend.measured["heart_rate"] =
+                listOf(
+                    HealthPointSample(Instant.parse("2026-05-01T08:00:00Z"), 72.0, phone, ZoneOffset.ofHours(8)),
+                    HealthPointSample(Instant.parse("2026-05-01T08:00:00Z"), 74.0, watch, ZoneOffset.ofHours(-5)),
+                )
+            backend.bloodPressure =
+                listOf(
+                    HealthBloodPressureSample(
+                        Instant.parse("2026-05-01T09:00:00Z"),
+                        120.0,
+                        80.0,
+                        phone,
+                        ZoneOffset.ofHours(8),
+                    ),
+                )
+            backend.workouts =
+                listOf(
+                    HealthWorkoutRecord(
+                        activityType = "running",
+                        start = Instant.parse("2026-05-01T06:00:00Z"),
+                        end = Instant.parse("2026-05-01T06:45:00Z"),
+                        source = phone,
+                        title = "Morning Run",
+                        startZoneOffset = ZoneOffset.ofHours(8),
+                        endZoneOffset = ZoneOffset.ofHours(8),
+                    ),
+                    HealthWorkoutRecord(
+                        activityType = "running",
+                        start = Instant.parse("2026-05-01T06:10:00Z"),
+                        end = Instant.parse("2026-05-01T06:50:00Z"),
+                        source = watch,
+                        title = "Watch Run",
+                        startZoneOffset = ZoneOffset.ofHours(-5),
+                        endZoneOffset = ZoneOffset.UTC,
+                    ),
+                )
+
+            val executor = MobileHealthConnectExecutor(backend, fixedClock)
+            val result =
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-02T00:00:00Z")
+                            .put("metrics", JSONArray(listOf("heart_rate", "blood_pressure", "workouts"))),
+                    allowedReadMetrics = setOf("heart_rate", "blood_pressure", "workouts"),
+                )
+            val rawJson = result.toString()
+            assertFalse(phone in rawJson)
+            assertFalse(watch in rawJson)
+            val metrics = result.getJSONObject("metrics")
+
+            val hr = metrics.getJSONObject("heart_rate")
+            assertTrue(hr.isNull("average"))
+            assertTrue(hr.isNull("latest"))
+            assertTrue(hr.getBoolean("multiple_sources"))
+            assertEquals(2, hr.getInt("source_count"))
+            assertTrue(hr.getBoolean("source_overlap"))
+
+            val bpSysLatest =
+                metrics
+                    .getJSONObject("blood_pressure")
+                    .getJSONObject("systolic")
+                    .getJSONObject("latest")
+            assertFalse(bpSysLatest.has("source"))
+            assertEquals("+08:00", bpSysLatest.getString("zone_offset"))
+            assertTrue(bpSysLatest.getString("date").endsWith("+08:00"))
+
+            val workouts = metrics.getJSONArray("workouts")
+            assertEquals(2, workouts.length())
+            val w0 = workouts.getJSONObject(0)
+            val w1 = workouts.getJSONObject(1)
+            assertFalse(w0.has("source"))
+            assertFalse(w0.has("overlapping_sources"))
+            assertTrue(w0.getBoolean("overlaps_other_source"))
+            assertTrue(w1.getBoolean("overlaps_other_source"))
+            assertEquals("-05:00", w0.getString("start_zone_offset"))
+            assertEquals("Z", w0.getString("end_zone_offset"))
+            assertEquals("+08:00", w1.getString("start_zone_offset"))
+            assertEquals("+08:00", w1.getString("end_zone_offset"))
+        }
+
+    @Test
+    fun restingEnergyFallsBackToBmrWhenTotalUnavailableAndEnforcesByteBudget() =
+        runTest {
+            val d1s = Instant.parse("2026-05-01T00:00:00Z")
+            val d1e = Instant.parse("2026-05-02T00:00:00Z")
+            val bmrOnlyBackend =
+                FakeHealthBackend(
+                    granted = mutableSetOf("android.permission.health.READ_BASAL_METABOLIC_RATE"),
+                    nativeAggregation = true,
+                )
+            bmrOnlyBackend.aggregates[Triple("basal_calories", d1s, d1e)] =
+                HealthAggregateResult(1600.0, setOf("com.example.scale"))
+            bmrOnlyBackend.summed["basal_calories"] =
+                listOf(HealthIntervalSample(d1s, d1e, 1600.0, "com.example.scale"))
+            val bmrExecutor = MobileHealthConnectExecutor(bmrOnlyBackend, fixedClock)
+            val bmrResult =
+                bmrExecutor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-02T00:00:00Z")
+                            .put("metrics", JSONArray(listOf("resting_energy"))),
+                    allowedReadMetrics = setOf("resting_energy"),
+                )
+            val resting = bmrResult.getJSONObject("metrics").getJSONObject("resting_energy")
+            assertEquals(1600.0, resting.getDouble("total"), 0.01)
+            assertFalse("com.example.scale" in bmrResult.toString())
+
+            // Large workouts payload stays strictly within UPSTREAM_MAX_RESULT_BYTES.
+            val bigBackend = FakeHealthBackend(nativeAggregation = true)
+            val start = Instant.parse("2026-05-01T00:00:00Z")
+            bigBackend.workouts =
+                (1..HEALTH_MAX_WORKOUTS).map { idx ->
+                    val s = start.plus(Duration.ofMinutes(idx.toLong() * 10))
+                    HealthWorkoutRecord(
+                        activityType = "running",
+                        start = s,
+                        end = s.plus(Duration.ofMinutes(8)),
+                        source = "com.example.watch",
+                        notes = "n".repeat(2500),
+                        laps =
+                            (1..20).map { lap ->
+                                HealthWorkoutLapRecord(s.plusSeconds(lap.toLong()), s.plusSeconds(lap.toLong() + 1), 400.0)
+                            },
+                    )
+                }
+            val bigExecutor = MobileHealthConnectExecutor(bigBackend, fixedClock)
+            val bigResult =
+                bigExecutor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-02T00:00:00Z")
+                            .put("metrics", JSONArray(listOf("workouts"))),
+                    allowedReadMetrics = setOf("workouts"),
+                )
+            assertTrue(bigResult.toString().toByteArray(Charsets.UTF_8).size <= UPSTREAM_MAX_RESULT_BYTES)
+            assertTrue(bigResult.getBoolean("truncated_details"))
+
+            // Direct byte-budget check on nested blood_pressure systolic/diastolic series.
+            val sysSeries = JSONArray()
+            val diaSeries = JSONArray()
+            val buckets = JSONArray()
+            repeat(80) { idx ->
+                val row =
+                    JSONObject()
+                        .put("start", "2026-05-01T00:00:00Z")
+                        .put("end", "2026-05-02T00:00:00Z")
+                        .put("pad", "$idx-" + "p".repeat(1200))
+                sysSeries.put(JSONObject(row.toString()))
+                diaSeries.put(JSONObject(row.toString()))
+                buckets.put(JSONObject().put("start", "2026-05-01T00:00:00Z").put("end", "2026-05-02T00:00:00Z"))
+            }
+            val bpPayload =
+                JSONObject()
+                    .put("buckets", buckets)
+                    .put(
+                        "metrics",
+                        JSONObject().put(
+                            "blood_pressure",
+                            JSONObject()
+                                .put("systolic", JSONObject().put("series", sysSeries))
+                                .put("diastolic", JSONObject().put("series", diaSeries)),
+                        ),
+                    )
+            val trimmedBp = bigExecutor.enforceSummaryResultBudget(bpPayload, maxBytes = UPSTREAM_MAX_RESULT_BYTES)
+            assertTrue(trimmedBp.toString().toByteArray(Charsets.UTF_8).size <= UPSTREAM_MAX_RESULT_BYTES)
+            assertTrue(trimmedBp.getBoolean("truncated"))
+            val bpJson = trimmedBp.getJSONObject("metrics").getJSONObject("blood_pressure")
+            assertTrue(bpJson.getJSONObject("systolic").getBoolean("series_truncated"))
+        }
+
+    @Test
+    fun fallbackRawAggregationRefusesToBlindlySumOverlappingSourcesAndLocalHelperStaysScoped() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = false)
+            backend.summed["steps"] =
+                listOf(
+                    HealthIntervalSample(
+                        Instant.parse("2026-05-01T08:00:00Z"),
+                        Instant.parse("2026-05-01T10:00:00Z"),
+                        5000.0,
+                        "com.example.phone",
+                    ),
+                    HealthIntervalSample(
+                        Instant.parse("2026-05-01T09:00:00Z"),
+                        Instant.parse("2026-05-01T11:00:00Z"),
+                        4800.0,
+                        "com.example.watch",
+                    ),
+                )
+            val executor = MobileHealthConnectExecutor(backend, fixedClock)
+            val result =
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-02T00:00:00Z")
+                            .put("metrics", JSONArray(listOf("steps"))),
+                    allowedReadMetrics = setOf("steps"),
+                )
+            val steps = result.getJSONObject("metrics").getJSONObject("steps")
+            assertTrue(steps.isNull("total"))
+            assertTrue(steps.getBoolean("multiple_sources"))
+            assertTrue(steps.getBoolean("source_overlap"))
+            assertFalse("com.example.phone" in result.toString())
+            assertFalse("com.example.watch" in result.toString())
+
+            // #1236-①: Local-only UI helper reads distinct origins strictly for granted metrics.
+            val localBackend =
+                FakeHealthBackend(
+                    granted = HealthConnectPermissionCatalog.requiredReadPermissions(listOf("steps", "workouts")).toMutableSet(),
+                    nativeAggregation = true,
+                )
+            val end = fixedClock.instant()
+            val start = end.minus(Duration.ofDays(HEALTH_HISTORY_WINDOW_DAYS))
+            localBackend.aggregates[Triple("steps", start, end)] =
+                HealthAggregateResult(1000.0, setOf("com.example.phone"))
+            localBackend.workouts =
+                listOf(
+                    HealthWorkoutRecord(
+                        activityType = "running",
+                        start = end.minus(Duration.ofHours(2)),
+                        end = end.minus(Duration.ofHours(1)),
+                        source = "com.example.watch",
+                    ),
+                )
+            localBackend.bloodPressure =
+                listOf(
+                    HealthBloodPressureSample(
+                        end.minus(Duration.ofHours(1)),
+                        120.0,
+                        80.0,
+                        "com.example.ungranted",
+                    ),
+                )
+            val localSources = readLocalConnectedHealthSources(localBackend, clock = fixedClock)
+            assertEquals(listOf("com.example.phone", "com.example.watch"), localSources)
+            assertFalse("com.example.ungranted" in localSources)
+
+            localBackend.availabilityState = HealthConnectAvailability.Unavailable
+            assertTrue(readLocalConnectedHealthSources(localBackend, clock = fixedClock).isEmpty())
         }
 
     private suspend inline fun <reified T : Throwable> assertLogError(block: suspend () -> Unit) {

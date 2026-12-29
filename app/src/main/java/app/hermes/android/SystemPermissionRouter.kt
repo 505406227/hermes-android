@@ -44,6 +44,7 @@ internal enum class SystemPermissionDestination(
     APP_NOTIFICATIONS("应用通知设置", "用于允许 Hermes 发送任务完成与审批通知"),
     TTS_SETTINGS("文字转语音引擎", "用于配置系统语音合成引擎、语言包和默认语速"),
     HEALTH_CONNECT_PERMISSIONS("Health Connect 健康权限", "用于管理步数、睡眠、运动等健康数据读写范围"),
+    HEALTH_CONNECT_CONNECTED_APPS("Health Connect 已连接应用", "用于查看和管理已接入 Health Connect 的应用及数据权限"),
     APP_DETAILS("应用系统详情", "仅在系统无直达子页时用于检查运行时权限"),
 }
 
@@ -144,6 +145,8 @@ internal object SystemPermissionRouter {
     internal const val ACTION_TTS_SETTINGS = "com.android.settings.TTS_SETTINGS"
     internal const val ACTION_MANAGE_HEALTH_PERMISSIONS =
         "android.health.connect.action.MANAGE_HEALTH_PERMISSIONS"
+    internal const val ACTION_MANAGE_HEALTH_DATA =
+        "android.health.connect.action.MANAGE_HEALTH_DATA"
     internal const val EXTRA_ACCESSIBILITY_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
 
     fun planIntents(
@@ -263,6 +266,14 @@ internal object SystemPermissionRouter {
                         appDetailsSpec,
                     )
 
+                SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS ->
+                    listOf(
+                        SystemIntentSpec(action = ACTION_MANAGE_HEALTH_PERMISSIONS),
+                        SystemIntentSpec(action = HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS),
+                        SystemIntentSpec(action = ACTION_MANAGE_HEALTH_DATA),
+                        appDetailsSpec,
+                    )
+
                 SystemPermissionDestination.APP_DETAILS -> listOf(appDetailsSpec)
             }
 
@@ -283,9 +294,7 @@ internal object SystemPermissionRouter {
         }
 }
 
-internal inline fun probeSpecialPermissionSafely(
-    checkGranted: () -> Boolean,
-): SystemPermissionStatus =
+internal inline fun probeSpecialPermissionSafely(checkGranted: () -> Boolean): SystemPermissionStatus =
     try {
         if (checkGranted()) {
             SystemPermissionStatus.GRANTED
@@ -336,7 +345,9 @@ internal class AndroidSystemPermissionProbe(
             SystemPermissionDestination.APP_NOTIFICATIONS ->
                 probeSpecialPermissionSafely { checkAppNotifications() }
 
-            SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS ->
+            SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS,
+            SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS,
+            ->
                 try {
                     when (HealthConnectClient.getSdkStatus(appContext)) {
                         HealthConnectClient.SDK_AVAILABLE -> SystemPermissionStatus.MANUAL_VERIFICATION_ONLY
@@ -418,9 +429,21 @@ internal class AndroidSystemPermissionLauncher(
         context.applicationContext.startActivity(intent)
     },
 ) : SystemPermissionLauncher {
+    private val appContext = context.applicationContext
+
     override fun launch(plan: SystemPermissionIntentPlan): SystemPermissionLaunchResult =
         launchPermissionPlanWithFallback(plan) { spec ->
-            activityStarter(SystemPermissionRouter.toAndroidIntent(spec, newTask = true))
+            val intent =
+                if (plan.destination == SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS &&
+                    spec.action == SystemPermissionRouter.ACTION_MANAGE_HEALTH_DATA
+                ) {
+                    HealthConnectClient
+                        .getHealthConnectManageDataIntent(appContext)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                } else {
+                    SystemPermissionRouter.toAndroidIntent(spec, newTask = true)
+                }
+            activityStarter(intent)
         }
 }
 

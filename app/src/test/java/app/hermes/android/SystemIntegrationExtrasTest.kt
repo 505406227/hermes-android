@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.provider.Settings
 import androidx.health.connect.client.HealthConnectClient
 import androidx.lifecycle.Lifecycle
@@ -64,7 +65,19 @@ class SystemIntegrationExtrasTest {
                 SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
             )
         assertEquals(SystemPermissionRouter.ACTION_MANAGE_HEALTH_PERMISSIONS, healthPlan.primary.action)
+        assertEquals(pkg, healthPlan.primary.stringExtras[Intent.EXTRA_PACKAGE_NAME])
         assertEquals(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS, healthPlan.candidates[1].action)
+
+        val connectedAppsPlan =
+            SystemPermissionRouter.planIntents(
+                pkg,
+                SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS),
+            )
+        assertEquals(SystemPermissionRouter.ACTION_MANAGE_HEALTH_PERMISSIONS, connectedAppsPlan.primary.action)
+        assertFalse(Intent.EXTRA_PACKAGE_NAME in connectedAppsPlan.primary.stringExtras)
+        assertEquals(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS, connectedAppsPlan.candidates[1].action)
+        assertEquals(SystemPermissionRouter.ACTION_MANAGE_HEALTH_DATA, connectedAppsPlan.candidates[2].action)
+        assertTrue(connectedAppsPlan.candidates.last().isAppDetailsFallback)
 
         val exactAlarmPlan =
             SystemPermissionRouter.planIntents(
@@ -266,7 +279,11 @@ class SystemIntegrationExtrasTest {
                 assertTrue(ok is RelayLiveActivityFetchResult.Success)
                 val envelope = (ok as RelayLiveActivityFetchResult.Success).envelope
                 assertEquals(1, envelope.activities.size)
-                val agent = envelope.activities.single().agents.single()
+                val agent =
+                    envelope.activities
+                        .single()
+                        .agents
+                        .single()
                 assertEquals(AgentLiveStage.TOOL, agent.status)
                 assertEquals(4, agent.toolCalls)
                 assertTrue(agent.attentionNeeded)
