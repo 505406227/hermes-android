@@ -432,7 +432,7 @@
 
 - **原始交互方案，已由本节下方入口替代**
   - 4-layer onboarding engine:
-    1. **2-Step Setup Wizard (converged under locked `D-06`)**: Step 1 (`本机` account/API-key + model or `远端` HTTPS URL + Nous/Password); Step 2 (Default Bot + Theme + Usage Mode → direct **`开始使用`**). *(Earlier Step 3 `手机协助` permission toggles have been completely removed per `D-06`.)*
+    1. **Superseded Prototype — 2-Step Setup Wizard** *(historical reference only; current D-06 lives exclusively in [首次使用](plain-language.md#首次使用))*: Earlier drafts trimmed a 3-step wizard to Step 1 (`本机`/`远端` connection) and Step 2 (Default Bot + Theme + Usage Mode) while dropping Step 3 permissions.
     2. **3-step Interactive Walkthrough** with live spotlight cutout.
     3. **Anchored Coach Marks** auto-flipping within viewport.
     4. **8 Progressive Contextual Tips** (`tip_approval`, `tip_inline_rewrite`, `tip_running_queue`, `tip_slash_btw`, `tip_right_drawer`, `tip_unread_drag`, `tip_group_mention`, `tip_bubble_gestures`) + Settings `"新用户引导"` replay hub.
@@ -493,7 +493,7 @@
 
 ## 3. Product Decisions Tracker (6 Locked · 0 Pending)
 
-以下六项保留原始决策编号。2026-12-23 Option A 已恢复并锁定 `D-02` 聊天优先抽屉主屏（无窄屏底部 Tab 栏），`D-06` 的首次配置改为连接后按需帮助。各项实际验收依据见[覆盖矩阵](../feature-coverage.md)。
+以下六项保留原始决策编号。2026-12-23 Option A 已恢复并锁定 `D-02` 聊天优先抽屉主屏（无窄屏底部 Tab 栏），`D-06` 唯一权威定义见[首次使用](plain-language.md#首次使用)。各项实际验收依据见[覆盖矩阵](../feature-coverage.md)。
 
 - [x] **D-01 · 【已拍板 (Locked)】 Execution Device Labeling (`R20`/`R27` vs. `stripDeviceSuffix` Minimalism — see `C-13`)**
   - **Status**: **已拍板 (Locked)**
@@ -520,6 +520,6 @@
   - **Conflict**: Legacy `ThemePack.kt` validates a fixed old archive key whitelist (`StrictJsonReader`), whereas the new design system introduces `Forest` palette, `HermesDarkBase` (`PureBlack`/`WarmBlack`), `NotoSerif`, `Density`, `BubbleShape`, `BotBubble`, and full wallpaper areas.
   - **Locked Decision**: **Reject dual-version compatibility outright.** Completely replace the old ThemePack format with the single brand-new design-system format **`HermesThemePackSpec`** (`FORMAT_ID = "hermes-compose-theme-pack"`, `SPEC_VERSION = 1` in [`HermesTheme.kt`](../../app/src/main/java/app/hermes/android/designsystem/HermesTheme.kt)). Do **NOT** maintain any legacy decode or dual-format compatibility shim; keep `StrictJsonReader`, SHA-256 photo digest check, and `6 MiB` cap, and reject obsolete/unknown imported packs with the plain-Chinese notice `UNSUPPORTED_FORMAT_MESSAGE` (`"不支持该旧版或未知主题包格式，请使用新版 Hermes 主题包。"`).
 
-- **D-06 · 首次使用不捆绑设备授权**（`C-14`、`C-17`）
-  - 早期方案由三步改成两步，先完成连接与模型配置，再选择 Bot 和外观。去掉第三步权限开关是为了防止把配对、系统许可和具体能力混成一次同意。
-  - 当前连接后可以直接使用有权访问的对话，其他设置按需选择。设备能力按当前授权和原版协议执行，使用帮助不代用户作授权决定。
+- [x] **D-06 · 首次使用入口与可选系统权限（`C-14`、`C-17`）**
+  - 现行唯一权威定义见[首次使用](plain-language.md#首次使用)。
+  - *历史归档*：早期三步→两步配置向导原型（去掉第三步权限页）已由上述单一安装级入口替代，仅供追溯。

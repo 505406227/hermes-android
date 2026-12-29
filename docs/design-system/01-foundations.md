@@ -20,8 +20,7 @@
 4. **无障碍底线**：所有前景/背景文本对满足 WCAG 2.1 AA（`≥ 4.5:1`），正文对比度达 AAA（`15.14:1–16.16:1`）；所有可交互热区 `≥ 48dp × 48dp`；支持系统 `fontScale` `1.0×–1.6×` 与减少动态效果零动画降级。
 5. **已拍板产品基线（D-05 / D-06）**：
    - **单一全新主题包规范（D-05）**：采用单一全新 `HermesThemePackSpec`（`format = "hermes-compose-theme-pack"`、`specVersion = 1`），彻底替换旧主题包格式，**不保留旧格式兼容层**；导入旧版或未知主题包直接给出中文不支持提示。
-   - **现行 D-06**　以[首次使用](plain-language.md#首次使用)与[按需提示](guidance.md)为准。连接后进入有权限的对话，Bot 和外观按需选择，首启不捆绑设备授权。下条两步向导仅供追溯，D-05 的单一主题格式约束独立有效。
-   - **2 步首次向导（D-06）**：首次启动向导收敛为 **2 步**（`1/2` 本机或远端连接与模型配置 → `2/2` 默认 Bot 与外观并直接「开始使用」），不在引导流程内设置设备能力权限步骤；设备能力遵守当前账号的授权范围、有效期、系统权限与前台条件。
+   - **首次使用入口与可选系统权限（D-06）**：唯一权威定义见[首次使用](plain-language.md#首次使用)（辅助提示见[按需引导](guidance.md)）。早期两步向导原型已归档替代，不再作为现行约束。
 
 ---
 
@@ -194,7 +193,7 @@
 | 令牌名 | Compose 访问路径 | 字号 | 字重 | 行高（比值） | `tnum` | 使用位置 |
 |---|---|---:|---|---:|:---:|---|
 | `displaySmall` | `typography.displaySmall` | `32sp` | 400 | `40sp` (`1.25×`) | — | 引导品牌展示 |
-| `headlineSmall` | `typography.headlineSmall` / `textStyles.emptyStageTitle` | `22sp` | 600 | `28.6sp` (`1.30×`) | — | 空态欢迎语、2 步首次向导标题（`1/2`、`2/2`） |
+| `headlineSmall` | `typography.headlineSmall` / `textStyles.emptyStageTitle` | `22sp` | 600 | `28.6sp` (`1.30×`) | — | 空态欢迎语、首次使用标题（历史原型 `1/2`、`2/2` 仅作排版追溯） |
 | `titleLarge` | `typography.titleLarge` / `textStyles.drawerTitle` | `20sp` | 600 | `25sp` (`1.25×`) | — | 抽屉主标题（「历史」「当前会话」） |
 | `titleMedium` | `typography.titleMedium` / `textStyles.topBarTitle` | `16sp` | 600 | `20sp` (`1.25×`) | — | 顶栏标题（字距 `0.1sp`） |
 | `titleSmall` | `typography.titleSmall` / `textStyles.rowTitle` | `14.5sp` | 500–600 | `20sp` (`1.38×`) | — | 设置列表标题、引导卡标题 (`14.5sp` Bold) |

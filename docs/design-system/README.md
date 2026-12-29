@@ -92,7 +92,7 @@
 
 ### Phase D · 悬浮气泡、首次使用、模块接入与真机验收
 1. 按已拍板 **`D-01` & `D-03`** 实装悬浮气泡与设备标签（`C-12`/`C-13`）：视觉与定时采用 `HermesBubbleBoundsSpec`（`2/3` 上限、零头像/零常驻 `×`、拖底磁吸删除、`5s/10s/18s` 贴边待机），输入/审批/隔离草稿保留在前台 `SessionReplyActivity` (`FLAG_SECURE`) 与 `BubbleDraftStore` (`R05`/`R12`/`R26`)；移除全局 `stripDeviceSuffix()`，仅在审批卡与工具步骤对非服务端设备渲染克制 `DeviceBadge`，气泡正文保持纯净无后缀。
-2. `D-06` 保留首次连接不索取整组设备权限的原则。[ProjectIntroduction.kt](../../app/src/main/java/app/hermes/android/ProjectIntroduction.kt) 提供本机和服务器入口。通过对应认证后进入可用对话，Bot、外观、授权、示例和版本说明可从[使用帮助](../../app/src/main/java/app/hermes/android/OnboardingFlowScreen.kt)按需进入。
+2. `D-06` 现行唯一权威定义见[首次使用](plain-language.md#首次使用)（按需帮助见[按需引导](guidance.md)）。源码入口为 [ProjectIntroduction.kt](../../app/src/main/java/app/hermes/android/ProjectIntroduction.kt)，应用内复查入口在[使用帮助](../../app/src/main/java/app/hermes/android/OnboardingFlowScreen.kt)。
 3. 依照 [`04-conflict-audit-and-resolutions.md`](./04-conflict-audit-and-resolutions.md) `C-18` 蓝图，将 `HermesTheme` 与 `HermesIconGlyph` 统一覆盖至 Kanban、定时任务与暂停计划 (`U09`)、Routines/Action/Result Inbox (`R14`)、Push Relay (`U16`)、Prompt Blocks/Library、GeckoView Browser、ListeningService TTS、主屏小组件与设置内更新 (`R28`)。
 4. 在 Android 14+ 模拟器与 ARM64 真机上完成 360dp / 390dp / 430dp × `1.0×–1.45×` 字号 × 横屏/分屏 × 覆盖升级全量回归。
 
@@ -109,4 +109,4 @@
 | **D-03** | **已拍板 (Locked)** | `C-12` | 悬浮气泡交互深度（浮层内直点审批/听写 vs `FLAG_SECURE` 前台承载 `R26`） | 采纳 `2/3` 边界、零头像/零 `×`、拖底删除与自动贴边待机；审批确认与 IME/听写保留在前台 `SessionReplyActivity`（气泡内轻点提示条直达） |
 | **D-04** | **已拍板 (Locked)** | `C-05` | 极简模式中文命名（`极简` vs `精简`）与 `foldedHeader`/零玻璃材质 | 文案全线统一为线上已发布的 **`极简`**（`HermesUsageMode.Minimal`）；彻底移除 `GlassTrack` 与 `glassSurface`；`foldedHeader` 仅限 Window 主题顶栏 `≤10%` 极淡点缀并在减弱动效/极简模式下关闭 |
 | **D-05** | **已拍板 (Locked)** | `C-04` | `ThemePack.kt` 主题包归档格式 | **拒绝 v1/v2 双格式兼容**；全面替换为单一全新设计系统格式 `HermesThemePackSpec`（`FORMAT_ID = "hermes-compose-theme-pack"`、`SPEC_VERSION = 1`，零旧版兼容层；旧版导入展示简明中文不支持提示） |
-| **D-06** | 入口已更新 | `C-14`、`C-17` | 首次使用与设备权限 | 初版从三步缩为两步，去掉第三步权限页。现在连接后直接进入可用对话，原第二步的 Bot 和外观改为按需选择。授权取决于当前能力和用户选择。 |
+| **D-06** | **现行定义见[首次使用](plain-language.md#首次使用)** | `C-14`、`C-17` | 首次使用与可选系统权限 | 单一权威定义已收口至[首次使用](plain-language.md#首次使用)；早期三步→两步配置向导原型已归档替代。 |

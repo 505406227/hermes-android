@@ -271,12 +271,12 @@ flowchart TD
     L6 -- 是 --> A6[取消编辑并恢复原会话视图]
     L6 -- 否 --> L7{7. 左/右抽屉打开?}
     L7 -- 是 --> A7[左: 服务器菜单→侧滑行→搜索词→子视图→关抽屉<br/>右: 二级面板→关抽屉]
-    L7 -- 否 --> L8{8. 二级页面 / 分屏 / 两步向导?}
-    L8 -- 是 --> A8[两步配置向导 Step 2→Step 1→chat、登录 Step 2→Step 1→chat;<br/>设置子页→设置首页; 分屏内导航→关分屏; 退回 historyStack 或 chat]
+    L7 -- 否 --> L8{8. 二级页面 / 分屏 / 多步表单?}
+    L8 -- 是 --> A8["登录或历史多步表单 Step 2→Step 1→chat;<br/>设置子页→设置首页; 分屏内导航→关分屏; 退回 historyStack 或 chat"]
     L8 -- 否 --> L9[9. 对话首页根层: 提示已在首页或交由系统退出桌面]
 ```
 
-> **Compose 实现要点**：使用 `androidx.activity.compose.PredictiveBackHandler` 封装为 `HermesPredictiveBackHandler`。同一时刻仅最高优先级层处于激活消费状态；`progress.collect { state.update(it) }` 实时驱动 `Modifier.hermesPredictiveBackSurface(state)` 的 `scale/translationX/cornerRadius`；若用户在松手前撤回手势，`collect` 抛出 `CancellationException`，在 `catch` 中仅重置预览态而不触发退栈。另按已拍板决策 `D-06`，首次配置向导收敛为 **2 步**（Step 1：本机/远端连接与模型；Step 2：默认 Bot 与外观 → 开始使用；无 Step 3 权限页），系统返回逐层退栈路径为 `Step 2 -> Step 1 -> Chat`。
+> **Compose 实现要点**：使用 `androidx.activity.compose.PredictiveBackHandler` 封装为 `HermesPredictiveBackHandler`。同一时刻仅最高优先级层处于激活消费状态；`progress.collect { state.update(it) }` 实时驱动 `Modifier.hermesPredictiveBackSurface(state)` 的 `scale/translationX/cornerRadius`；若用户在松手前撤回手势，`collect` 抛出 `CancellationException`，在 `catch` 中仅重置预览态而不触发退栈。现行首启入口（D-06）见[首次使用](plain-language.md#首次使用)；上图中 `Step 2 -> Step 1 -> Chat` 退栈路径仅适用于多步登录表单或历史两步向导原型。
 
 ---
 
@@ -451,7 +451,7 @@ flowchart TD
 | **1. 私聊页 (`Chat`)** | 仅加在 `TopBar`（壁纸/折光背景可延展至状态栏下） | 根容器施加 `only(Horizontal)` 避让横屏挖孔 | 仅加在 `Composer` 底部（与 `ime` 取并集） | 加在 `Composer` 外壳，短高屏同时触发次级条折叠 | 消息流底部仅留内容呼吸 `24–28dp`，不重复加导航栏高度 |
 | **2. 群聊页 (`Group`)** | 仅加在 `TopBar` | 根容器施加 `only(Horizontal)` | 加在群输入栏底部（与 `ime` 取并集） | 加在群输入栏外壳，短高 + IME 隐藏成员栏与上下文条 | 与私聊保持完全一致的底部基准线 |
 | **3. 底部面板与图库 (`Sheets / Gallery`)** | 暗幕全屏铺底不加；全屏图库顶栏加 `statusBarsPadding()` | 横屏面板限宽并避让左右挖孔；图库加全向 `displayCutoutPadding()` | 面板内容底加 `navigationBarsPadding()`（图库缩略图条额外留 `18dp`） | 面板内有输入框时与 `navigationBars` 取并集上推 | 暗幕 `scrim` 延伸至导航条背后，交互按钮绝不落入系统手势条 |
-| **4. 首次配置向导与登录 (`Setup 2-Step / Login`)** | 顶部 2 步进度栏加 `statusBarsPadding()` | 内容滚动区与底栏加 `only(Horizontal)` | 固定底部 CTA 栏（Step 1 继续 / Step 2 开始使用）加 `navigationBarsPadding()` | 与底部 CTA 取并集，IME 打开时自动收紧底栏上下内边距至 `6–8dp` | 无 Step 3 权限页（D-06）；焦点输入框自动滚入可见区防遮挡 |
+| **4. 首次使用与登录 (`Welcome / Login`)** | 顶部安全区加 `statusBarsPadding()` | 内容滚动区与底栏加 `only(Horizontal)` | 固定底部操作栏加 `navigationBarsPadding()` | 与底部操作栏取并集，IME 打开时自动收紧底栏上下内边距至 `6–8dp` | 现行 D-06 规则见[首次使用](plain-language.md#首次使用)；焦点输入框自动滚入可见区防遮挡 |
 | **5. 系统提示与撤销条 (`Toasts / ArchiveUndoBar`)** | 不适用 | 最大宽扣除 `cutoutLeft + cutoutRight + 24dp` | 无 IME 时距底 `navBar + 18dp`（向导页抬升至 `navBar + 78dp`） | IME 打开时抬升至 `ime + 12dp` | 仅操作按钮响应点击，绝不阻挡底层滑动 |
 | **6. 悬浮气泡 (`Floating Bubble`)** | `WindowMetrics.windowInsets.getInsetsIgnoringVisibility(systemBars or displayCutout)` | 同步避让横屏前摄挖孔 + 保持 `10dp` 边距 | 拖拽与磁吸关闭靶避让手势条（`bottom >= nav + 10..24dp`） | 键盘态自动上移并重新按 IME 上方净高计算 `<= 2/3` 边界 | 系统悬浮窗遵循 `GuideVisualWindow.kt` 物理安全区 |
 
