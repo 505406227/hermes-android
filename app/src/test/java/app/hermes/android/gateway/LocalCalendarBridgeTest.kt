@@ -600,7 +600,11 @@ class LocalCalendarBridgeTest {
         val otherCalDenied =
             onceHandler.handle(
                 ownership(callId = "cal-deny", idempotencyKey = "idem-cal-deny"),
-                JSONObject().put("action", "reschedule").put("event_id", "evt-other").put("new_start", "2026-12-30T10:00:00+08:00"),
+                JSONObject()
+                    .put("action", "reschedule")
+                    .put("event_id", "evt-other")
+                    .put("query", "No Leak")
+                    .put("new_start", "2026-12-30T10:00:00+08:00"),
             )
         assertEquals(403, otherCalDenied.status)
         assertEquals("calendar_not_authorized", otherCalDenied.body.getString("code"))
@@ -618,6 +622,43 @@ class LocalCalendarBridgeTest {
             )
         assertEquals(403, secondMove.status)
         assertTrue(backend.events.containsKey("evt-own"))
+
+        // Two separate per-calendar UPDATE grants (grant-a -> cal-1, grant-b -> cal-2): mutating cal-2 by event_id
+        // without calendar_ids must succeed without dropping the second grant.
+        val splitStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        splitStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "grant-a",
+                subject = subject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.UPDATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        splitStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "grant-b",
+                subject = subject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.UPDATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-2"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        val splitHandler = PhoneCalendarTaskHandler(backend, splitStore, MobileGrantPolicyEngine(splitStore), wallClock = { nowMs })
+        val splitMove =
+            splitHandler.handle(
+                ownership(callId = "split-upd", idempotencyKey = "idem-split-upd"),
+                JSONObject().put("action", "reschedule").put("event_id", "evt-other").put("new_start", "2026-12-30T11:00:00+08:00"),
+            )
+        assertEquals(200, splitMove.status)
 
         // [H2]: IllegalStateException AFTER onCommitted() must record outcome_unknown in durable ledger and block duplicate retry.
         val storage = InMemoryLocalCalendarReceiptStorage()

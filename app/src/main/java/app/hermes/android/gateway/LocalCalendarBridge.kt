@@ -1427,7 +1427,39 @@ internal class PhoneCalendarTaskHandler(
         val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
         val (matched, writeGrant) =
             if (eventId != null) {
-                val preGrant =
+                if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
+                    throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+                }
+                val opGrants =
+                    grantEvaluator
+                        .activeCalendarGrants(ownership.subject, wallClock())
+                        .filter { grant ->
+                            grant.duration != MobileGrantDuration.DENY &&
+                                operation in grant.effectiveSupportedOperations(localCalendarHandlerEnabled = true) &&
+                                grant.matchesTask(ownership.taskId, ownership.sessionId)
+                        }
+                if (opGrants.isEmpty()) {
+                    throw LocalCalendarTaskException(403, "authorization_required", "Calendar authorization is unavailable.")
+                }
+                val authorizedWritableUnion =
+                    opGrants.flatMapTo(hashSetOf()) { grant ->
+                        if (grant.dataScope.allCalendars) {
+                            realWritableIds
+                        } else {
+                            grant.dataScope.calendarIds.intersect(realWritableIds)
+                        }
+                    }
+                if (authorizedWritableUnion.isEmpty()) {
+                    throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
+                }
+                if (requestedIds.isNotEmpty()) {
+                    if (!authorizedWritableUnion.containsAll(requestedIds)) {
+                        throw LocalCalendarTaskException(
+                            403,
+                            "calendar_not_authorized",
+                            "Requested calendar is not authorized for writing.",
+                        )
+                    }
                     requireAuthorized(
                         ownership = ownership,
                         operation = operation,
@@ -1436,43 +1468,22 @@ internal class PhoneCalendarTaskHandler(
                         writableCalendarIds = realWritableIds,
                         requestedFields = requestedFields,
                     )
-                val allowedWritable =
-                    if (preGrant.dataScope.allCalendars) {
-                        realWritableIds
-                    } else {
-                        preGrant.dataScope.calendarIds.intersect(realWritableIds)
-                    }
-                val targetCalendars =
-                    if (requestedIds.isNotEmpty()) {
-                        if (!allowedWritable.containsAll(requestedIds)) {
-                            throw LocalCalendarTaskException(
-                                403,
-                                "calendar_not_authorized",
-                                "Requested calendar is not authorized for writing.",
-                            )
-                        }
-                        requestedIds
-                    } else {
-                        allowedWritable
-                    }
-                if (targetCalendars.isEmpty()) {
-                    throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
                 }
                 val event =
                     backend.getEventById(eventId)
                         ?: throw LocalCalendarTaskException(404, "event_not_found", "Target calendar event was not found.")
-                if (event.calendarId !in targetCalendars) {
+                if (event.calendarId !in realWritableIds || event.calendarId !in authorizedWritableUnion) {
                     throw LocalCalendarTaskException(
                         403,
                         "calendar_not_authorized",
                         "Target event calendar is not authorized for writing.",
                     )
                 }
-                if (query != null && !event.title.contains(query, ignoreCase = true)) {
+                if (requestedIds.isNotEmpty() && event.calendarId !in requestedIds) {
                     throw LocalCalendarTaskException(
-                        409,
-                        "event_target_mismatch",
-                        "event_id does not match the supplied query.",
+                        403,
+                        "calendar_not_authorized",
+                        "Target event calendar is not in the requested calendar_ids.",
                     )
                 }
                 val scopedGrant =
@@ -1484,6 +1495,13 @@ internal class PhoneCalendarTaskHandler(
                         writableCalendarIds = realWritableIds,
                         requestedFields = requestedFields,
                     )
+                if (query != null && !event.title.contains(query, ignoreCase = true)) {
+                    throw LocalCalendarTaskException(
+                        409,
+                        "event_target_mismatch",
+                        "event_id does not match the supplied query.",
+                    )
+                }
                 event to scopedGrant
             } else {
                 val readGrant =
