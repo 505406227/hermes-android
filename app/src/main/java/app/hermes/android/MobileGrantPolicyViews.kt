@@ -1082,7 +1082,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                 trailing =
                     statusBadge?.let { (label, tone) ->
                         {
-                            HermesBadge(
+                            HermesTonalBadge(
                                 text = label,
                                 tone = tone,
                                 tabular = false,
