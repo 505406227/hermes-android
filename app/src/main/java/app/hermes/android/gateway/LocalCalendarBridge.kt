@@ -158,6 +158,8 @@ internal object LocalCalendarBridgeProtocol {
         "sec-fetch-site",
         "referer",
         "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
         "forwarded",
         "x-real-ip",
     )
@@ -448,7 +450,7 @@ internal class LocalCalendarBridgeHandler(
         } catch (_: IllegalStateException) {
             errorResponse(403, "authorization_required", "Calendar permission or authorization is unavailable.")
         } catch (_: Exception) {
-            errorResponse(400, "invalid_request", "Invalid calendar request.")
+            errorResponse(500, "bridge_error", "Calendar bridge failed.")
         }
 
     private fun handleListCalendars(isCancelled: () -> Boolean): JSONObject {
@@ -682,13 +684,7 @@ internal class LocalCalendarBridgeHandler(
         val existing = target.event
         if (targetCalId != null) {
             val destAuth = requireAuthorized(LocalCalendarOperation.UPDATE, setOf(targetCalId), existing.id, "update")
-            if (targetCalId !in destAuth.writableCalendarIds) {
-                throw LocalCalendarBridgeException(
-                    403,
-                    "calendar_not_authorized",
-                    "Destination calendar is not authorized for writing.",
-                )
-            }
+            resolveTargetWritableCalendar(targetCalId, destAuth.writableCalendarIds)
         }
         val baseStart = target.instanceStart ?: existing.start
         val previousAlerts = existing.alertInstants(baseStart)
@@ -1202,7 +1198,7 @@ internal class LocalCalendarBridgeHandler(
             throw LocalCalendarBridgeException(400, "invalid_rrule", "Unsupported rrule parameter.")
         }
         parts["INTERVAL"]?.let {
-            val n = it.toIntOrNull()
+            val n = if (it.isNotEmpty() && it.all { ch -> ch in '0'..'9' }) it.toIntOrNull() else null
             if (n == null || n !in 1..365) {
                 throw LocalCalendarBridgeException(400, "invalid_rrule", "rrule INTERVAL must be 1..365.")
             }
@@ -1211,7 +1207,7 @@ internal class LocalCalendarBridgeHandler(
             throw LocalCalendarBridgeException(400, "invalid_rrule", "rrule cannot specify both COUNT and UNTIL.")
         }
         parts["COUNT"]?.let {
-            val n = it.toIntOrNull()
+            val n = if (it.isNotEmpty() && it.all { ch -> ch in '0'..'9' }) it.toIntOrNull() else null
             if (n == null || n !in 1..1000) {
                 throw LocalCalendarBridgeException(400, "invalid_rrule", "rrule COUNT must be 1..1000.")
             }

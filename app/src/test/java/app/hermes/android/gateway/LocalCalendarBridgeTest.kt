@@ -423,6 +423,12 @@ class LocalCalendarBridgeTest {
             client.newCall(post(extraHeaders = mapOf("X-Forwarded-For" to "10.0.0.1"))).execute().use {
                 assertEquals(403, it.code)
             }
+            client.newCall(post(extraHeaders = mapOf("X-Forwarded-Host" to "evil.example"))).execute().use {
+                assertEquals(403, it.code)
+            }
+            client.newCall(post(extraHeaders = mapOf("X-Forwarded-Proto" to "https"))).execute().use {
+                assertEquals(403, it.code)
+            }
             client.newCall(post(target = "http://127.0.0.1:${bridge.port}/other")).execute().use {
                 assertEquals(404, it.code)
             }
@@ -436,6 +442,120 @@ class LocalCalendarBridgeTest {
                 assertEquals(1, parsed.getJSONArray("calendars").length())
                 assertFalse(parsed.toString().contains(bridge.grant))
             }
+        }
+    }
+
+    @Test
+    fun updateRejectsNonexistentOrReadOnlyDestinationCalendar() {
+        val calendars =
+            listOf(
+                LocalCalendarInfo("cal-1", "Personal", "local", "local", writable = true, primary = true),
+                LocalCalendarInfo("cal-ro", "Holidays", "local", "local", writable = false),
+            )
+        val adapter = FakeCalendarAdapter(calendars)
+        val authorizer =
+            FakeAuthorizer(
+                allowedIds = setOf("cal-1", "cal-ro", "missing-cal"),
+                writableIds = setOf("cal-1", "cal-ro", "missing-cal"),
+            )
+        val handler = LocalCalendarBridgeHandler(adapter, authorizer)
+        adapter.events["e-1"] =
+            LocalCalendarEvent(
+                id = "e-1",
+                calendarId = "cal-1",
+                title = "Dentist",
+                start = Instant.parse("2026-12-30T01:00:00Z"),
+                end = Instant.parse("2026-12-30T02:00:00Z"),
+                timezone = "Asia/Shanghai",
+            )
+
+        for (dest in listOf("missing-cal", "cal-ro")) {
+            val res =
+                handler.handle(
+                    JSONObject()
+                        .put("action", "update")
+                        .put("event_id", "e-1")
+                        .put("calendar_id", dest)
+                        .toString(),
+                )
+            assertEquals(403, res.status)
+            assertEquals("calendar_not_authorized", res.body.getString("code"))
+        }
+        assertEquals("cal-1", adapter.events.getValue("e-1").calendarId)
+    }
+
+    @Test
+    fun unexpectedAdapterFailureReturns500AndSignedRruleIntegersAreRejected() {
+        val failingAdapter =
+            object : LocalCalendarAdapter {
+                override fun hasReadPermission(): Boolean = true
+
+                override fun hasWritePermission(): Boolean = true
+
+                override fun listCalendars(includeReadOnly: Boolean): List<LocalCalendarInfo> =
+                    listOf(LocalCalendarInfo("cal-1", "Personal", "local", "local", writable = true, primary = true))
+
+                override fun queryEvents(
+                    calendarIds: Set<String>,
+                    start: Instant,
+                    end: Instant,
+                ): List<LocalCalendarEvent> = emptyList()
+
+                override fun findEvents(
+                    calendarIds: Set<String>,
+                    query: String?,
+                    start: Instant?,
+                    end: Instant?,
+                ): List<LocalCalendarEvent> = emptyList()
+
+                override fun getEventById(eventId: String): LocalCalendarEvent? = null
+
+                override fun createEvent(
+                    command: LocalCalendarCreateCommand,
+                    beforeCommit: () -> Unit,
+                ): LocalCalendarEvent = throw RuntimeException("provider write failed")
+
+                override fun updateEvent(
+                    command: LocalCalendarUpdateCommand,
+                    beforeCommit: () -> Unit,
+                ): LocalCalendarEvent = throw RuntimeException("provider write failed")
+
+                override fun deleteEvent(
+                    eventId: String,
+                    scope: LocalCalendarRecurringScope?,
+                    instanceStart: Instant?,
+                    beforeCommit: () -> Unit,
+                ): Boolean = throw RuntimeException("provider delete failed")
+            }
+        val handler = LocalCalendarBridgeHandler(failingAdapter, FakeAuthorizer())
+
+        val failed =
+            handler.handle(
+                JSONObject()
+                    .put("action", "create")
+                    .put("title", "Boom")
+                    .put("start", "2026-12-30T09:00:00+08:00")
+                    .put("end", "2026-12-30T10:00:00+08:00")
+                    .toString(),
+            )
+        assertEquals(500, failed.status)
+        assertEquals("bridge_error", failed.body.getString("code"))
+        assertFalse(failed.body.toString().contains("provider write failed"))
+
+        for (badRule in listOf("FREQ=WEEKLY;INTERVAL=+2", "FREQ=DAILY;COUNT=+5")) {
+            val bad =
+                handler.handle(
+                    JSONObject()
+                        .put("action", "create")
+                        .put("title", "Signed RRULE")
+                        .put("start", "2026-12-30T09:00:00+08:00")
+                        .put("end", "2026-12-30T10:00:00+08:00")
+                        .put("timezone", "Asia/Shanghai")
+                        .put("rrule", badRule)
+                        .toString(),
+                )
+            assertEquals(400, bad.status)
+            assertEquals("invalid_rrule", bad.body.getString("code"))
         }
     }
 
