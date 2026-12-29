@@ -16,6 +16,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -313,7 +315,7 @@ class MobileActionDeviceTest {
         ui.onNodeWithText("仅允许本次").performClick()
         ui.runOnIdle {
             assertTrue(consent.decision.isCompleted)
-            assertEquals(true, consent.decision.getCompleted())
+            assertEquals(true, consent.decision.getCompleted().approved)
             request.pendingAction = null
             // Slow RUNNING read stays active while banner remains suppressed
             assertNotNull(controller.current)
@@ -325,6 +327,93 @@ class MobileActionDeviceTest {
         ui.runOnIdle {
             assertNull(controller.current)
             assertEquals(0L, request.window.remaining(SystemClock.elapsedRealtime()))
+        }
+    }
+
+    @Test fun ambiguousDuplicateNamedCalendarPickerDisablesConfirmUntilSelection() {
+        val localCal =
+            MobileCalendarTargetOption(
+                id = "1",
+                title = "工作",
+                accountName = "",
+                accountType = "LOCAL",
+                primary = false,
+                fingerprint = "fp-1",
+                displayLabel = "工作（本机日历 · #1）",
+                syncConsequence = "仅保存在本机日历，不会自动同步到云端账号。",
+            )
+        val syncedCal =
+            MobileCalendarTargetOption(
+                id = "2",
+                title = "工作",
+                accountName = "alice@example.com",
+                accountType = "com.google",
+                primary = false,
+                fingerprint = "fp-2",
+                displayLabel = "工作（alice@example.com · #2）",
+                syncConsequence = "将写入「alice@example.com」同步日历，并按系统日历设置同步到该账号。",
+            )
+        val req =
+            MobileClaimedRequest(
+                id = "req-cal-pick",
+                profile = "rose",
+                deviceId = "dev-1",
+                operation = "calendar.create",
+                arguments = JSONObject().put("title", "评审会"),
+                status = "running",
+                createdAt = 1_000.0,
+                expiresAt = 1_035.0,
+                lease = "b".repeat(32),
+            )
+        val requireConfirm =
+            MobileGrantDecision.RequireConfirmation(
+                reason = ConfirmationReason.USER_ALWAYS_ASK,
+                grant = null,
+                detail = "需确认目标日历",
+                review =
+                    MobileActionReview(
+                        title = "创建日程？",
+                        details = "标题 · 评审会\n目标日历 · 请在下方选择要写入的日历（共 2 个可写日历）",
+                        deadline = 1_035_000L,
+                        reason = ConfirmationReason.USER_ALWAYS_ASK,
+                        calendarTargets = listOf(localCal, syncedCal),
+                        preselectedCalendarId = null,
+                        baseDetailsWithoutTarget = "标题 · 评审会",
+                    ),
+            )
+        var picked: MobileForegroundActionDecision? = null
+        ui.setContent {
+            HermesTheme {
+                MobileForegroundActionConfirmDialog(
+                    host = "https://example.test",
+                    profile = "rose",
+                    request = req,
+                    requireConfirmation = requireConfirm,
+                    properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+                    onDecision = { picked = it },
+                )
+            }
+        }
+        ui.onNodeWithText("工作（本机日历 · #1）").assertExists()
+        ui.onNodeWithText("工作（alice@example.com · #2）").assertExists()
+        ui.onNodeWithText("仅允许本次").assertIsNotEnabled()
+        // Select A -> top summary & sync consequence update together in one node (avoids multi-node match with candidate row)
+        ui.onNodeWithText("工作（本机日历 · #1）").performClick()
+        ui
+            .onNodeWithText(
+                "已选目标日历 · 工作（本机日历 · #1）\n同步说明 · 仅保存在本机日历，不会自动同步到云端账号。",
+                substring = true,
+            ).assertExists()
+        // Switch A -> B -> top summary & sync consequence update together
+        ui.onNodeWithText("工作（alice@example.com · #2）").performClick()
+        ui
+            .onNodeWithText(
+                "已选目标日历 · 工作（alice@example.com · #2）\n同步说明 · 将写入「alice@example.com」同步日历，并按系统日历设置同步到该账号。",
+                substring = true,
+            ).assertExists()
+        ui.onNodeWithText("仅允许本次").assertIsEnabled().performClick()
+        ui.runOnIdle {
+            assertEquals(MobileForegroundActionDecision(approved = true, selectedCalendarId = "2"), picked)
         }
     }
 

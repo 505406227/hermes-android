@@ -26,7 +26,7 @@ internal class MobileActionScope(
     val calendar: WritableCalendar? = null,
 ) {
     val grant = if (calendar == null) MobileActionGrant.Reminders else MobileActionGrant.Calendar
-    val label = calendar?.let { "仅申请向「${it.label}」添加日程" } ?: "仅管理本应用为此 Bot 设置的单次提醒与倒计时"
+    val label = calendar?.let { "仅申请向「${it.label}」添加日程" } ?: "仅管理本应用为此 Bot 设置的应用提醒与倒计时"
 }
 
 internal sealed interface MobileAction {
@@ -106,6 +106,44 @@ internal fun formatContactSearchSummaryZh(
     return "最多 $limit 人，$fieldSummary"
 }
 
+internal fun formatWeekdaysZh(weekdays: Collection<String>): List<String> {
+    val order = listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    val normalized =
+        weekdays
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .map { day ->
+                when (day) {
+                    "mon" -> "monday"
+                    "tue" -> "tuesday"
+                    "wed" -> "wednesday"
+                    "thu" -> "thursday"
+                    "fri" -> "friday"
+                    "sat" -> "saturday"
+                    "sun" -> "sunday"
+                    else -> day
+                }
+            }.distinct()
+            .sortedWith(
+                compareBy<String>({ day ->
+                    val idx = order.indexOf(day)
+                    if (idx >= 0) idx else order.size
+                }, { it }),
+            )
+    return normalized.map { day ->
+        when (day) {
+            "monday" -> "周一"
+            "tuesday" -> "周二"
+            "wednesday" -> "周三"
+            "thursday" -> "周四"
+            "friday" -> "周五"
+            "saturday" -> "周六"
+            "sunday" -> "周日"
+            else -> day
+        }
+    }
+}
+
 internal fun formatAlarmReviewSummaryZh(
     row: JSONObject,
     zone: ZoneId = ZoneId.systemDefault(),
@@ -119,25 +157,7 @@ internal fun formatAlarmReviewSummaryZh(
     val weekdaysArr = row.optJSONArray("weekdays")
     val weekdayLabels =
         if (weekdaysArr != null && weekdaysArr.length() > 0) {
-            (0 until weekdaysArr.length())
-                .mapNotNull {
-                    weekdaysArr
-                        .optString(it)
-                        .trim()
-                        .lowercase()
-                        .takeIf(String::isNotEmpty)
-                }.map { day ->
-                    when (day) {
-                        "monday", "mon" -> "周一"
-                        "tuesday", "tue" -> "周二"
-                        "wednesday", "wed" -> "周三"
-                        "thursday", "thu" -> "周四"
-                        "friday", "fri" -> "周五"
-                        "saturday", "sat" -> "周六"
-                        "sunday", "sun" -> "周日"
-                        else -> day
-                    }
-                }.distinct()
+            formatWeekdaysZh(List(weekdaysArr.length()) { weekdaysArr.optString(it) })
         } else {
             emptyList()
         }
@@ -674,16 +694,7 @@ internal fun MobileTask.parseScopedAction(
                 )
             }
             "calendar.create" -> {
-                val start = args.instant("start")
-                val end = args.instant("end")
-                require(start < end)
-                val calendarId = args.optionalText("calendar_id", 256)
-                val title = args.input("title", 500)
-                val notes = args.optionalText("notes", 8000, allowNewline = true)
-                val location = args.optionalText("location", 500)
-                val allDay = args.optBoolean("all_day", false)
-                val recurrence = args.optionalText("recurrence", 500) ?: args.optionalText("rrule", 500)
-                val reminders = args.optionalIntList("reminder_minutes") ?: args.optionalIntList("alarms") ?: emptyList()
+                val parsed = parseCalendarCreateArguments(args)
                 val attendees = args.optionalStringList("attendees")
                 val known =
                     setOf(
@@ -706,27 +717,27 @@ internal fun MobileTask.parseScopedAction(
                     allKeys.add(key)
                     if (key !in known) extras[key] = args.opt(key)
                 }
-                val windowDays = (end.toEpochMilli() - start.toEpochMilli()) / 86_400_000.0
+                val windowDays = (parsed.end.toEpochMilli() - parsed.start.toEpochMilli()) / 86_400_000.0
                 val event =
                     MobileAction.Event(
-                        title = title,
-                        start = start,
-                        end = end,
-                        notes = notes,
-                        calendarId = calendarId,
-                        location = location,
-                        allDay = allDay,
-                        recurrenceRule = recurrence,
-                        reminderMinutes = reminders,
+                        title = parsed.title,
+                        start = parsed.start,
+                        end = parsed.end,
+                        notes = parsed.notes,
+                        calendarId = parsed.requestedCalendarId,
+                        location = parsed.location,
+                        allDay = parsed.allDay,
+                        recurrenceRule = parsed.rrule,
+                        reminderMinutes = parsed.reminderMinutes,
                         attendees = attendees,
                         extraFields = extras,
                     )
                 ParsedScopedAction(
                     action = MobileScopedAction.CalendarCreate(event, allKeys),
-                    requestedCalendarIds = setOfNotNull(calendarId),
+                    requestedCalendarIds = setOfNotNull(parsed.requestedCalendarId),
                     requestedWindowDays = windowDays,
                     requestedFields = allKeys,
-                    scopeSummary = "创建日程「$title」",
+                    scopeSummary = "创建日程「${parsed.title}」",
                 )
             }
             "calendar.update" -> {
@@ -1021,6 +1032,9 @@ internal class MobileActionReview(
     val details: String,
     val deadline: Long,
     val reason: ConfirmationReason? = null,
+    val calendarTargets: List<MobileCalendarTargetOption> = emptyList(),
+    val preselectedCalendarId: String? = null,
+    val baseDetailsWithoutTarget: String? = null,
 )
 
 internal fun MobileAction.review(
@@ -1055,19 +1069,25 @@ internal fun MobileAction.review(
                 deadline,
             )
         is MobileAction.Alarm -> {
+            val zhDays = formatWeekdaysZh(weekdays)
             val repeatText =
-                if (weekdays.isNotEmpty()) {
-                    "每周 ${weekdays.sorted().joinToString("、")} 重复提醒"
+                if (zhDays.isNotEmpty()) {
+                    "每${zhDays.joinToString("、")}${localTime?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()} 重复提醒"
                 } else {
                     "仅提醒一次"
                 }
             MobileActionReview(
-                "设置本应用提醒？",
-                "$label\n${display(whenDue)}\n$whenText\n$repeatText，按系统通知设置响铃。",
+                if (zhDays.isNotEmpty()) "设置重复应用提醒？" else "设置本应用提醒？",
+                "$label\n首次提醒 · ${display(whenDue)}\n$whenText\n$repeatText\n通知方式 · 本应用通知（不更改系统闹钟）",
                 deadline,
             )
         }
-        is MobileAction.Cancel -> MobileActionReview("取消这条提醒？", existing ?: return null, deadline)
+        is MobileAction.Cancel ->
+            MobileActionReview(
+                if (existing?.contains("整组重复提醒") == true) "取消整组重复提醒？" else "取消这条提醒？",
+                existing ?: return null,
+                deadline,
+            )
         MobileAction.ListReminders ->
             MobileActionReview(
                 "共享这些应用提醒？",
@@ -1100,8 +1120,18 @@ internal fun MobileScopedAction.review(
             MobileActionReview(
                 "创建日程？",
                 "$header\n标题 · ${event.title}\n${display(event.start)} 至 ${display(event.end)}" +
+                    (if (event.allDay) "\n全天日程" else "") +
                     (event.location?.let { "\n地点 · $it" } ?: "") +
-                    (event.notes?.let { "\n备注 · $it" } ?: ""),
+                    (event.notes?.let { "\n备注 · $it" } ?: "") +
+                    (event.recurrenceRule?.takeIf { it.isNotBlank() }?.let { "\n重复 · $it" } ?: "") +
+                    (
+                        if (event.reminderMinutes.isNotEmpty()) {
+                            "\n提醒 · 提前 ${event.reminderMinutes.joinToString("、")} 分钟"
+                        } else {
+                            ""
+                        }
+                    ) +
+                    (existing?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""),
                 deadline,
                 reason,
             )
@@ -1147,18 +1177,39 @@ internal fun MobileScopedAction.review(
             MobileActionReview("标记提醒完成？", "$header\n编号 · $id", deadline, reason)
         is MobileScopedAction.ReminderDelete ->
             MobileActionReview("删除提醒事项？", "$header\n编号 · $id", deadline, reason)
-        is MobileScopedAction.AlarmCreate ->
+        is MobileScopedAction.AlarmCreate -> {
+            val zhDays = formatWeekdaysZh(alarm.weekdays)
+            val repeatLine =
+                if (zhDays.isNotEmpty()) {
+                    "\n重复 · 每${zhDays.joinToString("、")}${alarm.localTime?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()}"
+                } else {
+                    "\n频次 · 单次提醒"
+                }
+            val holidayLine =
+                if (alarm.skipHolidays) {
+                    "\n节假日 · 跳过${alarm.holidayRegion?.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}法定节假日"
+                } else {
+                    ""
+                }
             MobileActionReview(
-                "设置定时提醒？",
-                "$header\n${alarm.label}\n${display(alarm.whenDue)}" +
-                    if (alarm.weekdays.isNotEmpty()) "\n重复 · ${alarm.weekdays.joinToString(", ")}" else "",
+                if (zhDays.isNotEmpty()) "设置重复定时提醒？" else "设置定时提醒？",
+                "$header\n${alarm.label}\n首次提醒 · ${display(alarm.whenDue)}" +
+                    repeatLine +
+                    holidayLine +
+                    "\n通知方式 · 本应用通知（不更改系统闹钟）",
                 deadline,
                 reason,
             )
+        }
         is MobileScopedAction.TimerStart ->
             MobileActionReview("开始倒计时？", "$header\n${timer.label} · ${timer.seconds} 秒", deadline, reason)
         is MobileScopedAction.AlarmCancel ->
-            MobileActionReview("取消提醒？", "$header\n${existing ?: id}", deadline, reason)
+            MobileActionReview(
+                if (existing?.contains("整组重复提醒") == true) "取消整组重复提醒？" else "取消提醒？",
+                "$header\n${existing ?: id}",
+                deadline,
+                reason,
+            )
         MobileScopedAction.AlarmsList ->
             MobileActionReview("读取提醒列表？", "$header\n${existing ?: "暂无提醒"}", deadline, reason)
         is MobileScopedAction.LocationRead ->

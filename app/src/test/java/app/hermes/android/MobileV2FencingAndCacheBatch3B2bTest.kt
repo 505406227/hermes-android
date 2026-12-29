@@ -2867,7 +2867,7 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                     alarmHandler = alarmHandler,
                 )
 
-            // #995: Conflicting explicit foreground calendar B vs auto-grant A -> NeedsConfirmation, 0 writes to A!
+            // #995 / #1052: Bare explicit foreground calendar B vs auto-grant A (no active B session) -> Denied, 0 writes to A!
             val conflictOutcome =
                 dispatcher.executeWithDecision(
                     request =
@@ -2887,7 +2887,13 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                     inForeground = true,
                     explicitForegroundCalendarId = "cal-B",
                 )
-            assertTrue(conflictOutcome is MobileDispatchOutcome.NeedsConfirmation)
+            assertTrue(conflictOutcome is MobileDispatchOutcome.Denied)
+            val deniedError =
+                (conflictOutcome as MobileDispatchOutcome.Denied)
+                    .payload
+                    .error
+                    .orEmpty()
+            assertTrue(deniedError.contains("不在自动授权范围"))
             assertTrue(writesTo.isEmpty())
 
             // #988 ①: isBindingActive == false aborts before createEvent!

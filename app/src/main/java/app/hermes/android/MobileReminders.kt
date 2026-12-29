@@ -26,6 +26,49 @@ internal const val MOBILE_REMINDER_CHANNEL = "hermes_mobile_reminders"
 private const val REMINDER_ACTION = "app.hermes.android.MOBILE_REMINDER"
 private const val MAX_REMINDERS = 32
 
+internal data class MobileReminderCancelPresentation(
+    val rowText: String,
+    val buttonLabel: String,
+    val dialogTitle: String,
+    val dialogImpact: String,
+)
+
+internal fun MobileReminder.cancelPresentation(
+    revealed: Boolean,
+    zone: ZoneId,
+    now: Long,
+    elapsed: Long,
+): MobileReminderCancelPresentation {
+    val isRecurring = weekdays.isNotEmpty()
+    val buttonLabel = if (isRecurring) "取消整组重复提醒" else "取消这条提醒"
+    val dialogTitle = if (isRecurring) "取消整组重复提醒？" else "取消这条提醒？"
+    return if (revealed) {
+        val summaryZh = formatAlarmReviewSummaryZh(result(now, elapsed), zone)
+        val rowText =
+            if (isRecurring) {
+                "$summaryZh\n通知方式 · 本应用通知\n$id"
+            } else {
+                summary(zone, now, elapsed)
+            }
+        val dialogImpact =
+            if (isRecurring) {
+                "$summaryZh\n按编号整组取消，会停用该组后续所有周期提醒，无法仅跳过其中一次。\n编号 · $id"
+            } else {
+                "$summaryZh\n编号 · $id"
+            }
+        MobileReminderCancelPresentation(rowText, buttonLabel, dialogTitle, dialogImpact)
+    } else {
+        val rowText = if (isRecurring) "待提醒（重复组） · $id" else "待提醒 · $id"
+        val dialogImpact =
+            if (isRecurring) {
+                "待提醒（重复组） · $id\n取消将停用整组重复提醒，无法仅跳过其中一次。"
+            } else {
+                "待提醒 · $id\n单次提醒，取消后不会再通知。"
+            }
+        MobileReminderCancelPresentation(rowText, buttonLabel, dialogTitle, dialogImpact)
+    }
+}
+
 internal fun mobileReminderOwner(
     account: DashboardAccount,
     profile: String,

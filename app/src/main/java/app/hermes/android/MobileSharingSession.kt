@@ -120,6 +120,9 @@ internal class MobileSharingSession(
     private val allowBackground: Boolean = false,
     private val allowScreenLocked: Boolean = false,
     private val confirmForegroundAction: (suspend (MobileClaimedRequest, MobileGrantDecision.RequireConfirmation) -> Boolean)? = null,
+    private val confirmForegroundActionChoice: (
+        suspend (MobileClaimedRequest, MobileGrantDecision.RequireConfirmation) -> MobileForegroundActionDecision
+    )? = null,
     private val grantDrivenListening: Boolean = false,
     private val deliveryInForeground: () -> Boolean = { false },
     private val inForegroundActive: () -> Boolean = deliveryInForeground,
@@ -1379,6 +1382,7 @@ internal class MobileSharingSession(
                                         },
                                         beforeDeliverFor = ::handleBeforeDeliver,
                                         confirmForegroundAction = confirmForegroundAction,
+                                        confirmForegroundActionChoice = confirmForegroundActionChoice,
                                         actionStatus = { msg -> if (actions != null) actionStatus(msg) else status(null) },
                                         rawStatus = status,
                                         remainingBatchIds = remainingBatchIds,
@@ -1612,6 +1616,9 @@ internal suspend fun executeUnifiedForegroundV2Request(
     clockWallMs: () -> Long,
     screenUnlockedProvider: () -> Boolean = { screenUnlocked },
     inForegroundProvider: () -> Boolean = { true },
+    confirmForegroundActionChoice: (
+        suspend (MobileClaimedRequest, MobileGrantDecision.RequireConfirmation) -> MobileForegroundActionDecision
+    )? = null,
 ): ForegroundV2DispatchStep {
     check(access.current)
     val outcome =
@@ -1691,31 +1698,81 @@ internal suspend fun executeUnifiedForegroundV2Request(
                     hasCalendar = hasCalendar,
                     hasLocation = hasLocation,
                     operation = claimed.operation,
-                    hasConfirmForegroundAction = confirmForegroundAction != null,
+                    hasConfirmForegroundAction = confirmForegroundActionChoice != null || confirmForegroundAction != null,
                     hasActiveSessionCap = hasActiveSessionCap || outcome.confirmedPlan?.expectedSessionCapGeneration != null,
                 )
             if (legacyHandlesOp) return ForegroundV2DispatchStep.FALLBACK_LEGACY
-            val enriched = dispatcher.enrichConfirmationReview(claimed, outcome.decision)
+            val enriched = dispatcher.enrichConfirmationReview(claimed, outcome.decision, confirmedPlan = outcome.confirmedPlan)
+            if (claimed.operation.trim().lowercase() == "calendar.create" && enriched.review == null) {
+                val refusedPayload = MobileDeviceResultPayload(status = "unavailable", error = "无法生成日程确认预览，未执行")
+                checkAccess()
+                receipts.deliver(
+                    client,
+                    binding,
+                    claimed,
+                    refusedPayload,
+                    beforeDeliver = beforeDeliverFor(refusedPayload),
+                ) { checkAccess() }
+                if (hasActions) actionStatus("无法生成日程确认预览，未执行")
+                remainingBatchIds.remove(claimed.id)
+                return ForegroundV2DispatchStep.CONTINUE
+            }
             val remainingMs = claimed.effectiveDeadlineWallMs() - clockWallMs()
             if (remainingMs <= 0L) {
                 if (hasActions) actionStatus("申请已超过有效时间，未执行")
                 remainingBatchIds.remove(claimed.id)
                 return ForegroundV2DispatchStep.CONTINUE
             }
-            val decision =
-                if (confirmForegroundAction != null) {
-                    withTimeoutOrNull(remainingMs) {
-                        confirmForegroundAction.invoke(claimed, enriched)
-                    }
-                } else {
-                    false
+            val choice =
+                when {
+                    confirmForegroundActionChoice != null ->
+                        withTimeoutOrNull(remainingMs) {
+                            confirmForegroundActionChoice.invoke(claimed, enriched)
+                        }
+                    confirmForegroundAction != null ->
+                        withTimeoutOrNull(remainingMs) {
+                            MobileForegroundActionDecision(
+                                approved = confirmForegroundAction.invoke(claimed, enriched) == true,
+                                selectedCalendarId = enriched.review?.preselectedCalendarId,
+                            )
+                        }
+                    else -> MobileForegroundActionDecision(approved = false)
                 }
-            if (decision == null || claimed.isExpiredAt(clockWallMs())) {
+            if (choice == null || claimed.isExpiredAt(clockWallMs())) {
                 if (hasActions) actionStatus("申请已超过有效时间，未执行")
                 remainingBatchIds.remove(claimed.id)
                 return ForegroundV2DispatchStep.CONTINUE
             }
-            val approved = decision == true
+            val approved = choice.approved
+            var finalPlan = outcome.confirmedPlan
+            if (approved &&
+                claimed.operation.trim().lowercase() == "calendar.create" &&
+                finalPlan != null &&
+                finalPlan.candidateCalendarTargets.isNotEmpty()
+            ) {
+                val chosenId = choice.selectedCalendarId ?: finalPlan.confirmedCalendarId
+                val chosenTarget = finalPlan.candidateCalendarTargets.firstOrNull { it.id == chosenId }
+                if (chosenTarget == null) {
+                    val refusedPayload = MobileDeviceResultPayload(status = "unavailable", error = "未选择目标日历，未执行")
+                    checkAccess()
+                    receipts.deliver(
+                        client,
+                        binding,
+                        claimed,
+                        refusedPayload,
+                        beforeDeliver = beforeDeliverFor(refusedPayload),
+                    ) { checkAccess() }
+                    if (hasActions) actionStatus("未选择目标日历，未执行")
+                    remainingBatchIds.remove(claimed.id)
+                    return ForegroundV2DispatchStep.CONTINUE
+                }
+                finalPlan =
+                    finalPlan.copy(
+                        confirmedCalendarId = chosenTarget.id,
+                        confirmedCalendarFingerprint = chosenTarget.fingerprint,
+                        confirmedCalendarTarget = chosenTarget,
+                    )
+            }
             if (approved) {
                 try {
                     verifyRemote()
@@ -1744,7 +1801,7 @@ internal suspend fun executeUnifiedForegroundV2Request(
                         effectLedger = effects,
                         screenUnlockedProvider = screenUnlockedProvider,
                         inForegroundProvider = inForegroundProvider,
-                        confirmedPlan = outcome.confirmedPlan,
+                        confirmedPlan = finalPlan,
                         isBindingActive = liveBindingActive,
                         expectedSubjectGeneration = outcome.expectedSubjectGeneration,
                         expectedCapabilityGeneration = outcome.expectedCapabilityGeneration,
@@ -1754,7 +1811,7 @@ internal suspend fun executeUnifiedForegroundV2Request(
                     MobileDispatchOutcome.Executed(
                         MobileDeviceResultPayload(
                             status = "unavailable",
-                            error = outcome.decision.detail,
+                            error = "用户未允许本次操作",
                         ),
                     )
                 }
@@ -1941,6 +1998,11 @@ internal class PreWriteRefusalException(
     message: String,
 ) : RuntimeException(message)
 
+internal data class MobileForegroundActionDecision(
+    val approved: Boolean,
+    val selectedCalendarId: String? = null,
+)
+
 internal data class MobileConfirmedExecutionPlan(
     val confirmedNowMs: Long,
     val parsedAlarm: MobileAction.Alarm? = null,
@@ -1949,6 +2011,9 @@ internal data class MobileConfirmedExecutionPlan(
     val confirmedCalendarFingerprint: String? = null,
     val expectedSessionCapGeneration: Long? = null,
     val confirmedHealthMetrics: Set<String>? = null,
+    val confirmedCalendarTarget: MobileCalendarTargetOption? = null,
+    val candidateCalendarTargets: List<MobileCalendarTargetOption> = emptyList(),
+    val parsedCalendarCreate: ParsedCalendarCreateFields? = null,
 )
 
 internal sealed interface MobileDispatchOutcome {
@@ -2019,38 +2084,102 @@ internal class MobileBackgroundRequestDispatcher(
     private val clockElapsedMs: (() -> Long)? = null,
     private val calendarFingerprintProvider: (String) -> String? = { null },
 ) {
+    private fun resolveCalendarFingerprint(info: MobileCalendarInfo): String = mobileCalendarIdentityFingerprint(info)
+
+    private fun effectiveAllowedCalendarIds(dataScope: MobileDataScope): Set<String> {
+        val registered = availableCalendarIds()
+        return when {
+            dataScope.allCalendars -> dataScope.calendarIds + registered
+            registered.isNotEmpty() -> dataScope.calendarIds.intersect(registered)
+            else -> dataScope.calendarIds
+        }
+    }
+
     fun enrichConfirmationReview(
         request: MobileClaimedRequest,
         decision: MobileGrantDecision.RequireConfirmation,
         zone: ZoneId = ZoneId.systemDefault(),
+        confirmedPlan: MobileConfirmedExecutionPlan? = null,
     ): MobileGrantDecision.RequireConfirmation {
         if (decision.review != null) return decision
-        val parsed =
-            request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), zone)
-                ?: return decision
+        val opName = request.operation.trim().lowercase()
+        val scopedAction: MobileScopedAction =
+            when {
+                opName == "calendar.create" -> {
+                    val fields =
+                        confirmedPlan?.parsedCalendarCreate
+                            ?: runCatching { parseCalendarCreateArguments(request.arguments) }.getOrNull()
+                            ?: return decision
+                    MobileScopedAction.CalendarCreate(
+                        event =
+                            MobileAction.Event(
+                                title = fields.title,
+                                start = fields.start,
+                                end = fields.end,
+                                notes = fields.notes,
+                                calendarId = fields.requestedCalendarId,
+                                location = fields.location,
+                                allDay = fields.allDay,
+                                recurrenceRule = fields.rrule,
+                                reminderMinutes = fields.reminderMinutes,
+                            ),
+                        requestedFields =
+                            request.arguments
+                                .keys()
+                                .asSequence()
+                                .toSet(),
+                    )
+                }
+                opName == "alarms.create" && confirmedPlan?.parsedAlarm != null ->
+                    MobileScopedAction.AlarmCreate(confirmedPlan.parsedAlarm)
+                opName == "timers.start" && confirmedPlan?.parsedTimer != null ->
+                    MobileScopedAction.TimerStart(confirmedPlan.parsedTimer)
+                else ->
+                    request
+                        .toMobileTask()
+                        .parseScopedAction(Instant.ofEpochMilli(confirmedPlan?.confirmedNowMs ?: clockWallMs()), zone)
+                        ?.action ?: return decision
+            }
         val existingSummary =
-            when (val action = parsed.action) {
-                is MobileScopedAction.ReminderUpdate -> remindersExecutor.findItemSummary(action.id)
-                is MobileScopedAction.ReminderComplete -> remindersExecutor.findItemSummary(action.id)
-                is MobileScopedAction.ReminderDelete -> remindersExecutor.findItemSummary(action.id)
+            when (scopedAction) {
+                is MobileScopedAction.CalendarCreate -> {
+                    val chosen = confirmedPlan?.confirmedCalendarTarget
+                    val candidates = confirmedPlan?.candidateCalendarTargets.orEmpty()
+                    when {
+                        chosen != null ->
+                            "目标日历 · ${chosen.displayLabel}\n同步说明 · ${chosen.syncConsequence}" +
+                                if (candidates.size > 1) "\n（可在下方切换到其他已授权可写日历）" else ""
+                        candidates.size > 1 ->
+                            "目标日历 · 请在下方选择要写入的日历（共 ${candidates.size} 个可写日历）"
+                        else -> null
+                    }
+                }
+                is MobileScopedAction.ReminderUpdate -> remindersExecutor.findItemSummary(scopedAction.id)
+                is MobileScopedAction.ReminderComplete -> remindersExecutor.findItemSummary(scopedAction.id)
+                is MobileScopedAction.ReminderDelete -> remindersExecutor.findItemSummary(scopedAction.id)
                 is MobileScopedAction.ContactsSearch ->
                     formatContactSearchSummaryZh(
-                        limit = action.limit,
-                        requestedFields = action.fields,
+                        limit = scopedAction.limit,
+                        requestedFields = scopedAction.fields,
                         grantFields = decision.grant?.dataScope?.contactFields,
                     )
                 is MobileScopedAction.HealthSummary -> {
-                    val allowedMetrics =
-                        decision.grant
-                            ?.dataScope
-                            ?.healthReadMetrics
-                            .orEmpty()
-                    formatHealthMetricsSummaryZh(
-                        resolveEffectiveHealthSummaryMetrics(
-                            requestedMetrics = action.metrics,
-                            allowedReadMetrics = allowedMetrics,
-                        ),
-                    )
+                    val pinned = confirmedPlan?.confirmedHealthMetrics
+                    if (pinned != null) {
+                        formatHealthMetricsSummaryZh(pinned)
+                    } else {
+                        val allowedMetrics =
+                            decision.grant
+                                ?.dataScope
+                                ?.healthReadMetrics
+                                .orEmpty()
+                        formatHealthMetricsSummaryZh(
+                            resolveEffectiveHealthSummaryMetrics(
+                                requestedMetrics = scopedAction.metrics,
+                                allowedReadMetrics = allowedMetrics,
+                            ),
+                        )
+                    }
                 }
                 is MobileScopedAction.AlarmsList ->
                     runCatching {
@@ -2068,19 +2197,41 @@ internal class MobileBackgroundRequestDispatcher(
                         val rows = alarmHandler?.listAlarms()?.optJSONArray("alarms") ?: return@runCatching null
                         (0 until rows.length())
                             .mapNotNull { rows.optJSONObject(it) }
-                            .firstOrNull { it.optString("id") == action.id }
+                            .firstOrNull { it.optString("id") == scopedAction.id }
                             ?.let { formatAlarmReviewSummaryZh(it, zone) }
                     }.getOrNull()
                 else -> null
             }
-        val review =
-            parsed.action.review(
+        val baseReview =
+            scopedAction.review(
                 zone = zone,
                 deadline = request.effectiveDeadlineWallMs(),
                 reason = decision.reason,
                 reasonDetail = decision.detail,
                 existing = existingSummary,
             )
+        val review =
+            if (scopedAction is MobileScopedAction.CalendarCreate && confirmedPlan != null) {
+                val withoutTarget =
+                    scopedAction.review(
+                        zone = zone,
+                        deadline = request.effectiveDeadlineWallMs(),
+                        reason = decision.reason,
+                        reasonDetail = decision.detail,
+                        existing = null,
+                    )
+                MobileActionReview(
+                    title = baseReview.title,
+                    details = baseReview.details,
+                    deadline = baseReview.deadline,
+                    reason = baseReview.reason,
+                    calendarTargets = confirmedPlan.candidateCalendarTargets,
+                    preselectedCalendarId = confirmedPlan.confirmedCalendarId,
+                    baseDetailsWithoutTarget = withoutTarget.details,
+                )
+            } else {
+                baseReview
+            }
         return decision.copy(review = review)
     }
 
@@ -2381,6 +2532,25 @@ internal class MobileBackgroundRequestDispatcher(
             )
             return MobileDispatchOutcome.Expired
         }
+        val parsedCalendarCreate =
+            if (opName == "calendar.create") {
+                try {
+                    parseCalendarCreateArguments(request.arguments)
+                } catch (bad: IllegalArgumentException) {
+                    val msg = bad.message ?: "无效的日程参数"
+                    coordinator.recordStandalone(
+                        request = accessRequest,
+                        grantId = null,
+                        autonomous = !inForeground,
+                        scopeSummary = opName,
+                        status = MobileExecutionStatus.FAILED,
+                        error = msg,
+                    )
+                    return MobileDispatchOutcome.Executed(MobileDeviceResultPayload(status = "failed", error = msg))
+                }
+            } else {
+                null
+            }
         val activeCap = store.activeSessionScopeCap(subject)
         if (activeCap != null) {
             fun denyCap(reason: String): MobileDispatchOutcome.Denied {
@@ -2447,12 +2617,42 @@ internal class MobileBackgroundRequestDispatcher(
                         null
                     }
                 val calHint = activeCap.calendarLabel ?: singleCapCalId
+                val calPreflight =
+                    if (opName == "calendar.create") {
+                        val preflightArgs =
+                            if (singleCapCalId != null &&
+                                !activeCap.calendarAlias.isNullOrBlank() &&
+                                request.arguments.optString("calendar_id") == activeCap.calendarAlias
+                            ) {
+                                JSONObject(request.arguments.toString()).put("calendar_id", singleCapCalId)
+                            } else {
+                                request.arguments
+                            }
+                        calendarExecutor.preflightCreateTarget(
+                            arguments = preflightArgs,
+                            writableCalendarIds = activeCap.allowedCalendarIds,
+                            defaultCalendarId = singleCapCalId,
+                            fingerprintFor = ::resolveCalendarFingerprint,
+                        )
+                    } else {
+                        null
+                    }
+                if (calPreflight is MobileCalendarTargetPreflight.Unavailable) {
+                    return denyCap(calPreflight.reason)
+                }
+                val targetOpt =
+                    (calPreflight as? MobileCalendarTargetPreflight.Resolved)?.target
+                        ?: (calPreflight as? MobileCalendarTargetPreflight.Ambiguous)?.defaultTarget
+                val candidates =
+                    when (calPreflight) {
+                        is MobileCalendarTargetPreflight.Resolved -> calPreflight.candidates
+                        is MobileCalendarTargetPreflight.Ambiguous -> calPreflight.candidates
+                        else -> emptyList()
+                    }
                 val detail =
-                    when {
-                        opName == "calendar.create" && calHint != null ->
-                            "当前会话承诺仅写入所选日历「$calHint」，请确认本次新增日程。"
-                        opName == "calendar.events" && calHint != null ->
-                            "当前会话仅共享所选日历「$calHint」的忙闲时段，请确认本次读取。"
+                    when (opName) {
+                        "calendar.create" -> "当前会话要求逐次确认本次新增日程。"
+                        "calendar.events" -> "当前会话要求逐次确认本次读取日程。"
                         else -> "当前会话要求逐次确认本次操作。"
                     }
                 return MobileDispatchOutcome.NeedsConfirmation(
@@ -2468,9 +2668,12 @@ internal class MobileBackgroundRequestDispatcher(
                             confirmedNowMs = nowMs,
                             parsedAlarm = (parsed?.action as? MobileScopedAction.AlarmCreate)?.alarm,
                             parsedTimer = (parsed?.action as? MobileScopedAction.TimerStart)?.timer,
-                            confirmedCalendarId = singleCapCalId,
-                            confirmedCalendarFingerprint = activeCap.calendarFingerprint,
+                            confirmedCalendarId = targetOpt?.id ?: singleCapCalId,
+                            confirmedCalendarFingerprint = activeCap.calendarFingerprint ?: targetOpt?.fingerprint,
                             expectedSessionCapGeneration = activeCap.generation,
+                            confirmedCalendarTarget = targetOpt,
+                            candidateCalendarTargets = candidates,
+                            parsedCalendarCreate = parsedCalendarCreate,
                         ),
                     expectedSubjectGeneration = store.subjectGenerationFor(subject),
                     expectedCapabilityGeneration = store.capabilityGenerationFor(subject, capability),
@@ -2517,15 +2720,66 @@ internal class MobileBackgroundRequestDispatcher(
                             } else {
                                 null
                             }
+                        val calPreflight =
+                            if (opName == "calendar.create") {
+                                val grantScope = decision.grant?.dataScope
+                                val allowedWritable =
+                                    if (grantScope == null) {
+                                        availableCalendarIds()
+                                    } else {
+                                        effectiveAllowedCalendarIds(grantScope)
+                                    }
+                                calendarExecutor.preflightCreateTarget(
+                                    arguments = request.arguments,
+                                    writableCalendarIds = allowedWritable,
+                                    defaultCalendarId = explicitForegroundCalendarId,
+                                    fingerprintFor = ::resolveCalendarFingerprint,
+                                )
+                            } else {
+                                null
+                            }
+                        if (calPreflight is MobileCalendarTargetPreflight.Unavailable) {
+                            coordinator.recordStandalone(
+                                request = accessRequest,
+                                grantId = decision.grant?.grantId,
+                                autonomous = false,
+                                scopeSummary = opName,
+                                status = MobileExecutionStatus.DENIED,
+                                error = calPreflight.reason,
+                            )
+                            return MobileDispatchOutcome.Denied(
+                                MobileDeviceResultPayload(status = "unavailable", error = calPreflight.reason),
+                            )
+                        }
+                        val targetOpt =
+                            (calPreflight as? MobileCalendarTargetPreflight.Resolved)?.target
+                                ?: (calPreflight as? MobileCalendarTargetPreflight.Ambiguous)?.defaultTarget
+                        val candidates =
+                            when (calPreflight) {
+                                is MobileCalendarTargetPreflight.Resolved -> calPreflight.candidates
+                                is MobileCalendarTargetPreflight.Ambiguous -> calPreflight.candidates
+                                else -> emptyList()
+                            }
+                        val adjustedDecision =
+                            if (calPreflight is MobileCalendarTargetPreflight.Ambiguous && targetOpt == null) {
+                                decision.copy(detail = "${decision.detail}；请在下方选择要写入的可写日历。")
+                            } else {
+                                decision
+                            }
                         val plan =
                             MobileConfirmedExecutionPlan(
                                 confirmedNowMs = nowMs,
                                 parsedAlarm = (parsed?.action as? MobileScopedAction.AlarmCreate)?.alarm,
                                 parsedTimer = (parsed?.action as? MobileScopedAction.TimerStart)?.timer,
+                                confirmedCalendarId = targetOpt?.id,
+                                confirmedCalendarFingerprint = targetOpt?.fingerprint,
                                 confirmedHealthMetrics = pinnedHealthMetrics,
+                                confirmedCalendarTarget = targetOpt,
+                                candidateCalendarTargets = candidates,
+                                parsedCalendarCreate = parsedCalendarCreate,
                             )
                         return MobileDispatchOutcome.NeedsConfirmation(
-                            decision = decision,
+                            decision = adjustedDecision,
                             accessRequest = accessRequest,
                             confirmedPlan = plan,
                             expectedSubjectGeneration = store.subjectGenerationFor(subject),
@@ -2569,9 +2823,47 @@ internal class MobileBackgroundRequestDispatcher(
                 if (allowed.grant.dataScope.allCalendars ||
                     explicitForegroundCalendarId in allowed.grant.dataScope.calendarIds
                 ) {
-                    "当前对话选定的目标日历「$explicitForegroundCalendarId」与自动授权范围（$autoScopeLabel）存在冲突，请确认本次写入目标。"
+                    "当前对话选定的目标日历与自动授权范围存在冲突，请确认本次写入目标。"
                 } else {
-                    "当前对话选定的目标日历「$explicitForegroundCalendarId」不在自动授权范围（$autoScopeLabel）内；如需写入该日历，请先在手机授权页调整范围。"
+                    "当前对话选定的目标日历不在自动授权范围内；如需写入该日历，请先在手机授权页调整范围。"
+                }
+            val conflictWritable = effectiveAllowedCalendarIds(allowed.grant.dataScope)
+            val conflictPreflight =
+                calendarExecutor.preflightCreateTarget(
+                    arguments = request.arguments,
+                    writableCalendarIds = conflictWritable,
+                    defaultCalendarId = explicitForegroundCalendarId,
+                    fingerprintFor = ::resolveCalendarFingerprint,
+                )
+            if (conflictPreflight is MobileCalendarTargetPreflight.Unavailable) {
+                val denyReason =
+                    if (!allowed.grant.dataScope.allCalendars &&
+                        explicitForegroundCalendarId !in allowed.grant.dataScope.calendarIds
+                    ) {
+                        conflictDetail
+                    } else {
+                        conflictPreflight.reason
+                    }
+                coordinator.recordStandalone(
+                    request = accessRequest,
+                    grantId = allowed.grant.grantId,
+                    autonomous = false,
+                    scopeSummary = opName,
+                    status = MobileExecutionStatus.DENIED,
+                    error = denyReason,
+                )
+                return MobileDispatchOutcome.Denied(
+                    MobileDeviceResultPayload(status = "unavailable", error = denyReason),
+                )
+            }
+            val conflictTarget =
+                (conflictPreflight as? MobileCalendarTargetPreflight.Resolved)?.target
+                    ?: (conflictPreflight as? MobileCalendarTargetPreflight.Ambiguous)?.defaultTarget
+            val conflictCandidates =
+                when (conflictPreflight) {
+                    is MobileCalendarTargetPreflight.Resolved -> conflictPreflight.candidates
+                    is MobileCalendarTargetPreflight.Ambiguous -> conflictPreflight.candidates
+                    is MobileCalendarTargetPreflight.Unavailable -> emptyList()
                 }
             return MobileDispatchOutcome.NeedsConfirmation(
                 decision =
@@ -2584,12 +2876,100 @@ internal class MobileBackgroundRequestDispatcher(
                 confirmedPlan =
                     MobileConfirmedExecutionPlan(
                         confirmedNowMs = nowMs,
-                        confirmedCalendarId = explicitForegroundCalendarId,
+                        confirmedCalendarId = conflictTarget?.id,
+                        confirmedCalendarFingerprint = conflictTarget?.fingerprint,
+                        confirmedCalendarTarget = conflictTarget,
+                        candidateCalendarTargets = conflictCandidates,
+                        parsedCalendarCreate = parsedCalendarCreate,
                     ),
                 expectedSubjectGeneration = allowed.subjectGeneration,
                 expectedCapabilityGeneration = allowed.generation,
             )
         }
+
+        val autoPlan =
+            if (opName == "calendar.create") {
+                val autoPreflight =
+                    calendarExecutor.preflightCreateTarget(
+                        arguments = request.arguments,
+                        writableCalendarIds = effectiveAllowedCalendarIds(allowed.grant.dataScope),
+                        defaultCalendarId = null,
+                        fingerprintFor = ::resolveCalendarFingerprint,
+                    )
+                when (autoPreflight) {
+                    is MobileCalendarTargetPreflight.Unavailable -> {
+                        coordinator.recordStandalone(
+                            request = accessRequest,
+                            grantId = allowed.grant.grantId,
+                            autonomous = !inForeground,
+                            scopeSummary = opName,
+                            status = MobileExecutionStatus.DENIED,
+                            error = autoPreflight.reason,
+                        )
+                        return MobileDispatchOutcome.Denied(
+                            MobileDeviceResultPayload(status = "unavailable", error = autoPreflight.reason),
+                        )
+                    }
+                    is MobileCalendarTargetPreflight.Resolved ->
+                        MobileConfirmedExecutionPlan(
+                            confirmedNowMs = nowMs,
+                            confirmedCalendarId = autoPreflight.target.id,
+                            confirmedCalendarFingerprint = autoPreflight.target.fingerprint,
+                            confirmedCalendarTarget = autoPreflight.target,
+                            candidateCalendarTargets = autoPreflight.candidates,
+                            parsedCalendarCreate = parsedCalendarCreate,
+                        )
+                    is MobileCalendarTargetPreflight.Ambiguous -> {
+                        val defaultTarget = autoPreflight.defaultTarget
+                        if (defaultTarget != null) {
+                            MobileConfirmedExecutionPlan(
+                                confirmedNowMs = nowMs,
+                                confirmedCalendarId = defaultTarget.id,
+                                confirmedCalendarFingerprint = defaultTarget.fingerprint,
+                                confirmedCalendarTarget = defaultTarget,
+                                candidateCalendarTargets = autoPreflight.candidates,
+                                parsedCalendarCreate = parsedCalendarCreate,
+                            )
+                        } else if (inForeground) {
+                            return MobileDispatchOutcome.NeedsConfirmation(
+                                decision =
+                                    MobileGrantDecision.RequireConfirmation(
+                                        reason = ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                                        grant = allowed.grant,
+                                        detail = "存在多个可写日历且未指定目标，请确认本次写入目标。",
+                                    ),
+                                accessRequest = accessRequest,
+                                confirmedPlan =
+                                    MobileConfirmedExecutionPlan(
+                                        confirmedNowMs = nowMs,
+                                        confirmedCalendarId = null,
+                                        confirmedCalendarFingerprint = null,
+                                        confirmedCalendarTarget = null,
+                                        candidateCalendarTargets = autoPreflight.candidates,
+                                        parsedCalendarCreate = parsedCalendarCreate,
+                                    ),
+                                expectedSubjectGeneration = allowed.subjectGeneration,
+                                expectedCapabilityGeneration = allowed.generation,
+                            )
+                        } else {
+                            val msg = "存在多个可写日历且未指定目标日历，未执行"
+                            coordinator.recordStandalone(
+                                request = accessRequest,
+                                grantId = allowed.grant.grantId,
+                                autonomous = true,
+                                scopeSummary = opName,
+                                status = MobileExecutionStatus.DENIED,
+                                error = msg,
+                            )
+                            return MobileDispatchOutcome.Denied(
+                                MobileDeviceResultPayload(status = "unavailable", error = msg),
+                            )
+                        }
+                    }
+                }
+            } else {
+                null
+            }
 
         return runAuthorizedExecution(
             request = request,
@@ -2607,6 +2987,7 @@ internal class MobileBackgroundRequestDispatcher(
             expectedSubjectGeneration = allowed.subjectGeneration,
             expectedCapabilityGeneration = allowed.generation,
             expectedGrant = allowed.grant,
+            confirmedPlan = autoPlan,
             trackPendingDelivery = trackPendingDelivery,
         )
     }
@@ -2829,7 +3210,23 @@ internal class MobileBackgroundRequestDispatcher(
         fun verifyTargetCalendarState() {
             val expectedFp = confirmedPlan?.confirmedCalendarFingerprint ?: liveCapAtStart?.calendarFingerprint
             val targetId = confirmedPlan?.confirmedCalendarId ?: liveCapAtStart?.allowedCalendarIds?.singleOrNull()
-            if (targetId != null && opName.startsWith("calendar.")) {
+            if (targetId != null && opName == "calendar.create") {
+                val liveCal =
+                    calendarExecutor.findWritableCalendar(targetId)
+                        ?: throw PreWriteRefusalException("已确认的目标日历已不可用，未写入其他日历")
+                if (availableCalendarIds().isNotEmpty() && targetId !in availableCalendarIds()) {
+                    throw PreWriteRefusalException("所选日历已不可用，未执行操作")
+                }
+                val liveFp =
+                    if (liveCapAtStart?.calendarFingerprint != null && expectedFp == liveCapAtStart.calendarFingerprint) {
+                        calendarFingerprintProvider(targetId) ?: mobileCalendarIdentityFingerprint(liveCal)
+                    } else {
+                        mobileCalendarIdentityFingerprint(liveCal)
+                    }
+                if (expectedFp != null && liveFp != expectedFp) {
+                    throw PreWriteRefusalException("已确认的目标日历身份或同步状态已变化，未写入")
+                }
+            } else if (targetId != null && opName.startsWith("calendar.")) {
                 if (availableCalendarIds().isNotEmpty() && targetId !in availableCalendarIds()) {
                     throw PreWriteRefusalException("所选日历已不可用，未执行操作")
                 }
@@ -3160,12 +3557,7 @@ internal class MobileBackgroundRequestDispatcher(
         confirmedPlan: MobileConfirmedExecutionPlan? = null,
     ): JSONObject {
         val arguments = request.arguments
-        val allowedCalendars =
-            if (dataScope.allCalendars) {
-                dataScope.calendarIds + availableCalendarIds()
-            } else {
-                dataScope.calendarIds
-            }
+        val allowedCalendars = effectiveAllowedCalendarIds(dataScope)
         val allowedReminderListIds = if (dataScope.allReminders) null else dataScope.reminderListIds
         return when (opName) {
             "calendar.events" -> {
@@ -3175,14 +3567,19 @@ internal class MobileBackgroundRequestDispatcher(
                     calendarExecutor.executeWireEvents(arguments, allowedCalendars, checkActive = beforeRead)
                 }
             }
-            "calendar.create" ->
+            "calendar.create" -> {
+                if (allowedCalendars.isEmpty()) {
+                    throw PreWriteRefusalException("没有可写日历已授权给此 Bot")
+                }
                 calendarExecutor.executeWireCreate(
                     arguments = arguments,
                     writableCalendarIds = allowedCalendars,
                     defaultCalendarId = confirmedPlan?.confirmedCalendarId,
+                    pinnedCalendarId = confirmedPlan?.confirmedCalendarId,
                     beforeCommit = beforeCommit,
                     onCommitted = onCommitted,
                 )
+            }
             "calendar.update" -> {
                 val eventId = arguments.optString("id").ifBlank { arguments.optString("event_id") }.trim()
                 val updated =

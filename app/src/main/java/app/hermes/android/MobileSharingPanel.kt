@@ -162,7 +162,7 @@ private class ResultDeliveryPrompt(
 private class ForegroundActionConsent(
     val request: MobileClaimedRequest,
     val requireConfirmation: MobileGrantDecision.RequireConfirmation,
-    val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
+    val decision: CompletableDeferred<MobileForegroundActionDecision> = CompletableDeferred(),
 )
 
 private class SharingScope(
@@ -292,7 +292,7 @@ internal fun MobileSharingControls(
         }
         job?.cancel()
         pending = null
-        pendingForegroundAction?.decision?.complete(false)
+        pendingForegroundAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
         pendingForegroundAction = null
         consent.cancel()
         selection = null
@@ -592,7 +592,7 @@ internal fun MobileSharingControls(
                                     }
                                 }
                             },
-                            confirmForegroundAction = { req, requireConfirm ->
+                            confirmForegroundActionChoice = { req, requireConfirm ->
                                 val consentRequest = ForegroundActionConsent(req, requireConfirm)
                                 pendingForegroundAction = consentRequest
                                 try {
@@ -1204,19 +1204,13 @@ internal fun MobileSharingControls(
         )
     }
     pendingForegroundAction?.let { fg ->
-        val detailBody = fg.requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: fg.requireConfirmation.detail
-        SettingsConfirmDialog(
-            title = "确认 $profile 执行「${describeMobileOperation(fg.request.operation)}」？",
-            confirmLabel = "仅允许本次",
-            cancelLabel = "拒绝",
+        MobileForegroundActionConfirmDialog(
+            host = account.api.origin.host,
+            profile = profile,
+            request = fg.request,
+            requireConfirmation = fg.requireConfirmation,
             properties = secureProps,
-            body = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("${account.api.origin.host} · $profile\n\n$detailBody")
-                }
-            },
-            onConfirm = { fg.decision.complete(true) },
-            onDismiss = { fg.decision.complete(false) },
+            onDecision = { fg.decision.complete(it) },
         )
     }
 }

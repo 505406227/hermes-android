@@ -133,6 +133,187 @@ internal data class CalendarRecurrenceRule(
     }
 }
 
+internal data class ParsedCalendarCreateFields(
+    val title: String,
+    val start: Instant,
+    val end: Instant,
+    val notes: String?,
+    val location: String?,
+    val allDay: Boolean,
+    val rrule: String?,
+    val reminderMinutes: List<Int>,
+    val requestedCalendarId: String?,
+)
+
+private fun parseCalendarOptionalStringField(
+    arguments: JSONObject,
+    key: String,
+    allowNewline: Boolean,
+): String? {
+    if (!arguments.has(key) || arguments.isNull(key)) return null
+    val raw =
+        arguments.opt(key) as? String
+            ?: throw IllegalArgumentException("$key must be a string")
+    require(raw.none { it.isISOControl() && !(allowNewline && (it == '\n' || it == '\r')) }) {
+        "$key contains invalid control characters"
+    }
+    return raw
+}
+
+private fun parseCalendarReminderMinutes(
+    arguments: JSONObject,
+    key: String = "reminder_minutes",
+): List<Int> {
+    if (!arguments.has(key) || arguments.isNull(key)) return emptyList()
+
+    fun parseIntMinutes(value: Any?): Int {
+        require(value is Number && value !is Boolean) {
+            "$key must be an integer or list of integers"
+        }
+        val dbl = value.toDouble()
+        require(dbl.isFinite() && dbl == dbl.toInt().toDouble() && dbl.toInt() in 0..40_320) {
+            "$key must be whole numbers between 0 and 40320"
+        }
+        return dbl.toInt()
+    }
+    val raw = arguments.get(key)
+    val list =
+        when (raw) {
+            is Number -> listOf(parseIntMinutes(raw))
+            is JSONArray -> List(raw.length()) { idx -> parseIntMinutes(raw.opt(idx)) }
+            else -> throw IllegalArgumentException("$key must be an integer or list of integers")
+        }
+    return list.distinct().sorted()
+}
+
+internal fun parseCalendarCreateArguments(arguments: JSONObject): ParsedCalendarCreateFields {
+    val titleRaw =
+        arguments.opt("title") as? String
+            ?: throw IllegalArgumentException("Event title is required (1..1000 chars)")
+    val title = titleRaw.trim()
+    require(title.isNotEmpty() && title.length <= 1000 && title.none(Char::isISOControl)) {
+        "Event title is required (1..1000 chars)"
+    }
+    val startRaw =
+        arguments.opt("start") as? String
+            ?: throw IllegalArgumentException("start is an ISO 8601 date and time with timezone")
+    val endRaw =
+        arguments.opt("end") as? String
+            ?: throw IllegalArgumentException("end is an ISO 8601 date and time with timezone")
+    val start = parseIsoInstantWithTimezone(startRaw, "start")
+    val end = parseIsoInstantWithTimezone(endRaw, "end")
+    require(end.isAfter(start)) { "end must be after start" }
+    val notes = parseCalendarOptionalStringField(arguments, "notes", allowNewline = true)
+    val location = parseCalendarOptionalStringField(arguments, "location", allowNewline = false)
+    val allDay =
+        if (!arguments.has("all_day") || arguments.isNull("all_day")) {
+            false
+        } else {
+            val rawAllDay = arguments.opt("all_day")
+            require(rawAllDay is Boolean) { "all_day must be true or false" }
+            rawAllDay
+        }
+    val rruleKey = if (arguments.has("rrule") && !arguments.isNull("rrule")) "rrule" else "recurrence"
+    val rrule =
+        parseCalendarOptionalStringField(arguments, rruleKey, allowNewline = false)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.also { CalendarRecurrenceRule.parse(it) }
+    val reminders =
+        if (arguments.has("reminder_minutes") && !arguments.isNull("reminder_minutes")) {
+            parseCalendarReminderMinutes(arguments, "reminder_minutes")
+        } else if (arguments.has("alarms") && !arguments.isNull("alarms")) {
+            parseCalendarReminderMinutes(arguments, "alarms")
+        } else {
+            emptyList()
+        }
+    val requestedCalendarId =
+        parseCalendarOptionalStringField(arguments, "calendar_id", allowNewline = false)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    return ParsedCalendarCreateFields(
+        title = title,
+        start = start,
+        end = end,
+        notes = notes,
+        location = location,
+        allDay = allDay,
+        rrule = rrule,
+        reminderMinutes = reminders,
+        requestedCalendarId = requestedCalendarId,
+    )
+}
+
+internal fun reliableSinglePrimaryCalendar(calendars: List<MobileCalendarInfo>): MobileCalendarInfo? {
+    if (calendars.size == 1) return calendars.single()
+    if (calendars.size > 1) {
+        val sameAccount = calendars.map { it.accountName to it.accountType }.distinct().size == 1
+        return if (sameAccount) calendars.singleOrNull { it.primary } else null
+    }
+    return null
+}
+
+internal data class MobileCalendarTargetOption(
+    val id: String,
+    val title: String,
+    val accountName: String,
+    val accountType: String,
+    val primary: Boolean,
+    val fingerprint: String,
+    val displayLabel: String,
+    val syncConsequence: String,
+)
+
+internal sealed interface MobileCalendarTargetPreflight {
+    data class Resolved(
+        val target: MobileCalendarTargetOption,
+        val candidates: List<MobileCalendarTargetOption> = listOf(target),
+    ) : MobileCalendarTargetPreflight
+
+    data class Ambiguous(
+        val candidates: List<MobileCalendarTargetOption>,
+        val defaultTarget: MobileCalendarTargetOption? = null,
+    ) : MobileCalendarTargetPreflight
+
+    data class Unavailable(
+        val reason: String,
+    ) : MobileCalendarTargetPreflight
+}
+
+internal fun mobileCalendarIdentityFingerprint(info: MobileCalendarInfo): String {
+    val stableId: Any = if (info.providerId > 0L) info.providerId else info.id
+    val normalizedTitle = info.title.ifBlank { "日历" }
+    return phoneTextDigest(JSONArray(listOf(stableId, normalizedTitle, info.accountName, info.accountType)).toString())
+}
+
+internal fun formatCalendarSyncConsequenceZh(
+    accountName: String,
+    accountType: String,
+): String {
+    val isLocal = accountType.isBlank() || accountType.contains("local", ignoreCase = true)
+    return if (isLocal) {
+        "仅保存在本机日历，不会自动同步到云端账号。"
+    } else {
+        "将写入「${accountName.ifBlank { accountType }}」同步日历，并按系统日历设置同步到该账号。"
+    }
+}
+
+internal fun formatCalendarTargetDisplayLabelZh(
+    info: MobileCalendarInfo,
+    allWritable: List<MobileCalendarInfo>,
+): String {
+    val title = info.title.ifBlank { "未命名日历" }
+    val acct = info.accountName.ifBlank { "本机日历" }
+    val duplicateTitle = allWritable.count { it.title.ifBlank { "未命名日历" }.equals(title, ignoreCase = true) } > 1
+    val multipleLocal = info.accountName.isBlank() && allWritable.count { it.accountName.isBlank() } > 1
+    val primarySuffix = if (info.primary) " · 主日历" else ""
+    return if (duplicateTitle || multipleLocal) {
+        "$title（$acct · #${info.id}$primarySuffix）"
+    } else {
+        "$title（$acct$primarySuffix）"
+    }
+}
+
 internal data class MobileCalendarInfo(
     val id: String,
     val providerId: Long,
@@ -330,6 +511,75 @@ internal class MobileCalendarExecutor(
                 .getOrDefault(emptySet())
         }
 
+    fun findWritableCalendar(calendarId: String): MobileCalendarInfo? =
+        if (!backend.hasWritePermission()) {
+            null
+        } else {
+            runCatching { backend.listCalendars(includeReadOnly = false).singleOrNull { it.id == calendarId } }.getOrNull()
+        }
+
+    fun preflightCreateTarget(
+        arguments: JSONObject,
+        writableCalendarIds: Set<String>,
+        defaultCalendarId: String? = null,
+        fingerprintFor: (MobileCalendarInfo) -> String = ::mobileCalendarIdentityFingerprint,
+    ): MobileCalendarTargetPreflight {
+        if (!backend.hasWritePermission()) {
+            return MobileCalendarTargetPreflight.Unavailable("缺少日历写入权限")
+        }
+        val realWritable =
+            runCatching { backend.listCalendars(includeReadOnly = false) }
+                .getOrElse { return MobileCalendarTargetPreflight.Unavailable("无法读取本机可写日历") }
+        val effective = realWritable.filter { it.id in writableCalendarIds }
+        if (effective.isEmpty()) {
+            return MobileCalendarTargetPreflight.Unavailable("没有可写日历已授权给此 Bot")
+        }
+
+        fun toOption(info: MobileCalendarInfo) =
+            MobileCalendarTargetOption(
+                id = info.id,
+                title = info.title.ifBlank { "未命名日历" },
+                accountName = info.accountName,
+                accountType = info.accountType,
+                primary = info.primary,
+                fingerprint = fingerprintFor(info),
+                displayLabel = formatCalendarTargetDisplayLabelZh(info, realWritable),
+                syncConsequence = formatCalendarSyncConsequenceZh(info.accountName, info.accountType),
+            )
+        val requested =
+            try {
+                parseOptionalStringField(arguments, "calendar_id", allowNewline = false)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            } catch (bad: IllegalArgumentException) {
+                return MobileCalendarTargetPreflight.Unavailable(bad.message ?: "目标日历参数无效")
+            }
+        if (requested != null) {
+            val match = effective.singleOrNull { it.id == requested }
+            return if (match != null) {
+                MobileCalendarTargetPreflight.Resolved(toOption(match))
+            } else {
+                MobileCalendarTargetPreflight.Unavailable("日历「$requested」未授权写入或已不可用")
+            }
+        }
+        if (defaultCalendarId != null) {
+            val match = effective.singleOrNull { it.id == defaultCalendarId }
+            return if (match != null) {
+                MobileCalendarTargetPreflight.Resolved(toOption(match))
+            } else {
+                MobileCalendarTargetPreflight.Unavailable("所选目标日历已不可用，未执行")
+            }
+        }
+        if (effective.size == 1) {
+            return MobileCalendarTargetPreflight.Resolved(toOption(effective.single()))
+        }
+        val primary = reliableSinglePrimaryCalendar(effective)
+        return MobileCalendarTargetPreflight.Ambiguous(
+            candidates = effective.map(::toOption),
+            defaultTarget = primary?.let(::toOption),
+        )
+    }
+
     fun findEventCalendarId(eventId: String): String? =
         if (eventId.isBlank() || !backend.hasWritePermission()) {
             null
@@ -445,62 +695,29 @@ internal class MobileCalendarExecutor(
         arguments: JSONObject,
         writableCalendarIds: Set<String>,
         defaultCalendarId: String? = null,
+        pinnedCalendarId: String? = null,
     ): MobileCalendarCreateInput {
         check(backend.hasWritePermission()) { "Calendar write permission not granted" }
         require(writableCalendarIds.isNotEmpty()) { "No writable calendars are shared with this agent" }
-        val titleRaw =
-            arguments.opt("title") as? String
-                ?: throw IllegalArgumentException("Event title is required (1..1000 chars)")
-        val title = titleRaw.trim()
-        require(title.isNotEmpty() && title.length <= 1000 && title.none(Char::isISOControl)) {
-            "Event title is required (1..1000 chars)"
-        }
-        val startRaw =
-            arguments.opt("start") as? String
-                ?: throw IllegalArgumentException("start is an ISO 8601 date and time with timezone")
-        val endRaw =
-            arguments.opt("end") as? String
-                ?: throw IllegalArgumentException("end is an ISO 8601 date and time with timezone")
-        val start = parseIsoInstantWithTimezone(startRaw, "start")
-        val end = parseIsoInstantWithTimezone(endRaw, "end")
-        require(end.isAfter(start)) { "end must be after start" }
-        val notes = parseOptionalStringField(arguments, "notes", allowNewline = true)
-        val location = parseOptionalStringField(arguments, "location", allowNewline = false)
-        val allDay =
-            if (!arguments.has("all_day") || arguments.isNull("all_day")) {
-                false
-            } else {
-                val rawAllDay = arguments.opt("all_day")
-                require(rawAllDay is Boolean) { "all_day must be true or false" }
-                rawAllDay
-            }
-        val rrule =
-            parseOptionalStringField(arguments, "rrule", allowNewline = false)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.also { CalendarRecurrenceRule.parse(it) }
-        val reminders = parseReminderMinutes(arguments)
-        val requestedCalendarId =
-            parseOptionalStringField(arguments, "calendar_id", allowNewline = false)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
+        val fields = parseCalendarCreateArguments(arguments)
         val targetCalendarId =
             resolveTargetWritableCalendar(
-                requested = requestedCalendarId,
+                requested = fields.requestedCalendarId,
                 writableCalendarIds = writableCalendarIds,
                 defaultCalendarId = defaultCalendarId,
+                pinnedCalendarId = pinnedCalendarId,
             )
         return MobileCalendarCreateInput(
-            title = title,
-            start = start,
-            end = end,
-            notes = notes,
-            location = location,
+            title = fields.title,
+            start = fields.start,
+            end = fields.end,
+            notes = fields.notes,
+            location = fields.location,
             calendarId = targetCalendarId,
-            allDay = allDay,
+            allDay = fields.allDay,
             timezone = zoneProvider(),
-            rrule = rrule,
-            reminderMinutes = reminders,
+            rrule = fields.rrule,
+            reminderMinutes = fields.reminderMinutes,
         )
     }
 
@@ -509,10 +726,11 @@ internal class MobileCalendarExecutor(
         arguments: JSONObject,
         writableCalendarIds: Set<String>,
         defaultCalendarId: String? = null,
+        pinnedCalendarId: String? = null,
         beforeCommit: () -> Unit = {},
         onCommitted: () -> Unit = {},
     ): JSONObject {
-        val input = preflightWireCreate(arguments, writableCalendarIds, defaultCalendarId)
+        val input = preflightWireCreate(arguments, writableCalendarIds, defaultCalendarId, pinnedCalendarId)
         val created = backend.createEvent(input, beforeCommit, onCommitted)
         return created.toWireJson().put("created", true)
     }
@@ -625,16 +843,9 @@ internal class MobileCalendarExecutor(
         arguments: JSONObject,
         key: String,
         allowNewline: Boolean,
-    ): String? {
-        if (!arguments.has(key) || arguments.isNull(key)) return null
-        val raw =
-            arguments.opt(key) as? String
-                ?: throw IllegalArgumentException("$key must be a string")
-        require(raw.none { it.isISOControl() && !(allowNewline && (it == '\n' || it == '\r')) }) {
-            "$key contains invalid control characters"
-        }
-        return raw
-    }
+    ): String? = parseCalendarOptionalStringField(arguments, key, allowNewline)
+
+    private fun parseReminderMinutes(arguments: JSONObject): List<Int> = parseCalendarReminderMinutes(arguments, "reminder_minutes")
 
     private fun parseRequestedCalendarIds(
         arguments: JSONObject,
@@ -672,11 +883,21 @@ internal class MobileCalendarExecutor(
         requested: String?,
         writableCalendarIds: Set<String>,
         defaultCalendarId: String?,
+        pinnedCalendarId: String? = null,
     ): String {
         val realWritable = backend.listCalendars(includeReadOnly = false)
         val realWritableIds = realWritable.mapTo(hashSetOf()) { it.id }
         val effectiveWritable = writableCalendarIds.intersect(realWritableIds)
         require(effectiveWritable.isNotEmpty()) { "No writable calendars are shared with this agent" }
+        if (pinnedCalendarId != null) {
+            if (requested != null && requested != pinnedCalendarId) {
+                throw PreWriteRefusalException("请求的目标日历与已确认目标不一致，未写入")
+            }
+            if (pinnedCalendarId !in effectiveWritable) {
+                throw PreWriteRefusalException("已确认的目标日历已不可用，未写入其他日历")
+            }
+            return pinnedCalendarId
+        }
         if (requested != null) {
             require(requested in effectiveWritable) {
                 "Calendar '$requested' is not shared for writing"
@@ -689,34 +910,12 @@ internal class MobileCalendarExecutor(
         if (effectiveWritable.size == 1) {
             return effectiveWritable.first()
         }
-        val primary = realWritable.singleOrNull { it.primary && it.id in effectiveWritable }
+        val effectiveCalendars = realWritable.filter { it.id in effectiveWritable }
+        val primary = reliableSinglePrimaryCalendar(effectiveCalendars)
         if (primary != null) return primary.id
         throw IllegalArgumentException(
             "Multiple writable calendars are shared; pass calendar_id from mobile_devices",
         )
-    }
-
-    private fun parseReminderMinutes(arguments: JSONObject): List<Int> {
-        if (!arguments.has("reminder_minutes") || arguments.isNull("reminder_minutes")) return emptyList()
-
-        fun parseIntMinutes(value: Any?): Int {
-            require(value is Number && value !is Boolean) {
-                "reminder_minutes must be an integer or list of integers"
-            }
-            val dbl = value.toDouble()
-            require(dbl.isFinite() && dbl == dbl.toInt().toDouble() && dbl.toInt() in 0..40_320) {
-                "reminder_minutes must be whole numbers between 0 and 40320"
-            }
-            return dbl.toInt()
-        }
-        val raw = arguments.get("reminder_minutes")
-        val list =
-            when (raw) {
-                is Number -> listOf(parseIntMinutes(raw))
-                is JSONArray -> List(raw.length()) { idx -> parseIntMinutes(raw.opt(idx)) }
-                else -> throw IllegalArgumentException("reminder_minutes must be an integer or list of integers")
-            }
-        return list.distinct().sorted()
     }
 }
 

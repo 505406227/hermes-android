@@ -163,7 +163,7 @@ internal fun MobileActionControls(
         }) { Text(calendar.label) }
     }
     Text(
-        "单次提醒与倒计时使用本应用的通知，不更改系统闹钟。静音、关机、重启或撤销权限可能影响提醒。",
+        "应用提醒（单次或按星期重复）与倒计时使用本应用的通知，不更改系统闹钟。静音、关机、重启或撤销权限可能影响提醒。",
         style = MaterialTheme.typography.bodySmall,
     )
     Text(
@@ -296,22 +296,19 @@ internal fun MobileReminderList(
         }) { Text(if (checking) "正在核对…" else "核对原账号和 Bot") }
     }
     for (item in snapshot.active) {
-        val description =
-            if (reveal) {
-                item.summary(
-                    ZoneId.systemDefault(),
-                    System.currentTimeMillis(),
-                    SystemClock.elapsedRealtime(),
-                )
-            } else {
-                "待提醒 · ${item.id}"
-            }
-        Text(description)
-        TextButton(onClick = { selected = item.id }) { Text("取消这条提醒") }
+        val presentation =
+            item.cancelPresentation(
+                revealed = reveal,
+                zone = ZoneId.systemDefault(),
+                now = System.currentTimeMillis(),
+                elapsed = SystemClock.elapsedRealtime(),
+            )
+        Text(presentation.rowText)
+        TextButton(onClick = { selected = item.id }) { Text(presentation.buttonLabel) }
         if (selected == item.id) {
             SettingsConfirmDialog(
-                title = "取消这条提醒？",
-                impact = description,
+                title = presentation.dialogTitle,
+                impact = presentation.dialogImpact,
                 confirmLabel = "确认取消",
                 cancelLabel = "保留",
                 destructive = true,

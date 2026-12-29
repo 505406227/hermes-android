@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -284,8 +287,85 @@ internal fun shouldTeardownConnectorOnScreenLock(
 internal class ChatForegroundActionConsent(
     val request: MobileClaimedRequest,
     val requireConfirmation: MobileGrantDecision.RequireConfirmation,
-    val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
+    val decision: CompletableDeferred<MobileForegroundActionDecision> = CompletableDeferred(),
 )
+
+@Composable
+internal fun MobileForegroundActionConfirmDialog(
+    host: String,
+    profile: String,
+    request: MobileClaimedRequest,
+    requireConfirmation: MobileGrantDecision.RequireConfirmation,
+    properties: DialogProperties,
+    onDecision: (MobileForegroundActionDecision) -> Unit,
+) {
+    SelfAppControlGuard.ProtectScreen()
+    val detailBody = requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: requireConfirmation.detail
+    val targets = requireConfirmation.review?.calendarTargets.orEmpty()
+    val requiresSelection = targets.size > 1
+    var selectedCalendarId by remember(request.id, targets) {
+        mutableStateOf(requireConfirmation.review?.preselectedCalendarId)
+    }
+    val selectedTarget = targets.firstOrNull { it.id == selectedCalendarId }
+    val topBody =
+        if (requiresSelection && requireConfirmation.review?.baseDetailsWithoutTarget != null) {
+            val targetSummary =
+                if (selectedTarget != null) {
+                    "已选目标日历 · ${selectedTarget.displayLabel}\n同步说明 · ${selectedTarget.syncConsequence}"
+                } else {
+                    "目标日历 · 请在下方选择要写入的日历（共 ${targets.size} 个可写日历）"
+                }
+            "${requireConfirmation.review.title}\n${requireConfirmation.review.baseDetailsWithoutTarget}\n$targetSummary"
+        } else {
+            detailBody
+        }
+    SettingsConfirmDialog(
+        title = "确认 $profile 执行「${describeMobileOperation(request.operation)}」？",
+        confirmLabel = "仅允许本次",
+        cancelLabel = "拒绝",
+        confirmEnabled = !requiresSelection || selectedCalendarId != null,
+        properties = properties,
+        body = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("$host · $profile\n\n$topBody")
+                if (requiresSelection) {
+                    targets.forEach { target ->
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .selectable(
+                                        selected = selectedCalendarId == target.id,
+                                        role = Role.RadioButton,
+                                        onClick = { selectedCalendarId = target.id },
+                                    ).padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = selectedCalendarId == target.id,
+                                onClick = null,
+                            )
+                            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                Text(target.displayLabel, style = MaterialTheme.typography.bodyMedium)
+                                Text(target.syncConsequence, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        onConfirm = {
+            onDecision(
+                MobileForegroundActionDecision(
+                    approved = true,
+                    selectedCalendarId =
+                        if (requiresSelection) selectedCalendarId else requireConfirmation.review?.preselectedCalendarId,
+                ),
+            )
+        },
+        onDismiss = { onDecision(MobileForegroundActionDecision(approved = false)) },
+    )
+}
 
 internal class ChatResultDeliveryPrompt(
     val capability: MobileCapability,
@@ -379,7 +459,7 @@ internal class MobileActionChat(
         // Close first. A concurrent response or positive button click cannot revive a revoked window.
         request.window.close()
         request.consent.stop()
-        request.pendingAction?.decision?.complete(false)
+        request.pendingAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
         request.pendingAction = null
         request.pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
         request.pendingDelivery = null
@@ -528,20 +608,13 @@ internal class MobileActionChat(
         }
         request.consent.Dialog(host, request.plan.profile)
         request.pendingAction?.let { fg ->
-            SelfAppControlGuard.ProtectScreen()
-            val detailBody = fg.requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: fg.requireConfirmation.detail
-            SettingsConfirmDialog(
-                title = "确认 ${request.plan.profile} 执行「${describeMobileOperation(fg.request.operation)}」？",
-                confirmLabel = "仅允许本次",
-                cancelLabel = "拒绝",
+            MobileForegroundActionConfirmDialog(
+                host = host,
+                profile = request.plan.profile,
+                request = fg.request,
+                requireConfirmation = fg.requireConfirmation,
                 properties = secureProps,
-                body = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text("$host · ${request.plan.profile}\n\n$detailBody")
-                    }
-                },
-                onConfirm = { fg.decision.complete(true) },
-                onDismiss = { fg.decision.complete(false) },
+                onDecision = { fg.decision.complete(it) },
             )
         }
         request.pendingDelivery?.let { prompt ->
@@ -793,9 +866,9 @@ internal fun rememberMobileActionChat(
                             }
                         }
                     },
-                    confirmForegroundAction = { req, requireConfirm ->
+                    confirmForegroundActionChoice = { req, requireConfirm ->
                         if (lifecycle.currentState != Lifecycle.State.RESUMED) {
-                            false
+                            MobileForegroundActionDecision(approved = false)
                         } else {
                             val consentRequest = ChatForegroundActionConsent(req, requireConfirm)
                             request.pendingAction = consentRequest
@@ -937,7 +1010,7 @@ internal fun ForegroundMobileGrantReceiver(
                     deliveryWindow.incrementAndGet()
                     pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
                     pendingDelivery = null
-                    pendingAction?.decision?.complete(false)
+                    pendingAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
                     pendingAction = null
                     maybeHandoffToBackground()
                 }
@@ -950,7 +1023,7 @@ internal fun ForegroundMobileGrantReceiver(
                     deliveryWindow.incrementAndGet()
                     pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
                     pendingDelivery = null
-                    pendingAction?.decision?.complete(false)
+                    pendingAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
                     pendingAction = null
                 }
             }
@@ -961,7 +1034,7 @@ internal fun ForegroundMobileGrantReceiver(
             lock.close()
             pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
             pendingDelivery = null
-            pendingAction?.decision?.complete(false)
+            pendingAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
             pendingAction = null
             maybeHandoffToBackground()
         }
@@ -1055,9 +1128,9 @@ internal fun ForegroundMobileGrantReceiver(
                         }
                     }
                 },
-                confirmForegroundAction = { req, requireConfirm ->
+                confirmForegroundActionChoice = { req, requireConfirm ->
                     if (lifecycle.currentState != Lifecycle.State.RESUMED || deliveryWindow.get() != activeWindow) {
-                        false
+                        MobileForegroundActionDecision(approved = false)
                     } else {
                         val consentRequest = ChatForegroundActionConsent(req, requireConfirm)
                         pendingAction = consentRequest
@@ -1076,7 +1149,7 @@ internal fun ForegroundMobileGrantReceiver(
         } catch (_: Exception) {
             // Avoid spurious error toasts while passively mirroring foreground grants (e.g. Settings open).
         } finally {
-            pendingAction?.decision?.complete(false)
+            pendingAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
             pendingAction = null
             pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
             pendingDelivery = null
@@ -1088,20 +1161,13 @@ internal fun ForegroundMobileGrantReceiver(
             .toString()
             .removeSuffix("/")
     pendingAction?.let { fg ->
-        SelfAppControlGuard.ProtectScreen()
-        val detailBody = fg.requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: fg.requireConfirmation.detail
-        SettingsConfirmDialog(
-            title = "确认 $profile 执行「${describeMobileOperation(fg.request.operation)}」？",
-            confirmLabel = "仅允许本次",
-            cancelLabel = "拒绝",
+        MobileForegroundActionConfirmDialog(
+            host = host,
+            profile = profile,
+            request = fg.request,
+            requireConfirmation = fg.requireConfirmation,
             properties = secureProps,
-            body = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("$host · $profile\n\n$detailBody")
-                }
-            },
-            onConfirm = { fg.decision.complete(true) },
-            onDismiss = { fg.decision.complete(false) },
+            onDecision = { fg.decision.complete(it) },
         )
     }
     pendingDelivery?.let { prompt ->
