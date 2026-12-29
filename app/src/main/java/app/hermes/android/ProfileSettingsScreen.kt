@@ -1451,7 +1451,8 @@ internal fun SettingsServerExpandableCard(
                                 Modifier
                                     .fillMaxWidth()
                                     .testTag("site-signin-password")
-                                    .then(if (!showPassword) Modifier.semantics { password() } else Modifier),
+                                    .then(if (!showPassword) Modifier.semantics { password() } else Modifier)
+                                    .blockSecretCopyCut(active = !showPassword),
                             shape = RoundedCornerShape(16.dp),
                         )
                         HermesButton(

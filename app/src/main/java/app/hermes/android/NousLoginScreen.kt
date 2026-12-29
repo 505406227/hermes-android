@@ -551,7 +551,8 @@ internal fun NousLoginScreen(
                             Modifier
                                 .fillMaxWidth()
                                 .testTag("login-password")
-                                .then(if (!passwordVisible) Modifier.semantics { password() } else Modifier),
+                                .then(if (!passwordVisible) Modifier.semantics { password() } else Modifier)
+                                .blockSecretCopyCut(active = !passwordVisible),
                         label = { Text(hermesString(AppStringKey.START_PASSWORD)) },
                         singleLine = true,
                         enabled = !pending,

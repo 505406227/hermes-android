@@ -256,7 +256,7 @@ internal fun PhoneMcpPage(
                     OutlinedTextField(
                         value = secret,
                         onValueChange = {
-                            secret = it
+                            secret = sanitizeSingleLineSecretInput(it)
                             failed = false
                         },
                         singleLine = true,
@@ -265,7 +265,7 @@ internal fun PhoneMcpPage(
                         enabled = !busy,
                         shape = scheme,
                         label = { Text("访问密钥（可选）") },
-                        modifier = Modifier.fillMaxWidth().semantics { password() },
+                        modifier = Modifier.fillMaxWidth().semantics { password() }.blockSecretCopyCut(),
                     )
                     if (directory.needsCheck || rows == null && directory.failed) {
                         TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对服务列表") }

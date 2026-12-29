@@ -397,7 +397,7 @@ internal fun RelayEnrollmentDialog(
                 )
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it },
+                    onValueChange = { code = sanitizeSingleLineSecretInput(it) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -412,7 +412,7 @@ internal fun RelayEnrollmentDialog(
                         )
                     },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().semantics { password() },
+                    modifier = Modifier.fillMaxWidth().semantics { password() }.blockSecretCopyCut(),
                     label = { Text("一次性登记码") },
                 )
                 Row(

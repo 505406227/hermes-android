@@ -1714,7 +1714,8 @@ private fun AddCredentialPoolDialog(
             { apiKey = it },
             Modifier
                 .fillMaxWidth()
-                .then(if (!showKey) Modifier.semantics { password() } else Modifier),
+                .then(if (!showKey) Modifier.semantics { password() } else Modifier)
+                .blockSecretCopyCut(active = !showKey),
             label = { Text("API 密钥") },
             singleLine = true,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),

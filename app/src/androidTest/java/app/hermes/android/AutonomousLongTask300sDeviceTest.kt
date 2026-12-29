@@ -130,7 +130,7 @@ class AutonomousLongTask300sDeviceTest {
     private class GatewayLoopbackFixture(
         private val server: MockWebServer,
         private val client: OkHttpClient,
-        private val socketClient: WebSocket,
+        val socketClient: WebSocket,
         val transport: NativeGatewaySocket,
         val connection: NativeGatewayConnection,
         val submitCount: AtomicInteger,
@@ -787,7 +787,7 @@ class AutonomousLongTask300sDeviceTest {
                                     ),
                                 )
                                 withTimeout(5_000L) { beforeDropObserved.await() }
-                                ws.cancel()
+                                firstFixture?.socketClient?.cancel()
                             }
                         },
                     )

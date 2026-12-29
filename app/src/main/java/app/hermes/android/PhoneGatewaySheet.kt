@@ -1075,7 +1075,7 @@ internal fun PhoneGatewaySheet(
                             OutlinedTextField(
                                 value = secret,
                                 onValueChange = {
-                                    secret = it
+                                    secret = sanitizeSingleLineSecretInput(it)
                                     problem = null
                                 },
                                 singleLine = true,
@@ -1096,7 +1096,7 @@ internal fun PhoneGatewaySheet(
                                     },
                                 shape = fieldShape,
                                 visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() },
+                                modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() }.blockSecretCopyCut(),
                                 keyboardOptions =
                                     KeyboardOptions(
                                         keyboardType = KeyboardType.Password,
@@ -1732,14 +1732,14 @@ internal fun PhoneLocalSetupPreview(
                     )
                     OutlinedTextField(
                         value = secret,
-                        onValueChange = { secret = it },
+                        onValueChange = { secret = sanitizeSingleLineSecretInput(it) },
                         singleLine = true,
                         label = {
                             Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
                         },
                         shape = fieldShape,
                         visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() },
+                        modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() }.blockSecretCopyCut(),
                         keyboardOptions =
                             KeyboardOptions(
                                 keyboardType = KeyboardType.Password,

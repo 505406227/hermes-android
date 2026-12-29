@@ -1520,14 +1520,24 @@ class PhoneStartupCacheDeviceTest {
                     .boundsInRoot.height
             ui.runOnIdle { useLargest.value = true }
             ui.waitUntil(5_000L) {
-                ui
-                    .onNodeWithText("scaled history line 1", substring = true)
-                    .fetchSemanticsNode()
-                    .boundsInRoot.height > baseHistoryHeight &&
+                val historyHeight =
                     ui
-                        .onNodeWithTag("local-cached-draft")
-                        .fetchSemanticsNode()
-                        .boundsInRoot.height > baseDraftHeight
+                        .onAllNodesWithText("scaled history line 1", substring = true)
+                        .fetchSemanticsNodes()
+                        .singleOrNull()
+                        ?.boundsInRoot
+                        ?.height
+                val draftHeight =
+                    ui
+                        .onAllNodesWithTag("local-cached-draft")
+                        .fetchSemanticsNodes()
+                        .singleOrNull()
+                        ?.boundsInRoot
+                        ?.height
+                historyHeight != null &&
+                    historyHeight > baseHistoryHeight &&
+                    draftHeight != null &&
+                    draftHeight > baseDraftHeight
             }
             ui.onNodeWithTag("local-cached-draft").assertIsDisplayed()
         }
