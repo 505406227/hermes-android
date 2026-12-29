@@ -4355,6 +4355,7 @@ private fun ParityMobileGrantsRoute(
         }
     var availableCalendars by remember(activeProfile) { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
     var availableFolderRoots by remember(dashboardAccount, activeProfile) { mutableStateOf<List<String>>(emptyList()) }
+    var calendarMigrationError by remember(subject, activeProfile) { mutableStateOf<String?>(null) }
     var policySyncJob by remember(subject, localCalendarSubject) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     suspend fun refreshLocalTargets() {
@@ -4391,21 +4392,35 @@ private fun ParityMobileGrantsRoute(
 
     LaunchedEffect(subject, dashboardAccount, activeProfile, enrollmentRefreshTick, showPairingPanel, resume) {
         if (subject != null && api.phone != null) {
-            val migrated =
+            val migration =
                 withContext(Dispatchers.IO) {
                     cancellableRunCatching {
                         consolidateLocalCalendarGrantsIntoEnrolled(mobileGrantStore, mobileCoordinator, subject)
-                    }.getOrDefault(0)
+                    }
                 }
-            if (migrated > 0) {
-                cancellableRunCatching { api.nativeGateway.updatePhoneAccess(activeProfile) }
+            val migrationErr = migration.exceptionOrNull()
+            if (migrationErr != null) {
+                calendarMigrationError = "旧的本机日历授权未能自动合并，请检查授权记录后再试。"
+            } else {
+                calendarMigrationError = null
+                if ((migration.getOrNull() ?: 0) > 0) {
+                    cancellableRunCatching { api.nativeGateway.updatePhoneAccess(activeProfile) }
+                }
             }
+        } else {
+            calendarMigrationError = null
         }
         refreshLocalTargets()
     }
 
     ProfileSettingsLayout("手机能力授权与执行账本", onBack) {
         if (subject != null) {
+            calendarMigrationError?.let { msg ->
+                SettingsNoticeCard(
+                    text = msg,
+                    tone = HermesBadgeTone.Warning,
+                )
+            }
             MobileGrantPolicyOverview(
                 subject = subject,
                 store = mobileGrantStore,

@@ -992,8 +992,8 @@ internal fun LocalCalendarOnlyGrantsSection(
             store
                 .activeGrantsFor(subject, currentNow)
                 .filter { it.capability == MobileCapability.CALENDAR }
+                .sortedByDescending { it.duration == MobileGrantDuration.DENY }
         }
-    val primary = calendarGrants.firstOrNull { it.duration == MobileGrantDuration.DENY } ?: calendarGrants.firstOrNull()
     val permissionController =
         rememberMobileGrantPermissionController(
             probeHealthConnect = false,
@@ -1033,21 +1033,20 @@ internal fun LocalCalendarOnlyGrantsSection(
             }
         }
 
-    val statusBadge: Pair<String, HermesBadgeTone>? =
+    fun statusBadgeFor(grant: MobileCapabilityGrant): Pair<String, HermesBadgeTone> =
         when {
-            primary == null -> null
-            primary.duration == MobileGrantDuration.DENY -> "已禁止" to HermesBadgeTone.Danger
-            primary.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled = true) ->
+            grant.duration == MobileGrantDuration.DENY -> "已禁止" to HermesBadgeTone.Danger
+            grant.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled = true) ->
                 "旧规则" to HermesBadgeTone.Warning
             evaluateCapabilityPermissionItems(
                 capability = MobileCapability.CALENDAR,
-                selectedOperations = primary.effectiveSupportedOperations(localCalendarHandlerEnabled = true),
-                dataScope = primary.dataScope,
-                allowBackground = primary.allowBackground,
+                selectedOperations = grant.effectiveSupportedOperations(localCalendarHandlerEnabled = true),
+                dataScope = grant.dataScope,
+                allowBackground = grant.allowBackground,
                 snapshot = permissionController.snapshot,
             ).any { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED } ->
                 "去授权" to HermesBadgeTone.Warning
-            primary.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE -> "已开启" to HermesBadgeTone.Success
+            grant.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE -> "已开启" to HermesBadgeTone.Success
             else -> "按需确认" to HermesBadgeTone.Primary
         }
 
@@ -1055,7 +1054,9 @@ internal fun LocalCalendarOnlyGrantsSection(
         modifier = Modifier.fillMaxWidth().testTag("local-calendar-only-grants-section"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        SettingsSectionHeader("本机日历授权")
+        SettingsSectionHeader(
+            if (calendarGrants.size > 1) "本机日历授权（${calendarGrants.size}）" else "本机日历授权",
+        )
         if (storeUnreadable) {
             SettingsNoticeCard(
                 text = "本机日历授权记录已损坏，当前已停用修改。请前往「手机共享」页手动重置后再重新授权。",
@@ -1063,38 +1064,82 @@ internal fun LocalCalendarOnlyGrantsSection(
             )
         }
         SettingsSegmentedGroup {
-            ProfileSettingsRow(
-                title = MobileCapability.CALENDAR.label,
-                value =
-                    if (primary != null) {
-                        formatCompactGrantedSummary(
-                            MobileCapability.CALENDAR,
-                            primary,
-                            currentNow,
-                            localCalendarHandlerEnabled = true,
-                        )
-                    } else {
-                        shortCapabilityHint(MobileCapability.CALENDAR, localCalendarHandlerEnabled = true)
+            if (calendarGrants.isEmpty()) {
+                ProfileSettingsRow(
+                    title = MobileCapability.CALENDAR.label,
+                    value = shortCapabilityHint(MobileCapability.CALENDAR, localCalendarHandlerEnabled = true),
+                    iconRes = capabilityIcon(MobileCapability.CALENDAR),
+                    index = 0,
+                    count = 1,
+                    modifier = Modifier.testTag("local-calendar-only-grant-row"),
+                    onClick = {
+                        if (!storeUnreadable) {
+                            saveError = null
+                            editingGrant = null
+                            editing = true
+                        }
                     },
-                iconRes = capabilityIcon(MobileCapability.CALENDAR),
-                index = 0,
-                count = 1,
-                trailing =
-                    statusBadge?.let { (label, tone) ->
-                        {
+                )
+            } else {
+                calendarGrants.forEachIndexed { idx, grant ->
+                    val (label, tone) = statusBadgeFor(grant)
+                    ProfileSettingsRow(
+                        title = MobileCapability.CALENDAR.label,
+                        value =
+                            formatCompactGrantedSummary(
+                                MobileCapability.CALENDAR,
+                                grant,
+                                currentNow,
+                                localCalendarHandlerEnabled = true,
+                            ),
+                        iconRes = capabilityIcon(MobileCapability.CALENDAR),
+                        index = idx,
+                        count = calendarGrants.size,
+                        destructive = grant.duration == MobileGrantDuration.DENY,
+                        trailing = {
                             HermesTonalBadge(
                                 text = label,
                                 tone = tone,
                                 tabular = false,
                             )
-                        }
-                    },
-                modifier = Modifier.testTag("local-calendar-only-grant-row"),
+                        },
+                        modifier =
+                            Modifier.testTag(
+                                if (idx == 0) {
+                                    "local-calendar-only-grant-row"
+                                } else {
+                                    "local-calendar-only-grant-row-${grant.grantId}"
+                                },
+                            ),
+                        onClick = {
+                            if (!storeUnreadable) {
+                                saveError = null
+                                editingGrant = grant
+                                editing = true
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        if (calendarGrants.size > 1 && !storeUnreadable) {
+            HermesButton(
+                text = "撤销全部日历授权",
+                style = HermesButtonStyle.Text,
                 onClick = {
-                    if (!storeUnreadable) {
+                    val now = nowWallMs()
+                    val revokeErr =
+                        runCatching {
+                            coordinator.revokeCapability(subject, MobileCapability.CALENDAR, now)
+                        }.exceptionOrNull()
+                    if (revokeErr != null) {
+                        saveError = revokeFailureMessage(revokeErr)
+                    } else {
                         saveError = null
-                        editingGrant = primary
-                        editing = true
+                        editingGrant = null
+                        editing = false
+                        revision++
+                        onPolicyChanged()
                     }
                 },
             )

@@ -1403,13 +1403,33 @@ internal class NativeGateway private constructor(
                             serverOrigin = serverOrigin,
                             calendarSubjectProvider = {
                                 if (grantStore != null) {
-                                    resolveActiveCalendarSubject(
-                                        account,
-                                        bot,
-                                        serverOrigin,
-                                        grantStore,
-                                        localCalendarHandlerEnabled = true,
-                                    )
+                                    val preferredDeviceId =
+                                        family.storage?.let { storage ->
+                                            runCatching {
+                                                MobileRegistration(app, storage, bot, previous = false).activeDeviceId
+                                            }.getOrNull()
+                                        }
+                                    val consolidationOk =
+                                        if (!preferredDeviceId.isNullOrBlank()) {
+                                            val enrolled = MobileGrantSubject(serverOrigin, account, preferredDeviceId, bot)
+                                            runCatching {
+                                                consolidateLocalCalendarGrantsIntoEnrolled(grantStore, coordinator = null, enrolled)
+                                            }.isSuccess
+                                        } else {
+                                            true
+                                        }
+                                    if (!consolidationOk) {
+                                        null
+                                    } else {
+                                        resolveActiveCalendarSubject(
+                                            account,
+                                            bot,
+                                            serverOrigin,
+                                            grantStore,
+                                            localCalendarHandlerEnabled = true,
+                                            preferredDeviceId = preferredDeviceId,
+                                        )
+                                    }
                                 } else {
                                     null
                                 }
