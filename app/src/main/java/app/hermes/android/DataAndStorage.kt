@@ -307,8 +307,7 @@ internal enum class StorageSection {
 }
 
 private const val LEGACY_RECORDS_SCOPE_NOTE =
-    "仅清理当前账号中已迁移完成或已不再使用的本机旧记录。" +
-        "正常聊天、旧版会话、草稿、待发消息、只读归档、尚未迁移的数据、无法识别的新版数据及服务器记录都会保留。"
+    "仅清理当前账号中已不再使用的本机旧记录；聊天、草稿、待发消息、归档和服务器记录都会保留。"
 
 internal fun formatLegacyRecordsSizeSummary(
     itemCount: Int,
@@ -371,14 +370,9 @@ private fun LegacyRecordsRows(
             )
         } else if (review != null && !review.incomplete) {
             Text(
-                "暂无可清理的升级遗留旧记录",
+                "暂无可清理的旧记录",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("legacy-records-empty"),
-            )
-            Text(
-                LEGACY_RECORDS_SCOPE_NOTE,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             HermesButton(
                 text = "清理旧记录",
@@ -425,7 +419,7 @@ internal fun formatLegacyRecordsPreviewText(
         }
         appendLine("以上大小仅统计所选条目或文件本身，不承诺系统等量释放可用空间。")
         append(
-            "不会删除正常聊天、旧版会话、草稿、待发消息、只读归档、尚未迁移的数据、无法识别的新版数据、" +
+            "不会删除正常聊天、旧版会话、草稿、待发消息、只读归档、" +
                 "登录账号、其他账号或助手数据，也不会影响服务器记录。",
         )
     }
@@ -888,7 +882,7 @@ private fun StorageContent(
                                 result.removedItems == 0 &&
                                     result.protectedOrChangedItems == 0 &&
                                     result.failedItems == 0 ->
-                                    "暂无可清理的升级遗留旧记录"
+                                    "暂无可清理的旧记录"
                                 else ->
                                     buildList {
                                         if (result.removedItems > 0) add("已清理 ${result.removedItems} 项旧记录$removedDetail")

@@ -84,6 +84,8 @@ internal class SessionFeedback(
     val current get() = issues.firstOrNull() ?: brief
     val count get() = issues.size
 
+    fun hasIssue(issue: SessionIssue): Boolean = issues.any { it.issue == issue }
+
     fun pendingReviewIds() =
         issues
             .filter {

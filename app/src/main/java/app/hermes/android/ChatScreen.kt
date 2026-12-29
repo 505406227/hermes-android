@@ -100,11 +100,22 @@ internal fun hasPreservedComposerDraft(
     hasRewriteText: Boolean,
 ): Boolean = text.isNotEmpty() || hasAttachments || hasQueuedPrompts || hasRewriteText
 
+internal fun isDraftPersistenceConfirmed(
+    hasComposerContent: Boolean,
+    composerConfirmed: Boolean,
+    hasRewrite: Boolean,
+    rewriteConfirmed: Boolean,
+): Boolean =
+    (hasComposerContent || hasRewrite) &&
+        (!hasComposerContent || composerConfirmed) &&
+        (!hasRewrite || rewriteConfirmed)
+
 internal fun shouldShowRevokedDraftNotice(
     allowHistory: Boolean,
     allowDraft: Boolean,
     hasPreservedDraft: Boolean,
-): Boolean = !allowHistory && !allowDraft && hasPreservedDraft
+    draftPersistenceConfirmed: Boolean,
+): Boolean = !allowHistory && !allowDraft && hasPreservedDraft && draftPersistenceConfirmed
 
 internal fun revokedBotDraftReassurance(locale: HermesLocale = HermesLocale.ZH_CN): String =
     when (locale) {
@@ -1215,12 +1226,16 @@ internal fun ChatScreen(
                                 hasAttachments = session.draftAttachments.isNotEmpty(),
                                 hasQueuedPrompts =
                                     session.queue.entries.isNotEmpty() ||
-                                        session.queue.steering != null ||
-                                        session.queue.draftReferences != null ||
-                                        session.queue.draftReply != null,
+                                        session.queue.steering != null,
                                 hasRewriteText = session.rewriteText != null,
                             )
-                        if (shouldShowRevokedDraftNotice(allowHistory, allowDraft, hasPreservedDraft)) {
+                        if (shouldShowRevokedDraftNotice(
+                                allowHistory = allowHistory,
+                                allowDraft = allowDraft,
+                                hasPreservedDraft = hasPreservedDraft,
+                                draftPersistenceConfirmed = session.hasConfirmedPersistedDraft,
+                            )
+                        ) {
                             Text(
                                 text = revokedBotDraftReassurance(LocalHermesLocale.current),
                                 style = typography.bodySmall,

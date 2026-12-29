@@ -26,14 +26,137 @@ class UxPolish1276Test {
         assertTrue(hasPreservedComposerDraft("", hasAttachments = false, hasQueuedPrompts = true, hasRewriteText = false))
         assertTrue(hasPreservedComposerDraft("", hasAttachments = false, hasQueuedPrompts = false, hasRewriteText = true))
 
-        assertTrue(shouldShowRevokedDraftNotice(allowHistory = false, allowDraft = false, hasPreservedDraft = true))
-        assertFalse(shouldShowRevokedDraftNotice(allowHistory = false, allowDraft = false, hasPreservedDraft = false))
-        assertFalse(shouldShowRevokedDraftNotice(allowHistory = false, allowDraft = true, hasPreservedDraft = true))
-        assertFalse(shouldShowRevokedDraftNotice(allowHistory = true, allowDraft = false, hasPreservedDraft = true))
+        assertTrue(
+            shouldShowRevokedDraftNotice(
+                allowHistory = false,
+                allowDraft = false,
+                hasPreservedDraft = true,
+                draftPersistenceConfirmed = true,
+            ),
+        )
+        assertFalse(
+            shouldShowRevokedDraftNotice(
+                allowHistory = false,
+                allowDraft = false,
+                hasPreservedDraft = true,
+                draftPersistenceConfirmed = false,
+            ),
+        )
+        assertFalse(
+            shouldShowRevokedDraftNotice(
+                allowHistory = false,
+                allowDraft = false,
+                hasPreservedDraft = false,
+                draftPersistenceConfirmed = true,
+            ),
+        )
+        assertFalse(
+            shouldShowRevokedDraftNotice(
+                allowHistory = false,
+                allowDraft = true,
+                hasPreservedDraft = true,
+                draftPersistenceConfirmed = true,
+            ),
+        )
+        assertFalse(
+            shouldShowRevokedDraftNotice(
+                allowHistory = true,
+                allowDraft = false,
+                hasPreservedDraft = true,
+                draftPersistenceConfirmed = true,
+            ),
+        )
 
         assertEquals("草稿已保留在本机", revokedBotDraftReassurance(HermesLocale.ZH_CN))
         assertEquals("Your draft is saved on this device.", revokedBotDraftReassurance(HermesLocale.EN))
         assertEquals("تم الاحتفاظ بمسودتك على هذا الجهاز.", revokedBotDraftReassurance(HermesLocale.AR))
+    }
+
+    @Test
+    fun confirmedRevokedDraftExcludesQuoteOnlyDetachedFailedAndPendingReturns() {
+        val quoteOnly =
+            ComposerQueue(
+                draftReferences = ReferenceSelection(ReferenceTarget("rose", "proj", "s1"), listOf(SessionReference("r1", "doc"))),
+                draftReply = DraftReply("rose", "s1", MessageReply("assistant", "quoted", rowId = 1L, messageId = null)),
+            )
+        assertFalse(
+            hasPreservedComposerDraft(
+                text = "",
+                hasAttachments = false,
+                hasQueuedPrompts = quoteOnly.entries.isNotEmpty() || quoteOnly.steering != null,
+                hasRewriteText = false,
+            ),
+        )
+        // Detached session without a bound draft store must never claim persistence.
+        val detached = SessionState("detached").apply { input = "unsaved" }
+        assertFalse(detached.hasConfirmedPersistedDraft)
+        assertFalse(
+            shouldShowRevokedDraftNotice(
+                allowHistory = false,
+                allowDraft = false,
+                hasPreservedDraft = true,
+                draftPersistenceConfirmed = detached.hasConfirmedPersistedDraft,
+            ),
+        )
+        // Pending returned draft or active DraftStore issue must suppress the notice.
+        val pendingReturn = SessionState("pending")
+        pendingReturn.showReturnedDraft(NewChatDraft(ComposerQueue(), "returned", emptyList()))
+        assertFalse(pendingReturn.hasConfirmedPersistedDraft)
+        val failed = SessionState("failed")
+        failed.feedback.report(SessionIssue.DraftStore, "save failed", "queue")
+        assertFalse(failed.hasConfirmedPersistedDraft)
+    }
+
+    @Test
+    fun draftPersistenceConfirmationRequiresEveryNonEmptyDraftKind() {
+        assertFalse(
+            isDraftPersistenceConfirmed(
+                hasComposerContent = false,
+                composerConfirmed = false,
+                hasRewrite = false,
+                rewriteConfirmed = false,
+            ),
+        )
+        assertTrue(
+            isDraftPersistenceConfirmed(
+                hasComposerContent = true,
+                composerConfirmed = true,
+                hasRewrite = false,
+                rewriteConfirmed = false,
+            ),
+        )
+        assertTrue(
+            isDraftPersistenceConfirmed(
+                hasComposerContent = false,
+                composerConfirmed = false,
+                hasRewrite = true,
+                rewriteConfirmed = true,
+            ),
+        )
+        assertFalse(
+            isDraftPersistenceConfirmed(
+                hasComposerContent = true,
+                composerConfirmed = false,
+                hasRewrite = true,
+                rewriteConfirmed = true,
+            ),
+        )
+        assertFalse(
+            isDraftPersistenceConfirmed(
+                hasComposerContent = true,
+                composerConfirmed = true,
+                hasRewrite = true,
+                rewriteConfirmed = false,
+            ),
+        )
+        assertTrue(
+            isDraftPersistenceConfirmed(
+                hasComposerContent = true,
+                composerConfirmed = true,
+                hasRewrite = true,
+                rewriteConfirmed = true,
+            ),
+        )
     }
 
     @Test
@@ -68,6 +191,8 @@ class UxPolish1276Test {
         assertFalse(preview.contains("逻辑记录大小"))
         assertFalse(preview.contains("旧单槽会话"))
         assertFalse(preview.contains("未知新格式"))
+        assertFalse(preview.contains("无法识别的新版数据"))
+        assertFalse(preview.contains("尚未迁移的数据"))
         assertFalse(preview.contains("文件记录约"))
     }
 }

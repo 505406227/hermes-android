@@ -803,6 +803,14 @@ private fun clearDraftBlocking(prefs: SharedPreferences) {
 class SessionState(
     val key: String,
 ) : LoadMoreHost {
+    private data class ConfirmedComposerSnapshot(
+        val store: ComposerDraftStore,
+        val slot: String,
+        val text: String,
+        val attachments: List<ComposerAttachment>,
+        val queue: ComposerQueue,
+    )
+
     internal var archivedKnown by mutableStateOf(false)
     internal var botProfile by mutableStateOf<String?>(null)
     internal var hostedRoomKey: String? = null
@@ -901,6 +909,11 @@ class SessionState(
     private var stagedInput = ""
     internal var awaitingDraftCommit = false
         private set
+    private var draftCommitPending by mutableStateOf(false)
+    private var uncommittedEditorApply by mutableStateOf(false)
+    private var uncommittedRewriteApply by mutableStateOf(false)
+    private var confirmedComposer by mutableStateOf<ConfirmedComposerSnapshot?>(null)
+    private var confirmedRewrite by mutableStateOf<Triple<ComposerDraftStore, String, String>?>(null)
     private var inputDraftStore: ComposerDraftStore? = null
     private var inputSlot: String? = null
     internal var rewrite by mutableStateOf<InlineRewrite?>(null)
@@ -917,9 +930,22 @@ class SessionState(
         val text = edit.editor.text.toString()
         val reply = edit.originalReply?.takeIf { text.isNotEmpty() }
         if (!sync && text == rewriteText && reply == rewriteReply) return true
-        if (inputDraftStore?.writeRewrite(composerSlot, text, sync, reply) == false) return false
+        val store = inputDraftStore
+        val slot = composerSlot
+        if (store?.writeRewrite(slot, text, sync, reply) == false) {
+            confirmedRewrite = null
+            if (!sync) uncommittedRewriteApply = true
+            return false
+        }
         rewriteText = text.takeIf { it.isNotEmpty() }
         rewriteReply = reply
+        if (sync && store != null) {
+            uncommittedRewriteApply = false
+            confirmedRewrite = if (text.isNotEmpty()) Triple(store, slot, text) else null
+        } else {
+            uncommittedRewriteApply = true
+            confirmedRewrite = null
+        }
         return true
     }
 
@@ -936,7 +962,10 @@ class SessionState(
         rewrite = null
         rewriteText = null
         rewriteReply = null
-        inputDraftStore?.writeRewrite(composerSlot, null, sync = true)
+        confirmedRewrite = null
+        if (inputDraftStore?.writeRewrite(composerSlot, null, sync = true) == true) {
+            uncommittedRewriteApply = false
+        }
     }
 
     internal val composerSlot: String get() = inputSlot ?: newComposerSlot(botProfile)
@@ -965,8 +994,15 @@ class SessionState(
     internal fun recoverLegacyDraft(offer: LegacyDraftOffer): Boolean {
         if (offer != legacyDraftOffer() || queue.steering != null || holdingQueue || running) return false
         flushEditorDraft()
-        val next = inputDraftStore?.recoverLegacy(offer, queue) ?: return false
+        val store = inputDraftStore ?: return false
+        val next = store.recoverLegacy(offer, queue) ?: return false
         setSavedComposer(next)
+        confirmedComposer =
+            if (inputText.isEmpty() && draftAttachments.isEmpty() && !uncommittedEditorApply) {
+                inputSlot?.let { slot -> ConfirmedComposerSnapshot(store, slot, "", emptyList(), next) }
+            } else {
+                null
+            }
         return true
     }
 
@@ -978,6 +1014,45 @@ class SessionState(
     internal val hasComposerDraft by derivedStateOf(structuralEqualityPolicy()) {
         composerEditor.text.isNotEmpty() || draftAttachments.isNotEmpty() || queue != ComposerQueue() || rewriteText != null
     }
+    internal val hasConfirmedPersistedDraft: Boolean
+        get() {
+            if (draftCommitPending || awaitingDraftCommit || feedback.hasIssue(SessionIssue.DraftStore)) return false
+            val store = inputDraftStore ?: return false
+            val slot = inputSlot ?: return false
+            val hasComposerContent =
+                hasPreservedComposerDraft(
+                    text = composerEditor.text,
+                    hasAttachments = draftAttachments.isNotEmpty(),
+                    hasQueuedPrompts = queue.entries.isNotEmpty() || queue.steering != null,
+                    hasRewriteText = false,
+                )
+            val composerConfirmed =
+                hasComposerContent &&
+                    !uncommittedEditorApply &&
+                    confirmedComposer?.let { saved ->
+                        saved.store === store &&
+                            saved.slot == slot &&
+                            saved.text == inputText &&
+                            saved.attachments == draftAttachments &&
+                            saved.queue == queue
+                    } == true
+            val currentRewrite = rewriteText?.takeIf(String::isNotEmpty)
+            val hasRewrite = currentRewrite != null
+            val rewriteConfirmed =
+                hasRewrite &&
+                    !uncommittedRewriteApply &&
+                    confirmedRewrite?.let { saved ->
+                        saved.first === store &&
+                            saved.second == slot &&
+                            saved.third == currentRewrite
+                    } == true
+            return isDraftPersistenceConfirmed(
+                hasComposerContent = hasComposerContent,
+                composerConfirmed = composerConfirmed,
+                hasRewrite = hasRewrite,
+                rewriteConfirmed = rewriteConfirmed,
+            )
+        }
     internal var holdingQueue by mutableStateOf(false)
         private set
     private var unsavedQueueOrder = false
@@ -1047,7 +1122,11 @@ class SessionState(
         val value = inputText
         if (value == stagedInput) return false
         // A partial text-only write cannot replace a pending return with attachments or references.
-        if (!awaitingDraftCommit) inputSlot?.let { inputDraftStore?.write(it, value) }
+        if (!awaitingDraftCommit) {
+            confirmedComposer = null
+            if (inputSlot != null && inputDraftStore != null) uncommittedEditorApply = true
+            inputSlot?.let { inputDraftStore?.write(it, value) }
+        }
         stagedInput = value
         return true
     }
@@ -1128,12 +1207,14 @@ class SessionState(
             queue = ComposerQueue()
             rewriteText = null
             rewriteReply = null
+            confirmedComposer = null
+            confirmedRewrite = null
             feedback.report(SessionIssue.DraftStore, "草稿归属与当前会话不符，已阻止读取", "owner")
             return
         }
         inputSlot = activeSlot
         if (store != null) {
-            store.absorbExternalDrafts(activeSlot)
+            val absorbed = store.absorbExternalDrafts(activeSlot)
             feedback.bind(store.readIssues(activeSlot))
             rewriteText = store.readRewrite(activeSlot)
             rewriteReply = store.readRewriteReply(activeSlot)
@@ -1141,6 +1222,19 @@ class SessionState(
             stagedInput = inputText
             draftAttachments = store.readAttachments(activeSlot)
             queue = store.readQueue(activeSlot, ::unverifiedQueue)
+            confirmedComposer =
+                if (absorbed && !uncommittedEditorApply) {
+                    ConfirmedComposerSnapshot(store, activeSlot, inputText, draftAttachments, queue)
+                } else {
+                    null
+                }
+            confirmedRewrite =
+                if (absorbed && !uncommittedRewriteApply) {
+                    rewriteText?.takeIf(String::isNotEmpty)?.let { Triple(store, activeSlot, it) }
+                } else {
+                    null
+                }
+            if (!absorbed) feedback.report(SessionIssue.DraftStore, "快捷回复草稿未能合并，请检查手机存储", "quick_reply")
             if (!moved) feedback.report(SessionIssue.DraftStore, "草稿转移未确认，请检查本机存储与原会话", "move")
             val transfer = queue.steering
             if (transfer != null && transfer.prompt.id != activeSteerId) {
@@ -1153,6 +1247,9 @@ class SessionState(
                     }
                 }
             }
+        } else {
+            confirmedComposer = null
+            confirmedRewrite = null
         }
     }
 
@@ -1165,7 +1262,7 @@ class SessionState(
         keyboardEdits.invalidate()
         inputDraftStore = store
         inputSlot = slot
-        store.absorbExternalDrafts(slot)
+        val absorbed = store.absorbExternalDrafts(slot)
         feedback.bind(store.readIssues(slot))
         rewriteText = store.readRewrite(slot)
         rewriteReply = store.readRewriteReply(slot)
@@ -1173,6 +1270,19 @@ class SessionState(
         stagedInput = inputText
         draftAttachments = store.readAttachments(slot)
         queue = store.readQueue(slot, ::unverifiedQueue)
+        confirmedComposer =
+            if (absorbed && !uncommittedEditorApply) {
+                ConfirmedComposerSnapshot(store, slot, inputText, draftAttachments, queue)
+            } else {
+                null
+            }
+        confirmedRewrite =
+            if (absorbed && !uncommittedRewriteApply) {
+                rewriteText?.takeIf(String::isNotEmpty)?.let { Triple(store, slot, it) }
+            } else {
+                null
+            }
+        if (!absorbed) feedback.report(SessionIssue.DraftStore, "快捷回复草稿未能合并，请检查手机存储", "quick_reply")
         unsavedQueueOrder = false
     }
 
@@ -1208,6 +1318,8 @@ class SessionState(
             stagedInput = absorbed.draft
             draftAttachments = absorbed.attachments
             queue = absorbed.queue
+            uncommittedEditorApply = false
+            confirmedComposer = ConfirmedComposerSnapshot(resolvedStore, slot, absorbed.draft, absorbed.attachments, absorbed.queue)
             unsavedQueueOrder = false
             feedback.resolve(SessionIssue.DraftStore, "quick_reply")
             verifyAutomaticQueue()
@@ -1241,6 +1353,9 @@ class SessionState(
         rewrite = null
         rewriteText = null
         rewriteReply = null
+        draftCommitPending = false
+        confirmedComposer = null
+        confirmedRewrite = null
         inputDraftStore = null
         inputSlot = null
         feedback.bind(emptyList())
@@ -1253,12 +1368,18 @@ class SessionState(
         attachments: List<ComposerAttachment> = draftAttachments,
     ): Boolean {
         val slot = inputSlot
-        if (slot != null && inputDraftStore?.save(slot, next, draft, attachments) == false) {
+        val store = inputDraftStore
+        if (slot != null && store != null && !store.save(slot, next, draft, attachments)) {
+            confirmedComposer = null
             feedback.report(SessionIssue.DraftStore, "待发消息未能保存，请检查手机存储", "queue")
             return false
         }
         feedback.resolve(SessionIssue.DraftStore, "queue")
         setSavedComposer(next, draft, attachments)
+        if (slot != null && store != null) {
+            uncommittedEditorApply = false
+            confirmedComposer = ConfirmedComposerSnapshot(store, slot, draft, attachments, next)
+        }
         verifyAutomaticQueue()
         return true
     }
@@ -1285,13 +1406,24 @@ class SessionState(
 
     internal fun showReturnedDraft(draft: NewChatDraft) {
         awaitingDraftCommit = true
+        draftCommitPending = true
         publishComposer(draft.queue.pauseWaiting(), draft.text, draft.files)
     }
 
     internal fun finishDraftReturn() {
         awaitingDraftCommit = false
+        draftCommitPending = false
         stagedInput = inputText
         feedback.resolve(SessionIssue.DraftStore, "returned")
+        val store = inputDraftStore
+        val slot = inputSlot
+        confirmedComposer =
+            if (store != null && slot != null) {
+                uncommittedEditorApply = false
+                ConfirmedComposerSnapshot(store, slot, inputText, draftAttachments, queue)
+            } else {
+                null
+            }
     }
 
     private fun publishComposer(
@@ -1299,6 +1431,7 @@ class SessionState(
         draft: String,
         attachments: List<ComposerAttachment>,
     ) {
+        confirmedComposer = null
         inputText = draft
         stagedInput = draft
         draftAttachments = attachments
@@ -1402,6 +1535,7 @@ class SessionState(
         setSavedComposer(ComposerQueue(), "", emptyList())
         rewriteText = null
         rewriteReply = null
+        confirmedRewrite = null
         return true
     }
 
