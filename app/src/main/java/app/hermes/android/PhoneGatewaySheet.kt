@@ -60,12 +60,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.SecureFlagPolicy
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesSegmentedControl
@@ -371,6 +373,67 @@ internal fun PhoneGatewaySheet(
     if (source?.api?.phone != null) {
         val scheme = MaterialTheme.colorScheme
         val running = phoneRunningDialogLabels(LocalHermesLocale.current)
+        val stackVertically = LocalDensity.current.fontScale >= 1.5f
+        if (stackVertically) {
+            Dialog(onDismissRequest = dashboard::dismissPhone) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = scheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            running.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                        )
+                        Text(
+                            running.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HermesButton(
+                                text = running.manage,
+                                onClick = { dashboard.leavePhone(true) },
+                                style = HermesButtonStyle.Primary,
+                                modifier = Modifier.fillMaxWidth().testTag("local-edit"),
+                                maxLines = Int.MAX_VALUE,
+                                centerWrappedLabel = true,
+                            )
+                            HermesButton(
+                                text = running.stop,
+                                onClick = { dashboard.leavePhone(false) },
+                                style = HermesButtonStyle.Danger,
+                                modifier = Modifier.fillMaxWidth().testTag("local-stop"),
+                                maxLines = Int.MAX_VALUE,
+                                centerWrappedLabel = true,
+                            )
+                            HermesButton(
+                                text = running.cancel,
+                                onClick = dashboard::dismissPhone,
+                                style = HermesButtonStyle.Tonal,
+                                modifier = Modifier.fillMaxWidth(),
+                                maxLines = Int.MAX_VALUE,
+                                centerWrappedLabel = true,
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
         AlertDialog(
             onDismissRequest = dashboard::dismissPhone,
             containerColor = scheme.surfaceContainerHigh,
@@ -387,6 +450,7 @@ internal fun PhoneGatewaySheet(
                     running.message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -399,6 +463,8 @@ internal fun PhoneGatewaySheet(
                         onClick = { dashboard.leavePhone(true) },
                         style = HermesButtonStyle.Primary,
                         modifier = Modifier.fillMaxWidth().testTag("local-edit"),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1025,8 +1091,13 @@ internal fun PhoneGatewaySheet(
                                     },
                                 shape = fieldShape,
                                 textObfuscationMode = TextObfuscationMode.Hidden,
-                                modifier = Modifier.fillMaxWidth().testTag("local-key"),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                                modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() },
+                                keyboardOptions =
+                                    KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        autoCorrectEnabled = false,
+                                        imeAction = ImeAction.Done,
+                                    ),
                             )
                             if (endpoint != null) {
                                 Text(
@@ -1661,8 +1732,13 @@ internal fun PhoneLocalSetupPreview(
                         },
                         shape = fieldShape,
                         textObfuscationMode = TextObfuscationMode.Hidden,
-                        modifier = Modifier.fillMaxWidth().testTag("local-key"),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() },
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done,
+                            ),
                     )
                 } else {
                     PhoneAccountProviderList(

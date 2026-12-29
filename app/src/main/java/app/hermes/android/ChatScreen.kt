@@ -63,11 +63,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -89,6 +92,26 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** 冷启动恢复已保存的阅读位置时，最多向前补拉的历史页数上限 */
 private const val MAX_RESTORE_PAGES = 6
+
+internal fun hasPreservedComposerDraft(
+    text: CharSequence,
+    hasAttachments: Boolean,
+    hasQueuedPrompts: Boolean,
+    hasRewriteText: Boolean,
+): Boolean = text.isNotEmpty() || hasAttachments || hasQueuedPrompts || hasRewriteText
+
+internal fun shouldShowRevokedDraftNotice(
+    allowHistory: Boolean,
+    allowDraft: Boolean,
+    hasPreservedDraft: Boolean,
+): Boolean = !allowHistory && !allowDraft && hasPreservedDraft
+
+internal fun revokedBotDraftReassurance(locale: HermesLocale = HermesLocale.ZH_CN): String =
+    when (locale) {
+        HermesLocale.EN -> "Your draft is saved on this device."
+        HermesLocale.AR -> "تم الاحتفاظ بمسودتك على هذا الجهاز."
+        else -> "草稿已保留在本机"
+    }
 
 // Use the same first line for the completed reply and its actions so the transcript stays put during persistence.
 private fun Modifier.replyActionLine(): Modifier = heightIn(min = HandTarget)
@@ -1180,7 +1203,38 @@ internal fun ChatScreen(
                 verticalArrangement = if (openingHistory) Arrangement.Top else Arrangement.Center,
             ) {
                 when {
-                    !allowHistory -> Text(historyBlockedMessage ?: REVOKED_BOT_HISTORY_ERROR, color = scheme.onSurfaceVariant)
+                    !allowHistory -> {
+                        Text(
+                            historyBlockedMessage ?: REVOKED_BOT_HISTORY_ERROR,
+                            color = scheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        val hasPreservedDraft =
+                            hasPreservedComposerDraft(
+                                text = session.composerEditor.text,
+                                hasAttachments = session.draftAttachments.isNotEmpty(),
+                                hasQueuedPrompts =
+                                    session.queue.entries.isNotEmpty() ||
+                                        session.queue.steering != null ||
+                                        session.queue.draftReferences != null ||
+                                        session.queue.draftReply != null,
+                                hasRewriteText = session.rewriteText != null,
+                            )
+                        if (shouldShowRevokedDraftNotice(allowHistory, allowDraft, hasPreservedDraft)) {
+                            Text(
+                                text = revokedBotDraftReassurance(LocalHermesLocale.current),
+                                style = typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier =
+                                    Modifier
+                                        .padding(top = 6.dp)
+                                        .fillMaxWidth()
+                                        .semantics { liveRegion = LiveRegionMode.Polite }
+                                        .testTag("revoked-bot-draft-preserved"),
+                            )
+                        }
+                    }
                     openingHistory ->
                         HermesShimmerChatBubbles(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),

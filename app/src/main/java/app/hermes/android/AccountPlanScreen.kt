@@ -4593,7 +4593,10 @@ private fun SubscriptionPreviewDialog(
         onDismiss = { if (!submitting) onDismiss() },
         properties = DialogProperties(dismissOnBackPress = !submitting, dismissOnClickOutside = !submitting),
         body = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text("目标方案: ${preview.targetTierName ?: targetId.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
                 dialogState.mismatchWarning?.let { warning ->
                     Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -4663,7 +4666,10 @@ private fun OneTimeTopUpDialog(
         onDismiss = { if (!submitting) onDismiss() },
         properties = DialogProperties(dismissOnBackPress = !submitting, dismissOnClickOutside = !submitting),
         body = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = formatPaymentMethodLabel(billing?.paymentMethod),
                     style = MaterialTheme.typography.bodySmall,
@@ -4758,7 +4764,10 @@ private fun AutoReloadConfigDialog(
         onDismiss = { if (!submitting) onDismiss() },
         properties = DialogProperties(dismissOnBackPress = !submitting, dismissOnClickOutside = !submitting),
         body = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

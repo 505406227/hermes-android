@@ -19,6 +19,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -1254,7 +1256,7 @@ private fun CatalogSetupDialog(
                     clearResult()
                     apiKey = it
                 },
-                Modifier.fillMaxWidth().testTag("catalog-api-key"),
+                Modifier.fillMaxWidth().testTag("catalog-api-key").semantics { password() },
                 enabled = !busy,
                 label = { Text(if (local) "API 密钥（可选）" else "API 密钥") },
                 supportingText = { Text(route.keyEnv) },
@@ -1464,7 +1466,7 @@ private fun CustomEndpointEditorDialog(
                 if (it.isNotBlank()) clearSavedKey = false
                 clearProbe()
             },
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().semantics { password() },
             enabled = !busy,
             label = { Text("API 密钥") },
             supportingText = {
@@ -1661,7 +1663,7 @@ private fun OAuthSessionDialog(
                     code = it
                     problem = null
                 },
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().semantics { password() },
                 enabled = !busy,
                 label = { Text("授权码或回调地址") },
                 singleLine = true,

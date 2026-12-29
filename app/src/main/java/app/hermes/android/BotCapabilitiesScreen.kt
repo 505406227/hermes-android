@@ -46,9 +46,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -685,6 +689,7 @@ private fun AddRemoteMcpDialog(
     var command by remember { mutableStateOf("") }
     var argsText by remember { mutableStateOf("") }
     var envText by remember { mutableStateOf("") }
+    var showEnv by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -742,9 +747,10 @@ private fun AddRemoteMcpDialog(
                             onValueChange = { bearerToken = it },
                             label = { Text("Bearer Token") },
                             visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                             singleLine = true,
                             enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().semantics { password() },
                         )
                     }
                 } else {
@@ -769,11 +775,24 @@ private fun AddRemoteMcpDialog(
                         value = envText,
                         onValueChange = { envText = it },
                         label = { Text("环境变量（每行 KEY=VALUE，可选）") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showEnv) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = false),
+                        trailingIcon = {
+                            TextButton(
+                                onClick = { showEnv = !showEnv },
+                                enabled = !busy,
+                                modifier =
+                                    Modifier.semantics {
+                                        stateDescription = if (showEnv) "环境变量可见" else "环境变量已隐藏"
+                                    },
+                            ) {
+                                Text(if (showEnv) "隐藏" else "显示", style = MaterialTheme.typography.labelMedium)
+                            }
+                        },
                         minLines = 2,
                         maxLines = 4,
                         enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = if (showEnv) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().semantics { password() },
                     )
                 }
             }

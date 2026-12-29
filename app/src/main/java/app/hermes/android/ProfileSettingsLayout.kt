@@ -171,6 +171,7 @@ internal fun SettingsConfirmDialog(
                             text = impact.orEmpty(),
                             style = MaterialTheme.typography.bodyMedium,
                             color = scheme.onSurfaceVariant,
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
                         )
                     }
                 }

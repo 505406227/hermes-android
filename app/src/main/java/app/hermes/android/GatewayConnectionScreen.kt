@@ -36,6 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -941,6 +944,7 @@ private fun GatewayConnectionEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                SecureDialogWindowEffect()
                 if (initial.id == null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(GatewayConnectionKind.URL, GatewayConnectionKind.SSH).forEach { option ->
@@ -1075,7 +1079,8 @@ private fun GatewayConnectionEditorDialog(
                     label = { Text(if (initial.keepExistingToken) "替换会话令牌（留空则保留现有）" else "会话令牌（可选）") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    modifier = Modifier.fillMaxWidth().semantics { password() },
                 )
                 if (initial.id != null && initial.keepExistingToken && token.isBlank()) {
                     Row(
@@ -1097,77 +1102,105 @@ private fun GatewayConnectionEditorDialog(
             }
         },
         confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = "取消",
-                    onClick = onDismiss,
-                    style = HermesButtonStyle.Tonal,
-                    enabled = !submitting,
-                    modifier = Modifier.weight(1f),
-                )
-                HermesButton(
-                    text = if (submitting) "保存中…" else "保存",
-                    enabled = !submitting,
-                    style = HermesButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val trimmedLabel = label.trim()
-                        if (trimmedLabel.isEmpty()) {
-                            validationError = "请输入连接名称"
-                            return@HermesButton
-                        }
-                        val draft =
-                            runCatching {
-                                val normalizedUrl =
-                                    if (kind == GatewayConnectionKind.URL || kind == GatewayConnectionKind.CLOUD) {
-                                        when (
-                                            val parsed =
-                                                enteredDashboardAddress(
-                                                    input = url.trim(),
-                                                    allowConfirmedPrivateHttp = allowConfirmedPrivate,
-                                                )
-                                        ) {
-                                            is DashboardServerInput.Valid -> parsed.server.display
-                                            is DashboardServerInput.Invalid -> throw IllegalArgumentException(parsed.message)
-                                        }
-                                    } else {
-                                        url.trim().ifEmpty { null }
-                                    }
-                                val sshCfg =
-                                    if (kind == GatewayConnectionKind.SSH) {
-                                        validateGatewaySshConfig(
-                                            GatewaySshConfig(
-                                                host = sshHost,
-                                                port = sshPort.toIntOrNull() ?: 22,
-                                                username = sshUser.ifBlank { null },
-                                                remotePort = sshRemotePort.toIntOrNull(),
-                                                identityFile = sshIdentityFile.ifBlank { null },
-                                                proxyJump = sshProxyJump.ifBlank { null },
-                                            ),
+            val stackVertically = LocalDensity.current.fontScale >= 1.5f
+            val saveAction: () -> Unit = save@{
+                val trimmedLabel = label.trim()
+                if (trimmedLabel.isEmpty()) {
+                    validationError = "请输入连接名称"
+                    return@save
+                }
+                val draft =
+                    runCatching {
+                        val normalizedUrl =
+                            if (kind == GatewayConnectionKind.URL || kind == GatewayConnectionKind.CLOUD) {
+                                when (
+                                    val parsed =
+                                        enteredDashboardAddress(
+                                            input = url.trim(),
+                                            allowConfirmedPrivateHttp = allowConfirmedPrivate,
                                         )
-                                    } else {
-                                        null
-                                    }
-                                GatewayConnectionDraft(
-                                    id = initial.id,
-                                    label = trimmedLabel,
-                                    kind = kind,
-                                    url = normalizedUrl,
-                                    token = token.trim().ifEmpty { null },
-                                    ssh = sshCfg,
-                                    keepExistingToken = keepExistingToken,
-                                    allowConfirmedPrivateHttp = allowConfirmedPrivate,
-                                )
-                            }.getOrElse {
-                                validationError = it.message ?: "请检查输入内容"
-                                return@HermesButton
+                                ) {
+                                    is DashboardServerInput.Valid -> parsed.server.display
+                                    is DashboardServerInput.Invalid -> throw IllegalArgumentException(parsed.message)
+                                }
+                            } else {
+                                url.trim().ifEmpty { null }
                             }
-                        onSave(draft)
-                    },
-                )
+                        val sshCfg =
+                            if (kind == GatewayConnectionKind.SSH) {
+                                validateGatewaySshConfig(
+                                    GatewaySshConfig(
+                                        host = sshHost,
+                                        port = sshPort.toIntOrNull() ?: 22,
+                                        username = sshUser.ifBlank { null },
+                                        remotePort = sshRemotePort.toIntOrNull(),
+                                        identityFile = sshIdentityFile.ifBlank { null },
+                                        proxyJump = sshProxyJump.ifBlank { null },
+                                    ),
+                                )
+                            } else {
+                                null
+                            }
+                        GatewayConnectionDraft(
+                            id = initial.id,
+                            label = trimmedLabel,
+                            kind = kind,
+                            url = normalizedUrl,
+                            token = token.trim().ifEmpty { null },
+                            ssh = sshCfg,
+                            keepExistingToken = keepExistingToken,
+                            allowConfirmedPrivateHttp = allowConfirmedPrivate,
+                        )
+                    }.getOrElse {
+                        validationError = it.message ?: "请检查输入内容"
+                        return@save
+                    }
+                onSave(draft)
+            }
+            if (stackVertically) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = if (submitting) "保存中…" else "保存",
+                        enabled = !submitting,
+                        style = HermesButtonStyle.Primary,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                        onClick = saveAction,
+                    )
+                    HermesButton(
+                        text = "取消",
+                        onClick = onDismiss,
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !submitting,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "取消",
+                        onClick = onDismiss,
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !submitting,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HermesButton(
+                        text = if (submitting) "保存中…" else "保存",
+                        enabled = !submitting,
+                        style = HermesButtonStyle.Primary,
+                        modifier = Modifier.weight(1f),
+                        onClick = saveAction,
+                    )
+                }
             }
         },
     )

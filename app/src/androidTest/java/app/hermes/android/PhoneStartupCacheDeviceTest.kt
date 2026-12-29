@@ -956,10 +956,11 @@ class PhoneStartupCacheDeviceTest {
                     assertTrue(sent.isEmpty())
                 }
 
-                // Second /api/profiles revokes "default": live send must drop immediately.
+                // Second /api/profiles revokes "default": live send must drop immediately and composer unmounts.
                 releaseSecondRead.countDown()
                 ui.waitUntil(5_000L) { !checkNotNull(profiles).canStartChat("default") }
-                ui.onNodeWithTag("composer-action").assertIsNotEnabled()
+                // ChatComposer returns early when allowDraft becomes false on Bot revocation.
+                ui.onNodeWithTag("composer-action").assertDoesNotExist()
                 ui.runOnIdle {
                     assertFalse(checkNotNull(profiles).directoryVerified)
                     assertFalse("default" in checkNotNull(profiles).directory?.profiles.orEmpty())

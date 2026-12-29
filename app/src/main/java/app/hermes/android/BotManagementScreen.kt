@@ -24,6 +24,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -1451,7 +1452,10 @@ private fun GlobalBotApprovalScreen(
             onConfirm = { apply(change) },
             onDismiss = { review = null },
             body = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     if (riskWarning != null) Text(riskWarning)
                     Text(if (change.targets.isEmpty()) "只修改默认值。" else "本次更新  " + change.targets.keys.joinToString("、"))
                     if (exceptions.isNotEmpty()) Text("改为跟随默认  " + exceptions.joinToString("、"))
@@ -1690,7 +1694,10 @@ internal fun BotCreateScreen(
             onConfirm = { run { provisioner.create(frozen) } },
             onDismiss = { review = null },
             body = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(frozen.confirmation())
                     if (riskWarning != null) {
                         SettingsNoticeCard(

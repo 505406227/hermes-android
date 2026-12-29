@@ -306,6 +306,22 @@ internal enum class StorageSection {
     LEGACY_RECORDS,
 }
 
+private const val LEGACY_RECORDS_SCOPE_NOTE =
+    "仅清理当前账号中已迁移完成或已不再使用的本机旧记录。" +
+        "正常聊天、旧版会话、草稿、待发消息、只读归档、尚未迁移的数据、无法识别的新版数据及服务器记录都会保留。"
+
+internal fun formatLegacyRecordsSizeSummary(
+    itemCount: Int,
+    fileBytes: Long,
+    logicalBytes: Long,
+    formatFileSize: (Long) -> String,
+): String =
+    when {
+        fileBytes > 0L -> "$itemCount 项 · 约 ${formatFileSize(fileBytes)}"
+        logicalBytes > 0L -> "$itemCount 条 · 数据约 $logicalBytes 字节"
+        else -> "$itemCount 项"
+    }
+
 @Composable
 private fun LegacyRecordsRows(
     review: LegacyRecordsReview?,
@@ -325,12 +341,12 @@ private fun LegacyRecordsRows(
             SettingsSegmentedGroup {
                 review.groups.forEachIndexed { index, group ->
                     val valueText =
-                        when {
-                            group.fileBytes > 0L ->
-                                "${group.itemCount} 项 · 文件记录约 ${Formatter.formatShortFileSize(context, group.fileBytes)}"
-                            group.logicalBytes > 0L -> "${group.itemCount} 条 · 逻辑记录大小 ${group.logicalBytes} B"
-                            else -> "${group.itemCount} 项"
-                        }
+                        formatLegacyRecordsSizeSummary(
+                            itemCount = group.itemCount,
+                            fileBytes = group.fileBytes,
+                            logicalBytes = group.logicalBytes,
+                            formatFileSize = { Formatter.formatShortFileSize(context, it) },
+                        )
                     ProfileSettingsRow(
                         title = group.category.label,
                         value = valueText,
@@ -343,7 +359,7 @@ private fun LegacyRecordsRows(
                 }
             }
             Text(
-                "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
+                LEGACY_RECORDS_SCOPE_NOTE,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -360,7 +376,7 @@ private fun LegacyRecordsRows(
                 modifier = Modifier.testTag("legacy-records-empty"),
             )
             Text(
-                "仅限当前账号已确认完成迁移或无引用的本机旧记录；不删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式或远端记录。",
+                LEGACY_RECORDS_SCOPE_NOTE,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -382,37 +398,42 @@ private fun LegacyRecordsRows(
     }
 }
 
-private fun formatLegacyRecordsPreview(
-    context: android.content.Context,
-    review: LegacyRecordsReview,
+internal fun formatLegacyRecordsPreviewText(
+    groups: List<LegacyRecordGroup>,
+    formatFileSize: (Long) -> String,
 ): String =
     buildString {
-        appendLine("将清理当前账号以下已确认不再引用的本机旧记录：")
-        for (group in review.groups) {
+        appendLine("将清理当前账号以下已不再使用的本机旧记录：")
+        for (group in groups) {
             append("• ")
             append(group.category.label)
             append("：")
             append(group.itemCount)
             when {
                 group.fileBytes > 0L -> {
-                    append(" 项（文件记录约 ")
-                    append(Formatter.formatShortFileSize(context, group.fileBytes))
+                    append(" 项（约 ")
+                    append(formatFileSize(group.fileBytes))
                     appendLine("）")
                 }
                 group.logicalBytes > 0L -> {
-                    append(" 条（逻辑记录大小 ")
+                    append(" 条（数据约 ")
                     append(group.logicalBytes)
-                    appendLine(" B）")
+                    appendLine(" 字节）")
                 }
                 else -> appendLine(" 项")
             }
         }
-        appendLine("记录大小仅统计所选条目或文件本身，不承诺系统等量释放可用空间。")
+        appendLine("以上大小仅统计所选条目或文件本身，不承诺系统等量释放可用空间。")
         append(
-            "不会删除正常旧聊天、旧单槽会话、可恢复草稿、待发队列、只读归档、待迁移副本、未知新格式、" +
+            "不会删除正常聊天、旧版会话、草稿、待发消息、只读归档、尚未迁移的数据、无法识别的新版数据、" +
                 "登录账号、其他账号或助手数据，也不会影响服务器记录。",
         )
     }
+
+private fun formatLegacyRecordsPreview(
+    context: android.content.Context,
+    review: LegacyRecordsReview,
+): String = formatLegacyRecordsPreviewText(review.groups) { Formatter.formatShortFileSize(context, it) }
 
 @Composable
 internal fun DataAndStorage(
@@ -853,13 +874,13 @@ private fun StorageContent(
                         val removedDetail =
                             when {
                                 result.removedFileBytes > 0L && result.removedLogicalBytes > 0L ->
-                                    "（原文件记录约 ${Formatter.formatShortFileSize(context, result.removedFileBytes)}，" +
-                                        "原逻辑记录大小 ${result.removedLogicalBytes} B；实际可用空间以系统为准）"
+                                    "（文件约 ${Formatter.formatShortFileSize(context, result.removedFileBytes)}，" +
+                                        "数据约 ${result.removedLogicalBytes} 字节；实际可用空间以系统为准）"
                                 result.removedFileBytes > 0L ->
-                                    "（原文件记录约 ${Formatter.formatShortFileSize(context, result.removedFileBytes)}；" +
+                                    "（文件约 ${Formatter.formatShortFileSize(context, result.removedFileBytes)}；" +
                                         "实际可用空间以系统为准）"
                                 result.removedLogicalBytes > 0L ->
-                                    "（原逻辑记录大小 ${result.removedLogicalBytes} B）"
+                                    "（数据约 ${result.removedLogicalBytes} 字节）"
                                 else -> ""
                             }
                         legacyReport =
@@ -872,7 +893,7 @@ private fun StorageContent(
                                     buildList {
                                         if (result.removedItems > 0) add("已清理 ${result.removedItems} 项旧记录$removedDetail")
                                         if (result.protectedOrChangedItems > 0) {
-                                            add("保留 ${result.protectedOrChangedItems} 项（预览后已变化或已受保护）")
+                                            add("保留 ${result.protectedOrChangedItems} 项（已变化或受保护）")
                                         }
                                         if (result.failedItems > 0) add("${result.failedItems} 项删除失败，请重试")
                                     }.joinToString("；") + "。"

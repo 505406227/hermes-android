@@ -154,7 +154,7 @@ class FirstLaunchInstallDeviceTest {
 
         // Expand disclosure and verify details appear on demand.
         ui.onNodeWithTag("first-launch-all-permissions-disclosure").performClick()
-        ui.onNodeWithTag("first-launch-all-permissions-details").assertIsDisplayed()
+        ui.onNodeWithTag("first-launch-all-permissions-details").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("first-launch-all-permissions-disclosure").performClick()
 
         // Select all selectable capabilities and run the single sequential queue.

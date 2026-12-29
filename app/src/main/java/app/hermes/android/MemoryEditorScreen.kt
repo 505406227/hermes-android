@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,7 +40,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -1295,9 +1299,20 @@ private fun ExternalMemoryProviderSheet(
                                 placeholder = { Text(field.placeholder.ifBlank { field.description }) },
                                 visualTransformation =
                                     if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                                keyboardOptions =
+                                    if (field.isSecret) {
+                                        KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                                    } else {
+                                        KeyboardOptions.Default
+                                    },
                                 singleLine = field.kind != "json",
                                 enabled = !busy,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier =
+                                    if (field.isSecret) {
+                                        Modifier.fillMaxWidth().semantics { password() }
+                                    } else {
+                                        Modifier.fillMaxWidth()
+                                    },
                             )
                         }
                     }

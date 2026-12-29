@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -36,15 +37,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
 import java.time.Instant
+
+internal fun relayEndpointDisplay(url: HttpUrl): String {
+    val host = if (':' in url.host) "[${url.host}]" else url.host
+    val port = if (url.port != HttpUrl.defaultPort(url.scheme)) ":${url.port}" else ""
+    val path = url.encodedPath.takeIf { it.isNotEmpty() && it != "/" }.orEmpty()
+    return "$host$port$path"
+}
 
 @Composable
 internal fun rememberRelayRegistrations(account: DashboardAccount): List<RelayRegistration> {
@@ -212,7 +226,11 @@ private fun RelaySettingsActions(
             }
         }
     } else {
-        Text("已启用 · " + entry.target.url.host, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(
+            "已启用 · ${relayEndpointDisplay(entry.target.url)}",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
         val channel =
             when {
                 !entry.flags.any -> "已暂停，打开通知后恢复。"
@@ -355,6 +373,7 @@ internal fun RelayEnrollmentDialog(
     var showDetails by remember { mutableStateOf(false) }
     val trimmedCode = code.text.toString().trim()
     val validCode = relayCode.matches(trimmedCode)
+    val stackVertically = LocalDensity.current.fontScale >= 1.5f
     AlertDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         containerColor = scheme.surfaceContainerHigh,
@@ -373,13 +392,14 @@ internal fun RelayEnrollmentDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "将为 Bot「$profile」连接中继 ${target.url.host}。中继只接收匿名范围、编号摘要和回执，不保存消息正文。",
+                    "将为 Bot「$profile」连接中继 ${relayEndpointDisplay(target.url)}。中继只接收匿名范围、编号摘要和回执，不保存消息正文。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
                 )
                 OutlinedSecureTextField(
                     state = code,
                     textObfuscationMode = TextObfuscationMode.Hidden,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     isError = trimmedCode.isNotEmpty() && !validCode,
                     supportingText = {
                         Text(
@@ -391,7 +411,7 @@ internal fun RelayEnrollmentDialog(
                         )
                     },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { password() },
                     label = { Text("一次性登记码") },
                 )
                 Row(
@@ -400,15 +420,17 @@ internal fun RelayEnrollmentDialog(
                             .fillMaxWidth()
                             .heightIn(min = HandTarget)
                             .clip(RoundedCornerShape(12.dp))
+                            .semantics { stateDescription = if (showDetails) "已展开" else "已收起" }
                             .clickable(role = Role.Button) { showDetails = !showDetails }
                             .padding(horizontal = 4.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = if (showDetails) "收起校验摘要" else "查看校验摘要",
                         style = MaterialTheme.typography.labelLarge,
                         color = scheme.primary,
+                        modifier = Modifier.weight(1f),
                     )
                     AppIcon(
                         if (showDetails) AppIconName.ChevronDown else AppIconName.ChevronRight,
@@ -439,29 +461,55 @@ internal fun RelayEnrollmentDialog(
             }
         },
         confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = "取消",
-                    onClick = cancel,
-                    style = HermesButtonStyle.Tonal,
-                    modifier = Modifier.weight(1f),
-                )
-                HermesButton(
-                    text = "确认登记",
-                    enabled = validCode,
-                    style = HermesButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val current = code.text.toString().trim()
-                        if (relayCode.matches(current)) {
-                            code.edit { replace(0, length, "") }
-                            enroll(current)
-                        }
-                    },
-                )
+            val confirmAction: () -> Unit = {
+                val current = code.text.toString().trim()
+                if (relayCode.matches(current)) {
+                    code.edit { replace(0, length, "") }
+                    enroll(current)
+                }
+            }
+            if (stackVertically) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "确认登记",
+                        enabled = validCode,
+                        style = HermesButtonStyle.Primary,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                        onClick = confirmAction,
+                    )
+                    HermesButton(
+                        text = "取消",
+                        onClick = cancel,
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "取消",
+                        onClick = cancel,
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HermesButton(
+                        text = "确认登记",
+                        enabled = validCode,
+                        style = HermesButtonStyle.Primary,
+                        modifier = Modifier.weight(1f),
+                        onClick = confirmAction,
+                    )
+                }
             }
         },
     )

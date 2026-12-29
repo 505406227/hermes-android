@@ -1433,7 +1433,7 @@ internal fun SettingsServerExpandableCard(
                             singleLine = true,
                             label = { Text("密码") },
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                             trailingIcon = {
                                 HermesButton(
                                     text = if (showPassword) "隐藏" else "显示",

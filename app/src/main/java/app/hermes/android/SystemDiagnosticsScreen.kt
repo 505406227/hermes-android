@@ -272,7 +272,10 @@ internal fun SystemDiagnosticsScreen(
                 }
             },
             body = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(description, fontSize = 13.sp)
                     if (action == "stop") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -302,6 +305,7 @@ internal fun SystemDiagnosticsScreen(
                         "上传恢复不会主动停用正在运行的消息通道或定时任务，相关配置与任务将随备份内容变化。" +
                         "当前后端不支持保留宿主机部署配置；建议先创建当前备份。",
                     fontSize = 13.sp,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
         )

@@ -20,6 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -311,7 +314,13 @@ internal fun ServerRequestPromptDialog(
                     visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     trailingIcon = {
-                        TextButton(onClick = { showSecret = !showSecret }) {
+                        TextButton(
+                            onClick = { showSecret = !showSecret },
+                            modifier =
+                                Modifier.semantics {
+                                    stateDescription = if (showSecret) "密码可见" else "密码已隐藏"
+                                },
+                        ) {
                             Text(if (showSecret) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
@@ -381,7 +390,13 @@ internal fun ServerRequestPromptDialog(
                     visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     trailingIcon = {
-                        TextButton(onClick = { visible = !visible }) {
+                        TextButton(
+                            onClick = { visible = !visible },
+                            modifier =
+                                Modifier.semantics {
+                                    stateDescription = if (visible) "凭据可见" else "凭据已隐藏"
+                                },
+                        ) {
                             Text(if (visible) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
@@ -444,7 +459,13 @@ internal fun ServerRequestPromptDialog(
                     visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     trailingIcon = {
-                        TextButton(onClick = { showPassphrase = !showPassphrase }) {
+                        TextButton(
+                            onClick = { showPassphrase = !showPassphrase },
+                            modifier =
+                                Modifier.semantics {
+                                    stateDescription = if (showPassphrase) "主密码可见" else "主密码已隐藏"
+                                },
+                        ) {
                             Text(if (showPassphrase) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
@@ -516,7 +537,13 @@ internal fun ServerRequestPromptDialog(
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     trailingIcon = {
-                        TextButton(onClick = { showPassword = !showPassword }) {
+                        TextButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier =
+                                Modifier.semantics {
+                                    stateDescription = if (showPassword) "密码可见" else "密码已隐藏"
+                                },
+                        ) {
                             Text(if (showPassword) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
@@ -571,7 +598,7 @@ internal fun ServerRequestPromptDialog(
                     label = { Text("验证码 / 2FA") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-code-input"),
+                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-code-input").semantics { password() },
                 )
             }
         }

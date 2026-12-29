@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
@@ -40,8 +41,15 @@ class RelayDeviceTest {
                 RelayEnrollmentDialog("rose", target, scope, {}, attempts::add)
             }
         }
-        ui.onNodeWithText("Bot · rose").assertExists()
-        ui.onNodeWithText("中继 · https://relay.invalid/push").assertExists()
+        val summary = "将为 Bot「rose」连接中继 relay.invalid/push。中继只接收匿名范围、编号摘要和回执，不保存消息正文。"
+        ui.onNodeWithText(summary).assertExists()
+        ui.onNodeWithText("查看校验摘要").assertExists()
+        ui.onNodeWithText(target.url.toString()).assertDoesNotExist()
+        ui.onNodeWithText(target.install).assertDoesNotExist()
+        ui.onNodeWithText(scope).assertDoesNotExist()
+        ui.onNodeWithText("查看校验摘要").performScrollTo().performClick()
+        ui.onNodeWithText("收起校验摘要").assertExists()
+        ui.onNodeWithText(target.url.toString()).assertExists()
         ui.onNodeWithText(target.install).assertExists()
         ui.onNodeWithText(scope).assertExists()
         ui.onNodeWithText("确认登记").assertIsNotEnabled()

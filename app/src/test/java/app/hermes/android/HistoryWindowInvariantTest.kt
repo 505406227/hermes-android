@@ -244,6 +244,41 @@ class HistoryWindowInvariantTest {
         assertEquals(2, refreshed.serverLoaded)
     }
 
+    // JVM invariant only (not a real-device conclusion): an unordered 5-row page with duplicates
+    // normalizes to the same history window as the ordered unique 5-row page.
+    @Test
+    fun jvmInvariantUnorderedDuplicateFiveRowPageMatchesOrderedFiveRowWindow() {
+        val sorted =
+            (1L..5L).map {
+                SessionMessage(if (it % 2L == 0L) "assistant" else "user", "msg-$it", serverId = it)
+            }
+        val unorderedDuplicates =
+            listOf(sorted[3], sorted[1], sorted[4], sorted[0], sorted[1], sorted[2], sorted[4])
+        val orderedState =
+            SessionState("ordered").apply {
+                botProfile = "alpha"
+                sessionId = "thread"
+            }
+        val unorderedState =
+            SessionState("unordered").apply {
+                botProfile = "alpha"
+                sessionId = "thread"
+            }
+        orderedState.applyLatestPage(HistoryPage(sorted, hasMore = false))
+        unorderedState.applyLatestPage(HistoryPage(unorderedDuplicates, hasMore = false))
+        assertEquals(orderedState.knownRawServerIds, unorderedState.knownRawServerIds)
+        assertEquals(orderedState.serverLoaded, unorderedState.serverLoaded)
+        assertEquals(orderedState.earlierRawNonIdCount, unorderedState.earlierRawNonIdCount)
+        assertEquals(orderedState.reachedBeginning, unorderedState.reachedBeginning)
+        assertEquals(orderedState.noMore, unorderedState.noMore)
+        assertEquals(
+            orderedState.messages.map { Triple(it.serverId, it.role, it.plainText) },
+            unorderedState.messages.map { Triple(it.serverId, it.role, it.plainText) },
+        )
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), unorderedState.messages.map { it.serverId })
+        assertEquals(5, unorderedState.serverLoaded)
+    }
+
     @Test
     fun physicalRowsRetainsLegacyNullIdRowsAfterHiddenRowAndDropsShadowedDuplicate() {
         val mixed =
