@@ -564,17 +564,19 @@ internal fun MobileGrantPolicyOverview(
                                 capability.channel() != MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD &&
                                 !primary.hasLegacyUnsupportedOperationsOnly()
                             ) {
-                                val selectedWritable =
+                                val nonWritableFolderLabels =
                                     if (capability == MobileCapability.FILES && primary.dataScope.fileRoots.isNotEmpty()) {
-                                        val target = primary.dataScope.fileRoots.first()
-                                        runCatching {
-                                            context.contentResolver.persistedUriPermissions.any {
-                                                it.uri.toString() == target && it.isReadPermission && it.isWritePermission
-                                            }
-                                        }.getOrDefault(false)
+                                        val writableUris =
+                                            runCatching {
+                                                context.contentResolver.persistedUriPermissions
+                                                    .filter { it.isReadPermission && it.isWritePermission }
+                                                    .mapTo(mutableSetOf()) { it.uri.toString() }
+                                            }.getOrNull()
+                                        missingWritableFolderLabels(primary.dataScope.fileRoots, writableUris)
                                     } else {
-                                        true
+                                        emptyList()
                                     }
+                                val selectedWritable = nonWritableFolderLabels.isEmpty()
                                 evaluateCapabilityPermissionItems(
                                     capability = capability,
                                     selectedOperations = primary.effectiveSupportedOperations(),
@@ -583,6 +585,7 @@ internal fun MobileGrantPolicyOverview(
                                     snapshot = permissionController.snapshot,
                                     availableFolderRootsCount = effectiveFolderRoots.size,
                                     selectedFolderWritable = selectedWritable,
+                                    nonWritableFolderLabels = nonWritableFolderLabels,
                                 ).firstOrNull { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED }
                             } else {
                                 null
@@ -1413,19 +1416,21 @@ internal fun MobileGrantEditorDialog(
         releaseLocalPickedRoots()
         onDismiss()
     }
-    val selectedFolderWritable =
+    val nonWritableFolderLabels =
         remember(capability, selectedFileRoots, activePermissionSnapshot) {
             if (capability == MobileCapability.FILES && selectedFileRoots.isNotEmpty()) {
-                val target = selectedFileRoots.first()
-                runCatching {
-                    permissionDialogContext.contentResolver.persistedUriPermissions.any {
-                        it.uri.toString() == target && it.isReadPermission && it.isWritePermission
-                    }
-                }.getOrDefault(false)
+                val writableUris =
+                    runCatching {
+                        permissionDialogContext.contentResolver.persistedUriPermissions
+                            .filter { it.isReadPermission && it.isWritePermission }
+                            .mapTo(mutableSetOf()) { it.uri.toString() }
+                    }.getOrNull()
+                missingWritableFolderLabels(selectedFileRoots, writableUris)
             } else {
-                true
+                emptyList()
             }
         }
+    val selectedFolderWritable = nonWritableFolderLabels.isEmpty()
     val permissionItems =
         remember(
             capability,
@@ -1436,6 +1441,7 @@ internal fun MobileGrantEditorDialog(
             activePermissionSnapshot,
             allAvailableFolderRoots.size,
             selectedFolderWritable,
+            nonWritableFolderLabels,
         ) {
             if (isUnavailableInBuild || duration == MobileGrantDuration.DENY) {
                 emptyList()
@@ -1448,6 +1454,7 @@ internal fun MobileGrantEditorDialog(
                     snapshot = activePermissionSnapshot,
                     availableFolderRootsCount = allAvailableFolderRoots.size,
                     selectedFolderWritable = selectedFolderWritable,
+                    nonWritableFolderLabels = nonWritableFolderLabels,
                 )
             }
         }

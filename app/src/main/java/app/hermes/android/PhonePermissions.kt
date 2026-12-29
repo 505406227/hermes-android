@@ -1414,6 +1414,18 @@ internal object PhonePermissions {
                                 )
                             if (handle == null) {
                                 deniedLease(childId, null, ctx)
+                            } else if (
+                                decision is MobileGrantDecision.AllowAutonomous &&
+                                !ctx.coordinator.consumeOnceGrantIfNeeded(handle, req.nowWallMs)
+                            ) {
+                                ctx.coordinator.completeFailed(
+                                    handle,
+                                    "单次授权已使用或已撤销",
+                                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                                    req.nowWallMs,
+                                )
+                                dismiss(mount.folder)
+                                deniedLease(childId, null, ctx)
                             } else {
                                 PhoneFileExecutionLease(
                                     allowed = true,

@@ -1207,9 +1207,17 @@ internal fun MobileSharingControls(
                     TextButton(
                         onClick = {
                             val folders = PhoneFolders(context)
-                            folders.folder(folderOwner, profile)?.takeIf { it.uri.toString() == folder.treeUri }?.let {
-                                PhonePermissions.dismiss(it)
-                                runCatching { folders.revokeWrites(it) }
+                            val revokeError =
+                                folders
+                                    .folder(folderOwner, profile, serverOrigin = folderSiteKey)
+                                    ?.takeIf { it.uri.toString() == folder.treeUri }
+                                    ?.let { current ->
+                                        PhonePermissions.dismiss(current)
+                                        runCatching { folders.revokeWrites(current) }.exceptionOrNull()
+                                    }
+                            if (revokeError != null) {
+                                folderStatus = "无法将「${folder.label}」降为只读：${revokeError.message ?: "请重试"}"
+                                return@TextButton
                             }
                             folderManager.downgradeFolderToReadOnly(folder.id)
                             runCatching { account.api.nativeGateway.forgetPhoneAccess(profile) }
@@ -1227,9 +1235,17 @@ internal fun MobileSharingControls(
                 TextButton(
                     onClick = {
                         val folders = PhoneFolders(context)
-                        folders.folder(folderOwner, profile)?.takeIf { it.uri.toString() == folder.treeUri }?.let {
-                            PhonePermissions.dismiss(it)
-                            runCatching { folders.remove(it) }
+                        val removeError =
+                            folders
+                                .folder(folderOwner, profile, serverOrigin = folderSiteKey)
+                                ?.takeIf { it.uri.toString() == folder.treeUri }
+                                ?.let { current ->
+                                    PhonePermissions.dismiss(current)
+                                    runCatching { folders.remove(current) }.exceptionOrNull()
+                                }
+                        if (removeError != null) {
+                            folderStatus = "无法撤销「${folder.label}」目录授权：${removeError.message ?: "请重试"}"
+                            return@TextButton
                         }
                         folderManager.revokeFolder(folder.id)
                         runCatching { account.api.nativeGateway.forgetPhoneAccess(profile) }

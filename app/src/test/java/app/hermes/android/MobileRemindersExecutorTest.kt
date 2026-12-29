@@ -486,4 +486,70 @@ class MobileRemindersExecutorTest {
         } catch (_: IllegalArgumentException) {
         }
     }
+
+    @Test
+    fun missingListIdAndDuplicateTitlesFailClosedWithoutDefaultFallback() {
+        val now = Instant.parse("2026-05-01T08:00:00Z")
+        val store =
+            InMemoryMobileRemindersStore(
+                initialLists =
+                    listOf(
+                        MobileReminderList("default", "Personal", writable = true, isDefault = true),
+                        MobileReminderList("work-1", "Work", writable = true),
+                        MobileReminderList("work-2", "work", writable = true),
+                    ),
+                initialItems =
+                    listOf(
+                        MobileReminderItem(
+                            id = "orphan-item",
+                            listId = "deleted-list",
+                            title = "Orphan entry",
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
+                    ),
+            )
+        val executor = MobileRemindersExecutor(store, clock = { now }, zoneProvider = { shanghai })
+
+        // Missing listId fails closed on complete, update (without target list), and delete; never falls back to DEFAULT_REMINDER_LIST.
+        for (op in listOf<() -> Unit>(
+            { executor.executeWireComplete(JSONObject().put("id", "orphan-item")) },
+            { executor.executeWireUpdate(JSONObject().put("id", "orphan-item").put("title", "New")) },
+            { executor.deleteReminder("orphan-item") },
+        )) {
+            try {
+                op()
+                fail("Expected missing listId rejection")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        assertEquals("Orphan entry", store.findItem("orphan-item")?.title)
+        assertEquals("deleted-list", store.findItem("orphan-item")?.listId)
+        assertFalse(store.findItem("orphan-item")!!.completed)
+
+        // Duplicate case-insensitive titles fail closed as ambiguous in both resolveRequestedListIds and write execution.
+        assertTrue(
+            executor
+                .resolveRequestedListIds("reminders.create", JSONObject().put("title", "Dup").put("list", "Work"))
+                .isEmpty(),
+        )
+        assertTrue(
+            executor
+                .resolveRequestedListIds("reminders.update", JSONObject().put("id", "orphan-item").put("list", "WORK"))
+                .isEmpty(),
+        )
+        try {
+            executor.executeWireCreate(JSONObject().put("title", "Dup").put("list", "Work"))
+            fail("Expected ambiguous duplicate title rejection on create")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("list_id"))
+        }
+        val validItem = executor.executeWireCreate(JSONObject().put("title", "Valid").put("list_id", "work-1"))
+        try {
+            executor.executeWireUpdate(JSONObject().put("id", validItem.getString("id")).put("list", "WORK"))
+            fail("Expected ambiguous duplicate title rejection on update")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("list_id"))
+        }
+    }
 }

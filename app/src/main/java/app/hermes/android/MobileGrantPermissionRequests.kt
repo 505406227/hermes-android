@@ -125,9 +125,25 @@ internal data class MobileGrantOsPermissionSnapshot(
     val healthConnectAvailability: HealthConnectAvailability = HealthConnectAvailability.Unavailable,
     val healthConnectGrantedPermissions: Set<String> = emptySet(),
     val healthConnectPermissionsLoaded: Boolean = false,
+    val healthConnectLoadError: String? = null,
     val rationalePermissions: Set<String> = emptySet(),
     val requestedPermissions: Set<String> = emptySet(),
 )
+
+internal fun missingWritableFolderLabels(
+    fileRoots: Set<String>,
+    persistedReadWriteUris: Set<String>?,
+): List<String> {
+    if (fileRoots.isEmpty()) return emptyList()
+    val roots = fileRoots.sorted()
+    val missing =
+        if (persistedReadWriteUris == null) {
+            roots
+        } else {
+            roots.filterNot { it in persistedReadWriteUris }
+        }
+    return missing.map(::formatSafFolderLabel).distinct()
+}
 
 internal fun formatSafFolderLabel(raw: String): String {
     val decoded =
@@ -215,6 +231,7 @@ internal fun evaluateCapabilityPermissionItems(
     snapshot: MobileGrantOsPermissionSnapshot,
     availableFolderRootsCount: Int = 0,
     selectedFolderWritable: Boolean = true,
+    nonWritableFolderLabels: List<String> = emptyList(),
 ): List<GrantPermissionItem> =
     when (capability) {
         MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot)
@@ -223,7 +240,14 @@ internal fun evaluateCapabilityPermissionItems(
         MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot)
         MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot)
         MobileCapability.FILES ->
-            evaluateFilesPermissions(selectedOperations, dataScope, snapshot, availableFolderRootsCount, selectedFolderWritable)
+            evaluateFilesPermissions(
+                selectedOperations = selectedOperations,
+                dataScope = dataScope,
+                snapshot = snapshot,
+                availableFolderRootsCount = availableFolderRootsCount,
+                selectedFolderWritable = selectedFolderWritable,
+                nonWritableFolderLabels = nonWritableFolderLabels,
+            )
         MobileCapability.DEVICE_EXECUTION -> evaluateScreenControlPermissions(snapshot)
         MobileCapability.NOTIFICATIONS -> emptyList()
     }
@@ -724,12 +748,15 @@ private fun evaluateHealthPermissions(
                     state = state,
                     statusLabel =
                         when {
+                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
                             !snapshot.healthConnectPermissionsLoaded -> "正在检查"
                             allGranted -> "已全部授予"
                             else -> "已授 $grantedCount / $totalRead 项许可"
                         },
                     detail =
                         when {
+                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null ->
+                                snapshot.healthConnectLoadError
                             allGranted -> "已勾选的健康读取指标均已获得 Health Connect 系统许可。"
                             state == RuntimePermissionState.PERMANENTLY_DENIED ->
                                 "仍有 ${missingRead.size} 项读取许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
@@ -785,12 +812,15 @@ private fun evaluateHealthPermissions(
                     state = state,
                     statusLabel =
                         when {
+                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
                             !snapshot.healthConnectPermissionsLoaded -> "正在检查"
                             allGranted -> "已全部授予"
                             else -> "已授 $grantedCount / ${requiredWrite.size} 项许可"
                         },
                     detail =
                         when {
+                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null ->
+                                snapshot.healthConnectLoadError
                             allGranted -> "已勾选的健康写入指标均已获得 Health Connect 写入许可（写入通常需应用在前台）。"
                             state == RuntimePermissionState.PERMANENTLY_DENIED ->
                                 "仍有 ${missingWrite.size} 项写入许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
@@ -839,13 +869,16 @@ private fun evaluateHealthPermissions(
                     state = bgState,
                     statusLabel =
                         when {
+                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
                             !snapshot.healthConnectPermissionsLoaded -> "正在检查"
                             bgGranted -> "已授予"
                             bgAsked -> "需在系统页开启"
                             else -> "未授予"
                         },
                     detail =
-                        if (bgGranted) {
+                        if (!snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null) {
+                            snapshot.healthConnectLoadError
+                        } else if (bgGranted) {
                             "已允许在后台按授权范围读取健康汇总（写入仍受系统前台限制）。"
                         } else {
                             "Android 14+ 后台读取健康数据需要 Health Connect 专用后台读取权限；未开启时后台请求将被系统拦截。"
@@ -892,12 +925,15 @@ private fun evaluateHealthPermissions(
                     state = histState,
                     statusLabel =
                         when {
+                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
                             !snapshot.healthConnectPermissionsLoaded -> "正在检查"
                             histGranted -> "已授予"
                             else -> "未开启（仅限近 30 天）"
                         },
                     detail =
-                        if (histGranted) {
+                        if (!snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null) {
+                            snapshot.healthConnectLoadError
+                        } else if (histGranted) {
                             "可按需查询超过 30 天的历史健康汇总数据。"
                         } else {
                             "Android 默认仅允许读取近 30 天健康数据；如需查询更早记录，可按需单项申请此权限。"
@@ -930,6 +966,7 @@ private fun evaluateFilesPermissions(
     snapshot: MobileGrantOsPermissionSnapshot,
     availableFolderRootsCount: Int,
     selectedFolderWritable: Boolean,
+    nonWritableFolderLabels: List<String> = emptyList(),
 ): List<GrantPermissionItem> =
     when (dataScope.fileAccessTier) {
         FileAccessTier.ALL_FILES ->
@@ -985,19 +1022,27 @@ private fun evaluateFilesPermissions(
                             fallbackGuidance = "替代方式：也可在对话附件面板中按次主动发送单个文件。",
                         ),
                     )
-                wantsWrite && !selectedFolderWritable && dataScope.fileRoots.isNotEmpty() ->
+                wantsWrite && !selectedFolderWritable && dataScope.fileRoots.isNotEmpty() -> {
+                    val detailText =
+                        if (nonWritableFolderLabels.isNotEmpty()) {
+                            val names = nonWritableFolderLabels.joinToString("、") { "「$it」" }
+                            "以下共享文件夹当前没有写入权限：$names；如需新建或修改文件，请重新选择并授予写入权限。"
+                        } else {
+                            "当前共享文件夹只有只读权限；如需新建或修改文件，请重新选择并授予写入权限。"
+                        }
                     listOf(
                         GrantPermissionItem(
                             id = "files.folders.write",
                             title = "文件夹写入权限",
                             state = RuntimePermissionState.DENIED_RETRYABLE,
                             statusLabel = "当前仅只读",
-                            detail = "当前共享文件夹只有只读权限；如需新建或修改文件，请重新选择并授予写入权限。",
+                            detail = detailText,
                             actionLabel = "重新选择并授予写入权限",
                             action = GrantPermissionActionKind.PickSharedFolder,
                             fallbackGuidance = "替代方式：保留只读权限，仅勾选「读取」或「执行」。",
                         ),
                     )
+                }
                 else -> emptyList()
             }
         }
@@ -1078,6 +1123,7 @@ internal fun readAndroidGrantOsPermissionSnapshot(
     activity: Activity?,
     healthGrantedPermissions: Set<String> = emptySet(),
     healthPermissionsLoaded: Boolean = false,
+    healthLoadError: String? = null,
 ): MobileGrantOsPermissionSnapshot {
     val app = context.applicationContext
 
@@ -1172,6 +1218,7 @@ internal fun readAndroidGrantOsPermissionSnapshot(
         healthConnectAvailability = hcAvailability,
         healthConnectGrantedPermissions = healthGrantedPermissions,
         healthConnectPermissionsLoaded = healthPermissionsLoaded,
+        healthConnectLoadError = healthLoadError,
         rationalePermissions = rationales,
         requestedPermissions = requestedHistory,
     )
@@ -1207,6 +1254,7 @@ internal fun rememberMobileGrantPermissionController(
     var lastNotice by remember { mutableStateOf<String?>(null) }
     var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
     var healthLoaded by remember { mutableStateOf(false) }
+    var healthLoadError by remember { mutableStateOf<String?>(null) }
     var pendingRuntimeRequested by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingHealthRequested by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -1322,6 +1370,7 @@ internal fun rememberMobileGrantPermissionController(
             pendingHealthRequested = emptySet()
             healthGranted = grantedSet
             healthLoaded = true
+            healthLoadError = null
             val missing = asked - grantedSet
             recordPromptHistory(context, addKeys = missing, clearKeys = grantedSet)
             lastNotice =
@@ -1348,11 +1397,21 @@ internal fun rememberMobileGrantPermissionController(
     LaunchedEffect(context, probeHealthConnect, refreshTick, snapshotOverride) {
         if (snapshotOverride != null || !probeHealthConnect) return@LaunchedEffect
         val status =
-            runCatching { HealthConnectClient.getSdkStatus(context.applicationContext) }
-                .getOrDefault(HealthConnectClient.SDK_UNAVAILABLE)
+            try {
+                HealthConnectClient.getSdkStatus(context.applicationContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val message = "无法检测 Health Connect 状态，请稍后重试或前往系统设置查看。"
+                healthLoaded = false
+                healthLoadError = message
+                lastNotice = message
+                return@LaunchedEffect
+            }
         if (status != HealthConnectClient.SDK_AVAILABLE) {
             healthGranted = emptySet()
             healthLoaded = true
+            healthLoadError = null
             return@LaunchedEffect
         }
         val fetched =
@@ -1368,19 +1427,24 @@ internal fun rememberMobileGrantPermissionController(
         if (fetched != null) {
             healthGranted = fetched
             healthLoaded = true
+            healthLoadError = null
         } else {
-            healthLoaded = true
+            val message = "读取 Health Connect 权限状态失败，未按已加载处理，请返回重试或前往 Health Connect 查看。"
+            healthLoaded = false
+            healthLoadError = message
+            lastNotice = message
         }
     }
 
     val liveSnapshot =
         snapshotOverride
-            ?: remember(context, activity, refreshTick, healthGranted, healthLoaded) {
+            ?: remember(context, activity, refreshTick, healthGranted, healthLoaded, healthLoadError) {
                 readAndroidGrantOsPermissionSnapshot(
                     context = context,
                     activity = activity,
                     healthGrantedPermissions = healthGranted,
                     healthPermissionsLoaded = healthLoaded,
+                    healthLoadError = healthLoadError,
                 )
             }
 

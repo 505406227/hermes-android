@@ -65,7 +65,11 @@ internal class MobileRemindersExecutor(
                 when {
                     explicitId != null -> ids.add(explicitId)
                     explicitTitle != null -> {
-                        lists.firstOrNull { it.title.equals(explicitTitle, ignoreCase = true) }?.id?.let(ids::add)
+                        lists
+                            .filter { it.title.equals(explicitTitle, ignoreCase = true) }
+                            .singleOrNull()
+                            ?.id
+                            ?.let(ids::add)
                     }
                     else -> {
                         val defaultWritable = lists.firstOrNull { it.isDefault && it.writable }
@@ -83,7 +87,12 @@ internal class MobileRemindersExecutor(
                 if (destId != null) {
                     ids.add(destId)
                 } else if (destTitle != null) {
-                    lists.firstOrNull { it.title.equals(destTitle, ignoreCase = true) }?.id?.let(ids::add)
+                    val match =
+                        lists
+                            .filter { it.title.equals(destTitle, ignoreCase = true) }
+                            .singleOrNull()
+                            ?: return emptySet()
+                    ids.add(match.id)
                 }
             }
             "reminders.complete",
@@ -513,8 +522,12 @@ internal class MobileRemindersExecutor(
                     allowedListIds = allowedListIds,
                 )
             } else {
-                store.listLists().firstOrNull { it.id == existing.listId }
-                    ?: InMemoryMobileRemindersStore.DEFAULT_REMINDER_LIST
+                val existingList =
+                    requireNotNull(store.listLists().firstOrNull { it.id == existing.listId }) {
+                        "Selected reminders list not found"
+                    }
+                require(existingList.writable) { "Selected reminders list is read-only" }
+                existingList
             }
         val nextPriority =
             if (arguments.has("priority")) {
@@ -757,10 +770,11 @@ internal class MobileRemindersExecutor(
                 "Reminder belongs to a list that is not shared with this agent"
             }
         }
-        val list = store.listLists().firstOrNull { it.id == listId }
-        if (list != null) {
-            require(list.writable) { "Selected reminders list is read-only" }
-        }
+        val list =
+            requireNotNull(store.listLists().firstOrNull { it.id == listId }) {
+                "Selected reminders list not found"
+            }
+        require(list.writable) { "Selected reminders list is read-only" }
     }
 
     private fun resolveWritableList(
@@ -781,17 +795,19 @@ internal class MobileRemindersExecutor(
         val matched =
             when {
                 listId != null -> scopedLists.firstOrNull { it.id == listId }
-                listTitle != null -> scopedLists.firstOrNull { it.title.equals(listTitle, ignoreCase = true) }
+                listTitle != null -> scopedLists.filter { it.title.equals(listTitle, ignoreCase = true) }.singleOrNull()
                 else -> {
                     val defaultWritable = scopedLists.firstOrNull { it.isDefault && it.writable }
                     defaultWritable ?: scopedLists.filter { it.writable }.singleOrNull()
                 }
             }
         requireNotNull(matched) {
-            if (listId == null && listTitle == null && scopedLists.count { it.writable } > 1) {
-                "Multiple writable reminder lists are shared; specify list_id or list"
-            } else {
-                "Reminders list not found or not shared with this agent"
+            when {
+                listTitle != null && scopedLists.count { it.title.equals(listTitle, ignoreCase = true) } > 1 ->
+                    "Multiple reminder lists match that title; specify list_id"
+                listId == null && listTitle == null && scopedLists.count { it.writable } > 1 ->
+                    "Multiple writable reminder lists are shared; specify list_id or list"
+                else -> "Reminders list not found or not shared with this agent"
             }
         }
         require(matched.writable) { "Selected reminders list is read-only" }

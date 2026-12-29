@@ -2547,4 +2547,373 @@ class MobileGrantPolicyTest {
         assertEquals(0, workCancelled.get())
         assertEquals(confirmedHandle.grantId, expanded.grantId)
     }
+
+    @Test
+    fun concurrentCalendarCreateGrantsWithOmittedCalendarIdRequireAmbiguityConfirmation() {
+        val omitCreateReq =
+            MobileActionAccessRequest(
+                subject = subjectA,
+                capability = MobileCapability.CALENDAR,
+                operation = MobileOperationType.CREATE,
+                actionName = "calendar.create",
+                requestId = "omit-cal-1",
+                nowWallMs = baseWallMs,
+                requestedCalendarIds = emptySet(),
+            )
+
+        // (a) Concurrent {work} + {work, personal} -> SUBSTANTIVE_AMBIGUITY (never silently pick {work})
+        val (storeA, _, engineA) = newFixture()
+        val workOnlyA = storeA.upsert(fullCalendarGrant(calendarIds = setOf("work"), allCalendars = false))
+        val bothA = storeA.upsert(fullCalendarGrant(calendarIds = setOf("work", "personal"), allCalendars = false))
+        val decA = engineA.evaluate(omitCreateReq)
+        assertTrue(
+            decA is MobileGrantDecision.RequireConfirmation && decA.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+
+        // (d) Explicit calendar_id="work" with concurrent {work} + {work, personal} succeeds with zero prompt.
+        val explicitA = engineA.evaluate(omitCreateReq.copy(requestId = "explicit-cal-work", requestedCalendarIds = setOf("work")))
+        assertTrue(explicitA is MobileGrantDecision.AllowAutonomous)
+
+        // Intersecting with writableCalendarIds = {work} disambiguates {work} + {work, personal} back to single writable target.
+        val singleWritableA =
+            engineA.evaluate(
+                omitCreateReq.copy(
+                    requestId = "single-writable-work",
+                    writableCalendarIds = setOf("work"),
+                ),
+            )
+        assertTrue(singleWritableA is MobileGrantDecision.AllowAutonomous)
+        assertTrue(workOnlyA.coversRequestAt(omitCreateReq, baseWallMs))
+        assertFalse(bothA.coversRequestAt(omitCreateReq, baseWallMs))
+
+        // updateGrant cancels an in-flight autonomous omitted-target handle when a second conflicting grant is added.
+        val (storeUpd, coordUpd, _) = newFixture()
+        val g1 = storeUpd.upsert(fullCalendarGrant(calendarIds = setOf("work"), allCalendars = false))
+        val autoCancelled = AtomicInteger(0)
+        val autoHandle =
+            requireNotNull(
+                coordUpd.begin(
+                    omitCreateReq.copy(requestId = "auto-omit-upd"),
+                    g1,
+                    autonomous = true,
+                    scopeSummary = "自动写入工作日历",
+                    onCancel = { autoCancelled.incrementAndGet() },
+                ),
+            )
+        val (_, updCancelCount) =
+            coordUpd.updateGrant(
+                fullCalendarGrant(calendarIds = setOf("personal"), allCalendars = false),
+                baseWallMs + 50L,
+            )
+        assertEquals(1, updCancelCount)
+        assertEquals(1, autoCancelled.get())
+        assertFalse(coordUpd.isHandleValid(autoHandle, baseWallMs + 50L))
+
+        // (b) Concurrent {work} + {personal} -> SUBSTANTIVE_AMBIGUITY.
+        val (storeB, _, engineB) = newFixture()
+        storeB.upsert(fullCalendarGrant(calendarIds = setOf("work"), allCalendars = false))
+        storeB.upsert(fullCalendarGrant(calendarIds = setOf("personal"), allCalendars = false))
+        val decB = engineB.evaluate(omitCreateReq.copy(requestId = "omit-cal-b"))
+        assertTrue(
+            decB is MobileGrantDecision.RequireConfirmation && decB.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+
+        // (c) Concurrent {work} (AUTO_IN_SCOPE) + {work} (ALWAYS_ASK) -> SUBSTANTIVE_AMBIGUITY in either insertion order.
+        val (storeC1, _, engineC1) = newFixture()
+        storeC1.upsert(fullCalendarGrant(calendarIds = setOf("work"), confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE))
+        storeC1.upsert(fullCalendarGrant(calendarIds = setOf("work"), confirmationMode = MobileConfirmationMode.ALWAYS_ASK))
+        val decC1 = engineC1.evaluate(omitCreateReq.copy(requestId = "omit-cal-c1"))
+        assertTrue(
+            decC1 is MobileGrantDecision.RequireConfirmation && decC1.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+
+        val (storeC2, _, engineC2) = newFixture()
+        storeC2.upsert(fullCalendarGrant(calendarIds = setOf("work"), confirmationMode = MobileConfirmationMode.ALWAYS_ASK))
+        storeC2.upsert(fullCalendarGrant(calendarIds = setOf("work"), confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE))
+        val decC2 = engineC2.evaluate(omitCreateReq.copy(requestId = "omit-cal-c2"))
+        assertTrue(
+            decC2 is MobileGrantDecision.RequireConfirmation && decC2.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+
+        // Concurrent {work} + {allCalendars = true}: unbounded or >1 writable -> SUBSTANTIVE_AMBIGUITY; single writable -> Allow.
+        val (storeAll, _, engineAll) = newFixture()
+        storeAll.upsert(fullCalendarGrant(calendarIds = setOf("work"), allCalendars = false))
+        val allGrant = storeAll.upsert(fullCalendarGrant(calendarIds = emptySet(), allCalendars = true))
+        val decAllUnbounded = engineAll.evaluate(omitCreateReq.copy(requestId = "omit-cal-all-null"))
+        assertTrue(
+            decAllUnbounded is MobileGrantDecision.RequireConfirmation &&
+                decAllUnbounded.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+        val decAllTwo =
+            engineAll.evaluate(
+                omitCreateReq.copy(requestId = "omit-cal-all-two", writableCalendarIds = setOf("work", "personal")),
+            )
+        assertTrue(
+            decAllTwo is MobileGrantDecision.RequireConfirmation && decAllTwo.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+        val decAllOne =
+            engineAll.evaluate(
+                omitCreateReq.copy(requestId = "omit-cal-all-one", writableCalendarIds = setOf("work")),
+            )
+        assertTrue(decAllOne is MobileGrantDecision.AllowAutonomous)
+        assertFalse(allGrant.coversRequestAt(omitCreateReq, baseWallMs))
+        assertFalse(allGrant.coversRequestAt(omitCreateReq.copy(writableCalendarIds = setOf("work", "personal")), baseWallMs))
+        assertTrue(allGrant.coversRequestAt(omitCreateReq.copy(writableCalendarIds = setOf("work")), baseWallMs))
+
+        // Single allCalendars=true grant with omitted calendar_id matches coversRequestAt semantics.
+        val (storeSingleAll, _, engineSingleAll) = newFixture()
+        storeSingleAll.upsert(fullCalendarGrant(calendarIds = emptySet(), allCalendars = true))
+        val singleAllNull = engineSingleAll.evaluate(omitCreateReq.copy(requestId = "single-all-null"))
+        assertTrue(
+            singleAllNull is MobileGrantDecision.RequireConfirmation &&
+                singleAllNull.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+        val singleAllTwo =
+            engineSingleAll.evaluate(
+                omitCreateReq.copy(requestId = "single-all-two", writableCalendarIds = setOf("work", "personal")),
+            )
+        assertTrue(
+            singleAllTwo is MobileGrantDecision.RequireConfirmation &&
+                singleAllTwo.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+        )
+        val singleAllOne =
+            engineSingleAll.evaluate(
+                omitCreateReq.copy(requestId = "single-all-one", writableCalendarIds = setOf("work")),
+            )
+        assertTrue(singleAllOne is MobileGrantDecision.AllowAutonomous)
+    }
+
+    @Test
+    fun corruptAndUnknownSchemaGrantRecordsFailClosedWithoutOverwritingRawPayload() {
+        val cases =
+            listOf(
+                "{not-valid-json",
+                JSONObject().put("schema_version", 999).put("grants", JSONArray()).toString(),
+                JSONObject().put("schema_version", 2).put("grants", "corrupt").toString(),
+                JSONObject()
+                    .put("schema_version", 2)
+                    .put("retired", "yes")
+                    .put("grants", JSONArray())
+                    .toString(),
+                JSONObject().put("schema_version", 2).put("grants", JSONArray().put("not-an-object")).toString(),
+            )
+        for (rawPayload in cases) {
+            val storage = InMemoryMobileGrantStorage()
+            storage.write(subjectA.storageKey(), rawPayload)
+            val store = MobileGrantStore(storage) { baseWallMs }
+            val engine = MobileGrantPolicyEngine(store)
+
+            assertTrue(store.isRetired(subjectA))
+            assertTrue(store.activeGrantsFor(subjectA, baseWallMs).isEmpty())
+            val decision =
+                engine.evaluate(
+                    MobileActionAccessRequest(
+                        subject = subjectA,
+                        capability = MobileCapability.CALENDAR,
+                        operation = MobileOperationType.READ,
+                        actionName = "calendar.events",
+                        requestId = "corrupt-check",
+                        nowWallMs = baseWallMs,
+                    ),
+                )
+            assertTrue(decision is MobileGrantDecision.Deny && decision.reason == DenialReason.REVOKED)
+            assertTrue(runCatching { store.upsert(fullCalendarGrant()) }.isFailure)
+            assertTrue(runCatching { store.pairedEmpty(subjectA, 0L) }.isFailure)
+            store.retire(subjectA, baseWallMs + 5L)
+            store.revokeSubject(subjectA, baseWallMs + 8L)
+            store.revokeAll(baseWallMs + 10L)
+            assertEquals(rawPayload, storage.read(subjectA.storageKey()))
+        }
+    }
+
+    @Test
+    fun mobileActionFlowConsumesOnceGrantBeforeReservingDevice() =
+        runBlocking {
+            val (store, coordinator, engine) = newFixture()
+            val onceGrant =
+                store.upsert(
+                    MobileCapabilityGrant(
+                        subject = subjectA,
+                        capability = MobileCapability.REMINDERS,
+                        allowedOperations = setOf(MobileOperationType.CREATE),
+                        dataScope = MobileDataScope(allReminders = true),
+                        confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.ONCE,
+                        createdAtWallMs = baseWallMs,
+                    ),
+                )
+            val consumedBeforeReserve = mutableListOf<Boolean>()
+            var executeCalls = 0
+            val device =
+                object : MobileActionDevice {
+                    override fun permitted(): Boolean = true
+
+                    override suspend fun describe(
+                        action: MobileAction,
+                        zone: ZoneId,
+                    ): String? = null
+
+                    override suspend fun reserve(task: MobileTask): Boolean {
+                        consumedBeforeReserve.add(store.grantById(subjectA, onceGrant.grantId)?.isConsumed == true)
+                        return true
+                    }
+
+                    override suspend fun execute(
+                        action: MobileAction,
+                        zone: ZoneId,
+                        shown: String?,
+                        verify: () -> Unit,
+                    ): JSONObject {
+                        executeCalls++
+                        verify()
+                        return JSONObject().put("started", true)
+                    }
+                }
+            val flow =
+                MobileActionFlow(
+                    scope = MobileActionScope(),
+                    device = device,
+                    confirm = { error("should run autonomously") },
+                    millis = { 0L },
+                    now = { baseInstant },
+                    zone = { zone },
+                    policyEngine = engine,
+                    subject = subjectA,
+                    coordinator = coordinator,
+                )
+            val task =
+                MobileTask(
+                    id = "timer-once-1",
+                    lease = "2".repeat(32),
+                    operation = "timers.start",
+                    arguments = JSONObject().put("duration_seconds", 60).put("label", "tea"),
+                    expiresAt = (baseWallMs / 1000.0) + 300.0,
+                )
+            val first = flow.process(task, alias = null, started = 0L, access = {}, verifyRemote = {})
+            assertEquals("succeeded", first.getString("status"))
+            assertEquals(listOf(true), consumedBeforeReserve)
+            assertEquals(1, executeCalls)
+
+            // When ONCE grant is consumed before execution, reserve must not be called.
+            val (store2, coordinator2, engine2) = newFixture()
+            val onceGrant2 =
+                store2.upsert(
+                    MobileCapabilityGrant(
+                        subject = subjectA,
+                        capability = MobileCapability.REMINDERS,
+                        allowedOperations = setOf(MobileOperationType.CREATE),
+                        dataScope = MobileDataScope(allReminders = true),
+                        confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.ONCE,
+                        createdAtWallMs = baseWallMs,
+                    ),
+                )
+            var reserveCalls2 = 0
+            var executeCalls2 = 0
+            val device2 =
+                object : MobileActionDevice {
+                    override fun permitted(): Boolean = true
+
+                    override suspend fun describe(
+                        action: MobileAction,
+                        zone: ZoneId,
+                    ): String? = null
+
+                    override suspend fun reserve(task: MobileTask): Boolean {
+                        reserveCalls2++
+                        return true
+                    }
+
+                    override suspend fun execute(
+                        action: MobileAction,
+                        zone: ZoneId,
+                        shown: String?,
+                        verify: () -> Unit,
+                    ): JSONObject {
+                        executeCalls2++
+                        return JSONObject().put("started", true)
+                    }
+                }
+            val flow2 =
+                MobileActionFlow(
+                    scope = MobileActionScope(),
+                    device = device2,
+                    confirm = { error("should run autonomously") },
+                    millis = { 0L },
+                    now = { baseInstant },
+                    zone = { zone },
+                    policyEngine = engine2,
+                    subject = subjectA,
+                    coordinator = coordinator2,
+                )
+            val task2 =
+                MobileTask(
+                    id = "timer-once-2",
+                    lease = task.lease,
+                    operation = task.operation,
+                    arguments = task.arguments,
+                    expiresAt = task.expiresAt,
+                )
+            val aborted =
+                runCatching {
+                    flow2.process(
+                        task2,
+                        alias = null,
+                        started = 0L,
+                        access = {},
+                        verifyRemote = { store2.consumeOnceGrant(subjectA, onceGrant2.grantId, baseWallMs) },
+                    )
+                }
+            assertTrue(aborted.isFailure || aborted.getOrNull()?.getString("status") == "unavailable")
+            assertEquals(0, reserveCalls2)
+            assertEquals(0, executeCalls2)
+        }
+
+    @Test
+    fun missingWritableFolderLabelsChecksAllRootsAndHealthLoadErrorStaysUnloaded() {
+        val rootA = "content://com.android.externalstorage.documents/tree/primary%3ADocsA"
+        val rootB = "content://com.android.externalstorage.documents/tree/primary%3ADocsB"
+        val missing = missingWritableFolderLabels(setOf(rootA, rootB), setOf(rootA))
+        assertEquals(listOf("DocsB"), missing)
+        assertTrue(missingWritableFolderLabels(setOf(rootA, rootB), setOf(rootA, rootB)).isEmpty())
+        assertEquals(listOf("DocsA", "DocsB"), missingWritableFolderLabels(setOf(rootA, rootB), null))
+
+        val fileItems =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.FILES,
+                selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                dataScope =
+                    MobileDataScope(
+                        fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS,
+                        fileRoots = setOf(rootA, rootB),
+                    ),
+                allowBackground = false,
+                snapshot = MobileGrantOsPermissionSnapshot(),
+                availableFolderRootsCount = 2,
+                selectedFolderWritable = missing.isEmpty(),
+                nonWritableFolderLabels = missing,
+            )
+        assertEquals(1, fileItems.size)
+        assertTrue(fileItems.single().detail.contains("DocsB"))
+
+        val errorMsg = "读取 Health Connect 权限状态失败，请重试。"
+        val healthItems =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.HEALTH,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(healthReadMetrics = setOf("steps")),
+                allowBackground = false,
+                snapshot =
+                    MobileGrantOsPermissionSnapshot(
+                        healthConnectAvailability = HealthConnectAvailability.Available,
+                        healthConnectGrantedPermissions = emptySet(),
+                        healthConnectPermissionsLoaded = false,
+                        healthConnectLoadError = errorMsg,
+                    ),
+            )
+        val readItem = healthItems.first { it.id == "health.read" }
+        assertEquals("读取失败", readItem.statusLabel)
+        assertEquals(errorMsg, readItem.detail)
+        assertTrue(readItem.state != RuntimePermissionState.GRANTED)
+    }
 }

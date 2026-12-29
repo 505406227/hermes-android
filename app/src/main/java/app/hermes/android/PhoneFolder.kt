@@ -1325,10 +1325,8 @@ internal fun syncPhoneFolderWithFilesGrant(
 ): Result<Unit> {
     val folders = PhoneFolders(context)
     val old = folders.folder(subject.accountIdentity, subject.botProfile)
-    if (old != null && !folderMatchesSiteOrigin(old.siteKey, subject.normalizedOrigin)) {
-        // Another server owns this (owner, profile) folder; never tear it down or invalidate its bridge.
-        return Result.success(Unit)
-    }
+    val legacyOwnedByOtherOrigin = old != null && !folderMatchesSiteOrigin(old.siteKey, subject.normalizedOrigin)
+    val ownLegacy = old?.takeIf { !legacyOwnedByOtherOrigin }
     val activePermit =
         grant?.takeIf {
             it.capability == MobileCapability.FILES &&
@@ -1339,9 +1337,9 @@ internal fun syncPhoneFolderWithFilesGrant(
     val syncResult =
         runCatching {
             if (activePermit == null) {
-                if (old != null) {
-                    PhonePermissions.dismiss(old)
-                    folders.remove(old)
+                if (ownLegacy != null) {
+                    PhonePermissions.dismiss(ownLegacy)
+                    folders.remove(ownLegacy)
                 }
                 folders.revokeMultiForOrigin(subject.accountIdentity, subject.botProfile, subject.normalizedOrigin)
             } else {
@@ -1366,34 +1364,36 @@ internal fun syncPhoneFolderWithFilesGrant(
                     hasOsWritePermission = { it in writableUris },
                     writableRegrantRoots = regrantedWritableRoots,
                 )
-                val ops = activePermit.effectiveSupportedOperations()
-                val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
-                if (old != null && old.uri.toString() !in roots) {
-                    PhonePermissions.dismiss(old)
-                    folders.remove(old)
-                } else if (old != null && old.edit && !wantsWrite) {
-                    PhonePermissions.dismiss(old)
-                    folders.revokeWrites(old)
-                }
-                val singleUri = roots.singleOrNull()
-                val shouldRechooseWritable =
-                    old != null &&
-                        old.uri.toString() == singleUri &&
-                        !old.edit &&
-                        wantsWrite &&
-                        singleUri in writableUris &&
-                        singleUri in regrantedWritableRoots
-                if (singleUri != null && (old == null || old.uri.toString() != singleUri || shouldRechooseWritable)) {
-                    val parsed = Uri.parse(singleUri)
-                    val edit = wantsWrite && singleUri in writableUris
-                    folders.choose(
-                        owner = subject.accountIdentity,
-                        profile = subject.botProfile,
-                        tree = parsed,
-                        edit = edit,
-                        site = subject.normalizedOrigin,
-                        valid = { true },
-                    )
+                if (!legacyOwnedByOtherOrigin) {
+                    val ops = activePermit.effectiveSupportedOperations()
+                    val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
+                    if (ownLegacy != null && ownLegacy.uri.toString() !in roots) {
+                        PhonePermissions.dismiss(ownLegacy)
+                        folders.remove(ownLegacy)
+                    } else if (ownLegacy != null && ownLegacy.edit && !wantsWrite) {
+                        PhonePermissions.dismiss(ownLegacy)
+                        folders.revokeWrites(ownLegacy)
+                    }
+                    val singleUri = roots.singleOrNull()
+                    val shouldRechooseWritable =
+                        ownLegacy != null &&
+                            ownLegacy.uri.toString() == singleUri &&
+                            !ownLegacy.edit &&
+                            wantsWrite &&
+                            singleUri in writableUris &&
+                            singleUri in regrantedWritableRoots
+                    if (singleUri != null && (ownLegacy == null || ownLegacy.uri.toString() != singleUri || shouldRechooseWritable)) {
+                        val parsed = Uri.parse(singleUri)
+                        val edit = wantsWrite && singleUri in writableUris
+                        folders.choose(
+                            owner = subject.accountIdentity,
+                            profile = subject.botProfile,
+                            tree = parsed,
+                            edit = edit,
+                            site = subject.normalizedOrigin,
+                            valid = { true },
+                        )
+                    }
                 }
             }
         }

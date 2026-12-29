@@ -121,6 +121,7 @@ private data class SubjectGrantRecord(
     val migratedFolderKeys: Set<String> = emptySet(),
     val revokedRequestTombstones: Map<String, Long> = emptyMap(),
     val grants: List<MobileCapabilityGrant> = emptyList(),
+    val unreadable: Boolean = false,
 )
 
 /**
@@ -573,7 +574,7 @@ internal class MobileGrantStore(
     ) {
         synchronized(lock) {
             val record = loadRecord(subject)
-            check(record.subjectGeneration == originalGeneration && subject.storageKey() !in runtime.blocked)
+            check(!record.unreadable && record.subjectGeneration == originalGeneration && subject.storageKey() !in runtime.blocked)
             if (!record.retired) return
             check(record.grants.none { !it.isRevoked })
             saveRecord(
@@ -601,21 +602,23 @@ internal class MobileGrantStore(
             synchronized(lock) {
                 runtime.blocked.add(key)
                 val record = loadRecord(subject)
-                // Even a second retirement must invalidate an in-flight empty pairing receipt.
-                val generation = record.subjectGeneration + 1
-                saveRecord(
-                    subject,
-                    record.copy(
-                        retired = true,
-                        subjectGeneration = generation,
-                        migratedFromV1 = true,
-                        grants =
-                            record.grants.map {
-                                if (it.isRevoked) it else it.copy(revokedAtWallMs = nowWallMs, revocationGeneration = generation)
-                            },
-                    ),
-                )
-                runtime.blocked.remove(key)
+                if (!record.unreadable) {
+                    // Even a second retirement must invalidate an in-flight empty pairing receipt.
+                    val generation = record.subjectGeneration + 1
+                    saveRecord(
+                        subject,
+                        record.copy(
+                            retired = true,
+                            subjectGeneration = generation,
+                            migratedFromV1 = true,
+                            grants =
+                                record.grants.map {
+                                    if (it.isRevoked) it else it.copy(revokedAtWallMs = nowWallMs, revocationGeneration = generation)
+                                },
+                        ),
+                    )
+                    runtime.blocked.remove(key)
+                }
             }
         } finally {
             bumpSessionEpoch(subject)
@@ -632,15 +635,17 @@ internal class MobileGrantStore(
             synchronized(lock) {
                 val record = loadRecord(subject)
                 val nextGen = record.subjectGeneration + 1L
-                val updated =
-                    record.grants.map { grant ->
-                        if (!grant.isRevoked) {
-                            grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
-                        } else {
-                            grant
+                if (!record.unreadable) {
+                    val updated =
+                        record.grants.map { grant ->
+                            if (!grant.isRevoked) {
+                                grant.copy(revokedAtWallMs = nowWallMs, revocationGeneration = nextGen)
+                            } else {
+                                grant
+                            }
                         }
-                    }
-                saveRecord(subject, record.copy(subjectGeneration = nextGen, grants = updated))
+                    saveRecord(subject, record.copy(subjectGeneration = nextGen, grants = updated))
+                }
                 nextGen
             }
         bumpSessionEpoch(subject)
@@ -657,6 +662,7 @@ internal class MobileGrantStore(
                 for (namespace in storage.namespaces()) {
                     runCatching {
                         val record = decodeRecord(storage.read(namespace))
+                        if (record.unreadable) return@runCatching
                         val nextGen = record.subjectGeneration + 1L
                         val updated =
                             record.grants.map { grant ->
@@ -688,6 +694,7 @@ internal class MobileGrantStore(
     ) {
         synchronized(lock) {
             val record = loadRecord(subject)
+            if (record.unreadable) return@synchronized
             val retained = record.grants.filter { it.isActiveAt(nowWallMs) }
             if (retained.size != record.grants.size) {
                 saveRecord(subject, record.copy(grants = retained))
@@ -931,6 +938,9 @@ internal class MobileGrantStore(
         subject: MobileGrantSubject,
         record: SubjectGrantRecord,
     ) {
+        check(!record.unreadable) {
+            "Cannot overwrite unreadable mobile grant policy record"
+        }
         check(storage.write(subject.storageKey(), encodeRecord(record))) {
             "Failed to persist mobile grant policy"
         }
@@ -941,7 +951,7 @@ internal class MobileGrantStore(
         return runCatching {
             val root = JSONObject(raw)
             if (root.optInt("schema_version", -1) != GRANT_STORE_SCHEMA_VERSION) {
-                return SubjectGrantRecord()
+                return SubjectGrantRecord(retired = true, unreadable = true)
             }
             val subjectGen = root.optLong("generation", 0L).coerceAtLeast(0L)
             val capGens = linkedMapOf<MobileCapability, Long>()
@@ -967,11 +977,19 @@ internal class MobileGrantStore(
                     if (key.isNotBlank() && ts >= 0L) tombstones[key] = ts
                 }
             }
+            if (root.has("retired") && root.opt("retired") !is Boolean) {
+                return SubjectGrantRecord(retired = true, unreadable = true)
+            }
+            if (root.has("grants") && root.opt("grants") !is JSONArray) {
+                return SubjectGrantRecord(retired = true, unreadable = true)
+            }
             val array = root.optJSONArray("grants") ?: JSONArray()
             val grants =
                 buildList {
                     for (i in 0 until array.length()) {
-                        val item = array.optJSONObject(i) ?: continue
+                        val item =
+                            array.opt(i) as? JSONObject
+                                ?: return SubjectGrantRecord(retired = true, unreadable = true)
                         MobileCapabilityGrant.fromJson(item)?.let(::add)
                     }
                 }
@@ -984,7 +1002,7 @@ internal class MobileGrantStore(
                 revokedRequestTombstones = tombstones,
                 grants = grants,
             )
-        }.getOrElse { SubjectGrantRecord() }
+        }.getOrElse { SubjectGrantRecord(retired = true, unreadable = true) }
     }
 
     private fun encodeRecord(record: SubjectGrantRecord): String {

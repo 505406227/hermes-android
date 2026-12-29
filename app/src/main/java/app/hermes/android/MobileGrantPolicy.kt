@@ -1009,9 +1009,21 @@ internal data class MobileCapabilityGrant(
         isPermittingAt(nowWallMs) &&
             request.operation in effectiveSupportedOperations() &&
             dataScope.matches(request) is ScopeMatchResult.InScope &&
+            coversOmittedCalendarCreate(request) &&
             matchesTask(request.taskId, request.sessionId) &&
             (request.inForeground || allowBackground) &&
             (request.screenUnlocked || allowScreenLocked)
+
+    private fun coversOmittedCalendarCreate(request: MobileActionAccessRequest): Boolean {
+        if (request.capability != MobileCapability.CALENDAR ||
+            request.operation != MobileOperationType.CREATE ||
+            request.requestedCalendarIds.isNotEmpty()
+        ) {
+            return true
+        }
+        val targets = effectiveCalendarCreateTargets(this, request.writableCalendarIds)
+        return targets != null && targets.size == 1
+    }
 
     fun effectiveConfirmationMode(operation: MobileOperationType): MobileConfirmationMode =
         operationConfirmationOverrides[operation] ?: confirmationMode
@@ -1183,6 +1195,16 @@ internal sealed interface MobileGrantDecision {
     ) : MobileGrantDecision
 }
 
+internal fun effectiveCalendarCreateTargets(
+    grant: MobileCapabilityGrant,
+    writableCalendarIds: Set<String>?,
+): Set<String>? =
+    if (grant.dataScope.allCalendars) {
+        writableCalendarIds
+    } else {
+        writableCalendarIds?.let { grant.dataScope.calendarIds.intersect(it) } ?: grant.dataScope.calendarIds
+    }
+
 internal class MobileGrantPolicyEngine(
     private val store: MobileGrantStore,
     private val coordinator: MobileExecutionCoordinator? = null,
@@ -1250,6 +1272,7 @@ internal class MobileGrantPolicyEngine(
             )
         }
 
+        val omittedCalendarAmbiguity = resolveOmittedCalendarCreateAmbiguity(request, operationGrants)
         val generation = store.capabilityGenerationFor(request.subject, request.capability)
         var bestFallback: MobileGrantDecision.RequireConfirmation? = null
         var bestFallbackPriority = Int.MAX_VALUE
@@ -1336,6 +1359,9 @@ internal class MobileGrantPolicyEngine(
                 }
                 continue
             }
+            if (omittedCalendarAmbiguity != null) {
+                return omittedCalendarAmbiguity
+            }
             return MobileGrantDecision.AllowAutonomous(grant, generation, store.subjectGenerationFor(request.subject))
         }
 
@@ -1344,6 +1370,71 @@ internal class MobileGrantPolicyEngine(
             null,
             "未匹配到可执行授权，请确认。",
         )
+    }
+
+    private fun resolveOmittedCalendarCreateAmbiguity(
+        request: MobileActionAccessRequest,
+        operationGrants: List<MobileCapabilityGrant>,
+    ): MobileGrantDecision.RequireConfirmation? {
+        if (request.capability != MobileCapability.CALENDAR ||
+            request.operation != MobileOperationType.CREATE ||
+            request.requestedCalendarIds.isNotEmpty()
+        ) {
+            return null
+        }
+        if (operationGrants.size <= 1) {
+            val single = operationGrants.singleOrNull() ?: return null
+            if (!single.dataScope.allCalendars) return null
+            val targets = effectiveCalendarCreateTargets(single, request.writableCalendarIds)
+            if (targets == null || targets.size > 1) {
+                return MobileGrantDecision.RequireConfirmation(
+                    ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                    single,
+                    "当前授权覆盖多个或全部可写日历且未指定目标日历，无法确认写入目标，请指定 calendar_id 或确认。",
+                )
+            }
+            return null
+        }
+        val union = linkedSetOf<String>()
+        var hasUnbounded = false
+        for (candidate in operationGrants) {
+            val targets = effectiveCalendarCreateTargets(candidate, request.writableCalendarIds)
+            if (targets == null) {
+                hasUnbounded = true
+            } else {
+                union.addAll(targets)
+            }
+        }
+        if (hasUnbounded || union.size > 1) {
+            return MobileGrantDecision.RequireConfirmation(
+                ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                operationGrants.first(),
+                "当前同时存在多个授权可写日历且未指定目标日历，无法确认写入目标，请指定 calendar_id 或确认。",
+            )
+        }
+        if (union.size == 1) {
+            val targetId = union.single()
+            val matchingTargetGrants =
+                operationGrants.filter { candidate ->
+                    candidate.dataScope.allCalendars || targetId in candidate.dataScope.calendarIds
+                }
+            val alwaysAskGrant =
+                matchingTargetGrants.firstOrNull {
+                    it.effectiveConfirmationMode(request.operation) == MobileConfirmationMode.ALWAYS_ASK
+                }
+            val hasAutoInScope =
+                matchingTargetGrants.any {
+                    it.effectiveConfirmationMode(request.operation) == MobileConfirmationMode.AUTO_IN_SCOPE
+                }
+            if (alwaysAskGrant != null && hasAutoInScope) {
+                return MobileGrantDecision.RequireConfirmation(
+                    ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                    alwaysAskGrant,
+                    "目标日历同时存在自动执行与每次确认的授权规则，需由你确认本次写入。",
+                )
+            }
+        }
+        return null
     }
 }
 
@@ -1970,11 +2061,18 @@ internal class MobileExecutionCoordinator(
                     false
                 } else {
                     val recheckReq = handle.originalRequest.copy(nowWallMs = nowWallMs)
-                    when (evaluator.evaluate(recheckReq)) {
+                    when (val decision = evaluator.evaluate(recheckReq)) {
                         is MobileGrantDecision.Deny -> true
                         is MobileGrantDecision.AllowAutonomous -> false
                         is MobileGrantDecision.RequireConfirmation ->
-                            handle.autonomous || (handle.grantId == saved.grantId && !saved.coversRequestAt(recheckReq, nowWallMs))
+                            handle.autonomous ||
+                                (handle.grantId == saved.grantId && !saved.coversRequestAt(recheckReq, nowWallMs)) ||
+                                (
+                                    decision.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY &&
+                                        recheckReq.capability == MobileCapability.CALENDAR &&
+                                        recheckReq.operation == MobileOperationType.CREATE &&
+                                        recheckReq.requestedCalendarIds.isEmpty()
+                                )
                     }
                 }
             }

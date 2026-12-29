@@ -3514,7 +3514,30 @@ class MobileV2FencingAndCacheBatch3B2bTest {
             assertTrue(locDenied is MobileDispatchOutcome.Denied)
             coord.clearSessionScopeCap(subject, locCap.generation, now)
 
-            // Pure auto mode (no cap, no explicitForegroundCalendarId) still executes with ZERO prompts!
+            // Pure auto mode with multiple writable calendars requires confirmation when calendar_id is omitted (#1199),
+            // and executes with ZERO prompts when targeting an explicit authorized calendar.
+            val ambiguousAuto =
+                dispatcher.executeWithDecision(
+                    claimedReq(
+                        "pure-auto-ambiguous",
+                        "calendar.create",
+                        JSONObject()
+                            .put("title", "自动写入未指定")
+                            .put("start", "2026-12-30T16:00:00Z")
+                            .put("end", "2026-12-30T17:00:00Z"),
+                        8_000.0,
+                        8_030.0,
+                        8_000.0,
+                    ),
+                    screenUnlocked = true,
+                    inForeground = true,
+                )
+            assertTrue(ambiguousAuto is MobileDispatchOutcome.NeedsConfirmation)
+            assertEquals(
+                ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                (ambiguousAuto as MobileDispatchOutcome.NeedsConfirmation).decision.reason,
+            )
+            assertEquals(2, writesTo.size)
             val autoRes =
                 dispatcher.executeWithDecision(
                     claimedReq(
@@ -3523,7 +3546,8 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                         JSONObject()
                             .put("title", "自动写入")
                             .put("start", "2026-12-30T16:00:00Z")
-                            .put("end", "2026-12-30T17:00:00Z"),
+                            .put("end", "2026-12-30T17:00:00Z")
+                            .put("calendar_id", "cal-A"),
                         8_000.0,
                         8_030.0,
                         8_000.0,
@@ -4531,8 +4555,12 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                 authority?.let(coord::endResultDelivery)
                 coord.clearSessionScopeCap(subject, capB.generation, now)
 
-                // 2. Pure auto (no cap) -> 0 prompts, writes once!
-                val reqAuto = reqCap.copy(id = "u-auto-2")
+                // 2. Pure auto (no cap, explicit calendar when multiple writable exist per #1199) -> 0 prompts, writes once!
+                val reqAuto =
+                    reqCap.copy(
+                        id = "u-auto-2",
+                        arguments = JSONObject(reqCap.arguments.toString()).put("calendar_id", "cal-A"),
+                    )
                 var confirms2 = 0
                 expectCompleted(reqAuto, "succeeded") { result ->
                     val data = result.getJSONObject("data")

@@ -575,4 +575,53 @@ class Batch1022ConnectorParityTest {
         assertEquals(emptySet<String>(), requireNotNull(restored).writableCalendarIds())
         MobileConnectorBackgroundRegistry.clearBinding(subject = subject, metadataStore = metaStore, clearPersisted = true)
     }
+
+    @Test
+    fun wireAccessRequestStringExtractorsIgnoreJsonNullAndNonStrings() {
+        val calArgs =
+            JSONObject()
+                .put(
+                    "calendar_ids",
+                    JSONArray()
+                        .put("work")
+                        .put(JSONObject.NULL)
+                        .put(123)
+                        .put("  ")
+                        .put("personal"),
+                ).put("calendar_id", JSONObject.NULL)
+        assertEquals(setOf("work", "personal"), extractWireCalendarIds(calArgs))
+        assertEquals(emptySet<String>(), extractWireCalendarIds(JSONObject().put("calendar_id", JSONObject.NULL)))
+        assertEquals(setOf("solo"), extractWireCalendarIds(JSONObject().put("calendar_id", " solo ")))
+
+        val contactArgs =
+            JSONObject()
+                .put(
+                    "fields",
+                    JSONArray()
+                        .put("Phone")
+                        .put(JSONObject.NULL)
+                        .put(true)
+                        .put("")
+                        .put("EMAIL"),
+                )
+        assertEquals(setOf("phone", "email"), extractWireContactFields(contactArgs))
+
+        val healthArgs =
+            JSONObject()
+                .put(
+                    "metrics",
+                    JSONArray()
+                        .put("Steps")
+                        .put(JSONObject.NULL)
+                        .put(42)
+                        .put(" "),
+                ).put(
+                    "entries",
+                    JSONArray()
+                        .put(JSONObject().put("metric", JSONObject.NULL))
+                        .put(JSONObject().put("metric", "Weight"))
+                        .put(JSONObject().put("metric", 99)),
+                )
+        assertEquals(setOf("steps", "weight"), extractWireHealthMetrics(healthArgs))
+    }
 }

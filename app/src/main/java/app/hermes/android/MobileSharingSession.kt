@@ -3925,20 +3925,7 @@ internal class MobileBackgroundRequestDispatcher(
             }
         val calendarIds =
             when (capability) {
-                MobileCapability.CALENDAR ->
-                    buildSet {
-                        args.optJSONArray("calendar_ids")?.let { arr ->
-                            for (i in 0 until arr.length()) {
-                                val id = arr.optString(i).trim()
-                                if (id.isNotEmpty()) add(id)
-                            }
-                        }
-                        args
-                            .optString("calendar_id")
-                            .trim()
-                            .takeIf { it.isNotEmpty() }
-                            ?.let { add(it) }
-                    }
+                MobileCapability.CALENDAR -> extractWireCalendarIds(args)
                 else -> emptySet()
             }
         val writableCalendarIds =
@@ -3955,39 +3942,13 @@ internal class MobileBackgroundRequestDispatcher(
             }
         val contactFields =
             if (capability == MobileCapability.CONTACTS) {
-                buildSet {
-                    args.optJSONArray("fields")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val field = arr.optString(i).trim().lowercase()
-                            if (field.isNotEmpty()) add(field)
-                        }
-                    }
-                }
+                extractWireContactFields(args)
             } else {
                 emptySet()
             }
         val healthMetrics =
             if (capability == MobileCapability.HEALTH) {
-                buildSet {
-                    args.optJSONArray("metrics")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val m = arr.optString(i).trim().lowercase()
-                            if (m.isNotEmpty()) add(m)
-                        }
-                    }
-                    args.optJSONArray("entries")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val m =
-                                arr
-                                    .optJSONObject(i)
-                                    ?.optString("metric")
-                                    ?.trim()
-                                    ?.lowercase()
-                                    .orEmpty()
-                            if (m.isNotEmpty()) add(m)
-                        }
-                    }
-                }
+                extractWireHealthMetrics(args)
             } else {
                 emptySet()
             }
@@ -4099,3 +4060,66 @@ internal class MobileBackgroundRequestDispatcher(
         }
     }
 }
+
+internal fun extractWireCalendarIds(args: JSONObject): Set<String> =
+    buildSet {
+        args.optJSONArray("calendar_ids")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                if (!arr.isNull(i)) {
+                    val id = (arr.opt(i) as? String)?.trim().orEmpty()
+                    if (id.isNotEmpty()) add(id)
+                }
+            }
+        }
+        if (!args.isNull("calendar_id")) {
+            (args.opt("calendar_id") as? String)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { add(it) }
+        }
+    }
+
+internal fun extractWireContactFields(args: JSONObject): Set<String> =
+    buildSet {
+        args.optJSONArray("fields")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                if (!arr.isNull(i)) {
+                    val field =
+                        (arr.opt(i) as? String)
+                            ?.trim()
+                            ?.lowercase()
+                            .orEmpty()
+                    if (field.isNotEmpty()) add(field)
+                }
+            }
+        }
+    }
+
+internal fun extractWireHealthMetrics(args: JSONObject): Set<String> =
+    buildSet {
+        args.optJSONArray("metrics")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                if (!arr.isNull(i)) {
+                    val m =
+                        (arr.opt(i) as? String)
+                            ?.trim()
+                            ?.lowercase()
+                            .orEmpty()
+                    if (m.isNotEmpty()) add(m)
+                }
+            }
+        }
+        args.optJSONArray("entries")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val entry = arr.optJSONObject(i) ?: continue
+                if (!entry.isNull("metric")) {
+                    val m =
+                        (entry.opt("metric") as? String)
+                            ?.trim()
+                            ?.lowercase()
+                            .orEmpty()
+                    if (m.isNotEmpty()) add(m)
+                }
+            }
+        }
+    }

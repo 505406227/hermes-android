@@ -1315,14 +1315,15 @@ internal class MobileActionFlow(
             checkPolicyAccess(enforceDecisionDeadline = !autonomous)
             verifyRemote()
             checkPolicyAccess(enforceDecisionDeadline = !autonomous)
-            if (operation.isMutating && !device.reserve(task)) {
-                handle?.let { coordinator?.completeFailed(it, "此请求已处理或结果待核对", MobileExecutionStatus.FAILED) }
-                return reject("此请求已处理或结果待核对，未重复执行")
-            }
             val activeCoordinator = coordinator
             if (handle != null && activeCoordinator != null && !activeCoordinator.consumeOnceGrantIfNeeded(handle, now().toEpochMilli())) {
                 activeCoordinator.completeFailed(handle, "单次授权已使用或已撤销", MobileExecutionStatus.CANCELLED_BY_REVOCATION)
                 return reject("单次授权已使用或已撤销")
+            }
+            checkPolicyAccess(enforceDecisionDeadline = !autonomous)
+            if (operation.isMutating && !device.reserve(task)) {
+                handle?.let { coordinator?.completeFailed(it, "此请求已处理或结果待核对", MobileExecutionStatus.FAILED) }
+                return reject("此请求已处理或结果待核对，未重复执行")
             }
             checkPolicyAccess(enforceDecisionDeadline = !autonomous)
             val data = device.execute(action, currentZone, shown) { checkPolicyAccess(!autonomous) }
