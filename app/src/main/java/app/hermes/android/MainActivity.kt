@@ -12618,7 +12618,24 @@ internal fun Root(
                                                             ) &&
                                                                 !it.status.terminal
                                                         }
-                                                mobileActions?.Banner(session, mayRead && currentRoom == null && !liveExecutionBannerActive)
+                                                mobileActions?.Banner(
+                                                    session = session,
+                                                    visible = mayRead && currentRoom == null,
+                                                    suppressBanner = liveExecutionBannerActive,
+                                                )
+                                                ForegroundMobileGrantReceiver(
+                                                    account = dashboardAccount,
+                                                    profile = activeChatProfile,
+                                                    inPrivateChatForeground =
+                                                        mayRead &&
+                                                            currentRoom == null &&
+                                                            workspace == null &&
+                                                            navigation.page == HomePage.Chat &&
+                                                            !showResults &&
+                                                            openResult == null &&
+                                                            canChat(activeChatProfile),
+                                                    hasExplicitActionChatSession = mobileActions?.current != null,
+                                                )
 
                                                 fun readingAllowed() =
                                                     mayReadNow() &&

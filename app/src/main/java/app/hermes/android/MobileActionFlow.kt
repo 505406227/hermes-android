@@ -1175,7 +1175,8 @@ internal fun MobileScopedAction.review(
         is MobileScopedAction.HealthSummary ->
             MobileActionReview(
                 "读取健康数据？",
-                "$header\n范围 · ${display(start)} 至 ${display(end)}\n指标 · ${metrics.joinToString("、")}",
+                "$header\n范围 · ${display(start)} 至 ${display(end)}\n" +
+                    "指标 · ${existing?.takeIf { it.isNotBlank() } ?: formatHealthMetricsSummaryZh(metrics)}",
                 deadline,
                 reason,
             )
@@ -1389,7 +1390,8 @@ internal class MobileActionFlow(
             return reject(decision.detail)
         }
 
-        val autonomous = decision is MobileGrantDecision.AllowAutonomous
+        val activeCapRequiresConfirmation = coordinator?.hasSessionCapRequiringConfirmation(activeSubject) == true
+        val autonomous = decision is MobileGrantDecision.AllowAutonomous && !activeCapRequiresConfirmation
         val matchedGrant =
             when (decision) {
                 is MobileGrantDecision.AllowAutonomous -> decision.grant
@@ -1556,7 +1558,8 @@ internal class MobileScopedActionFlow(
             return reject(decision.detail)
         }
 
-        val autonomous = decision is MobileGrantDecision.AllowAutonomous
+        val activeCapRequiresConfirmation = coordinator.hasSessionCapRequiringConfirmation(subject)
+        val autonomous = decision is MobileGrantDecision.AllowAutonomous && !activeCapRequiresConfirmation
         val matchedGrant =
             when (decision) {
                 is MobileGrantDecision.AllowAutonomous -> decision.grant

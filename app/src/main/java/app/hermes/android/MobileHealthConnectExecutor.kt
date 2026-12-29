@@ -460,6 +460,35 @@ internal data class ValidatedHealthSummaryRequest(
     val metrics: List<String>,
 )
 
+internal fun resolveEffectiveHealthSummaryMetrics(
+    requestedMetrics: Collection<String>,
+    allowedReadMetrics: Set<String>,
+): List<String> {
+    val validAllowed = allowedReadMetrics.filter { it in MOBILE_CONNECTOR_HEALTH_METRICS }.sorted()
+    if (requestedMetrics.isEmpty()) {
+        return validAllowed
+    }
+    val result = mutableListOf<String>()
+    val seen = mutableSetOf<String>()
+    for (raw in requestedMetrics) {
+        val metric = raw.trim()
+        if (metric !in MOBILE_CONNECTOR_HEALTH_METRICS) continue
+        if (metric !in allowedReadMetrics) continue
+        if (seen.add(metric)) result.add(metric)
+    }
+    return result
+}
+
+internal fun formatHealthMetricsSummaryZh(metrics: Collection<String>): String {
+    val labels =
+        metrics
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .map(::healthMetricLabelZh)
+    return if (labels.isEmpty()) "按当前授权指标" else labels.joinToString("、")
+}
+
 internal class MobileHealthConnectExecutor(
     private val backend: HealthConnectBackend,
     private val clock: Clock = Clock.systemDefaultZone(),
@@ -856,12 +885,12 @@ internal class MobileHealthConnectExecutor(
         arguments: JSONObject,
         allowedReadMetrics: Set<String>,
     ): List<String> {
-        val validAllowed = allowedReadMetrics.filter { it in MOBILE_CONNECTOR_HEALTH_METRICS }.sorted()
         if (!arguments.has("metrics") || arguments.isNull("metrics")) {
-            if (validAllowed.isEmpty()) {
+            val resolved = resolveEffectiveHealthSummaryMetrics(emptyList(), allowedReadMetrics)
+            if (resolved.isEmpty()) {
                 throw MobileHealthPermissionException("No health metrics are shared in device scope")
             }
-            return validAllowed
+            return resolved
         }
         val rawMetrics =
             arguments.opt("metrics") as? JSONArray
@@ -869,8 +898,7 @@ internal class MobileHealthConnectExecutor(
         if (rawMetrics.length() == 0) {
             throw MobileHealthRequestException("metrics must contain at least one metric")
         }
-        val result = mutableListOf<String>()
-        val seen = mutableSetOf<String>()
+        val requested = mutableListOf<String>()
         for (index in 0 until rawMetrics.length()) {
             val metric =
                 (rawMetrics.opt(index) as? String)?.trim()
@@ -881,11 +909,9 @@ internal class MobileHealthConnectExecutor(
             if (metric !in allowedReadMetrics) {
                 throw MobileHealthPermissionException("Health metric '$metric' is not shared in device scope")
             }
-            if (seen.add(metric)) {
-                result.add(metric)
-            }
+            requested.add(metric)
         }
-        return result
+        return resolveEffectiveHealthSummaryMetrics(requested, allowedReadMetrics)
     }
 
     private fun buildBuckets(

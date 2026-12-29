@@ -44,6 +44,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 internal val LocalMobileActions = staticCompositionLocalOf<MobileActionChat?> { null }
@@ -86,6 +87,85 @@ internal fun resolveActionWindowPolicy(
         allowScreenLocked = allowLocked,
         renewable = false,
     )
+}
+
+internal fun shouldAutoReceiveForegroundGrants(
+    store: MobileGrantStore?,
+    subject: MobileGrantSubject?,
+    inPrivateChatForeground: Boolean,
+    screenUnlocked: Boolean,
+    registered: Boolean,
+    paused: Boolean,
+    withdrawnOrPending: Boolean,
+    retired: Boolean,
+    hasPendingReceiptsOrUnconfirmedEffects: Boolean,
+    hasExplicitActionChatSession: Boolean,
+    bgRuntimeActiveForSubject: Boolean,
+    nowWallMs: Long = System.currentTimeMillis(),
+): Boolean {
+    if (store == null || subject == null) return false
+    if (!inPrivateChatForeground || !screenUnlocked) return false
+    if (!registered || paused || withdrawnOrPending || retired) return false
+    if (hasPendingReceiptsOrUnconfirmedEffects || hasExplicitActionChatSession) return false
+    if (store.isRetired(subject) || store.activeSessionScopeCap(subject) != null) return false
+    val active = store.activeGrantsFor(subject, nowWallMs)
+    val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
+    val permitting = active.filter { it.isPermittingAt(nowWallMs) && it.capability !in denied }
+    if (permitting.isEmpty()) return false
+    if (bgRuntimeActiveForSubject) {
+        return permitting.any {
+            !it.allowBackground || it.hasAnyAlwaysAskOperation()
+        }
+    }
+    return true
+}
+
+/**
+ * Splits "may start receiving new requests" from "may finish the already-started in-flight turn" (#1029).
+ * Natural ONCE depletion or a newly prepared receipt during POST must NOT cancel the active turn,
+ * while explicit pause, revocation, retirement, lock, leaving chat, or a session cap stops immediately.
+ */
+internal fun shouldKeepForegroundGrantReceiverAlive(
+    store: MobileGrantStore?,
+    coordinator: MobileExecutionCoordinator?,
+    subject: MobileGrantSubject?,
+    inPrivateChatForeground: Boolean,
+    screenUnlocked: Boolean,
+    registered: Boolean,
+    paused: Boolean,
+    withdrawnOrPending: Boolean,
+    retired: Boolean,
+    hasPendingReceiptsOrUnconfirmedEffects: Boolean,
+    hasExplicitActionChatSession: Boolean,
+    bgRuntimeActiveForSubject: Boolean,
+    ownedRequestIds: Set<String> = emptySet(),
+    nowWallMs: Long = System.currentTimeMillis(),
+): Boolean {
+    if (shouldAutoReceiveForegroundGrants(
+            store = store,
+            subject = subject,
+            inPrivateChatForeground = inPrivateChatForeground,
+            screenUnlocked = screenUnlocked,
+            registered = registered,
+            paused = paused,
+            withdrawnOrPending = withdrawnOrPending,
+            retired = retired,
+            hasPendingReceiptsOrUnconfirmedEffects = hasPendingReceiptsOrUnconfirmedEffects,
+            hasExplicitActionChatSession = hasExplicitActionChatSession,
+            bgRuntimeActiveForSubject = bgRuntimeActiveForSubject,
+            nowWallMs = nowWallMs,
+        )
+    ) {
+        return true
+    }
+    if (store == null || coordinator == null || subject == null || ownedRequestIds.isEmpty()) return false
+    if (!inPrivateChatForeground || !screenUnlocked) return false
+    if (!registered || paused || withdrawnOrPending || retired) return false
+    if (hasExplicitActionChatSession) return false
+    if (store.isRetired(subject) || store.activeSessionScopeCap(subject) != null) return false
+    return ownedRequestIds.any { requestId ->
+        coordinator.hasValidActiveRequest(subject, requestId, nowWallMs, screenUnlocked = true)
+    }
 }
 
 internal fun isChatGrantSessionAlive(
@@ -318,6 +398,7 @@ internal class MobileActionChat(
     fun Banner(
         session: SessionState,
         visible: Boolean,
+        suppressBanner: Boolean = false,
     ) {
         val request = current ?: return
         if (!visible || request.chat.session !== session) return
@@ -362,60 +443,62 @@ internal class MobileActionChat(
                 .toString()
                 .removeSuffix("/")
         var help by remember(request) { mutableStateOf(false) }
-        Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-            Row(
-                Modifier.fillMaxWidth().padding(
-                    start = 12.dp,
-                    end = 4.dp,
-                    top = 4.dp,
-                    bottom = 4.dp,
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "${request.plan.profile} · 手机能力接收中",
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(request.scope.label, style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        mobileDiscoveryNotice(
-                            newChat = request.plan.newChat,
-                            registeredAt = request.registeredAt,
-                            now = SystemClock.elapsedRealtime(),
-                            persistentRegistration = request.persistentRegistration,
-                            toolsVerified = request.toolsVerified,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    request.status?.let {
+        if (!suppressBanner) {
+            Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+                Row(
+                    Modifier.fillMaxWidth().padding(
+                        start = 12.dp,
+                        end = 4.dp,
+                        top = 4.dp,
+                        bottom = 4.dp,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            "${request.plan.profile} · 手机能力接收中",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        Text(request.scope.label, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            mobileDiscoveryNotice(
+                                newChat = request.plan.newChat,
+                                registeredAt = request.registeredAt,
+                                now = SystemClock.elapsedRealtime(),
+                                persistentRegistration = request.persistentRegistration,
+                                toolsVerified = request.toolsVerified,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        request.status?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                        }
                     }
-                }
-                Column {
-                    val stopLabel =
-                        when {
-                            request.window.isIndefinite && request.window.policy.allowBackground -> "暂停 · 后台运行"
-                            request.window.isIndefinite -> "暂停 · 持续生效"
-                            else -> "停止 · $seconds 秒"
-                        }
-                    val stopActionDesc =
-                        if (request.window.isIndefinite) {
-                            "暂停 ${request.plan.profile} 的手机操作接收"
-                        } else {
-                            "停止 ${request.plan.profile} 的手机操作接收"
-                        }
-                    TextButton(
-                        onClick = ::stopExplicitly,
-                        modifier = Modifier.semantics { contentDescription = stopActionDesc },
-                    ) { Text(stopLabel) }
-                    TextButton(onClick = { help = true }) { Text("未找到工具？") }
+                    Column {
+                        val stopLabel =
+                            when {
+                                request.window.isIndefinite && request.window.policy.allowBackground -> "暂停 · 后台运行"
+                                request.window.isIndefinite -> "暂停 · 持续生效"
+                                else -> "停止 · $seconds 秒"
+                            }
+                        val stopActionDesc =
+                            if (request.window.isIndefinite) {
+                                "暂停 ${request.plan.profile} 的手机操作接收"
+                            } else {
+                                "停止 ${request.plan.profile} 的手机操作接收"
+                            }
+                        TextButton(
+                            onClick = ::stopExplicitly,
+                            modifier = Modifier.semantics { contentDescription = stopActionDesc },
+                        ) { Text(stopLabel) }
+                        TextButton(onClick = { help = true }) { Text("未找到工具？") }
+                    }
                 }
             }
         }
@@ -593,7 +676,9 @@ internal fun rememberMobileActionChat(
                                 subject = currentSubject(),
                             )
                     if (handoff) {
-                        runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+                        currentSubject()?.let {
+                            runCatching { MobileConnectorBackgroundService.startIfEligible(context, it) }
+                        }
                     }
                     controller.stop(request)
                 }
@@ -614,7 +699,9 @@ internal fun rememberMobileActionChat(
                         subject = currentSubject(),
                     )
             if (handoff) {
-                runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+                currentSubject()?.let {
+                    runCatching { MobileConnectorBackgroundService.startIfEligible(context, it) }
+                }
             }
             controller.stop(request)
         }
@@ -669,6 +756,10 @@ internal fun rememberMobileActionChat(
                     allowBackground = request.window.policy.allowBackground,
                     allowScreenLocked = request.window.policy.allowScreenLocked,
                     wasExplicitlyStopped = { request.explicitlyStopped },
+                    inForegroundActive = {
+                        deliveryWindow.get() == activeWindow &&
+                            lifecycle.currentState == Lifecycle.State.RESUMED
+                    },
                     deliveryInForeground = {
                         deliveryWindow.get() == activeWindow &&
                             phone.unlocked() &&
@@ -751,4 +842,284 @@ internal fun rememberMobileActionChat(
         }
     }
     return controller
+}
+
+/**
+ * Keeps foreground-only or ALWAYS_ASK paired grants active while the user is inside an ordinary
+ * private chat with that Bot, without forcing an extra trip to Settings. Never overrides explicit
+ * Pause, withdrawal, group rooms, active [MobileActionChat] sessions, or [MobileSessionScopeCap].
+ */
+@Composable
+internal fun ForegroundMobileGrantReceiver(
+    account: DashboardAccount?,
+    profile: String?,
+    inPrivateChatForeground: Boolean,
+    hasExplicitActionChatSession: Boolean,
+) {
+    if (account == null || profile.isNullOrBlank()) return
+    val context = LocalContext.current
+    val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle ?: return
+    val phone = remember(context) { AndroidPhoneLock(context) }
+    val grantStore = remember(context) { MobileGrantStore.forContext(context) }
+    val grantCoordinator = remember(grantStore) { MobileExecutionCoordinator(grantStore) }
+    val registration = remember(account, profile) { MobileRegistration(context, account.storage, profile, false) }
+    val receipts = remember(account, profile) { MobileReceiptLog(context, account.storage, profile) }
+    val effects = remember(account, profile) { MobileEffectLedger(context, account.storage, profile) }
+    val registrationRevision by MobileRegistration.revision.collectAsState()
+    val bgSubject by MobileConnectorBackgroundRegistry.activeRuntimeSubject.collectAsState()
+    var grantRevision by remember(account, profile) { mutableIntStateOf(0) }
+    var lifecycleResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED) }
+    var screenUnlocked by remember(phone) { mutableStateOf(phone.unlocked()) }
+    var pendingAction by remember(account, profile) { mutableStateOf<ChatForegroundActionConsent?>(null) }
+    var pendingDelivery by remember(account, profile) { mutableStateOf<ChatResultDeliveryPrompt?>(null) }
+    val subject =
+        remember(account, profile, registrationRevision) {
+            registration.activeDeviceId?.let { deviceId ->
+                MobileGrantSubject(
+                    serverOrigin =
+                        account.api.origin
+                            .toString()
+                            .removeSuffix("/"),
+                    accountIdentity = account.storage.identity,
+                    deviceId = deviceId,
+                    botProfile = profile,
+                )
+            }
+        }
+    val ownedRequestIds = remember(account, profile, subject) { ConcurrentHashMap.newKeySet<String>() }
+    var ownedRevision by remember(account, profile, subject) { mutableIntStateOf(0) }
+    val deliveryWindow = remember(account, profile) { AtomicLong() }
+    val currentHasExplicitActionChat by rememberUpdatedState(hasExplicitActionChatSession)
+
+    fun maybeHandoffToBackground() {
+        val activeSubject = subject ?: return
+        if (currentHasExplicitActionChat ||
+            registration.paused ||
+            registration.withdrawn ||
+            registration.withdrawalPending ||
+            registration.retired ||
+            receipts.hasPending ||
+            effects.unconfirmed != null ||
+            grantStore.isRetired(activeSubject)
+        ) {
+            return
+        }
+        if (shouldHandoffToBackgroundService(
+                explicitlyStopped = false,
+                windowActive = true,
+                windowAllowBackground = false,
+                store = grantStore,
+                subject = activeSubject,
+            )
+        ) {
+            if (!MobileConnectorBackgroundRegistry.nudgeRunningRuntimeFor(activeSubject)) {
+                runCatching { MobileConnectorBackgroundService.startIfEligible(context, activeSubject) }
+            }
+        }
+    }
+
+    DisposableEffect(grantStore, subject) {
+        val sub =
+            grantStore.addListener { changed ->
+                if (changed == null || subject == null || changed.matches(subject)) {
+                    grantRevision++
+                }
+            }
+        onDispose { sub.close() }
+    }
+    DisposableEffect(lifecycle, phone, account, profile, subject, registration, grantStore) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                lifecycleResumed = lifecycle.currentState == Lifecycle.State.RESUMED
+                // PhoneLock only broadcasts screen-OFF, so always re-read live unlock state on resume (#1030 ①).
+                screenUnlocked = phone.unlocked()
+                if (event == Lifecycle.Event.ON_PAUSE) {
+                    deliveryWindow.incrementAndGet()
+                    pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
+                    pendingDelivery = null
+                    pendingAction?.decision?.complete(false)
+                    pendingAction = null
+                    maybeHandoffToBackground()
+                }
+            }
+        val lock =
+            phone.observe {
+                val unlocked = phone.unlocked()
+                screenUnlocked = unlocked
+                if (!unlocked) {
+                    deliveryWindow.incrementAndGet()
+                    pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
+                    pendingDelivery = null
+                    pendingAction?.decision?.complete(false)
+                    pendingAction = null
+                }
+            }
+        lifecycle.addObserver(observer)
+        onDispose {
+            deliveryWindow.incrementAndGet()
+            lifecycle.removeObserver(observer)
+            lock.close()
+            pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
+            pendingDelivery = null
+            pendingAction?.decision?.complete(false)
+            pendingAction = null
+            maybeHandoffToBackground()
+        }
+    }
+    val bgActiveForSubject = subject != null && bgSubject?.matches(subject) == true
+    val hasPendingReceiptsOrUnconfirmed = receipts.hasPending || effects.unconfirmed != null
+    val shouldRun =
+        remember(
+            subject,
+            inPrivateChatForeground,
+            lifecycleResumed,
+            screenUnlocked,
+            registrationRevision,
+            grantRevision,
+            ownedRevision,
+            hasExplicitActionChatSession,
+            bgActiveForSubject,
+            hasPendingReceiptsOrUnconfirmed,
+        ) {
+            shouldKeepForegroundGrantReceiverAlive(
+                store = grantStore,
+                coordinator = grantCoordinator,
+                subject = subject,
+                inPrivateChatForeground = inPrivateChatForeground && lifecycleResumed,
+                screenUnlocked = screenUnlocked,
+                registered = registration.registered,
+                paused = registration.paused,
+                withdrawnOrPending = registration.withdrawn || registration.withdrawalPending,
+                retired = registration.retired,
+                hasPendingReceiptsOrUnconfirmedEffects = hasPendingReceiptsOrUnconfirmed,
+                hasExplicitActionChatSession = hasExplicitActionChatSession,
+                bgRuntimeActiveForSubject = bgActiveForSubject,
+                ownedRequestIds = ownedRequestIds.toSet(),
+            )
+        }
+    LaunchedEffect(shouldRun, account, profile, subject) {
+        if (!shouldRun || subject == null) return@LaunchedEffect
+        val activeWindow = deliveryWindow.get()
+        // Never stop an active background runtime here (#1030 ② / #1031): let single-flight claim fencing coordinate safely.
+        val livePolicy = resolveActionWindowPolicy(grantStore, subject)
+        val session =
+            MobileSharingSession(
+                context = context,
+                account = account,
+                profile = profile,
+                calendar = null,
+                source = LocalCalendarSource(context),
+                phone = phone,
+                grantStore = grantStore,
+                grantCoordinator = grantCoordinator,
+                grantDrivenListening = true,
+                allowBackground = livePolicy.allowBackground,
+                allowScreenLocked = livePolicy.allowScreenLocked,
+                onOwnedRequestChanged = { reqId, active ->
+                    if (active) ownedRequestIds.add(reqId) else ownedRequestIds.remove(reqId)
+                    ownedRevision++
+                },
+                inForegroundActive = {
+                    deliveryWindow.get() == activeWindow &&
+                        lifecycle.currentState == Lifecycle.State.RESUMED
+                },
+                deliveryInForeground = {
+                    deliveryWindow.get() == activeWindow &&
+                        phone.unlocked() &&
+                        lifecycle.currentState == Lifecycle.State.RESUMED
+                },
+                reviewDelivery = { capability ->
+                    if (lifecycle.currentState != Lifecycle.State.RESUMED || deliveryWindow.get() != activeWindow) {
+                        ResultDeliveryChoice.CANCEL
+                    } else {
+                        val prompt = ChatResultDeliveryPrompt(capability)
+                        val revoke =
+                            grantStore.addListener { changed ->
+                                if ((changed == null || changed.matches(subject)) &&
+                                    !isChatGrantSessionAlive(
+                                        grantStore,
+                                        grantCoordinator,
+                                        subject,
+                                        screenUnlocked = phone.unlocked(),
+                                    )
+                                ) {
+                                    prompt.choice.complete(ResultDeliveryChoice.CANCEL)
+                                }
+                            }
+                        pendingDelivery = prompt
+                        try {
+                            prompt.choice.await()
+                        } finally {
+                            revoke.close()
+                            if (pendingDelivery === prompt) pendingDelivery = null
+                        }
+                    }
+                },
+                confirmForegroundAction = { req, requireConfirm ->
+                    if (lifecycle.currentState != Lifecycle.State.RESUMED || deliveryWindow.get() != activeWindow) {
+                        false
+                    } else {
+                        val consentRequest = ChatForegroundActionConsent(req, requireConfirm)
+                        pendingAction = consentRequest
+                        try {
+                            consentRequest.decision.await()
+                        } finally {
+                            if (pendingAction === consentRequest) pendingAction = null
+                        }
+                    }
+                },
+            )
+        try {
+            session.run(status = {}) { false }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Avoid spurious error toasts while passively mirroring foreground grants (e.g. Settings open).
+        } finally {
+            pendingAction?.decision?.complete(false)
+            pendingAction = null
+            pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
+            pendingDelivery = null
+        }
+    }
+    val secureProps = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+    val host =
+        account.api.origin
+            .toString()
+            .removeSuffix("/")
+    pendingAction?.let { fg ->
+        SelfAppControlGuard.ProtectScreen()
+        val detailBody = fg.requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: fg.requireConfirmation.detail
+        SettingsConfirmDialog(
+            title = "确认 $profile 执行「${describeMobileOperation(fg.request.operation)}」？",
+            confirmLabel = "仅允许本次",
+            cancelLabel = "拒绝",
+            properties = secureProps,
+            body = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("$host · $profile\n\n$detailBody")
+                }
+            },
+            onConfirm = { fg.decision.complete(true) },
+            onDismiss = { fg.decision.complete(false) },
+        )
+    }
+    pendingDelivery?.let { prompt ->
+        SelfAppControlGuard.ProtectScreen()
+        SettingsConfirmDialog(
+            title = "服务器尚未确认操作结果",
+            confirmLabel = "发送原结果",
+            cancelLabel = "关闭",
+            properties = secureProps,
+            body = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("$host · $profile · ${prompt.capability.label}")
+                    Text("手机操作已完成。再次发送原结果不会重做操作，关闭后只能核对回执。")
+                    TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CHECK) }) { Text("仅核对") }
+                }
+            },
+            onConfirm = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) },
+            onDismiss = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
+        )
+    }
 }

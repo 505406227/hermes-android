@@ -980,6 +980,10 @@ internal data class MobileCapabilityGrant(
     fun effectiveConfirmationMode(operation: MobileOperationType): MobileConfirmationMode =
         operationConfirmationOverrides[operation] ?: confirmationMode
 
+    fun hasAnyAlwaysAskOperation(): Boolean =
+        confirmationMode == MobileConfirmationMode.ALWAYS_ASK ||
+            allowedOperations.any { effectiveConfirmationMode(it) == MobileConfirmationMode.ALWAYS_ASK }
+
     fun matchesTask(
         taskId: String?,
         sessionId: String?,
@@ -1348,6 +1352,7 @@ internal class MobileExecutionHandle internal constructor(
     val capturedSubjectGeneration: Long,
     val capturedCapabilityGeneration: Long,
     val capturedSessionCapGeneration: Long = 0L,
+    val requestExpiresAtWallMs: Long? = null,
     internal val onCancel: () -> Unit,
 ) {
     internal val cancelled = AtomicBoolean(false)
@@ -1459,6 +1464,9 @@ internal class MobileExecutionCoordinator(
         pendingDeliveries.remove(handle.entryId, handle)
     }
 
+    fun hasSessionCapRequiringConfirmation(subject: MobileGrantSubject): Boolean =
+        store.activeSessionScopeCap(subject)?.requirePerActionConfirmation == true
+
     fun hasTrackedRequest(
         subject: MobileGrantSubject,
         requestId: String,
@@ -1525,6 +1533,7 @@ internal class MobileExecutionCoordinator(
         expectedSubjectGeneration: Long? = null,
         expectedCapabilityGeneration: Long? = null,
         expectedGrant: MobileCapabilityGrant? = null,
+        requestExpiresAtWallMs: Long? = null,
         onCancel: () -> Unit = {},
     ): MobileExecutionHandle? {
         if (isRequestRevoked(request.subject, request.requestId, request.nowWallMs)) {
@@ -1586,6 +1595,7 @@ internal class MobileExecutionCoordinator(
                 capturedSubjectGeneration = subjectGen,
                 capturedCapabilityGeneration = capGen,
                 capturedSessionCapGeneration = store.activeSessionScopeCap(request.subject)?.generation ?: 0L,
+                requestExpiresAtWallMs = requestExpiresAtWallMs,
                 onCancel = onCancel,
             )
         active[entryId] = handle
@@ -1627,6 +1637,7 @@ internal class MobileExecutionCoordinator(
         nowWallMs: Long = clockWallMs(),
     ): Boolean {
         if (handle.cancelled.get() || store.isRetired(handle.subject)) return false
+        if (handle.requestExpiresAtWallMs != null && nowWallMs >= handle.requestExpiresAtWallMs) return false
         if (isRequestRevoked(handle.subject, handle.requestId, nowWallMs)) return false
         if (store.subjectGenerationFor(handle.subject) != handle.capturedSubjectGeneration) return false
         if (store.capabilityGenerationFor(handle.subject, handle.capability) != handle.capturedCapabilityGeneration) {

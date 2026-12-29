@@ -427,7 +427,9 @@ internal fun MobileSharingControls(
                                 subject = currentSubject(),
                             )
                     if (handoff) {
-                        runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+                        currentSubject()?.let {
+                            runCatching { MobileConnectorBackgroundService.startIfEligible(context, it) }
+                        }
                     }
                     stop()
                 }
@@ -449,7 +451,9 @@ internal fun MobileSharingControls(
                         subject = currentSubject(),
                     )
             if (handoff) {
-                runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
+                currentSubject()?.let {
+                    runCatching { MobileConnectorBackgroundService.startIfEligible(context, it) }
+                }
             }
             stop()
         }
@@ -792,14 +796,20 @@ internal fun MobileSharingControls(
                                     subject = pairedSubject,
                                     screenUnlocked = phoneLock.unlocked(),
                                 )
+                            val currentOtherBg = activeBgSubject
+                            val otherBgRunning = currentOtherBg != null && !currentOtherBg.matches(pairedSubject)
                             val bgStarted =
-                                if (bgEligibility.canRunNow) {
-                                    runCatching { MobileConnectorBackgroundService.startIfEligible(context) }.getOrDefault(false)
+                                if (bgEligibility.canRunNow && !otherBgRunning) {
+                                    runCatching {
+                                        MobileConnectorBackgroundService.startIfEligible(context, pairedSubject)
+                                    }.getOrDefault(false)
                                 } else {
                                     false
                                 }
                             when {
                                 bgStarted -> status = "已恢复后台接收。"
+                                otherBgRunning ->
+                                    status = "已取消暂停；当前「${currentOtherBg?.botProfile}」正在后台运行，可点击下方按钮切换到本 Bot。"
                                 hasActiveV2Grants && availability == SharingAvailability.Ready ->
                                     start(SharingOperation.ListenGrants)
                                 else -> status = "已恢复授权状态，可按需开启权限并开始接收。"

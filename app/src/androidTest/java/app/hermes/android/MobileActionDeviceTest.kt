@@ -8,8 +8,12 @@ import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,6 +22,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -111,7 +116,12 @@ class MobileActionDeviceTest {
         ui.setContent {
             HermesTheme { controller.Banner(chat, visible.value) }
         }
-        ui.onNodeWithText("rose · https://actions.invalid").assertExists()
+        ui.onNodeWithText("rose · 手机能力接收中").assertExists()
+        ui
+            .onNodeWithContentDescription("停止 rose 的手机操作接收")
+            .assertExists()
+            .assertIsEnabled()
+            .assert(hasClickAction())
         ui.onNodeWithText(scope.label).assertExists()
         ui.onNodeWithText("停止 · ", substring = true).assertExists()
         ui.runOnIdle {
@@ -221,9 +231,13 @@ class MobileActionDeviceTest {
         ui.runOnIdle { request.registeredAt = SystemClock.elapsedRealtime() }
         ui.onNodeWithText("等待服务更新工具列表", substring = true).assertExists()
         ui.onNodeWithText("未找到工具？").performClick()
-        ui.onNodeWithText("mobile_device", substring = true).assertExists()
+        ui.onNodeWithText("为什么没有收到申请？").assertExists()
         ui.onNodeWithText("返回私聊").performClick()
         ui.runOnIdle {
+            // #1028: Confirm the receiving window is STILL live before shifting registeredAt!
+            assertTrue(controller.current === request)
+            assertTrue(request.window.isActive(SystemClock.elapsedRealtime()))
+            assertFalse(request.toolsVerified)
             request.registeredAt = SystemClock.elapsedRealtime() - MOBILE_TOOL_CHECK_WAIT
             assertNull(controller.holdFirstSend(draft))
             assertNull(draft.sessionId)
@@ -231,6 +245,86 @@ class MobileActionDeviceTest {
             assertEquals("原稿", original.input)
             assertEquals("新私聊的草稿", draft.input)
             controller.stop(request)
+        }
+    }
+
+    @Test fun bannerSuppressionPreservesConfirmationDialogAndSessionLifecycle() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val origin = "https://actions.invalid/".toHttpUrl()
+        val api = Api(app, origin)
+        val owner =
+            DashboardAccount(
+                api,
+                AccountStorageScope.forAccount(origin, NativeAccountIdentity("supp", "test")),
+                "supp",
+            )
+        val chat = SessionState("editor-supp").also { it.botProfile = "rose" }
+        val visible = mutableStateOf(true)
+        val suppressBanner = mutableStateOf(false)
+        val scope = MobileActionScope()
+        val grant = PhoneProfileAccess()
+        val controller =
+            MobileActionChat(owner, { true }) { _, _ ->
+                MobileChatPlan(owner, "rose", grant, "私聊", { true }) {
+                    MobileChatDestination(chat) { visible.value }
+                }
+            }
+        val selected = requireNotNull(controller.prepare(owner, "rose"))
+        assertTrue(controller.start(selected, scope))
+        val request = requireNotNull(controller.current)
+        val consent =
+            ChatForegroundActionConsent(
+                MobileClaimedRequest(
+                    id = "req-ui-1",
+                    profile = "rose",
+                    deviceId = "dev-1",
+                    operation = "reminders.list",
+                    arguments = JSONObject(),
+                    status = "running",
+                    createdAt = 1_000.0,
+                    expiresAt = 1_035.0,
+                    lease = "a".repeat(32),
+                ),
+                MobileGrantDecision.RequireConfirmation(
+                    reason = ConfirmationReason.USER_ALWAYS_ASK,
+                    grant = null,
+                    detail = "确认查看应用提醒列表",
+                ),
+            )
+        ui.setContent {
+            HermesTheme {
+                controller.Banner(
+                    session = chat,
+                    visible = visible.value,
+                    suppressBanner = suppressBanner.value,
+                )
+            }
+        }
+        // Standard narrow mode: AWAITING_CONFIRMATION suppresses banner card, but keeps dialog & session alive!
+        ui.onNodeWithText("rose · 手机能力接收中").assertExists()
+        ui.runOnIdle {
+            request.pendingAction = consent
+            suppressBanner.value = true
+        }
+        ui.onNodeWithText("rose · 手机能力接收中").assertDoesNotExist()
+        ui.onNodeWithText("仅允许本次").assertExists()
+        assertNotNull(controller.current)
+        assertTrue(request.window.isActive(SystemClock.elapsedRealtime()))
+        ui.onNodeWithText("仅允许本次").performClick()
+        ui.runOnIdle {
+            assertTrue(consent.decision.isCompleted)
+            assertEquals(true, consent.decision.getCompleted())
+            request.pendingAction = null
+            // Slow RUNNING read stays active while banner remains suppressed
+            assertNotNull(controller.current)
+            suppressBanner.value = false
+        }
+        ui.onNodeWithText("rose · 手机能力接收中").assertExists()
+        // Minimal mode control (suppressBanner = false) + leaving chat stops session cleanly!
+        ui.runOnIdle { visible.value = false }
+        ui.runOnIdle {
+            assertNull(controller.current)
+            assertEquals(0L, request.window.remaining(SystemClock.elapsedRealtime()))
         }
     }
 

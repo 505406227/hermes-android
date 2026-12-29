@@ -153,6 +153,10 @@ internal object MobileConnectorWakeHandler {
         if (!eligibility.canRunNow) {
             return ConnectorWakeDispatchOutcome.IgnoredNotEligible
         }
+        if (MobileConnectorBackgroundRegistry.isForegroundReceiverActiveFor(binding.subject)) {
+            MobileConnectorBackgroundRegistry.nudgeForegroundReceiverFor(binding.subject)
+            return ConnectorWakeDispatchOutcome.NudgedRunningService
+        }
         if (nudgeRunningService()) {
             return ConnectorWakeDispatchOutcome.NudgedRunningService
         }
@@ -190,6 +194,10 @@ internal object MobileConnectorWakeHandler {
                 calendarAliasResolver = binding.calendarAliasResolver,
             )
         if (!eligibility.canRunNow) return ConnectorWakeRunResult.SkippedIneligible
+        if (MobileConnectorBackgroundRegistry.isForegroundReceiverActiveFor(binding.subject)) {
+            MobileConnectorBackgroundRegistry.nudgeForegroundReceiverFor(binding.subject)
+            return ConnectorWakeRunResult.SkippedIneligible
+        }
         if (MobileConnectorBackgroundRegistry.isServiceRuntimeActiveFor(binding.subject)) {
             MobileConnectorBackgroundRegistry.nudgeRunningRuntimeFor(binding.subject)
             return ConnectorWakeRunResult.SkippedIneligible
@@ -277,10 +285,36 @@ internal object MobileConnectorWakeHandler {
             if (requiredCapability == null || requiredCapability !in liveEligibility.eligibleCapabilities) {
                 remainingIds.remove(request.id)
                 val now = clockWallMs()
-                if (requiredCapability == null ||
-                    !hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now)
+                if (requiredCapability != null &&
+                    hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now, request.operation)
                 ) {
+                    val evicted =
+                        MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                            subject = binding.subject,
+                            request = request,
+                            claimedSessionEpoch = claimSessionEpoch,
+                            currentSessionEpochProvider = binding.sessionEpochProvider,
+                        )
+                    if (evicted != null) {
+                        binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
+                    }
+                } else {
                     binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), now)
+                }
+                continue
+            }
+            if (requiresForegroundConfirmation(binding.store, binding.subject, request.operation, clockWallMs())) {
+                remainingIds.remove(request.id)
+                val now = clockWallMs()
+                val evicted =
+                    MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                        subject = binding.subject,
+                        request = request,
+                        claimedSessionEpoch = claimSessionEpoch,
+                        currentSessionEpochProvider = binding.sessionEpochProvider,
+                    )
+                if (evicted != null) {
+                    binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
                 }
                 continue
             }

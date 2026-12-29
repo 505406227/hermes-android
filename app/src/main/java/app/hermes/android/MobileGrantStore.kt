@@ -1006,6 +1006,8 @@ internal class MobileGrantStore(
             .toString()
     }
 
+    internal fun sharesBackingRuntimeWith(other: MobileGrantStore): Boolean = this.runtime === other.runtime
+
     companion object {
         fun forContext(
             context: Context,

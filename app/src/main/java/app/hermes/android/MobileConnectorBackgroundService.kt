@@ -35,12 +35,14 @@ import java.io.Closeable
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal const val CONNECTOR_BG_CHANNEL_ID = "hermes_mobile_connector_bg"
 internal const val CONNECTOR_BG_NOTIFICATION_ID = 710_391
+private const val MAX_FOREGROUND_HANDOFF_QUEUE = 64
 internal const val ACTION_CONNECTOR_BG_START = "app.hermes.android.ACTION_CONNECTOR_BG_START"
 internal const val ACTION_CONNECTOR_BG_STOP = "app.hermes.android.ACTION_CONNECTOR_BG_STOP"
 internal const val ACTION_CONNECTOR_BG_WAKE_POLL = "app.hermes.android.ACTION_CONNECTOR_BG_WAKE_POLL"
@@ -49,6 +51,55 @@ internal const val EXTRA_STOP_ORIGIN = "stop_origin"
 internal const val EXTRA_STOP_ACCOUNT_IDENTITY = "stop_account_identity"
 internal const val EXTRA_STOP_DEVICE_ID = "stop_device_id"
 internal const val EXTRA_STOP_BOT_PROFILE = "stop_bot_profile"
+internal const val EXTRA_START_ORIGIN = "start_origin"
+internal const val EXTRA_START_ACCOUNT_IDENTITY = "start_account_identity"
+internal const val EXTRA_START_DEVICE_ID = "start_device_id"
+internal const val EXTRA_START_BOT_PROFILE = "start_bot_profile"
+internal const val EXTRA_START_SEQUENCE = "start_sequence"
+internal const val EXTRA_START_SESSION_EPOCH = "start_session_epoch"
+
+internal fun shouldApplyConnectorBgStart(
+    intentOrigin: String?,
+    intentAccountIdentity: String?,
+    intentDeviceId: String?,
+    intentBotProfile: String?,
+    intentStartSequence: Long,
+    intentSessionEpoch: Long,
+    binding: ConnectorBackgroundBinding?,
+    expectedLatestSubject: MobileGrantSubject?,
+    latestStartSequence: Long,
+): Boolean {
+    if (binding == null || !binding.current) return false
+    val anyIdentityPresent =
+        !intentOrigin.isNullOrBlank() ||
+            !intentAccountIdentity.isNullOrBlank() ||
+            !intentDeviceId.isNullOrBlank() ||
+            !intentBotProfile.isNullOrBlank()
+    if (anyIdentityPresent) {
+        if (intentOrigin.isNullOrBlank() ||
+            intentAccountIdentity.isNullOrBlank() ||
+            intentDeviceId.isNullOrBlank() ||
+            intentBotProfile.isNullOrBlank()
+        ) {
+            return false
+        }
+        val matches =
+            intentOrigin.trim().removeSuffix("/") == binding.subject.normalizedOrigin &&
+                intentAccountIdentity == binding.subject.accountIdentity &&
+                intentDeviceId == binding.subject.deviceId &&
+                intentBotProfile == binding.subject.botProfile
+        if (!matches) return false
+    }
+    if (intentStartSequence > 0L) {
+        if (intentStartSequence != latestStartSequence) return false
+        if (expectedLatestSubject != null && !binding.subject.matches(expectedLatestSubject)) return false
+    }
+    if (intentSessionEpoch >= 0L && binding.sessionEpochProvider() != intentSessionEpoch) {
+        return false
+    }
+    return true
+}
+
 internal const val EXTRA_STOP_GENERATION = "stop_generation"
 internal const val EXTRA_STOP_TOKEN = "stop_token"
 
@@ -171,11 +222,18 @@ internal fun hasForegroundPermittingGrant(
     subject: MobileGrantSubject,
     capability: MobileCapability,
     nowWallMs: Long,
+    operation: String? = null,
 ): Boolean {
     if (store.isRetired(subject)) return false
     val active = store.activeGrantsFor(subject, nowWallMs)
     val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
-    return capability !in denied && active.any { it.capability == capability && it.isPermittingAt(nowWallMs) }
+    if (capability in denied) return false
+    val requiredOpType = if (operation != null) connectorOperationMapping(operation)?.second ?: return false else null
+    return active.any { grant ->
+        grant.capability == capability &&
+            grant.isPermittingAt(nowWallMs) &&
+            (requiredOpType == null || requiredOpType in grant.allowedOperations)
+    }
 }
 
 internal interface ConnectorBackgroundTransport {
@@ -197,33 +255,52 @@ internal interface ConnectorBackgroundTransport {
     ): ConnectorBackgroundExecResult = executeAndSubmit(request, screenUnlocked)
 }
 
-internal fun connectorOperationCapability(operation: String): MobileCapability? =
+internal fun connectorOperationMapping(operation: String): Pair<MobileCapability, MobileOperationType>? =
     when (operation.trim().lowercase()) {
-        "calendar.events",
-        "calendar.create",
-        "calendar.update",
-        "calendar.delete",
-        -> MobileCapability.CALENDAR
-
-        "reminders.list",
-        "reminders.create",
+        "calendar.events" -> MobileCapability.CALENDAR to MobileOperationType.READ
+        "calendar.create" -> MobileCapability.CALENDAR to MobileOperationType.CREATE
+        "calendar.update" -> MobileCapability.CALENDAR to MobileOperationType.UPDATE
+        "calendar.delete" -> MobileCapability.CALENDAR to MobileOperationType.DELETE
+        "reminders.list" -> MobileCapability.REMINDERS to MobileOperationType.READ
+        "reminders.create" -> MobileCapability.REMINDERS to MobileOperationType.CREATE
         "reminders.complete",
         "reminders.update",
-        "reminders.delete",
-        "alarms.list",
+        -> MobileCapability.REMINDERS to MobileOperationType.UPDATE
+        "reminders.delete" -> MobileCapability.REMINDERS to MobileOperationType.DELETE
+        "alarms.list" -> MobileCapability.REMINDERS to MobileOperationType.READ
         "alarms.create",
-        "alarms.cancel",
         "timers.start",
-        -> MobileCapability.REMINDERS
-
-        "location.current" -> MobileCapability.LOCATION
-        "contacts.search" -> MobileCapability.CONTACTS
-        "health.summary",
-        "health.log",
-        -> MobileCapability.HEALTH
-
+        -> MobileCapability.REMINDERS to MobileOperationType.CREATE
+        "alarms.cancel" -> MobileCapability.REMINDERS to MobileOperationType.DELETE
+        "location.current" -> MobileCapability.LOCATION to MobileOperationType.READ
+        "contacts.search" -> MobileCapability.CONTACTS to MobileOperationType.READ
+        "health.summary" -> MobileCapability.HEALTH to MobileOperationType.READ
+        "health.log" -> MobileCapability.HEALTH to MobileOperationType.CREATE
         else -> null
     }
+
+internal fun connectorOperationCapability(operation: String): MobileCapability? = connectorOperationMapping(operation)?.first
+
+internal fun requiresForegroundConfirmation(
+    store: MobileGrantStore,
+    subject: MobileGrantSubject,
+    operation: String,
+    nowWallMs: Long,
+): Boolean {
+    if (store.isRetired(subject)) return false
+    val (capability, opType) = connectorOperationMapping(operation) ?: return false
+    val active = store.activeGrantsFor(subject, nowWallMs)
+    if (active.any { it.duration == MobileGrantDuration.DENY && it.capability == capability }) return false
+    val permitting =
+        active.filter {
+            it.isPermittingAt(nowWallMs) && it.capability == capability && opType in it.allowedOperations
+        }
+    if (permitting.isEmpty()) return false
+    if (permitting.any { it.allowBackground && it.effectiveConfirmationMode(opType) == MobileConfirmationMode.AUTO_IN_SCOPE }) {
+        return false
+    }
+    return permitting.any { it.effectiveConfirmationMode(opType) == MobileConfirmationMode.ALWAYS_ASK || !it.allowBackground }
+}
 
 internal fun isSameConnectorBinding(
     a: ConnectorBackgroundBinding,
@@ -356,6 +433,7 @@ internal class ConnectorBackgroundRuntime(
         }
 
         if (stopped.get() || !binding.current) return 0
+        if (MobileConnectorBackgroundRegistry.isForegroundReceiverActiveFor(binding.subject)) return 0
         if (!MobileConnectorBackgroundRegistry.tryBeginPendingClaim(binding.subject)) return 0
         val claimEpoch = stopFenceEpoch.get()
         val claimSessionEpoch = binding.sessionEpochProvider()
@@ -472,10 +550,37 @@ internal class ConnectorBackgroundRuntime(
                 claimedBatchIds.remove(request.id)
                 claimedBatchCapabilities.remove(request.id)
                 val now = clockWallMs()
-                if (requiredCapability == null ||
-                    !hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now)
+                if (requiredCapability != null &&
+                    hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now, request.operation)
                 ) {
+                    val evicted =
+                        MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                            subject = binding.subject,
+                            request = request,
+                            claimedSessionEpoch = claimSessionEpoch,
+                            currentSessionEpochProvider = binding.sessionEpochProvider,
+                        )
+                    if (evicted != null) {
+                        binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
+                    }
+                } else {
                     binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), now)
+                }
+                continue
+            }
+            if (requiresForegroundConfirmation(binding.store, binding.subject, request.operation, clockWallMs())) {
+                claimedBatchIds.remove(request.id)
+                claimedBatchCapabilities.remove(request.id)
+                val now = clockWallMs()
+                val evicted =
+                    MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                        subject = binding.subject,
+                        request = request,
+                        claimedSessionEpoch = claimSessionEpoch,
+                        currentSessionEpochProvider = binding.sessionEpochProvider,
+                    )
+                if (evicted != null) {
+                    binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
                 }
                 continue
             }
@@ -1050,6 +1155,9 @@ internal object MobileConnectorBackgroundRegistry {
         }
         val previous = bindingRef.getAndSet(binding)
         if (previous != null && !isSameConnectorBinding(previous, binding)) {
+            if (!previous.subject.matches(binding.subject)) {
+                invalidateStartIntents(previous.subject)
+            }
             runtimeRef.getAndSet(null)?.close()
         }
         publishRuntimeSubject()
@@ -1068,6 +1176,8 @@ internal object MobileConnectorBackgroundRegistry {
             bindingRef.set(null)
             runtimeRef.getAndSet(null)?.close()
         }
+        invalidateStartIntents(subject)
+        clearForegroundHandoff(subject)
         if (clearPersisted) {
             val persistedStore =
                 metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext) ?: persistedStoreRef.get()
@@ -1081,7 +1191,12 @@ internal object MobileConnectorBackgroundRegistry {
 
     @Synchronized
     fun stopActiveRuntime() {
-        bindingRef.get()?.let { it.store.bumpSessionEpoch(it.subject) }
+        val current = bindingRef.get()
+        current?.let { it.store.bumpSessionEpoch(it.subject) }
+        if (current != null) {
+            invalidateStartIntents(current.subject)
+            clearForegroundHandoff(current.subject)
+        }
         runtimeRef.getAndSet(null)?.close()
         publishRuntimeSubject()
     }
@@ -1349,10 +1464,123 @@ internal object MobileConnectorBackgroundRegistry {
         publishRuntimeSubject()
     }
 
+    internal data class HandoffClaimEntry(
+        val request: MobileClaimedRequest,
+        val claimedSessionEpoch: Long,
+    )
+
     private val pendingClaims = ConcurrentHashMap.newKeySet<String>()
+    private val foregroundReceivers = ConcurrentHashMap<String, ConcurrentHashMap<String, () -> Unit>>()
+    private val foregroundHandoffQueue = ConcurrentHashMap<String, ConcurrentLinkedQueue<HandoffClaimEntry>>()
+    private val startSequence = AtomicLong(1L)
+    private val latestStartTarget = AtomicReference<Pair<Long, MobileGrantSubject>?>(null)
+
+    @Synchronized
+    fun beginStartIntent(subject: MobileGrantSubject): Long {
+        val seq = startSequence.incrementAndGet()
+        latestStartTarget.set(seq to subject)
+        return seq
+    }
+
+    @Synchronized
+    fun invalidateStartIntents(subject: MobileGrantSubject? = null) {
+        startSequence.incrementAndGet()
+        if (subject == null || latestStartTarget.get()?.second?.matches(subject) == true) {
+            latestStartTarget.set(null)
+        }
+    }
+
+    @Synchronized
+    fun latestStartState(): Pair<Long, MobileGrantSubject?> = startSequence.get() to latestStartTarget.get()?.second
 
     private fun pendingClaimKey(subject: MobileGrantSubject): String =
         "${subject.normalizedOrigin}\u0000${subject.accountIdentity}\u0000${subject.deviceId}\u0000${subject.botProfile}"
+
+    fun registerForegroundReceiver(
+        subject: MobileGrantSubject,
+        token: String,
+        onWake: () -> Unit = {},
+    ) {
+        val key = pendingClaimKey(subject)
+        foregroundReceivers.computeIfAbsent(key) { ConcurrentHashMap() }[token] = onWake
+    }
+
+    fun unregisterForegroundReceiver(
+        subject: MobileGrantSubject,
+        token: String,
+    ) {
+        val key = pendingClaimKey(subject)
+        foregroundReceivers[key]?.let { map ->
+            map.remove(token)
+            if (map.isEmpty()) foregroundReceivers.remove(key, map)
+        }
+    }
+
+    fun isForegroundReceiverActiveFor(subject: MobileGrantSubject): Boolean =
+        foregroundReceivers[pendingClaimKey(subject)]?.isNotEmpty() == true
+
+    fun nudgeForegroundReceiverFor(subject: MobileGrantSubject): Boolean {
+        val callbacks = foregroundReceivers[pendingClaimKey(subject)]?.values?.toList() ?: return false
+        if (callbacks.isEmpty()) return false
+        callbacks.forEach { callback -> runCatching { callback() } }
+        return true
+    }
+
+    fun enqueueForegroundHandoff(
+        subject: MobileGrantSubject,
+        request: MobileClaimedRequest,
+        claimedSessionEpoch: Long = 0L,
+        currentSessionEpochProvider: (() -> Long)? = null,
+    ): MobileClaimedRequest? {
+        val key = pendingClaimKey(subject)
+        val queue = foregroundHandoffQueue.computeIfAbsent(key) { ConcurrentLinkedQueue() }
+        val evicted =
+            synchronized(queue) {
+                if (currentSessionEpochProvider != null && currentSessionEpochProvider() != claimedSessionEpoch) {
+                    return request
+                }
+                if (queue.any { it.request.id == request.id }) return null
+                var dropped: MobileClaimedRequest? = null
+                while (queue.size >= MAX_FOREGROUND_HANDOFF_QUEUE) {
+                    dropped = queue.poll()?.request
+                }
+                queue.add(HandoffClaimEntry(request, claimedSessionEpoch))
+                dropped
+            }
+        nudgeForegroundReceiverFor(subject)
+        return evicted
+    }
+
+    fun drainForegroundHandoff(
+        subject: MobileGrantSubject,
+        nowWallMs: Long = System.currentTimeMillis(),
+        expectedSessionEpoch: Long? = null,
+        onStaleSessionEpoch: (MobileClaimedRequest) -> Unit = {},
+    ): List<MobileClaimedRequest> {
+        val queue = foregroundHandoffQueue[pendingClaimKey(subject)] ?: return emptyList()
+        val drained = mutableListOf<MobileClaimedRequest>()
+        val stale = mutableListOf<MobileClaimedRequest>()
+        synchronized(queue) {
+            while (true) {
+                val entry = queue.poll() ?: break
+                if (expectedSessionEpoch != null && entry.claimedSessionEpoch != expectedSessionEpoch) {
+                    stale.add(entry.request)
+                } else if (!entry.request.isExpiredAt(nowWallMs)) {
+                    drained.add(entry.request)
+                }
+            }
+        }
+        stale.forEach(onStaleSessionEpoch)
+        return drained
+    }
+
+    fun clearForegroundHandoff(subject: MobileGrantSubject? = null) {
+        if (subject == null) {
+            foregroundHandoffQueue.clear()
+        } else {
+            foregroundHandoffQueue.remove(pendingClaimKey(subject))
+        }
+    }
 
     fun tryBeginPendingClaim(subject: MobileGrantSubject): Boolean = pendingClaims.add(pendingClaimKey(subject))
 
@@ -1434,6 +1662,11 @@ class MobileConnectorBackgroundService : Service() {
                     paused = true,
                 )
             }
+            MobileConnectorBackgroundRegistry.currentBinding()?.takeIf { it.subject.matches(targetToPause) }?.let {
+                it.store.bumpSessionEpoch(targetToPause)
+            }
+            MobileConnectorBackgroundRegistry.clearForegroundHandoff(targetToPause)
+            MobileConnectorBackgroundRegistry.invalidateStartIntents(targetToPause)
             shutdownSelf(
                 startedAsForeground = startedAsForeground,
                 expectedSubject = targetToPause,
@@ -1443,9 +1676,36 @@ class MobileConnectorBackgroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val binding = MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(applicationContext)
-        if (binding == null) {
-            shutdownSelf(startedAsForeground)
+        val startOrigin = intent?.getStringExtra(EXTRA_START_ORIGIN)
+        val startAccount = intent?.getStringExtra(EXTRA_START_ACCOUNT_IDENTITY)
+        val startDevice = intent?.getStringExtra(EXTRA_START_DEVICE_ID)
+        val startProfile = intent?.getStringExtra(EXTRA_START_BOT_PROFILE)
+        val startSeq = intent?.getLongExtra(EXTRA_START_SEQUENCE, 0L) ?: 0L
+        val startEpoch = intent?.getLongExtra(EXTRA_START_SESSION_EPOCH, -1L) ?: -1L
+        val binding =
+            MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(
+                context = applicationContext,
+                expectedDeviceId = startDevice?.takeIf { it.isNotBlank() },
+                expectedProfile = startProfile?.takeIf { it.isNotBlank() },
+            )
+        val (latestSeq, latestTarget) = MobileConnectorBackgroundRegistry.latestStartState()
+        val startAllowed =
+            shouldApplyConnectorBgStart(
+                intentOrigin = startOrigin,
+                intentAccountIdentity = startAccount,
+                intentDeviceId = startDevice,
+                intentBotProfile = startProfile,
+                intentStartSequence = startSeq,
+                intentSessionEpoch = startEpoch,
+                binding = binding,
+                expectedLatestSubject = latestTarget,
+                latestStartSequence = latestSeq,
+            )
+        if (!startAllowed || binding == null) {
+            val hasRunning = synchronized(serviceLock) { runtime != null }
+            if (!hasRunning) {
+                shutdownSelf(startedAsForeground)
+            }
             return START_NOT_STICKY
         }
 
@@ -1724,10 +1984,18 @@ class MobileConnectorBackgroundService : Service() {
                     calendarAliasResolver = binding.calendarAliasResolver,
                 )
             if (!eligibility.canRunNow) return false
+            val seq = MobileConnectorBackgroundRegistry.beginStartIntent(binding.subject)
+            val epoch = binding.sessionEpochProvider()
             val intent =
                 Intent(ACTION_CONNECTOR_BG_START)
                     .setComponent(ComponentName(context, MobileConnectorBackgroundService::class.java))
                     .putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+                    .putExtra(EXTRA_START_ORIGIN, binding.subject.normalizedOrigin)
+                    .putExtra(EXTRA_START_ACCOUNT_IDENTITY, binding.subject.accountIdentity)
+                    .putExtra(EXTRA_START_DEVICE_ID, binding.subject.deviceId)
+                    .putExtra(EXTRA_START_BOT_PROFILE, binding.subject.botProfile)
+                    .putExtra(EXTRA_START_SEQUENCE, seq)
+                    .putExtra(EXTRA_START_SESSION_EPOCH, epoch)
             return try {
                 context.applicationContext.startForegroundService(intent)
                 true
