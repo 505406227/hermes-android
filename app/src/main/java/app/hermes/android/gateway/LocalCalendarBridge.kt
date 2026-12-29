@@ -1,24 +1,25 @@
 package app.hermes.android.gateway
 
-import okio.BufferedSink
-import okio.buffer
-import okio.sink
-import okio.source
+import app.hermes.android.CalendarDetailLevel
+import app.hermes.android.CalendarProviderBackend
+import app.hermes.android.DenialReason
+import app.hermes.android.MobileActionAccessRequest
+import app.hermes.android.MobileCalendarCreateInput
+import app.hermes.android.MobileCalendarEventRecord
+import app.hermes.android.MobileCalendarExecutor
+import app.hermes.android.MobileCalendarInfo
+import app.hermes.android.MobileCalendarUpdateInput
+import app.hermes.android.MobileCapability
+import app.hermes.android.MobileCapabilityGrant
+import app.hermes.android.MobileGrantDecision
+import app.hermes.android.MobileGrantPolicyEngine
+import app.hermes.android.MobileGrantStore
+import app.hermes.android.MobileGrantSubject
+import app.hermes.android.MobileOperationType
+import app.hermes.android.reliableSinglePrimaryCalendar
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.Closeable
-import java.io.IOException
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
-import java.net.SocketException
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -26,27 +27,25 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.Semaphore
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Protocol constants for the strictly local embedded-gateway calendar bridge.
+ * Protocol constants for the task-bound `phone_calendar` seam over `PhoneBridge`.
  *
- * Channel isolation invariant: this channel is independent from `CONNECTOR_V2` and is never
- * registered as a remote connector capability. System Calendar is the single owner of events
- * and reminders (never double-written to `AlarmManager`).
+ * Channel isolation & reuse invariants (#1263):
+ * - Dispatched strictly through `PhoneBridge` (`device.calendar`) with authenticated
+ *   `(serverOrigin, accountIdentity, deviceId, botProfile, sessionId, taskId, callId,
+ *   idempotencyKey)` ownership — zero standalone HTTP listener or env-bearer bypass.
+ * - Strictly isolated from `CONNECTOR_V2`.
+ * - Reuses `MobileCalendarExecutor`, `CalendarProviderBackend`, `MobileGrantPolicyEngine`,
+ *   and `MobileGrantStore` directly; system Calendar is the sole owner of events and
+ *   `METHOD_ALERT` reminders (never double-written to `AlarmManager`).
  */
 internal object LocalCalendarBridgeProtocol {
     const val CHANNEL = "LOCAL_CALENDAR_BRIDGE"
     const val REMINDER_OWNER = "system_calendar"
-    const val BRIDGE_PATH = "/phone/calendar"
-    const val PORT_ENV = "PHONE_CALENDAR_PORT"
-    const val GRANT_ENV = "PHONE_CALENDAR_GRANT"
-    const val MAX_REQUEST_BYTES = 65_536L
+    const val RPC_METHOD = "device.calendar"
+    const val MAX_REQUEST_BYTES = 65_536
     const val MAX_TITLE_LEN = 1_000
     const val MAX_NOTES_LEN = 4_000
     const val MAX_LOCATION_LEN = 1_000
@@ -56,8 +55,9 @@ internal object LocalCalendarBridgeProtocol {
     const val MAX_REMINDERS_COUNT = 16
     const val MAX_CALENDAR_IDS = 50
     const val MAX_LIST_LIMIT = 200
+    const val MAX_ID_LEN = 256
+    const val DEFAULT_FIND_WINDOW_DAYS = 365L
 
-    val GRANT_REGEX = Regex("[a-f0-9]{64}")
     val ISO_TZ_REGEX = Regex(
         "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:\\d{2})",
     )
@@ -70,13 +70,26 @@ internal object LocalCalendarBridgeProtocol {
         "update",
         "delete",
     )
+    val MUTATING_ACTIONS = setOf("create", "reschedule", "update", "delete")
+    val FORBIDDEN_OWNERSHIP_KEYS = setOf(
+        "device_id",
+        "bot_profile",
+        "profile",
+        "session_id",
+        "account_identity",
+        "server_origin",
+        "task_id",
+        "call_id",
+        "idempotency_key",
+        "channel",
+        "connector",
+    )
     val ACTION_ALLOWED_KEYS: Map<String, Set<String>> = mapOf(
-        "list_calendars" to setOf("action", "channel"),
-        "list" to setOf("action", "channel", "start", "end", "calendar_ids", "query", "limit"),
-        "find" to setOf("action", "channel", "query", "start", "end", "calendar_ids", "limit"),
+        "list_calendars" to setOf("action"),
+        "list" to setOf("action", "start", "end", "calendar_ids", "query", "limit"),
+        "find" to setOf("action", "query", "start", "end", "calendar_ids", "limit"),
         "create" to setOf(
             "action",
-            "channel",
             "title",
             "start",
             "end",
@@ -90,7 +103,6 @@ internal object LocalCalendarBridgeProtocol {
         ),
         "reschedule" to setOf(
             "action",
-            "channel",
             "event_id",
             "query",
             "window_start",
@@ -105,7 +117,6 @@ internal object LocalCalendarBridgeProtocol {
         ),
         "update" to setOf(
             "action",
-            "channel",
             "event_id",
             "query",
             "window_start",
@@ -129,7 +140,6 @@ internal object LocalCalendarBridgeProtocol {
         ),
         "delete" to setOf(
             "action",
-            "channel",
             "event_id",
             "query",
             "window_start",
@@ -153,27 +163,10 @@ internal object LocalCalendarBridgeProtocol {
     )
     val RRULE_FREQUENCIES = setOf("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
     val RRULE_DAYS = setOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
-    val FORBIDDEN_PROXY_HEADERS = setOf(
-        "origin",
-        "sec-fetch-site",
-        "referer",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "forwarded",
-        "x-real-ip",
-    )
     val ALERT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
 }
 
-internal enum class LocalCalendarOperation {
-    READ,
-    CREATE,
-    UPDATE,
-    DELETE,
-}
-
-internal enum class LocalCalendarRecurringScope(
+internal enum class LocalCalendarRecurrenceScope(
     val wireValue: String,
 ) {
     THIS_ONLY("this_only"),
@@ -182,222 +175,253 @@ internal enum class LocalCalendarRecurringScope(
     ;
 
     companion object {
-        fun fromWire(value: String): LocalCalendarRecurringScope? = entries.firstOrNull { it.wireValue == value }
+        fun fromWire(value: String): LocalCalendarRecurrenceScope? = entries.firstOrNull { it.wireValue == value }
     }
 }
 
-internal data class LocalCalendarInfo(
-    val id: String,
-    val title: String,
-    val accountName: String = "",
-    val accountType: String = "",
-    val writable: Boolean,
-    val primary: Boolean = false,
+/**
+ * Caller-bound ownership constructed exclusively by the authenticated `PhoneBridge` host.
+ * Never populated from model-supplied JSON fields.
+ */
+internal data class LocalCalendarOwnership(
+    val subject: MobileGrantSubject,
+    val sessionId: String,
+    val taskId: String,
+    val callId: String,
+    val idempotencyKey: String,
+    val channel: String = LocalCalendarBridgeProtocol.CHANNEL,
+    val inForeground: Boolean = true,
+    val screenUnlocked: Boolean = true,
+    val turnEpoch: String = "",
 ) {
-    fun toJson(): JSONObject =
-        JSONObject()
-            .put("id", id)
-            .put("title", title)
-            .put("account_name", accountName)
-            .put("account_type", accountType)
-            .put("writable", writable)
-            .put("primary", primary)
+    fun scopedIdempotencyKey(): String = "${subject.storageKey()}\u0000$sessionId\u0000$taskId\u0000$idempotencyKey"
 }
 
-internal data class LocalCalendarEvent(
-    val id: String,
-    val calendarId: String,
-    val title: String,
-    val start: Instant,
-    val end: Instant,
-    val allDay: Boolean = false,
-    val notes: String? = null,
-    val location: String? = null,
-    val timezone: String,
-    val rrule: String? = null,
-    val reminderMinutes: List<Int> = emptyList(),
-    val availability: String = "busy",
-    val status: String = "confirmed",
-) {
-    val isRecurring: Boolean get() = !rrule.isNullOrBlank()
+internal data class LocalCalendarResponse(
+    val status: Int,
+    val body: JSONObject,
+)
 
-    fun resolvedZone(): ZoneId = runCatching { ZoneId.of(timezone) }.getOrDefault(ZoneOffset.UTC)
+internal sealed interface LocalCalendarClaimResult {
+    data object Claimed : LocalCalendarClaimResult
 
-    fun normalizedReminders(): List<Int> =
-        reminderMinutes
-            .filter { it in 0..LocalCalendarBridgeProtocol.MAX_REMINDER_MINUTES }
-            .distinct()
-            .sorted()
+    data class Replay(
+        val response: LocalCalendarResponse,
+    ) : LocalCalendarClaimResult
 
-    fun alertInstants(anchorStart: Instant = start): List<Pair<Instant, String>> {
-        val zone = resolvedZone()
-        return normalizedReminders().map { minutes ->
-            val at = anchorStart.minusSeconds(minutes.toLong() * 60L)
-            at to LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(at.atZone(zone))
-        }
+    data object AlreadyInFlight : LocalCalendarClaimResult
+
+    data class PreviousUnknown(
+        val code: String,
+        val message: String,
+    ) : LocalCalendarClaimResult
+}
+
+internal interface LocalCalendarIdempotencyLedger {
+    fun claimOrGet(
+        scopedKey: String,
+        nowWallMs: Long,
+    ): LocalCalendarClaimResult
+
+    fun complete(
+        scopedKey: String,
+        response: LocalCalendarResponse,
+        nowWallMs: Long,
+    )
+
+    fun recordUnknown(
+        scopedKey: String,
+        code: String,
+        message: String,
+        nowWallMs: Long,
+    )
+
+    fun abortBeforeCommit(scopedKey: String)
+}
+
+internal class InMemoryLocalCalendarIdempotencyLedger : LocalCalendarIdempotencyLedger {
+    private sealed interface Entry {
+        data class InFlight(
+            val startedAtWallMs: Long,
+        ) : Entry
+
+        data class Completed(
+            val response: LocalCalendarResponse,
+            val finishedAtWallMs: Long,
+        ) : Entry
+
+        data class Unknown(
+            val code: String,
+            val message: String,
+            val finishedAtWallMs: Long,
+        ) : Entry
     }
 
-    fun toJson(): JSONObject {
-        val zone = resolvedZone()
-        val alerts = alertInstants().map { it.second }
-        return JSONObject()
-            .put("id", id)
-            .put("calendar_id", calendarId)
-            .put("title", title)
-            .put("start", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(start.atZone(zone)))
-            .put("end", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(end.atZone(zone)))
-            .put("all_day", allDay)
-            .put("timezone", timezone)
-            .put("recurring", isRecurring)
-            .put("reminder_minutes", JSONArray(normalizedReminders()))
-            .put("alert_times", JSONArray(alerts))
-            .put("availability", availability)
-            .put("status", status)
-            .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
-            .apply {
-                if (!notes.isNullOrEmpty()) put("notes", notes)
-                if (!location.isNullOrEmpty()) put("location", location)
-                if (!rrule.isNullOrEmpty()) put("rrule", rrule)
+    private val entries = ConcurrentHashMap<String, Entry>()
+
+    override fun claimOrGet(
+        scopedKey: String,
+        nowWallMs: Long,
+    ): LocalCalendarClaimResult {
+        var result: LocalCalendarClaimResult = LocalCalendarClaimResult.Claimed
+        entries.compute(scopedKey) { _, existing ->
+            when (existing) {
+                null -> {
+                    result = LocalCalendarClaimResult.Claimed
+                    Entry.InFlight(nowWallMs)
+                }
+                is Entry.InFlight -> {
+                    result = LocalCalendarClaimResult.AlreadyInFlight
+                    existing
+                }
+                is Entry.Completed -> {
+                    result = LocalCalendarClaimResult.Replay(existing.response)
+                    existing
+                }
+                is Entry.Unknown -> {
+                    result = LocalCalendarClaimResult.PreviousUnknown(existing.code, existing.message)
+                    existing
+                }
             }
+        }
+        return result
     }
 
-    fun toCandidateJson(): JSONObject {
-        val zone = resolvedZone()
-        return JSONObject()
-            .put("id", id)
-            .put("calendar_id", calendarId)
-            .put("title", title)
-            .put("start", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(start.atZone(zone)))
-            .put("end", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(end.atZone(zone)))
-            .put("timezone", timezone)
-            .put("recurring", isRecurring)
-            .put("reminder_minutes", JSONArray(normalizedReminders()))
+    override fun complete(
+        scopedKey: String,
+        response: LocalCalendarResponse,
+        nowWallMs: Long,
+    ) {
+        entries[scopedKey] = Entry.Completed(response, nowWallMs)
+    }
+
+    override fun recordUnknown(
+        scopedKey: String,
+        code: String,
+        message: String,
+        nowWallMs: Long,
+    ) {
+        entries[scopedKey] = Entry.Unknown(code, message, nowWallMs)
+    }
+
+    override fun abortBeforeCommit(scopedKey: String) {
+        entries.computeIfPresent(scopedKey) { _, existing -> if (existing is Entry.InFlight) null else existing }
     }
 }
 
-internal data class LocalCalendarCreateCommand(
-    val title: String,
-    val start: Instant,
-    val end: Instant,
-    val calendarId: String,
-    val timezone: ZoneId,
-    val allDay: Boolean = false,
-    val notes: String? = null,
-    val location: String? = null,
-    val rrule: String? = null,
-    val reminderMinutes: List<Int> = emptyList(),
-)
-
-internal data class LocalCalendarUpdateCommand(
-    val eventId: String,
-    val scope: LocalCalendarRecurringScope? = null,
-    val instanceStart: Instant? = null,
-    val title: String? = null,
-    val start: Instant? = null,
-    val end: Instant? = null,
-    val calendarId: String? = null,
-    val timezone: ZoneId? = null,
-    val allDay: Boolean? = null,
-    val notes: String? = null,
-    val clearNotes: Boolean = false,
-    val location: String? = null,
-    val clearLocation: Boolean = false,
-    val rrule: String? = null,
-    val clearRrule: Boolean = false,
-    val reminderMinutes: List<Int>? = null,
-)
-
-internal data class LocalCalendarAuthRequest(
-    val operation: LocalCalendarOperation,
-    val calendarIds: Set<String> = emptySet(),
-    val eventId: String? = null,
-    val action: String = "",
-)
-
-internal data class LocalCalendarAuthDecision(
-    val allowed: Boolean,
-    val allowedCalendarIds: Set<String> = emptySet(),
-    val writableCalendarIds: Set<String> = emptySet(),
-    val code: String = "authorization_required",
-    val reason: String = "Calendar authorization is required.",
-)
-
 /**
- * Policy seam wired in Stage 4 to `MobileGrantStore` / `MobileGrantPolicy` without coupling
- * this bridge to UI or connector code.
+ * Policy seam backed by [MobileGrantPolicyEngine] and [MobileGrantStore] so Stage 4 shares one
+ * grant system across connector and `LOCAL_CALENDAR_BRIDGE` without duplicating grant storage.
  */
-internal interface LocalCalendarAuthorizer {
-    fun authorize(request: LocalCalendarAuthRequest): LocalCalendarAuthDecision
+internal interface CalendarGrantEvaluator {
+    fun evaluate(request: MobileActionAccessRequest): MobileGrantDecision
 
-    fun isActive(): Boolean = true
+    fun isRetired(subject: MobileGrantSubject): Boolean
+
+    fun activeCalendarGrants(
+        subject: MobileGrantSubject,
+        nowWallMs: Long,
+    ): List<MobileCapabilityGrant>
+
+    fun consumeOnceGrant(
+        subject: MobileGrantSubject,
+        grantId: String,
+        nowWallMs: Long,
+    )
+}
+
+internal class MobileGrantPolicyEvaluator(
+    private val grantStore: MobileGrantStore,
+    private val policyEngine: MobileGrantPolicyEngine,
+) : CalendarGrantEvaluator {
+    override fun evaluate(request: MobileActionAccessRequest): MobileGrantDecision = policyEngine.evaluate(request)
+
+    override fun isRetired(subject: MobileGrantSubject): Boolean = grantStore.isRetired(subject)
+
+    override fun activeCalendarGrants(
+        subject: MobileGrantSubject,
+        nowWallMs: Long,
+    ): List<MobileCapabilityGrant> =
+        grantStore
+            .activeGrantsFor(subject, nowWallMs)
+            .filter { it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs) }
+
+    override fun consumeOnceGrant(
+        subject: MobileGrantSubject,
+        grantId: String,
+        nowWallMs: Long,
+    ) {
+        grantStore.consumeOnceGrant(subject, grantId, nowWallMs)
+    }
 }
 
 /**
- * Minimal adapter seam wired in Stage 4 to `MobileCalendarExecutor` / `CalendarProviderBackend`.
- *
- * Implementations MUST write events and reminders solely to the system Calendar provider (never
- * double-writing `AlarmManager`), and MUST throw [UnsupportedOperationException] if a recurring
- * scope (`this_only` / `following`) cannot be safely split without clobbering the master series.
+ * Optional recurrence-splitting extension wired in Stage 4 to `b4cdd815`'s
+ * `CalendarRecurrenceScope` (`SINGLE_INSTANCE` / `THIS_AND_FOLLOWING` / `ALL_EVENTS`).
+ * Without it, `THIS_ONLY` / `FOLLOWING` fail closed with `501 unsupported_recurrence_scope`.
  */
-internal interface LocalCalendarAdapter {
-    fun hasReadPermission(): Boolean
-
-    fun hasWritePermission(): Boolean
-
-    fun listCalendars(includeReadOnly: Boolean = true): List<LocalCalendarInfo>
-
-    fun queryEvents(
-        calendarIds: Set<String>,
-        start: Instant,
-        end: Instant,
-    ): List<LocalCalendarEvent>
-
-    fun findEvents(
-        calendarIds: Set<String>,
-        query: String?,
-        start: Instant?,
-        end: Instant?,
-    ): List<LocalCalendarEvent>
-
-    fun getEventById(eventId: String): LocalCalendarEvent?
-
-    fun createEvent(
-        command: LocalCalendarCreateCommand,
-        beforeCommit: () -> Unit,
-    ): LocalCalendarEvent
-
-    fun updateEvent(
-        command: LocalCalendarUpdateCommand,
-        beforeCommit: () -> Unit,
-    ): LocalCalendarEvent
-
-    fun deleteEvent(
-        eventId: String,
-        scope: LocalCalendarRecurringScope?,
+internal interface LocalCalendarRecurringBackend {
+    fun updateRecurringEvent(
+        input: MobileCalendarUpdateInput,
+        scope: LocalCalendarRecurrenceScope,
         instanceStart: Instant?,
         beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): MobileCalendarEventRecord
+
+    fun deleteRecurringEvent(
+        eventId: String,
+        scope: LocalCalendarRecurrenceScope,
+        instanceStart: Instant?,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
     ): Boolean
 }
 
-internal class LocalCalendarBridgeException(
+internal class LocalCalendarTaskException(
     val status: Int,
     val code: String,
     override val message: String,
-    val candidates: List<LocalCalendarEvent> = emptyList(),
+    val candidates: List<MobileCalendarEventRecord> = emptyList(),
 ) : RuntimeException(message)
 
 /**
- * Pure request validator and lifecycle coordinator for `phone_calendar` over
- * `LOCAL_CALENDAR_BRIDGE`. Fails closed on missing/revoked authorization, ambiguous matches,
- * missing/invalid timezones, invalid reminder offsets, and unscoped recurring mutations.
+ * Task-bound `phone_calendar` handler for Stage 4 integration into `PhoneBridge` (`device.calendar`).
+ *
+ * Delegates storage/reminders directly to [CalendarProviderBackend] / [MobileCalendarExecutor]
+ * (where `b4cdd815`'s `AndroidCalendarProviderBackend` modifies only `Reminders.METHOD_ALERT`
+ * rows and preserves non-alert reminders) and delegates authorization directly to
+ * [MobileGrantPolicyEngine] / [MobileGrantStore].
  */
-internal class LocalCalendarBridgeHandler(
-    private val adapter: LocalCalendarAdapter,
-    private val authorizer: LocalCalendarAuthorizer,
+internal class PhoneCalendarTaskHandler(
+    private val backend: CalendarProviderBackend,
+    private val grantEvaluator: CalendarGrantEvaluator,
+    private val executor: MobileCalendarExecutor = MobileCalendarExecutor(backend),
+    private val recurringBackend: LocalCalendarRecurringBackend? = null,
+    private val ledger: LocalCalendarIdempotencyLedger = InMemoryLocalCalendarIdempotencyLedger(),
+    private val activeScopeCheck: (LocalCalendarOwnership) -> Boolean = { true },
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
 ) {
-    data class Response(
-        val status: Int,
-        val body: JSONObject,
+    constructor(
+        backend: CalendarProviderBackend,
+        grantStore: MobileGrantStore,
+        policyEngine: MobileGrantPolicyEngine,
+        executor: MobileCalendarExecutor = MobileCalendarExecutor(backend),
+        recurringBackend: LocalCalendarRecurringBackend? = null,
+        ledger: LocalCalendarIdempotencyLedger = InMemoryLocalCalendarIdempotencyLedger(),
+        activeScopeCheck: (LocalCalendarOwnership) -> Boolean = { true },
+        wallClock: () -> Long = System::currentTimeMillis,
+        zoneProvider: () -> ZoneId = ZoneId::systemDefault,
+    ) : this(
+        backend = backend,
+        grantEvaluator = MobileGrantPolicyEvaluator(grantStore, policyEngine),
+        executor = executor,
+        recurringBackend = recurringBackend,
+        ledger = ledger,
+        activeScopeCheck = activeScopeCheck,
+        wallClock = wallClock,
+        zoneProvider = zoneProvider,
     )
 
     private data class ParsedTimestamp(
@@ -406,178 +430,334 @@ internal class LocalCalendarBridgeHandler(
     )
 
     private data class ResolvedTarget(
-        val event: LocalCalendarEvent,
-        val scope: LocalCalendarRecurringScope?,
+        val event: MobileCalendarEventRecord,
+        val grant: MobileCapabilityGrant,
+        val scope: LocalCalendarRecurrenceScope?,
         val instanceStart: Instant?,
         val appliedScope: String,
     )
 
     fun handle(
-        rawBody: String,
+        ownership: LocalCalendarOwnership,
+        requestJson: JSONObject,
         isCancelled: () -> Boolean = { false },
-    ): Response =
-        try {
-            if (isCancelled()) throw LocalCalendarBridgeException(409, "cancelled", "Request cancelled.")
-            val json = parseRequestObject(rawBody)
-            val action = requireString(json, "action", 32)
-            if (action !in LocalCalendarBridgeProtocol.VALID_ACTIONS) {
-                throw LocalCalendarBridgeException(400, "invalid_request", "Unsupported calendar action.")
+    ): LocalCalendarResponse {
+        val preflightError = validateOwnership(ownership)
+        if (preflightError != null) return preflightError
+        if (isCancelled()) {
+            return errorResponse(409, "cancelled", "Calendar request cancelled.", ownership)
+        }
+        val action =
+            try {
+                validateEnvelopeKeys(requestJson)
+                requireString(requestJson, "action", 32).also {
+                    if (it !in LocalCalendarBridgeProtocol.VALID_ACTIONS) {
+                        throw LocalCalendarTaskException(400, "invalid_request", "Unsupported calendar action.")
+                    }
+                    validateActionKeys(requestJson, it)
+                }
+            } catch (err: LocalCalendarTaskException) {
+                return errorResponse(err.status, err.code, err.message, ownership, err.candidates)
             }
-            validateAllowedKeys(json, action)
+
+        val isMutating = action in LocalCalendarBridgeProtocol.MUTATING_ACTIONS
+        val scopedKey = ownership.scopedIdempotencyKey()
+        val nowWallMs = wallClock()
+        if (isMutating) {
+            when (val claim = ledger.claimOrGet(scopedKey, nowWallMs)) {
+                LocalCalendarClaimResult.Claimed -> Unit
+                is LocalCalendarClaimResult.Replay -> {
+                    val replayedBody = JSONObject(claim.response.body.toString()).put("replayed", true)
+                    return LocalCalendarResponse(claim.response.status, replayedBody)
+                }
+                LocalCalendarClaimResult.AlreadyInFlight ->
+                    return outcomeUnknownResponse(
+                        ownership,
+                        "Calendar $action is already in flight for this idempotency_key. Do not retry-create blindly.",
+                    )
+                is LocalCalendarClaimResult.PreviousUnknown ->
+                    return outcomeUnknownResponse(ownership, claim.message)
+            }
+        }
+
+        val commitAttempted = AtomicBoolean(false)
+        val committed = AtomicBoolean(false)
+        return try {
             val result =
                 when (action) {
-                    "list_calendars" -> handleListCalendars(isCancelled)
-                    "list" -> handleList(json, isCancelled)
-                    "find" -> handleFind(json, isCancelled)
-                    "create" -> handleCreate(json, isCancelled)
-                    "reschedule" -> handleReschedule(json, isCancelled)
-                    "update" -> handleUpdate(json, isCancelled)
-                    "delete" -> handleDelete(json, isCancelled)
-                    else -> throw LocalCalendarBridgeException(400, "invalid_request", "Unsupported calendar action.")
+                    "list_calendars" -> handleListCalendars(ownership, isCancelled)
+                    "list" -> handleList(ownership, requestJson, isCancelled)
+                    "find" -> handleFind(ownership, requestJson, isCancelled)
+                    "create" -> handleCreate(ownership, requestJson, isCancelled, commitAttempted, committed)
+                    "reschedule" -> handleReschedule(ownership, requestJson, isCancelled, commitAttempted, committed)
+                    "update" -> handleUpdate(ownership, requestJson, isCancelled, commitAttempted, committed)
+                    "delete" -> handleDelete(ownership, requestJson, isCancelled, commitAttempted, committed)
+                    else -> throw LocalCalendarTaskException(400, "invalid_request", "Unsupported calendar action.")
                 }
             result
                 .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
                 .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
-            Response(200, result)
-        } catch (err: LocalCalendarBridgeException) {
-            errorResponse(err.status, err.code, err.message, err.candidates)
+                .put("call_id", ownership.callId)
+                .put("idempotency_key", ownership.idempotencyKey)
+                .put("replayed", false)
+            val response = LocalCalendarResponse(200, result)
+            if (isMutating) ledger.complete(scopedKey, response, wallClock())
+            response
+        } catch (err: LocalCalendarTaskException) {
+            if (isMutating) {
+                if (commitAttempted.get() && !committed.get()) {
+                    val unknownMsg = "Calendar $action outcome is unknown after commit attempt. Do not retry-create blindly."
+                    ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
+                    return outcomeUnknownResponse(ownership, unknownMsg)
+                }
+                ledger.abortBeforeCommit(scopedKey)
+            }
+            errorResponse(err.status, err.code, err.message, ownership, err.candidates)
         } catch (_: UnsupportedOperationException) {
+            if (isMutating && !commitAttempted.get()) ledger.abortBeforeCommit(scopedKey)
             errorResponse(
                 501,
                 "unsupported_recurrence_scope",
                 "Requested recurrence scope is not supported without modifying the master series.",
+                ownership,
             )
         } catch (_: IllegalStateException) {
-            errorResponse(403, "authorization_required", "Calendar permission or authorization is unavailable.")
+            if (isMutating) {
+                if (commitAttempted.get() && !committed.get()) {
+                    val unknownMsg = "Calendar $action outcome is unknown after interruption. Do not retry-create blindly."
+                    ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
+                    return outcomeUnknownResponse(ownership, unknownMsg)
+                }
+                ledger.abortBeforeCommit(scopedKey)
+            }
+            errorResponse(403, "authorization_required", "Calendar permission or authorization is unavailable.", ownership)
         } catch (_: Exception) {
-            errorResponse(500, "bridge_error", "Calendar bridge failed.")
+            if (isMutating) {
+                if (commitAttempted.get()) {
+                    val unknownMsg = "Calendar $action outcome is unknown after provider failure. Do not retry-create blindly."
+                    ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
+                    return outcomeUnknownResponse(ownership, unknownMsg)
+                }
+                ledger.abortBeforeCommit(scopedKey)
+            }
+            errorResponse(500, "bridge_error", "Calendar bridge failed.", ownership)
         }
+    }
 
-    private fun handleListCalendars(isCancelled: () -> Boolean): JSONObject {
-        checkNotCancelled(isCancelled)
-        val auth = requireAuthorized(LocalCalendarOperation.READ, emptySet(), null, "list_calendars")
-        if (!adapter.hasReadPermission()) {
-            throw LocalCalendarBridgeException(403, "authorization_required", "Calendar read permission is not granted.")
+    private fun validateOwnership(ownership: LocalCalendarOwnership): LocalCalendarResponse? {
+        if (ownership.channel != LocalCalendarBridgeProtocol.CHANNEL) {
+            return errorResponse(403, "origin_forbidden", "Unsupported calendar bridge channel.", ownership)
         }
-        val visible = adapter.listCalendars(includeReadOnly = true).filter { it.id in auth.allowedCalendarIds }
-        return JSONObject().put("calendars", JSONArray(visible.map { it.toJson() }))
+        val ids = listOf(ownership.sessionId, ownership.taskId, ownership.callId, ownership.idempotencyKey)
+        if (ids.any { it.isBlank() || it.length > LocalCalendarBridgeProtocol.MAX_ID_LEN || it.any(Char::isISOControl) }) {
+            return errorResponse(403, "ownership_required", "Verified session, task, call, and idempotency IDs are required.", ownership)
+        }
+        return null
+    }
+
+    private fun handleListCalendars(
+        ownership: LocalCalendarOwnership,
+        isCancelled: () -> Boolean,
+    ): JSONObject {
+        checkLive(ownership, isCancelled)
+        val grant =
+            requireAuthorized(
+                ownership = ownership,
+                operation = MobileOperationType.READ,
+                action = "list_calendars",
+                requestedCalendarIds = emptySet(),
+                writableCalendarIds = null,
+                detailLevel = CalendarDetailLevel.FULL_DETAILS,
+            )
+        if (!backend.hasReadPermission()) {
+            throw LocalCalendarTaskException(403, "authorization_required", "Calendar read permission is not granted.")
+        }
+        val visible =
+            executor
+                .listCalendars(includeReadOnly = true)
+                .filter { grant.dataScope.allCalendars || it.id in grant.dataScope.calendarIds }
+        return JSONObject().put("calendars", JSONArray(visible.map(::calendarInfoJson)))
     }
 
     private fun handleList(
+        ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
     ): JSONObject {
         val start = parseTimestamp(json, "start")
         val end = parseTimestamp(json, "end")
         if (!end.instant.isAfter(start.instant)) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "end must be after start.")
+            throw LocalCalendarTaskException(400, "invalid_request", "end must be after start.")
         }
         val requestedIds = optionalCalendarIds(json)
         val query = optionalString(json, "query", LocalCalendarBridgeProtocol.MAX_QUERY_LEN, allowNewline = false)
         val limit = optionalLimit(json)
-        val effectiveIds = resolveReadableCalendarIds(requestedIds, "list", isCancelled)
+        val windowDays = Duration.between(start.instant, end.instant).toMillis() / 86_400_000.0
+        val effectiveIds = resolveReadableCalendarIds(ownership, requestedIds, windowDays, "list", isCancelled)
         val matches =
-            adapter
-                .queryEvents(effectiveIds, start.instant, end.instant)
+            backend
+                .queryEvents(effectiveIds, start.instant, end.instant, zoneProvider())
                 .filter { it.end.isAfter(start.instant) && it.start.isBefore(end.instant) }
                 .filter { matchesQuery(it, query) }
-                .sortedWith(compareBy<LocalCalendarEvent> { it.start }.thenBy { it.end }.thenBy { it.id })
-        checkNotCancelled(isCancelled)
+                .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
+        checkLive(ownership, isCancelled)
         val bounded = if (limit != null) matches.take(limit) else matches
         return JSONObject()
-            .put("events", JSONArray(bounded.map { it.toJson() }))
+            .put("events", JSONArray(bounded.map(::eventJson)))
             .put("count", bounded.size)
             .put("total", matches.size)
             .put("calendar_ids", JSONArray(effectiveIds.sorted()))
     }
 
     private fun handleFind(
+        ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
     ): JSONObject {
         val query = optionalString(json, "query", LocalCalendarBridgeProtocol.MAX_QUERY_LEN, allowNewline = false)
         val (start, end) = optionalRange(json, "start", "end")
         if (query == null && start == null) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "find requires query or both start and end.")
+            throw LocalCalendarTaskException(400, "invalid_request", "find requires query or both start and end.")
         }
+        val now = Instant.ofEpochMilli(wallClock())
+        val searchStart = start?.instant ?: now.minus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
+        val searchEnd = end?.instant ?: now.plus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
+        val windowDays = Duration.between(searchStart, searchEnd).toMillis() / 86_400_000.0
         val requestedIds = optionalCalendarIds(json)
         val limit = optionalLimit(json)
-        val effectiveIds = resolveReadableCalendarIds(requestedIds, "find", isCancelled)
+        val effectiveIds = resolveReadableCalendarIds(ownership, requestedIds, windowDays, "find", isCancelled)
         val matches =
-            adapter
-                .findEvents(effectiveIds, query, start?.instant, end?.instant)
-                .sortedWith(compareBy<LocalCalendarEvent> { it.start }.thenBy { it.end }.thenBy { it.id })
-        checkNotCancelled(isCancelled)
+            backend
+                .queryEvents(effectiveIds, searchStart, searchEnd, zoneProvider())
+                .filter { it.end.isAfter(searchStart) && it.start.isBefore(searchEnd) }
+                .filter { matchesQuery(it, query) }
+                .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
+        checkLive(ownership, isCancelled)
         val bounded = if (limit != null) matches.take(limit) else matches
         return JSONObject()
-            .put("events", JSONArray(bounded.map { it.toJson() }))
+            .put("events", JSONArray(bounded.map(::eventJson)))
             .put("count", bounded.size)
             .put("total", matches.size)
+            .put("search_window_start", searchStart.toString())
+            .put("search_window_end", searchEnd.toString())
             .put("calendar_ids", JSONArray(effectiveIds.sorted()))
     }
 
     private fun handleCreate(
+        ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
+        commitAttempted: AtomicBoolean,
+        committed: AtomicBoolean,
     ): JSONObject {
         val title = requireString(json, "title", LocalCalendarBridgeProtocol.MAX_TITLE_LEN)
         val start = parseTimestamp(json, "start")
         val end = parseTimestamp(json, "end")
         if (!end.instant.isAfter(start.instant)) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "end must be after start.")
+            throw LocalCalendarTaskException(400, "invalid_request", "end must be after start.")
         }
         val requestedCalId = optionalString(json, "calendar_id", 128, allowNewline = false)
         val explicitZone = optionalTimezone(json)
         val allDay = optionalBoolean(json, "all_day") ?: false
         val notes = optionalString(json, "notes", LocalCalendarBridgeProtocol.MAX_NOTES_LEN, allowNewline = true)
-        val location = optionalString(json, "location", LocalCalendarBridgeProtocol.MAX_LOCATION_LEN, allowNewline = false)
+        val location =
+            optionalString(json, "location", LocalCalendarBridgeProtocol.MAX_LOCATION_LEN, allowNewline = false)
         val rrule = optionalRrule(json)
         if (rrule != null && explicitZone == null) {
-            throw LocalCalendarBridgeException(400, "missing_timezone", "timezone is required for recurring events.")
+            throw LocalCalendarTaskException(400, "missing_timezone", "timezone is required for recurring events.")
         }
         val reminderMinutes = optionalReminderMinutes(json) ?: emptyList()
         val effectiveZone = explicitZone ?: start.offset
-        checkNotCancelled(isCancelled)
-        val requestedSet = if (requestedCalId != null) setOf(requestedCalId) else emptySet()
-        val auth = requireAuthorized(LocalCalendarOperation.CREATE, requestedSet, null, "create")
-        if (!adapter.hasWritePermission()) {
-            throw LocalCalendarBridgeException(403, "authorization_required", "Calendar write permission is not granted.")
+        checkLive(ownership, isCancelled)
+        if (!backend.hasWritePermission()) {
+            throw LocalCalendarTaskException(403, "authorization_required", "Calendar write permission is not granted.")
         }
-        val targetCalendarId = resolveTargetWritableCalendar(requestedCalId, auth.writableCalendarIds)
-        val command =
-            LocalCalendarCreateCommand(
+        val realWritable = backend.listCalendars(includeReadOnly = false).filter { it.writable }
+        val realWritableIds = realWritable.mapTo(hashSetOf()) { it.id }
+        val requestedFields =
+            buildSet {
+                add("title")
+                add("start")
+                add("end")
+                if (notes != null) add("notes")
+                if (location != null) add("location")
+                if (rrule != null) add("rrule")
+                if (reminderMinutes.isNotEmpty()) add("reminder_minutes")
+            }
+        val grant =
+            requireAuthorized(
+                ownership = ownership,
+                operation = MobileOperationType.CREATE,
+                action = "create",
+                requestedCalendarIds = if (requestedCalId != null) setOf(requestedCalId) else emptySet(),
+                writableCalendarIds = realWritableIds,
+                requestedFields = requestedFields,
+            )
+        val authorizedIds =
+            if (grant.dataScope.allCalendars) {
+                realWritableIds
+            } else {
+                grant.dataScope.calendarIds.intersect(realWritableIds)
+            }
+        val targetCalendarId = resolveTargetWritableCalendar(requestedCalId, realWritable, authorizedIds)
+        val input =
+            MobileCalendarCreateInput(
                 title = title,
                 start = start.instant,
                 end = end.instant,
-                calendarId = targetCalendarId,
-                timezone = effectiveZone,
-                allDay = allDay,
                 notes = notes,
                 location = location,
+                calendarId = targetCalendarId,
+                allDay = allDay,
+                timezone = effectiveZone,
                 rrule = rrule,
                 reminderMinutes = reminderMinutes,
             )
         val created =
-            adapter.createEvent(command) {
-                recheckWriteAuthorization(LocalCalendarOperation.CREATE, targetCalendarId, null, "create", isCancelled)
-            }
-        val activeAlerts = created.alertInstants().map { it.second }
+            backend.createEvent(
+                input = input,
+                beforeCommit = {
+                    checkLive(ownership, isCancelled)
+                    val rechecked =
+                        requireAuthorized(
+                            ownership = ownership,
+                            operation = MobileOperationType.CREATE,
+                            action = "create",
+                            requestedCalendarIds = setOf(targetCalendarId),
+                            writableCalendarIds = realWritableIds,
+                            requestedFields = requestedFields,
+                        )
+                    val stillAllowed =
+                        rechecked.dataScope.allCalendars || targetCalendarId in rechecked.dataScope.calendarIds
+                    if (!stillAllowed) {
+                        throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+                    }
+                    commitAttempted.set(true)
+                },
+                onCommitted = {
+                    committed.set(true)
+                    grantEvaluator.consumeOnceGrant(ownership.subject, grant.grantId, wallClock())
+                },
+            )
         return JSONObject()
             .put("created", true)
-            .put("event", created.toJson())
-            .put("active_alert_times", JSONArray(activeAlerts))
+            .put("event", eventJson(created))
+            .put("active_alert_times", JSONArray(alertPairs(created).map { it.second }))
     }
 
     private fun handleReschedule(
+        ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
+        commitAttempted: AtomicBoolean,
+        committed: AtomicBoolean,
     ): JSONObject {
         val newStart = parseTimestamp(json, "new_start")
         val newEnd =
             if (json.has("new_end") && !json.isNull("new_end")) {
                 parseTimestamp(json, "new_end").also {
                     if (!it.instant.isAfter(newStart.instant)) {
-                        throw LocalCalendarBridgeException(400, "invalid_request", "new_end must be after new_start.")
+                        throw LocalCalendarTaskException(400, "invalid_request", "new_end must be after new_start.")
                     }
                 }
             } else {
@@ -585,43 +765,57 @@ internal class LocalCalendarBridgeHandler(
             }
         val explicitZone = optionalTimezone(json)
         val requestedReminders = optionalReminderMinutes(json)
-        val target = resolveMutationTarget(json, LocalCalendarOperation.UPDATE, "reschedule", isCancelled)
+        val requestedFields =
+            buildSet {
+                add("start")
+                add("end")
+                if (requestedReminders != null) add("reminder_minutes")
+                if (explicitZone != null) add("timezone")
+            }
+        val target = resolveMutationTarget(ownership, json, MobileOperationType.UPDATE, "reschedule", requestedFields, isCancelled)
         val existing = target.event
         val baseStart = target.instanceStart ?: existing.start
         val baseDuration =
             Duration.between(existing.start, existing.end).takeIf { !it.isNegative && !it.isZero }
                 ?: Duration.ofHours(1)
         val targetEnd = newEnd?.instant ?: newStart.instant.plus(baseDuration)
-        val previousReminders = existing.normalizedReminders()
+        val previousReminders = normalizedReminders(existing.reminderMinutes)
         val nextReminders = requestedReminders ?: previousReminders
-        val previousZone = existing.resolvedZone()
-        val previousAlerts = existing.alertInstants(baseStart)
-        val command =
-            LocalCalendarUpdateCommand(
+        val previousZone = resolvedZone(existing.timezone)
+        val previousAlerts = alertPairs(existing, baseStart)
+        val input =
+            MobileCalendarUpdateInput(
                 eventId = existing.id,
-                scope = target.scope,
-                instanceStart = target.instanceStart,
                 start = newStart.instant,
                 end = targetEnd,
                 timezone = explicitZone,
                 reminderMinutes = nextReminders,
             )
-        val updated =
-            adapter.updateEvent(command) {
-                recheckWriteAuthorization(
-                    LocalCalendarOperation.UPDATE,
-                    existing.calendarId,
-                    existing.id,
-                    "reschedule",
-                    isCancelled,
-                )
-            }
-        val activeAlerts = updated.alertInstants()
+        val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
+        val beforeCommit: () -> Unit = {
+            verifyUnchangedAndAuthorized(
+                ownership = ownership,
+                expected = existing,
+                operation = MobileOperationType.UPDATE,
+                action = "reschedule",
+                destinationCalendarId = null,
+                writableCalendarIds = realWritableIds,
+                requestedFields = requestedFields,
+                isCancelled = isCancelled,
+                commitAttempted = commitAttempted,
+            )
+        }
+        val onCommitted: () -> Unit = {
+            committed.set(true)
+            grantEvaluator.consumeOnceGrant(ownership.subject, target.grant.grantId, wallClock())
+        }
+        val updated = executeUpdate(input, target, setOf(existing.calendarId), beforeCommit, onCommitted)
+        val activeAlerts = alertPairs(updated)
         val activeInstants = activeAlerts.mapTo(hashSetOf()) { it.first }
         val silencedAlerts = previousAlerts.filter { it.first !in activeInstants }.map { it.second }
         return JSONObject()
             .put("updated", true)
-            .put("event", updated.toJson())
+            .put("event", eventJson(updated))
             .put("previous_start", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(baseStart.atZone(previousZone)))
             .put(
                 "previous_end",
@@ -635,8 +829,11 @@ internal class LocalCalendarBridgeHandler(
     }
 
     private fun handleUpdate(
+        ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
+        commitAttempted: AtomicBoolean,
+        committed: AtomicBoolean,
     ): JSONObject {
         val clearNotes = optionalBoolean(json, "clear_notes") ?: false
         val clearLocation = optionalBoolean(json, "clear_location") ?: false
@@ -647,7 +844,7 @@ internal class LocalCalendarBridgeHandler(
                 clearRrule ||
                 LocalCalendarBridgeProtocol.MUTABLE_UPDATE_FIELDS.any { json.has(it) && !json.isNull(it) }
         if (!hasMutation) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "update requires at least one mutable field.")
+            throw LocalCalendarTaskException(400, "invalid_request", "update requires at least one mutable field.")
         }
         val title = optionalString(json, "title", LocalCalendarBridgeProtocol.MAX_TITLE_LEN, allowNewline = false)
         val (start, end) = optionalRange(json, "start", "end")
@@ -656,83 +853,100 @@ internal class LocalCalendarBridgeHandler(
         val allDay = optionalBoolean(json, "all_day")
         val notes = optionalString(json, "notes", LocalCalendarBridgeProtocol.MAX_NOTES_LEN, allowNewline = true)
         if (clearNotes && notes != null) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "Cannot specify both notes and clear_notes.")
+            throw LocalCalendarTaskException(400, "invalid_request", "Cannot specify both notes and clear_notes.")
         }
         val location =
-            optionalString(
-                json,
-                "location",
-                LocalCalendarBridgeProtocol.MAX_LOCATION_LEN,
-                allowNewline = false,
-            )
+            optionalString(json, "location", LocalCalendarBridgeProtocol.MAX_LOCATION_LEN, allowNewline = false)
         if (clearLocation && location != null) {
-            throw LocalCalendarBridgeException(
-                400,
-                "invalid_request",
-                "Cannot specify both location and clear_location.",
-            )
+            throw LocalCalendarTaskException(400, "invalid_request", "Cannot specify both location and clear_location.")
         }
         val rrule = optionalRrule(json)
         if (clearRrule && rrule != null) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "Cannot specify both rrule and clear_rrule.")
+            throw LocalCalendarTaskException(400, "invalid_request", "Cannot specify both rrule and clear_rrule.")
         }
         if (rrule != null && explicitZone == null) {
-            throw LocalCalendarBridgeException(400, "missing_timezone", "timezone is required when setting rrule.")
+            throw LocalCalendarTaskException(400, "missing_timezone", "timezone is required when setting rrule.")
         }
         val reminderMinutes = optionalReminderMinutes(json)
-        val target = resolveMutationTarget(json, LocalCalendarOperation.UPDATE, "update", isCancelled)
+        val requestedFields =
+            buildSet {
+                if (title != null) add("title")
+                if (start != null) add("start")
+                if (end != null) add("end")
+                if (targetCalId != null) add("calendar_id")
+                if (explicitZone != null) add("timezone")
+                if (allDay != null) add("all_day")
+                if (notes != null || clearNotes) add("notes")
+                if (location != null || clearLocation) add("location")
+                if (rrule != null || clearRrule) add("rrule")
+                if (reminderMinutes != null) add("reminder_minutes")
+            }
+        val target = resolveMutationTarget(ownership, json, MobileOperationType.UPDATE, "update", requestedFields, isCancelled)
         val existing = target.event
+        val realWritable = backend.listCalendars(includeReadOnly = false).filter { it.writable }
+        val realWritableIds = realWritable.mapTo(hashSetOf()) { it.id }
+        val authorizedWritable = linkedSetOf(existing.calendarId)
+        val grantedIds = linkedSetOf(target.grant.grantId)
         if (targetCalId != null) {
-            val destAuth = requireAuthorized(LocalCalendarOperation.UPDATE, setOf(targetCalId), existing.id, "update")
-            resolveTargetWritableCalendar(targetCalId, destAuth.writableCalendarIds)
+            val destGrant =
+                requireAuthorized(
+                    ownership = ownership,
+                    operation = MobileOperationType.UPDATE,
+                    action = "update",
+                    requestedCalendarIds = setOf(targetCalId),
+                    writableCalendarIds = realWritableIds,
+                    requestedFields = requestedFields,
+                )
+            val destAllowed =
+                if (destGrant.dataScope.allCalendars) realWritableIds else destGrant.dataScope.calendarIds.intersect(realWritableIds)
+            resolveTargetWritableCalendar(targetCalId, realWritable, destAllowed)
+            authorizedWritable.add(targetCalId)
+            grantedIds.add(destGrant.grantId)
         }
         val baseStart = target.instanceStart ?: existing.start
-        val previousAlerts = existing.alertInstants(baseStart)
-        val previousReminders = existing.normalizedReminders()
-        val command =
-            LocalCalendarUpdateCommand(
+        val previousAlerts = alertPairs(existing, baseStart)
+        val previousReminders = normalizedReminders(existing.reminderMinutes)
+        val input =
+            MobileCalendarUpdateInput(
                 eventId = existing.id,
-                scope = target.scope,
-                instanceStart = target.instanceStart,
                 title = title,
                 start = start?.instant,
                 end = end?.instant,
-                calendarId = targetCalId,
-                timezone = explicitZone,
-                allDay = allDay,
                 notes = notes,
                 clearNotes = clearNotes,
                 location = location,
                 clearLocation = clearLocation,
+                calendarId = targetCalId,
+                allDay = allDay,
+                timezone = explicitZone,
                 rrule = rrule,
                 clearRrule = clearRrule,
                 reminderMinutes = reminderMinutes,
             )
-        val updated =
-            adapter.updateEvent(command) {
-                recheckWriteAuthorization(
-                    LocalCalendarOperation.UPDATE,
-                    existing.calendarId,
-                    existing.id,
-                    "update",
-                    isCancelled,
-                )
-                if (targetCalId != null && targetCalId != existing.calendarId) {
-                    recheckWriteAuthorization(
-                        LocalCalendarOperation.UPDATE,
-                        targetCalId,
-                        existing.id,
-                        "update",
-                        isCancelled,
-                    )
-                }
-            }
-        val activeAlerts = updated.alertInstants()
+        val beforeCommit: () -> Unit = {
+            verifyUnchangedAndAuthorized(
+                ownership = ownership,
+                expected = existing,
+                operation = MobileOperationType.UPDATE,
+                action = "update",
+                destinationCalendarId = targetCalId,
+                writableCalendarIds = realWritableIds,
+                requestedFields = requestedFields,
+                isCancelled = isCancelled,
+                commitAttempted = commitAttempted,
+            )
+        }
+        val onCommitted: () -> Unit = {
+            committed.set(true)
+            grantedIds.forEach { grantEvaluator.consumeOnceGrant(ownership.subject, it, wallClock()) }
+        }
+        val updated = executeUpdate(input, target, authorizedWritable, beforeCommit, onCommitted)
+        val activeAlerts = alertPairs(updated)
         val activeInstants = activeAlerts.mapTo(hashSetOf()) { it.first }
         val silencedAlerts = previousAlerts.filter { it.first !in activeInstants }.map { it.second }
         return JSONObject()
             .put("updated", true)
-            .put("event", updated.toJson())
+            .put("event", eventJson(updated))
             .put("previous_reminder_minutes", JSONArray(previousReminders))
             .put("previous_alert_times", JSONArray(previousAlerts.map { it.second }))
             .put("active_alert_times", JSONArray(activeAlerts.map { it.second }))
@@ -741,25 +955,37 @@ internal class LocalCalendarBridgeHandler(
     }
 
     private fun handleDelete(
+        ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
+        commitAttempted: AtomicBoolean,
+        committed: AtomicBoolean,
     ): JSONObject {
-        val target = resolveMutationTarget(json, LocalCalendarOperation.DELETE, "delete", isCancelled)
+        val target = resolveMutationTarget(ownership, json, MobileOperationType.DELETE, "delete", emptySet(), isCancelled)
         val existing = target.event
         val baseStart = target.instanceStart ?: existing.start
-        val silencedAlerts = existing.alertInstants(baseStart).map { it.second }
-        val deleted =
-            adapter.deleteEvent(existing.id, target.scope, target.instanceStart) {
-                recheckWriteAuthorization(
-                    LocalCalendarOperation.DELETE,
-                    existing.calendarId,
-                    existing.id,
-                    "delete",
-                    isCancelled,
-                )
-            }
+        val silencedAlerts = alertPairs(existing, baseStart).map { it.second }
+        val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
+        val beforeCommit: () -> Unit = {
+            verifyUnchangedAndAuthorized(
+                ownership = ownership,
+                expected = existing,
+                operation = MobileOperationType.DELETE,
+                action = "delete",
+                destinationCalendarId = null,
+                writableCalendarIds = realWritableIds,
+                requestedFields = emptySet(),
+                isCancelled = isCancelled,
+                commitAttempted = commitAttempted,
+            )
+        }
+        val onCommitted: () -> Unit = {
+            committed.set(true)
+            grantEvaluator.consumeOnceGrant(ownership.subject, target.grant.grantId, wallClock())
+        }
+        val deleted = executeDelete(existing.id, target, setOf(existing.calendarId), beforeCommit, onCommitted)
         if (!deleted) {
-            throw LocalCalendarBridgeException(404, "event_not_found", "Target calendar event was not found.")
+            throw LocalCalendarTaskException(404, "event_not_found", "Target calendar event was not found.")
         }
         return JSONObject()
             .put("deleted", true)
@@ -771,28 +997,121 @@ internal class LocalCalendarBridgeHandler(
             .put("silenced_alert_times", JSONArray(silencedAlerts))
     }
 
+    private fun executeUpdate(
+        input: MobileCalendarUpdateInput,
+        target: ResolvedTarget,
+        writableCalendarIds: Set<String>,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): MobileCalendarEventRecord {
+        val scope = target.scope
+        return if (scope == LocalCalendarRecurrenceScope.THIS_ONLY || scope == LocalCalendarRecurrenceScope.FOLLOWING) {
+            val ext =
+                recurringBackend
+                    ?: throw UnsupportedOperationException("Recurring split scope is not supported by this backend.")
+            ext.updateRecurringEvent(input, scope, target.instanceStart, beforeCommit, onCommitted)
+        } else {
+            executor.updateEvent(input, writableCalendarIds, beforeCommit, onCommitted)
+        }
+    }
+
+    private fun executeDelete(
+        eventId: String,
+        target: ResolvedTarget,
+        writableCalendarIds: Set<String>,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): Boolean {
+        val scope = target.scope
+        return if (scope == LocalCalendarRecurrenceScope.THIS_ONLY || scope == LocalCalendarRecurrenceScope.FOLLOWING) {
+            val ext =
+                recurringBackend
+                    ?: throw UnsupportedOperationException("Recurring split scope is not supported by this backend.")
+            ext.deleteRecurringEvent(eventId, scope, target.instanceStart, beforeCommit, onCommitted)
+        } else {
+            executor.deleteEvent(eventId, writableCalendarIds, beforeCommit, onCommitted)
+        }
+    }
+
+    private fun verifyUnchangedAndAuthorized(
+        ownership: LocalCalendarOwnership,
+        expected: MobileCalendarEventRecord,
+        operation: MobileOperationType,
+        action: String,
+        destinationCalendarId: String?,
+        writableCalendarIds: Set<String>,
+        requestedFields: Set<String>,
+        isCancelled: () -> Boolean,
+        commitAttempted: AtomicBoolean,
+    ) {
+        checkLive(ownership, isCancelled)
+        val requested =
+            if (destinationCalendarId != null) {
+                setOf(expected.calendarId, destinationCalendarId)
+            } else {
+                setOf(expected.calendarId)
+            }
+        val rechecked =
+            requireAuthorized(
+                ownership = ownership,
+                operation = operation,
+                action = action,
+                requestedCalendarIds = requested,
+                writableCalendarIds = writableCalendarIds,
+                requestedFields = requestedFields,
+            )
+        val stillAllowed = rechecked.dataScope.allCalendars || requested.all { it in rechecked.dataScope.calendarIds }
+        if (!stillAllowed) {
+            throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+        }
+        val live =
+            backend.getEventById(expected.id)
+                ?: throw LocalCalendarTaskException(404, "event_not_found", "Target calendar event was deleted externally.")
+        val changed =
+            live.calendarId != expected.calendarId ||
+                live.start != expected.start ||
+                live.end != expected.end ||
+                live.rrule != expected.rrule
+        if (changed) {
+            throw LocalCalendarTaskException(
+                409,
+                "event_conflict",
+                "Target calendar event was modified externally; refresh before retrying.",
+            )
+        }
+        commitAttempted.set(true)
+    }
+
     private fun resolveReadableCalendarIds(
+        ownership: LocalCalendarOwnership,
         requestedIds: Set<String>,
+        windowDays: Double,
         action: String,
         isCancelled: () -> Boolean,
     ): Set<String> {
-        checkNotCancelled(isCancelled)
-        val auth = requireAuthorized(LocalCalendarOperation.READ, requestedIds, null, action)
-        if (!adapter.hasReadPermission()) {
-            throw LocalCalendarBridgeException(403, "authorization_required", "Calendar read permission is not granted.")
+        checkLive(ownership, isCancelled)
+        val grant =
+            requireAuthorized(
+                ownership = ownership,
+                operation = MobileOperationType.READ,
+                action = action,
+                requestedCalendarIds = requestedIds,
+                writableCalendarIds = null,
+                detailLevel = CalendarDetailLevel.FULL_DETAILS,
+                windowDays = windowDays,
+            )
+        if (!backend.hasReadPermission()) {
+            throw LocalCalendarTaskException(403, "authorization_required", "Calendar read permission is not granted.")
         }
-        val realIds = adapter.listCalendars(includeReadOnly = true).mapTo(hashSetOf()) { it.id }
-        val allowed = auth.allowedCalendarIds.intersect(realIds)
+        val realIds = executor.listCalendars(includeReadOnly = true).mapTo(hashSetOf()) { it.id }
+        val allowed =
+            if (grant.dataScope.allCalendars) realIds else grant.dataScope.calendarIds.intersect(realIds)
         if (allowed.isEmpty()) {
-            throw LocalCalendarBridgeException(403, "calendar_not_authorized", "No authorized calendars are available.")
+            throw LocalCalendarTaskException(403, "calendar_not_authorized", "No authorized calendars are available.")
         }
         if (requestedIds.isNotEmpty()) {
             if (!allowed.containsAll(requestedIds)) {
-                throw LocalCalendarBridgeException(
-                    403,
-                    "calendar_not_authorized",
-                    "Requested calendar is not authorized.",
-                )
+                throw LocalCalendarTaskException(403, "calendar_not_authorized", "Requested calendar is not authorized.")
             }
             return requestedIds
         }
@@ -801,26 +1120,25 @@ internal class LocalCalendarBridgeHandler(
 
     private fun resolveTargetWritableCalendar(
         requestedId: String?,
+        realWritable: List<MobileCalendarInfo>,
         authorizedWritableIds: Set<String>,
     ): String {
-        val realWritable = adapter.listCalendars(includeReadOnly = false).filter { it.writable }
-        val effective = realWritable.filter { it.id in authorizedWritableIds }
+        val effective = realWritable.filter { it.writable && it.id in authorizedWritableIds }
         if (effective.isEmpty()) {
-            throw LocalCalendarBridgeException(403, "calendar_not_authorized", "No writable calendars are authorized.")
+            throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
         }
         if (requestedId != null) {
             return effective.singleOrNull { it.id == requestedId }?.id
-                ?: throw LocalCalendarBridgeException(
+                ?: throw LocalCalendarTaskException(
                     403,
                     "calendar_not_authorized",
                     "Requested calendar is not authorized for writing.",
                 )
         }
         if (effective.size == 1) return effective.single().id
-        val sameAccount = effective.map { it.accountName to it.accountType }.distinct().size == 1
-        val primary = if (sameAccount) effective.singleOrNull { it.primary } else null
+        val primary = reliableSinglePrimaryCalendar(effective)
         return primary?.id
-            ?: throw LocalCalendarBridgeException(
+            ?: throw LocalCalendarTaskException(
                 409,
                 "ambiguous_calendar_target",
                 "Multiple writable calendars are authorized; specify calendar_id.",
@@ -828,15 +1146,17 @@ internal class LocalCalendarBridgeHandler(
     }
 
     private fun resolveMutationTarget(
+        ownership: LocalCalendarOwnership,
         json: JSONObject,
-        operation: LocalCalendarOperation,
+        operation: MobileOperationType,
         action: String,
+        requestedFields: Set<String>,
         isCancelled: () -> Boolean,
     ): ResolvedTarget {
-        val eventId = optionalString(json, "event_id", 256, allowNewline = false)
+        val eventId = optionalString(json, "event_id", LocalCalendarBridgeProtocol.MAX_ID_LEN, allowNewline = false)
         val query = optionalString(json, "query", LocalCalendarBridgeProtocol.MAX_QUERY_LEN, allowNewline = false)
         if (eventId == null && query == null) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "Either event_id or query is required.")
+            throw LocalCalendarTaskException(400, "invalid_request", "Either event_id or query is required.")
         }
         val (windowStart, windowEnd) = optionalRange(json, "window_start", "window_end")
         val requestedIds = optionalCalendarIds(json)
@@ -848,33 +1168,39 @@ internal class LocalCalendarBridgeHandler(
                 null
             }
         val needsInstanceStart =
-            scope == LocalCalendarRecurringScope.THIS_ONLY ||
-                scope == LocalCalendarRecurringScope.FOLLOWING
+            scope == LocalCalendarRecurrenceScope.THIS_ONLY ||
+                scope == LocalCalendarRecurrenceScope.FOLLOWING
         if (needsInstanceStart && instanceStart == null) {
-            throw LocalCalendarBridgeException(
+            throw LocalCalendarTaskException(
                 400,
                 "instance_start_required",
                 "instance_start with explicit timezone is required for this_only or following.",
             )
         }
-        checkNotCancelled(isCancelled)
-        val auth = requireAuthorized(operation, requestedIds, eventId, action)
-        if (!adapter.hasWritePermission()) {
-            throw LocalCalendarBridgeException(403, "authorization_required", "Calendar write permission is not granted.")
+        checkLive(ownership, isCancelled)
+        if (!backend.hasReadPermission() || !backend.hasWritePermission()) {
+            throw LocalCalendarTaskException(403, "authorization_required", "Calendar read/write permission is not granted.")
         }
-        val realWritableIds =
-            adapter
-                .listCalendars(includeReadOnly = false)
-                .filter { it.writable }
-                .mapTo(hashSetOf()) { it.id }
-        val writableAllowed = auth.writableCalendarIds.intersect(realWritableIds)
-        if (writableAllowed.isEmpty()) {
-            throw LocalCalendarBridgeException(403, "calendar_not_authorized", "No writable calendars are authorized.")
-        }
+        val readGrant =
+            requireAuthorized(
+                ownership = ownership,
+                operation = MobileOperationType.READ,
+                action = action,
+                requestedCalendarIds = requestedIds,
+                writableCalendarIds = null,
+                detailLevel = CalendarDetailLevel.FULL_DETAILS,
+            )
+        val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
+        val readAllowed =
+            if (readGrant.dataScope.allCalendars) {
+                realWritableIds
+            } else {
+                readGrant.dataScope.calendarIds.intersect(realWritableIds)
+            }
         val searchCalendars =
             if (requestedIds.isNotEmpty()) {
-                if (!writableAllowed.containsAll(requestedIds)) {
-                    throw LocalCalendarBridgeException(
+                if (!readAllowed.containsAll(requestedIds)) {
+                    throw LocalCalendarTaskException(
                         403,
                         "calendar_not_authorized",
                         "Requested calendar is not authorized for writing.",
@@ -882,26 +1208,25 @@ internal class LocalCalendarBridgeHandler(
                 }
                 requestedIds
             } else {
-                writableAllowed
+                readAllowed
             }
+        if (searchCalendars.isEmpty()) {
+            throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
+        }
         val matched =
             if (eventId != null) {
                 val event =
-                    adapter.getEventById(eventId)
-                        ?: throw LocalCalendarBridgeException(
-                            404,
-                            "event_not_found",
-                            "Target calendar event was not found.",
-                        )
+                    backend.getEventById(eventId)
+                        ?: throw LocalCalendarTaskException(404, "event_not_found", "Target calendar event was not found.")
                 if (event.calendarId !in searchCalendars) {
-                    throw LocalCalendarBridgeException(
+                    throw LocalCalendarTaskException(
                         403,
                         "calendar_not_authorized",
                         "Target event calendar is not authorized for writing.",
                     )
                 }
                 if (query != null && !event.title.contains(query, ignoreCase = true)) {
-                    throw LocalCalendarBridgeException(
+                    throw LocalCalendarTaskException(
                         409,
                         "event_target_mismatch",
                         "event_id does not match the supplied query.",
@@ -909,12 +1234,19 @@ internal class LocalCalendarBridgeHandler(
                 }
                 event
             } else {
-                val candidates = adapter.findEvents(searchCalendars, query, windowStart?.instant, windowEnd?.instant)
+                val now = Instant.ofEpochMilli(wallClock())
+                val from = windowStart?.instant ?: now.minus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
+                val until = windowEnd?.instant ?: now.plus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
+                val candidates =
+                    backend
+                        .queryEvents(searchCalendars, from, until, zoneProvider())
+                        .filter { it.end.isAfter(from) && it.start.isBefore(until) }
+                        .filter { matchesQuery(it, query) }
                 when {
                     candidates.isEmpty() ->
-                        throw LocalCalendarBridgeException(404, "event_not_found", "No matching calendar event found.")
+                        throw LocalCalendarTaskException(404, "event_not_found", "No matching calendar event found.")
                     candidates.size > 1 ->
-                        throw LocalCalendarBridgeException(
+                        throw LocalCalendarTaskException(
                             409,
                             "ambiguous_event_match",
                             "Multiple events match query; specify event_id or narrow the window.",
@@ -923,74 +1255,106 @@ internal class LocalCalendarBridgeHandler(
                     else -> candidates.single()
                 }
             }
-        if (matched.isRecurring && scope == null) {
-            throw LocalCalendarBridgeException(
+        val writeGrant =
+            requireAuthorized(
+                ownership = ownership,
+                operation = operation,
+                action = action,
+                requestedCalendarIds = setOf(matched.calendarId),
+                writableCalendarIds = realWritableIds,
+                requestedFields = requestedFields,
+            )
+        val recurring = !matched.rrule.isNullOrBlank()
+        if (recurring && scope == null) {
+            throw LocalCalendarTaskException(
                 409,
                 "recurrence_scope_required",
                 "Target event is recurring; specify recurrence_scope (this_only, following, or all).",
                 listOf(matched),
             )
         }
-        val appliedScope = if (matched.isRecurring) scope!!.wireValue else "single"
+        val effectiveScope = if (recurring) checkNotNull(scope) else null
         return ResolvedTarget(
             event = matched,
-            scope = if (matched.isRecurring) scope else null,
-            instanceStart = if (matched.isRecurring) instanceStart else null,
-            appliedScope = appliedScope,
+            grant = writeGrant,
+            scope = effectiveScope,
+            instanceStart = if (recurring) instanceStart else null,
+            appliedScope = effectiveScope?.wireValue ?: "single",
         )
     }
 
     private fun requireAuthorized(
-        operation: LocalCalendarOperation,
-        calendarIds: Set<String>,
-        eventId: String?,
+        ownership: LocalCalendarOwnership,
+        operation: MobileOperationType,
         action: String,
-    ): LocalCalendarAuthDecision {
-        if (!authorizer.isActive()) {
-            throw LocalCalendarBridgeException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+        requestedCalendarIds: Set<String>,
+        writableCalendarIds: Set<String>?,
+        detailLevel: CalendarDetailLevel? = null,
+        windowDays: Double? = null,
+        requestedFields: Set<String> = emptySet(),
+    ): MobileCapabilityGrant {
+        if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
+            throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
         }
-        val decision = authorizer.authorize(LocalCalendarAuthRequest(operation, calendarIds, eventId, action))
-        if (!decision.allowed) {
-            throw LocalCalendarBridgeException(403, decision.code, decision.reason)
+        val osPermitted =
+            if (operation == MobileOperationType.READ) backend.hasReadPermission() else backend.hasWritePermission()
+        val request =
+            MobileActionAccessRequest(
+                subject = ownership.subject,
+                capability = MobileCapability.CALENDAR,
+                operation = operation,
+                actionName = "phone_calendar.$action",
+                requestId = ownership.callId,
+                nowWallMs = wallClock(),
+                taskId = ownership.taskId,
+                sessionId = ownership.sessionId,
+                requestedCalendarIds = requestedCalendarIds,
+                writableCalendarIds = writableCalendarIds,
+                requestedCalendarDetails = detailLevel,
+                requestedWindowDays = windowDays,
+                requestedFields = requestedFields,
+                inForeground = ownership.inForeground,
+                screenUnlocked = ownership.screenUnlocked,
+                osPermissionGranted = osPermitted,
+            )
+        return when (val decision = grantEvaluator.evaluate(request)) {
+            is MobileGrantDecision.AllowAutonomous -> decision.grant
+            is MobileGrantDecision.RequireConfirmation ->
+                throw LocalCalendarTaskException(403, "authorization_required", decision.detail)
+            is MobileGrantDecision.Deny -> {
+                val code = if (decision.reason == DenialReason.REVOKED) "authorization_revoked" else "authorization_required"
+                throw LocalCalendarTaskException(403, code, decision.detail)
+            }
         }
-        return decision
     }
 
-    private fun recheckWriteAuthorization(
-        operation: LocalCalendarOperation,
-        calendarId: String,
-        eventId: String?,
-        action: String,
+    private fun checkLive(
+        ownership: LocalCalendarOwnership,
         isCancelled: () -> Boolean,
     ) {
-        checkNotCancelled(isCancelled)
-        if (!authorizer.isActive()) {
-            throw LocalCalendarBridgeException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+        if (isCancelled()) {
+            throw LocalCalendarTaskException(409, "cancelled", "Calendar request cancelled.")
         }
-        val decision = authorizer.authorize(LocalCalendarAuthRequest(operation, setOf(calendarId), eventId, action))
-        if (!decision.allowed || calendarId !in decision.writableCalendarIds) {
-            throw LocalCalendarBridgeException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+        if (!activeScopeCheck(ownership)) {
+            throw LocalCalendarTaskException(403, "authorization_revoked", "Task or session scope is no longer active.")
         }
     }
 
-    private fun checkNotCancelled(isCancelled: () -> Boolean) {
-        if (isCancelled()) throw LocalCalendarBridgeException(409, "cancelled", "Request cancelled.")
-    }
-
-    private fun parseRequestObject(rawBody: String): JSONObject =
-        try {
-            val trimmed = rawBody.trim()
-            if (!trimmed.startsWith("{")) {
-                throw LocalCalendarBridgeException(400, "invalid_request", "Request body must be a JSON object.")
+    private fun validateEnvelopeKeys(json: JSONObject) {
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key in LocalCalendarBridgeProtocol.FORBIDDEN_OWNERSHIP_KEYS) {
+                throw LocalCalendarTaskException(
+                    400,
+                    "invalid_request",
+                    "Ownership and routing fields are not accepted from arguments.",
+                )
             }
-            JSONObject(trimmed)
-        } catch (err: LocalCalendarBridgeException) {
-            throw err
-        } catch (_: JSONException) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "Malformed JSON request.")
         }
+    }
 
-    private fun validateAllowedKeys(
+    private fun validateActionKeys(
         json: JSONObject,
         action: String,
     ) {
@@ -999,13 +1363,7 @@ internal class LocalCalendarBridgeHandler(
         while (keys.hasNext()) {
             val key = keys.next()
             if (key !in allowed) {
-                throw LocalCalendarBridgeException(400, "invalid_request", "Unsupported parameter for this action.")
-            }
-        }
-        if (json.has("channel") && !json.isNull("channel")) {
-            val channel = requireString(json, "channel", 64)
-            if (channel != LocalCalendarBridgeProtocol.CHANNEL) {
-                throw LocalCalendarBridgeException(403, "origin_forbidden", "Unsupported calendar bridge channel.")
+                throw LocalCalendarTaskException(400, "invalid_request", "Unsupported parameter for this action.")
             }
         }
     }
@@ -1017,17 +1375,17 @@ internal class LocalCalendarBridgeHandler(
         allowNewline: Boolean = false,
     ): String {
         if (!json.has(key) || json.isNull(key)) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "$key is required.")
+            throw LocalCalendarTaskException(400, "invalid_request", "$key is required.")
         }
         val raw =
             json.opt(key) as? String
-                ?: throw LocalCalendarBridgeException(400, "invalid_request", "$key must be a string.")
+                ?: throw LocalCalendarTaskException(400, "invalid_request", "$key must be a string.")
         if (raw.any { it.isISOControl() && !(allowNewline && (it == '\n' || it == '\r')) }) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "$key contains invalid control characters.")
+            throw LocalCalendarTaskException(400, "invalid_request", "$key contains invalid control characters.")
         }
         val result = if (allowNewline) raw else raw.trim()
         if (result.isBlank() || result.length > maxLen) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "$key length must be 1..$maxLen.")
+            throw LocalCalendarTaskException(400, "invalid_request", "$key length must be 1..$maxLen.")
         }
         return result
     }
@@ -1047,21 +1405,17 @@ internal class LocalCalendarBridgeHandler(
         key: String,
     ): ParsedTimestamp {
         if (!json.has(key) || json.isNull(key)) {
-            throw LocalCalendarBridgeException(
-                400,
-                "missing_timezone",
-                "$key must be an ISO-8601 date-time with timezone.",
-            )
+            throw LocalCalendarTaskException(400, "missing_timezone", "$key must be an ISO-8601 date-time with timezone.")
         }
         val raw =
             (json.opt(key) as? String)?.trim()
-                ?: throw LocalCalendarBridgeException(
+                ?: throw LocalCalendarTaskException(
                     400,
                     "missing_timezone",
                     "$key must be an ISO-8601 date-time with timezone.",
                 )
         if (!LocalCalendarBridgeProtocol.ISO_TZ_REGEX.matches(raw)) {
-            throw LocalCalendarBridgeException(
+            throw LocalCalendarTaskException(
                 400,
                 "missing_timezone",
                 "$key requires an explicit timezone offset (Z or +/-HH:MM).",
@@ -1071,7 +1425,7 @@ internal class LocalCalendarBridgeHandler(
             val odt = OffsetDateTime.parse(raw)
             ParsedTimestamp(odt.toInstant(), odt.offset)
         } catch (_: Exception) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "$key is not a valid ISO-8601 date-time.")
+            throw LocalCalendarTaskException(400, "invalid_request", "$key is not a valid ISO-8601 date-time.")
         }
     }
 
@@ -1083,17 +1437,13 @@ internal class LocalCalendarBridgeHandler(
         val hasStart = json.has(startKey) && !json.isNull(startKey)
         val hasEnd = json.has(endKey) && !json.isNull(endKey)
         if (hasStart != hasEnd) {
-            throw LocalCalendarBridgeException(
-                400,
-                "invalid_request",
-                "$startKey and $endKey must be supplied together.",
-            )
+            throw LocalCalendarTaskException(400, "invalid_request", "$startKey and $endKey must be supplied together.")
         }
         if (!hasStart) return null to null
         val start = parseTimestamp(json, startKey)
         val end = parseTimestamp(json, endKey)
         if (!end.instant.isAfter(start.instant)) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "$endKey must be after $startKey.")
+            throw LocalCalendarTaskException(400, "invalid_request", "$endKey must be after $startKey.")
         }
         return start to end
     }
@@ -1102,14 +1452,14 @@ internal class LocalCalendarBridgeHandler(
         if (!json.has("timezone") || json.isNull("timezone")) return null
         val raw =
             (json.opt("timezone") as? String)?.trim()
-                ?: throw LocalCalendarBridgeException(400, "invalid_timezone", "timezone must be an IANA timezone ID.")
+                ?: throw LocalCalendarTaskException(400, "invalid_timezone", "timezone must be an IANA timezone ID.")
         if (raw.isEmpty() || raw.contains("..") || raw.startsWith("/")) {
-            throw LocalCalendarBridgeException(400, "invalid_timezone", "timezone must be an IANA timezone ID.")
+            throw LocalCalendarTaskException(400, "invalid_timezone", "timezone must be an IANA timezone ID.")
         }
         return try {
             ZoneId.of(raw)
         } catch (_: Exception) {
-            throw LocalCalendarBridgeException(400, "invalid_timezone", "timezone must be an IANA timezone ID.")
+            throw LocalCalendarTaskException(400, "invalid_timezone", "timezone must be an IANA timezone ID.")
         }
     }
 
@@ -1117,13 +1467,13 @@ internal class LocalCalendarBridgeHandler(
         if (!json.has("reminder_minutes") || json.isNull("reminder_minutes")) return null
         val array =
             json.opt("reminder_minutes") as? JSONArray
-                ?: throw LocalCalendarBridgeException(
+                ?: throw LocalCalendarTaskException(
                     400,
                     "invalid_reminder_offset",
                     "reminder_minutes must be an array of integers.",
                 )
         if (array.length() > LocalCalendarBridgeProtocol.MAX_REMINDERS_COUNT) {
-            throw LocalCalendarBridgeException(
+            throw LocalCalendarTaskException(
                 400,
                 "invalid_reminder_offset",
                 "reminder_minutes cannot exceed ${LocalCalendarBridgeProtocol.MAX_REMINDERS_COUNT} entries.",
@@ -1139,21 +1489,12 @@ internal class LocalCalendarBridgeHandler(
                         if (value in 0L..LocalCalendarBridgeProtocol.MAX_REMINDER_MINUTES.toLong()) {
                             value.toInt()
                         } else {
-                            throw LocalCalendarBridgeException(
-                                400,
-                                "invalid_reminder_offset",
-                                "reminder_minutes entries must be integers in 0..40320.",
-                            )
+                            -1
                         }
-                    else ->
-                        throw LocalCalendarBridgeException(
-                            400,
-                            "invalid_reminder_offset",
-                            "reminder_minutes entries must be integers in 0..40320.",
-                        )
+                    else -> -1
                 }
             if (minutes !in 0..LocalCalendarBridgeProtocol.MAX_REMINDER_MINUTES) {
-                throw LocalCalendarBridgeException(
+                throw LocalCalendarTaskException(
                     400,
                     "invalid_reminder_offset",
                     "reminder_minutes entries must be integers in 0..40320.",
@@ -1166,61 +1507,57 @@ internal class LocalCalendarBridgeHandler(
 
     private fun optionalRrule(json: JSONObject): String? {
         val raw =
-            optionalString(
-                json,
-                "rrule",
-                LocalCalendarBridgeProtocol.MAX_RRULE_LEN,
-                allowNewline = false,
-            ) ?: return null
+            optionalString(json, "rrule", LocalCalendarBridgeProtocol.MAX_RRULE_LEN, allowNewline = false)
+                ?: return null
         val cleaned = if (raw.startsWith("RRULE:", ignoreCase = true)) raw.substring(6) else raw
         if (cleaned.isEmpty()) {
-            throw LocalCalendarBridgeException(400, "invalid_rrule", "rrule cannot be empty.")
+            throw LocalCalendarTaskException(400, "invalid_rrule", "rrule cannot be empty.")
         }
         val parts = linkedMapOf<String, String>()
         for (segment in cleaned.split(';')) {
             if (segment.isEmpty()) continue
             val eq = segment.indexOf('=')
             if (eq <= 0 || eq == segment.lastIndex) {
-                throw LocalCalendarBridgeException(400, "invalid_rrule", "Malformed rrule segment.")
+                throw LocalCalendarTaskException(400, "invalid_rrule", "Malformed rrule segment.")
             }
             val key = segment.substring(0, eq).trim().uppercase()
             val value = segment.substring(eq + 1).trim()
             if (key in parts || value.isEmpty()) {
-                throw LocalCalendarBridgeException(400, "invalid_rrule", "Malformed or duplicate rrule key.")
+                throw LocalCalendarTaskException(400, "invalid_rrule", "Malformed or duplicate rrule key.")
             }
             parts[key] = value
         }
         val freq = parts["FREQ"]?.uppercase()
         if (freq == null || freq !in LocalCalendarBridgeProtocol.RRULE_FREQUENCIES) {
-            throw LocalCalendarBridgeException(400, "invalid_rrule", "Unsupported rrule FREQ.")
+            throw LocalCalendarTaskException(400, "invalid_rrule", "Unsupported rrule FREQ.")
         }
         if ((parts.keys - setOf("FREQ", "INTERVAL", "BYDAY", "COUNT", "UNTIL")).isNotEmpty()) {
-            throw LocalCalendarBridgeException(400, "invalid_rrule", "Unsupported rrule parameter.")
+            throw LocalCalendarTaskException(400, "invalid_rrule", "Unsupported rrule parameter.")
         }
         parts["INTERVAL"]?.let {
             val n = if (it.isNotEmpty() && it.all { ch -> ch in '0'..'9' }) it.toIntOrNull() else null
             if (n == null || n !in 1..365) {
-                throw LocalCalendarBridgeException(400, "invalid_rrule", "rrule INTERVAL must be 1..365.")
+                throw LocalCalendarTaskException(400, "invalid_rrule", "rrule INTERVAL must be 1..365.")
             }
         }
         if ("COUNT" in parts && "UNTIL" in parts) {
-            throw LocalCalendarBridgeException(400, "invalid_rrule", "rrule cannot specify both COUNT and UNTIL.")
+            throw LocalCalendarTaskException(400, "invalid_rrule", "rrule cannot specify both COUNT and UNTIL.")
         }
         parts["COUNT"]?.let {
             val n = if (it.isNotEmpty() && it.all { ch -> ch in '0'..'9' }) it.toIntOrNull() else null
             if (n == null || n !in 1..1000) {
-                throw LocalCalendarBridgeException(400, "invalid_rrule", "rrule COUNT must be 1..1000.")
+                throw LocalCalendarTaskException(400, "invalid_rrule", "rrule COUNT must be 1..1000.")
             }
         }
         parts["BYDAY"]?.let { rawDays ->
             val days = rawDays.split(',').map { it.trim().uppercase() }.filter { it.isNotEmpty() }
             if (days.isEmpty() || days.any { it !in LocalCalendarBridgeProtocol.RRULE_DAYS }) {
-                throw LocalCalendarBridgeException(400, "invalid_rrule", "Invalid rrule BYDAY token.")
+                throw LocalCalendarTaskException(400, "invalid_rrule", "Invalid rrule BYDAY token.")
             }
         }
         parts["UNTIL"]?.let { until ->
             if (!Regex("\\d{8}T\\d{6}Z|\\d{8}").matches(until)) {
-                throw LocalCalendarBridgeException(400, "invalid_rrule", "Invalid rrule UNTIL format.")
+                throw LocalCalendarTaskException(400, "invalid_rrule", "Invalid rrule UNTIL format.")
             }
         }
         return cleaned
@@ -1230,17 +1567,17 @@ internal class LocalCalendarBridgeHandler(
         if (!json.has("calendar_ids") || json.isNull("calendar_ids")) return emptySet()
         val array =
             json.opt("calendar_ids") as? JSONArray
-                ?: throw LocalCalendarBridgeException(400, "invalid_request", "calendar_ids must be an array.")
+                ?: throw LocalCalendarTaskException(400, "invalid_request", "calendar_ids must be an array.")
         if (array.length() == 0 || array.length() > LocalCalendarBridgeProtocol.MAX_CALENDAR_IDS) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "calendar_ids must contain 1..50 entries.")
+            throw LocalCalendarTaskException(400, "invalid_request", "calendar_ids must contain 1..50 entries.")
         }
         val ids = linkedSetOf<String>()
         for (i in 0 until array.length()) {
             val item =
                 (array.opt(i) as? String)?.trim()
-                    ?: throw LocalCalendarBridgeException(400, "invalid_request", "calendar_ids must contain strings.")
+                    ?: throw LocalCalendarTaskException(400, "invalid_request", "calendar_ids must contain strings.")
             if (item.isEmpty() || item.length > 128 || item.any(Char::isISOControl)) {
-                throw LocalCalendarBridgeException(400, "invalid_request", "Invalid calendar_ids entry.")
+                throw LocalCalendarTaskException(400, "invalid_request", "Invalid calendar_ids entry.")
             }
             ids.add(item)
         }
@@ -1253,7 +1590,7 @@ internal class LocalCalendarBridgeHandler(
     ): Boolean? {
         if (!json.has(key) || json.isNull(key)) return null
         return json.opt(key) as? Boolean
-            ?: throw LocalCalendarBridgeException(400, "invalid_request", "$key must be a boolean.")
+            ?: throw LocalCalendarTaskException(400, "invalid_request", "$key must be a boolean.")
     }
 
     private fun optionalLimit(json: JSONObject): Int? {
@@ -1266,22 +1603,22 @@ internal class LocalCalendarBridgeHandler(
                 else -> -1
             }
         if (limit !in 1..LocalCalendarBridgeProtocol.MAX_LIST_LIMIT) {
-            throw LocalCalendarBridgeException(400, "invalid_request", "limit must be an integer in 1..200.")
+            throw LocalCalendarTaskException(400, "invalid_request", "limit must be an integer in 1..200.")
         }
         return limit
     }
 
-    private fun optionalRecurrenceScope(json: JSONObject): LocalCalendarRecurringScope? {
+    private fun optionalRecurrenceScope(json: JSONObject): LocalCalendarRecurrenceScope? {
         if (!json.has("recurrence_scope") || json.isNull("recurrence_scope")) return null
         val raw =
             json.opt("recurrence_scope") as? String
-                ?: throw LocalCalendarBridgeException(
+                ?: throw LocalCalendarTaskException(
                     400,
                     "invalid_recurrence_scope",
                     "recurrence_scope must be one of: this_only, following, all.",
                 )
-        return LocalCalendarRecurringScope.fromWire(raw)
-            ?: throw LocalCalendarBridgeException(
+        return LocalCalendarRecurrenceScope.fromWire(raw)
+            ?: throw LocalCalendarTaskException(
                 400,
                 "invalid_recurrence_scope",
                 "recurrence_scope must be one of: this_only, following, all.",
@@ -1289,7 +1626,7 @@ internal class LocalCalendarBridgeHandler(
     }
 
     private fun matchesQuery(
-        event: LocalCalendarEvent,
+        event: MobileCalendarEventRecord,
         query: String?,
     ): Boolean {
         if (query == null) return true
@@ -1298,238 +1635,117 @@ internal class LocalCalendarBridgeHandler(
             event.location.orEmpty().contains(query, ignoreCase = true)
     }
 
+    private fun resolvedZone(rawTimezone: String): ZoneId =
+        runCatching { ZoneId.of(rawTimezone.trim()) }.getOrDefault(ZoneOffset.UTC)
+
+    private fun normalizedReminders(minutes: List<Int>): List<Int> =
+        minutes
+            .filter { it in 0..LocalCalendarBridgeProtocol.MAX_REMINDER_MINUTES }
+            .distinct()
+            .sorted()
+
+    private fun alertPairs(
+        event: MobileCalendarEventRecord,
+        anchorStart: Instant = event.start,
+    ): List<Pair<Instant, String>> {
+        val zone = resolvedZone(event.timezone)
+        return normalizedReminders(event.reminderMinutes).map { minutes ->
+            val at = anchorStart.minusSeconds(minutes.toLong() * 60L)
+            at to LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(at.atZone(zone))
+        }
+    }
+
+    private fun calendarInfoJson(info: MobileCalendarInfo): JSONObject =
+        JSONObject()
+            .put("id", info.id)
+            .put("title", info.title)
+            .put("account_name", info.accountName)
+            .put("account_type", info.accountType)
+            .put("writable", info.writable)
+            .put("primary", info.primary)
+
+    private fun eventJson(event: MobileCalendarEventRecord): JSONObject {
+        val zone = resolvedZone(event.timezone)
+        val recurring = !event.rrule.isNullOrBlank()
+        return JSONObject()
+            .put("id", event.id)
+            .put("calendar_id", event.calendarId)
+            .put("title", event.title)
+            .put("start", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.start.atZone(zone)))
+            .put("end", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.end.atZone(zone)))
+            .put("all_day", event.allDay)
+            .put("timezone", event.timezone)
+            .put("recurring", recurring)
+            .put("reminder_minutes", JSONArray(normalizedReminders(event.reminderMinutes)))
+            .put("alert_times", JSONArray(alertPairs(event).map { it.second }))
+            .put("availability", event.availability)
+            .put("status", event.status)
+            .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
+            .apply {
+                if (!event.notes.isNullOrEmpty()) put("notes", event.notes)
+                if (!event.location.isNullOrEmpty()) put("location", event.location)
+                if (!event.rrule.isNullOrEmpty()) put("rrule", event.rrule)
+            }
+    }
+
+    private fun candidateJson(event: MobileCalendarEventRecord): JSONObject {
+        val zone = resolvedZone(event.timezone)
+        return JSONObject()
+            .put("id", event.id)
+            .put("calendar_id", event.calendarId)
+            .put("title", event.title)
+            .put("start", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.start.atZone(zone)))
+            .put("end", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.end.atZone(zone)))
+            .put("timezone", event.timezone)
+            .put("recurring", !event.rrule.isNullOrBlank())
+            .put("reminder_minutes", JSONArray(normalizedReminders(event.reminderMinutes)))
+    }
+
+    private fun outcomeUnknownResponse(
+        ownership: LocalCalendarOwnership,
+        message: String,
+    ): LocalCalendarResponse =
+        LocalCalendarResponse(
+            409,
+            JSONObject()
+                .put("error", message)
+                .put("code", "outcome_unknown")
+                .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                .put("call_id", ownership.callId)
+                .put("idempotency_key", ownership.idempotencyKey)
+                .put("retry_safe", false),
+        )
+
     private fun errorResponse(
         status: Int,
         code: String,
         message: String,
-        candidates: List<LocalCalendarEvent> = emptyList(),
-    ): Response {
+        ownership: LocalCalendarOwnership,
+        candidates: List<MobileCalendarEventRecord> = emptyList(),
+    ): LocalCalendarResponse {
         val body =
             JSONObject()
                 .put("error", message)
                 .put("code", code)
                 .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                .put("call_id", ownership.callId)
+                .put("idempotency_key", ownership.idempotencyKey)
         if (candidates.isNotEmpty()) {
-            body.put("candidates", JSONArray(candidates.map { it.toCandidateJson() }))
+            body.put("candidates", JSONArray(candidates.map(::candidateJson)))
         }
-        return Response(status, body)
-    }
-}
-
-/**
- * Strictly local loopback HTTP server exposing `POST /phone/calendar` with an ephemeral
- * 256-bit bearer token, strict `Host` check, and explicit origin/proxy header rejection.
- */
-internal class LocalCalendarBridge(
-    private val handler: LocalCalendarBridgeHandler,
-    val grant: String = generateGrant(),
-) : Closeable {
-    init {
-        require(LocalCalendarBridgeProtocol.GRANT_REGEX.matches(grant)) { "Invalid ephemeral calendar grant" }
-    }
-
-    private val listener =
-        ServerSocket().apply {
-            reuseAddress = true
-            try {
-                bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 8)
-            } catch (error: IOException) {
-                close()
-                throw error
-            }
-        }
-
-    val port: Int get() = listener.localPort
-    val channel: String get() = LocalCalendarBridgeProtocol.CHANNEL
-
-    private val expected = "Bearer $grant".toByteArray(Charsets.UTF_8)
-    private val sockets = ConcurrentHashMap.newKeySet<Socket>()
-    private val permits = Semaphore(4)
-    private val pool = Executors.newCachedThreadPool()
-
-    @Volatile
-    private var acceptFuture: Future<*>? = null
-
-    init {
-        acceptFuture =
-            pool.submit {
-                while (!listener.isClosed) {
-                    val peer =
-                        try {
-                            listener.accept()
-                        } catch (_: SocketException) {
-                            break
-                        } catch (_: IOException) {
-                            break
-                        }
-                    if (!peer.inetAddress.isLoopbackAddress || !permits.tryAcquire()) {
-                        runCatching { peer.close() }
-                        continue
-                    }
-                    sockets.add(peer)
-                    try {
-                        pool.execute {
-                            try {
-                                peer.use(::serve)
-                            } catch (_: Exception) {
-                                // A malformed request or client abort ends only this connection.
-                            } finally {
-                                sockets.remove(peer)
-                                permits.release()
-                            }
-                        }
-                    } catch (_: RejectedExecutionException) {
-                        runCatching { peer.close() }
-                        sockets.remove(peer)
-                        permits.release()
-                    }
-                }
-            }
-    }
-
-    fun environment(): Map<String, String> =
-        mapOf(
-            LocalCalendarBridgeProtocol.PORT_ENV to port.toString(),
-            LocalCalendarBridgeProtocol.GRANT_ENV to grant,
-        )
-
-    private fun serve(peer: Socket) {
-        peer.soTimeout = 15_000
-        val source = peer.source().buffer()
-        val sink = peer.sink().buffer()
-        val requestLine = source.readUtf8LineStrict(128)
-        if (requestLine != "POST ${LocalCalendarBridgeProtocol.BRIDGE_PATH} HTTP/1.1") {
-            return sink.writeJson(404, "invalid_request", "Not found.")
-        }
-        val headers = mutableMapOf<String, String>()
-        var headerBytes = 0
-        while (true) {
-            val line = source.readUtf8LineStrict(8_192)
-            if (line.isEmpty()) break
-            headerBytes += line.length
-            if (headerBytes > 32_768 || headers.size >= 64 || ':' !in line) {
-                return sink.writeJson(400, "invalid_request", "Malformed HTTP headers.")
-            }
-            val key = line.substringBefore(':').lowercase()
-            if (headers.put(key, line.substringAfter(':').trim()) != null) {
-                return sink.writeJson(400, "invalid_request", "Duplicate HTTP header.")
-            }
-        }
-        if (headers["host"] != "127.0.0.1:$port" || "transfer-encoding" in headers) {
-            return sink.writeJson(400, "invalid_request", "Invalid loopback host or transfer encoding.")
-        }
-        if (LocalCalendarBridgeProtocol.FORBIDDEN_PROXY_HEADERS.any { it in headers }) {
-            return sink.writeJson(403, "origin_forbidden", "Cross-origin or proxied requests are forbidden.")
-        }
-        if ("x-api-key" in headers) {
-            return sink.writeJson(401, "unauthorized", "Invalid bearer authorization.")
-        }
-        val authBytes = headers["authorization"].orEmpty().toByteArray(Charsets.UTF_8)
-        if (!MessageDigest.isEqual(expected, authBytes)) {
-            return sink.writeJson(401, "unauthorized", "Invalid bearer authorization.")
-        }
-        val contentType = headers["content-type"].orEmpty().substringBefore(';').trim().lowercase()
-        if (contentType != "application/json") {
-            return sink.writeJson(415, "unsupported_media_type", "Content-Type must be application/json.")
-        }
-        val size =
-            headers["content-length"]?.toLongOrNull()
-                ?: return sink.writeJson(411, "invalid_request", "Content-Length is required.")
-        if (size !in 2L..LocalCalendarBridgeProtocol.MAX_REQUEST_BYTES) {
-            return sink.writeJson(413, "payload_too_large", "Request body exceeds size limit.")
-        }
-        val rawBytes = source.readByteArray(size)
-        val rawBody =
-            try {
-                Charsets.UTF_8
-                    .newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(rawBytes))
-                    .toString()
-            } catch (_: CharacterCodingException) {
-                return sink.writeJson(400, "invalid_request", "Request body must be valid UTF-8.")
-            }
-        val cancelled = AtomicBoolean(false)
-        val done = AtomicBoolean(false)
-        peer.soTimeout = 0
-        val watcher =
-            runCatching {
-                pool.submit {
-                    try {
-                        val input = peer.getInputStream()
-                        while (!done.get()) {
-                            if (input.read() == -1) {
-                                if (!done.get()) cancelled.set(true)
-                                break
-                            }
-                        }
-                    } catch (_: IOException) {
-                        if (!done.get()) cancelled.set(true)
-                    }
-                }
-            }.getOrNull()
-        try {
-            val response = handler.handle(rawBody, cancelled::get)
-            if (cancelled.get()) return
-            sink.writePayload(response.status, response.body.toString().toByteArray(Charsets.UTF_8))
-        } finally {
-            done.set(true)
-            runCatching { peer.close() }
-            watcher?.cancel(false)
-        }
-    }
-
-    private fun BufferedSink.writeJson(
-        status: Int,
-        code: String,
-        message: String,
-    ) {
-        val body =
-            JSONObject()
-                .put("error", message)
-                .put("code", code)
-                .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
-                .toString()
-                .toByteArray(Charsets.UTF_8)
-        writePayload(status, body)
-    }
-
-    private fun BufferedSink.writePayload(
-        status: Int,
-        bytes: ByteArray,
-    ) {
-        val reason = if (status == 200) "OK" else "Error"
-        writeUtf8(
-            "HTTP/1.1 $status $reason\r\n" +
-                "Connection: close\r\n" +
-                "Cache-Control: no-store\r\n" +
-                "Content-Type: application/json; charset=utf-8\r\n" +
-                "Content-Length: ${bytes.size}\r\n\r\n",
-        )
-        write(bytes).flush()
-    }
-
-    override fun close() {
-        runCatching { listener.close() }
-        acceptFuture?.let { future ->
-            try {
-                future.get(1L, TimeUnit.SECONDS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            } catch (_: Exception) {
-                // Timeout, cancellation, or execution failure must not block cleanup.
-            }
-        }
-        sockets.forEach { runCatching { it.close() } }
-        pool.shutdownNow()
-        expected.fill(0)
+        return LocalCalendarResponse(status, body)
     }
 
     companion object {
-        fun generateGrant(): String =
-            ByteArray(32)
-                .also { SecureRandom().nextBytes(it) }
-                .joinToString("") { "%02x".format(it) }
+        /**
+         * Helper for Stage 4 `PhoneBridge` dispatch: extracts strictly validated `request` object
+         * from a `device.calendar` JSON-RPC frame while refusing any missing/spoofed ownership.
+         */
+        fun parseRpcPayload(params: JSONObject): JSONObject =
+            try {
+                params.getJSONObject("request")
+            } catch (_: JSONException) {
+                throw LocalCalendarTaskException(400, "invalid_request", "request object is required.")
+            }
     }
 }
