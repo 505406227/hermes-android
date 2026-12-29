@@ -348,7 +348,10 @@ internal class GitHubUpdates(
             }
         if (pointer != null) {
             if (pointer.code <= installed) return null
-            if (known?.build == pointer && known.notes.isNotBlank()) return known
+            if (known?.build == pointer && known.notes.isNotBlank()) {
+                confirmWithdrawnByHead(operation, pointer.tag)
+                return known
+            }
         }
         val url = if (pointer == null) "$RELEASES_API/latest" else "$RELEASES_API/tags/${pointer.tag}"
         var missingAssetForTag: String? = null
@@ -390,12 +393,16 @@ internal class GitHubUpdates(
         }
         // The same public release ships a checksum file for networks with an exhausted API quota.
         val stable = pointer ?: throw UpdateFailure(UpdateIssue.Metadata)
-        if (known?.build == stable) return known
+        if (known?.build == stable) {
+            confirmWithdrawnByHead(operation, stable.tag)
+            return known
+        }
         val line =
             asset(operation, "${stable.directory}/SHA256SUMS.txt")
                 .use {
                     if ((it.code == 404 || it.code == 410) && it.networkResponse != null) {
-                        throw UpdateFailure(UpdateIssue.Withdrawn, it.code, tag = stable.tag)
+                        confirmWithdrawnByHead(operation, stable.tag)
+                        throw UpdateFailure(UpdateIssue.Metadata, it.code)
                     }
                     it.smallText()
                 }.lineSequence()

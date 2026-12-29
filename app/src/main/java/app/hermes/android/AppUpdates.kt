@@ -83,10 +83,12 @@ internal class AppUpdates(
     private val lookups = Mutex()
     private var requested: Pair<String, Deferred<Boolean>>? = null
     private var pending: Deferred<Boolean>? = null
+    private var pendingManual: Deferred<Boolean>? = null
     private var transfer: UpdateRequest? = null
     private var transferFileId: String? = null
     private var activeInstallCopy: InstallSessionCopyHandle? = null
     private val withdrawnFileIds = mutableSetOf<String>()
+    private var withdrawalEpoch: Long = 0L
 
     init {
         // Older builds could leave a persisted APK job behind. Preserve the hourly check.
@@ -203,6 +205,7 @@ internal class AppUpdates(
         val staleSession: ActiveInstallSession?
         synchronized(this) {
             withdrawnFileIds.add(target.fileId)
+            withdrawalEpoch++
             activeTransferToStop = transfer?.takeIf { transferFileId == target.fileId }
             copyToCancel = activeInstallCopy?.takeIf { it.fileId == target.fileId }
             if (copyToCancel != null) activeInstallCopy = null
@@ -289,43 +292,45 @@ internal class AppUpdates(
         }
     }
 
-    fun pauseManualDownload(fileId: String? = null) {
-        val targetToPersist: ClientRelease?
+    fun pauseManualDownload(fileId: String? = null): Boolean {
+        val targetToPersist: ClientRelease
         synchronized(this) {
             val currentRelease = state.value.release
-            if (fileId != null && currentRelease != null && currentRelease.fileId != fileId) return
+            if (fileId != null && currentRelease != null && currentRelease.fileId != fileId) return false
             val active = transfer
             if (active != null) {
+                if (fileId != null && transferFileId != null && transferFileId != fileId) return false
                 active.pauseByUser()
-                return
+                return true
             }
-            targetToPersist =
+            val candidate =
                 currentRelease?.takeIf {
                     (fileId == null || it.fileId == fileId) &&
                         state.value.stage in setOf(UpdateStage.Available, UpdateStage.Downloading)
-                }
+                } ?: return false
+            targetToPersist = candidate
         }
-        if (targetToPersist != null) {
-            scope.launch(Dispatchers.IO) {
-                transfers.withLock {
-                    if (!current(targetToPersist) ||
-                        state.value.stage !in setOf(UpdateStage.Available, UpdateStage.Downloading)
-                    ) {
-                        return@withLock
-                    }
-                    store.markUserPaused(targetToPersist)
-                    change(
-                        targetToPersist,
-                        UpdateStage.Paused,
-                        store.progress(targetToPersist),
-                        downloadedBytes = store.received(targetToPersist),
-                        totalBytes = targetToPersist.bytes,
-                        bytesPerSecond = 0L,
-                    )
-                    clearDownloadJob()
+        val target = targetToPersist
+        scope.launch(Dispatchers.IO) {
+            transfers.withLock {
+                if (!current(target) ||
+                    state.value.stage !in setOf(UpdateStage.Available, UpdateStage.Downloading)
+                ) {
+                    return@withLock
                 }
+                store.markUserPaused(target)
+                change(
+                    target,
+                    UpdateStage.Paused,
+                    store.progress(target),
+                    downloadedBytes = store.received(target),
+                    totalBytes = target.bytes,
+                    bytesPerSecond = 0L,
+                )
+                clearDownloadJob()
             }
         }
+        return true
     }
 
     private val restored =
@@ -349,18 +354,30 @@ internal class AppUpdates(
                     runCatching { abandonInstallSession(stale.sessionId, stale.fileId) }
                 }
                 var issue = store.pauseReason(cached)
-                if (issue == UpdateIssue.Withdrawn) {
+                if (cached.fileId in persistedWithdrawn || issue == UpdateIssue.Withdrawn) {
+                    issue = UpdateIssue.Withdrawn
                     synchronized(this@AppUpdates) { withdrawnFileIds.add(cached.fileId) }
                     store.recordWithdrawn(cached.fileId)
+                    val matchingSession = activeInstallSession?.takeIf { it.fileId == cached.fileId }
+                    if (matchingSession != null) {
+                        clearActiveInstallSession(matchingSession.sessionId, matchingSession.fileId)
+                        runCatching { abandonInstallSession(matchingSession.sessionId, matchingSession.fileId) }
+                    }
+                    consumePendingInstallIfMatches(cached.fileId)
+                    store.prune(null)
                 }
                 val ready =
-                    try {
-                        store.checked(cached) != null
-                    } catch (failure: Exception) {
-                        journal?.record(UpdateStep.Restore, cached, failure)
-                        issue = failure.updateFailure().issue
-                        store.pause(cached, issue)
+                    if (issue == UpdateIssue.Withdrawn) {
                         false
+                    } else {
+                        try {
+                            store.checked(cached) != null
+                        } catch (failure: Exception) {
+                            journal?.record(UpdateStep.Restore, cached, failure)
+                            issue = failure.updateFailure().issue
+                            store.pause(cached, issue)
+                            false
+                        }
                     }
                 val bytes = store.received(cached)
                 mutable.value =
@@ -417,7 +434,12 @@ internal class AppUpdates(
 
     @Synchronized
     fun check(automatic: Boolean = false): Deferred<Boolean> {
-        pending?.takeIf { it.isActive }?.let { return it }
+        if (automatic) {
+            pendingManual?.takeIf { it.isActive }?.let { return it }
+            pending?.takeIf { it.isActive }?.let { return it }
+        } else {
+            pendingManual?.takeIf { it.isActive }?.let { return it }
+        }
         val operation = UpdateRequest(automatic)
         val step = if (automatic) UpdateStep.AutomaticCheck else UpdateStep.ManualCheck
         val task =
@@ -435,6 +457,7 @@ internal class AppUpdates(
                                         state.value.stage != UpdateStage.Blocked &&
                                         state.value.issue != UpdateIssue.Digest
                                 }
+                            val epochAtStart = synchronized(this@AppUpdates) { withdrawalEpoch }
                             val next = feed.latest(installed, known, operation)?.takeIf { it.code > installed }
                             if (automatic &&
                                 next != null &&
@@ -454,7 +477,10 @@ internal class AppUpdates(
                                     }
                                 }
                                 val clearedWithdrawal =
-                                    !automatic && next != null && isWithdrawn(next.fileId)
+                                    !automatic &&
+                                        next != null &&
+                                        isWithdrawn(next.fileId) &&
+                                        synchronized(this@AppUpdates) { withdrawalEpoch == epochAtStart }
                                 if (clearedWithdrawal) {
                                     synchronized(this@AppUpdates) { withdrawnFileIds.remove(next.fileId) }
                                     store.clearWithdrawn(next.fileId)
@@ -511,6 +537,7 @@ internal class AppUpdates(
                 }
             }
         pending = task
+        if (!automatic) pendingManual = task
         return task
     }
 

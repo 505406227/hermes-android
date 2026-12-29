@@ -21,6 +21,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -518,6 +519,13 @@ internal object AndroidUpdates {
         )
     }
 
+    internal fun pauseIntentRequestCode(fileId: String?): Int = fileId?.takeIf(String::isNotBlank)?.hashCode() ?: 0
+
+    internal fun shouldStopDownloadServiceOnPause(
+        updates: AppUpdates?,
+        fileId: String?,
+    ): Boolean = updates == null || updates.pauseManualDownload(fileId)
+
     internal fun buildDownloadNotification(
         context: Context,
         version: String,
@@ -540,13 +548,20 @@ internal object AndroidUpdates {
         val pauseActionIntent =
             Intent(context, AppUpdateDownloadService::class.java)
                 .setAction(ACTION_PAUSE_DOWNLOAD)
-                .apply {
+                .setData(
+                    Uri
+                        .Builder()
+                        .scheme("hermes-update")
+                        .authority("pause")
+                        .appendPath(fileId.orEmpty())
+                        .build(),
+                ).apply {
                     if (!fileId.isNullOrBlank()) putExtra(EXTRA_FILE_ID, fileId)
                 }
         val pauseIntent =
             PendingIntent.getService(
                 context,
-                0,
+                pauseIntentRequestCode(fileId),
                 pauseActionIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -814,10 +829,12 @@ class AppUpdateDownloadService : Service() {
         startId: Int,
     ): Int {
         if (intent?.action == AndroidUpdates.ACTION_PAUSE_DOWNLOAD) {
-            AndroidUpdates.get(applicationContext)?.pauseManualDownload(intent.getStringExtra(AndroidUpdates.EXTRA_FILE_ID))
-            AndroidUpdates.markDownloadServiceStopped()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            val fileId = intent.getStringExtra(AndroidUpdates.EXTRA_FILE_ID)
+            if (AndroidUpdates.shouldStopDownloadServiceOnPause(AndroidUpdates.get(applicationContext), fileId)) {
+                AndroidUpdates.markDownloadServiceStopped()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         val manager = getSystemService(NotificationManager::class.java)

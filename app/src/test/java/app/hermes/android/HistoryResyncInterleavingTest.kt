@@ -22,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HistoryResyncInterleavingTest {
@@ -1020,5 +1021,73 @@ class HistoryResyncInterleavingTest {
             }
             assertEquals(paused, session.queue)
             assertEquals("draft", session.input)
+        }
+
+    @Test
+    fun refreshBackoffPreservesDraftAndPausedQueueWithoutExtraWrites() =
+        runBlocking {
+            val cases =
+                listOf(
+                    429 to "服务正忙，稍后再试",
+                    503 to "暂时无法读取历史消息",
+                )
+            for ((code, expectedMessage) in cases) {
+                val refreshHits = AtomicInteger(0)
+                val msgHits = AtomicInteger(0)
+                val methods = mutableListOf<String>()
+                val existing = listOf(ChatMsg("assistant", listOf(Part.Text("kept-$code")), serverId = 42L))
+                session.messages = existing
+                session.historyError = null
+                session.input = "draft"
+                withDashboardTestApi { server, api ->
+                    server.dispatcher =
+                        object : okhttp3.mockwebserver.Dispatcher() {
+                            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                                methods += "${request.method} ${request.requestUrl?.encodedPath}"
+                                return when {
+                                    request.path == "/auth/native/refresh" -> {
+                                        refreshHits.incrementAndGet()
+                                        MockResponse()
+                                            .setResponseCode(code)
+                                            .setHeader("Retry-After", "45")
+                                    }
+                                    request.requestUrl?.encodedPath == "/api/sessions/chat/messages" -> {
+                                        msgHits.incrementAndGet()
+                                        MockResponse().setResponseCode(401)
+                                    }
+                                    else -> MockResponse().setResponseCode(404)
+                                }
+                            }
+                        }
+                    withTimeout(15_000L) {
+                        coroutineScope {
+                            val loader =
+                                SessionHistoryLoader(
+                                    api,
+                                    state,
+                                    this,
+                                    state.authGeneration,
+                                    search,
+                                    { allowed },
+                                    { error("unexpected authentication change") },
+                                    readGrant = { grant },
+                                )
+                            loader.requestSessionHistory(session, force = true)
+                        }
+                    }
+                    assertEquals(1, msgHits.get())
+                    assertEquals(1, refreshHits.get())
+                    assertNull(session.historyRequest)
+                    assertFalse(session.historyRetrying)
+                    assertEquals(expectedMessage, session.historyError)
+                    assertFalse(session.historyError.orEmpty().contains("中断"))
+                    assertEquals(existing, session.messages)
+                    assertTrue(methods.none { it.startsWith("POST /api/sessions/") || it.startsWith("PUT ") || it.startsWith("DELETE ") })
+                    assertEquals("draft", session.input)
+                    assertEquals(paused, session.queue)
+                    assertNull(session.queueDispatch(true, NativeSessionActivity.Idle))
+                    assertNull(session.live)
+                }
+            }
         }
 }

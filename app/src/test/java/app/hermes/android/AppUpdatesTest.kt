@@ -1408,4 +1408,394 @@ class AppUpdatesTest {
             assertTrue(recreated.isWithdrawn(releaseA.fileId))
             assertFalse(recreated.isWithdrawn(releaseB.fileId))
         }
+
+    @Test
+    fun pauseRejectsStaleFileIdAndKeepsDistinctRequestCodes() =
+        runBlocking {
+            val pkgA = build(36)
+            val pkgB = build(37)
+            assertFalse(AndroidUpdates.pauseIntentRequestCode(pkgA.fileId) == AndroidUpdates.pauseIntentRequestCode(pkgB.fileId))
+            val dlEntered = CountDownLatch(1)
+            val dlRelease = CountDownLatch(1)
+            val store =
+                AppUpdateStore(folder.newFolder("pause-stale-a"), { item, _, _ ->
+                    dlEntered.countDown()
+                    dlRelease.await(5, TimeUnit.SECONDS)
+                    Response
+                        .Builder()
+                        .request(Request.Builder().url(item.apkUrl).build())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("ok")
+                        .body(data.toResponseBody())
+                        .build()
+                }) { _, _ -> true }
+            val app =
+                AppUpdates(
+                    scope = scope,
+                    installed = 35,
+                    feed = ReleaseLookup { _, _, _ -> pkgB },
+                    store = store,
+                    unmetered = { true },
+                    schedule = {},
+                )
+            assertTrue(app.check().await())
+            val job = app.request(pkgB, allowMetered = true)
+            assertTrue(dlEntered.await(5, TimeUnit.SECONDS))
+            assertFalse(app.pauseManualDownload(pkgA.fileId))
+            assertFalse(AndroidUpdates.shouldStopDownloadServiceOnPause(app, pkgA.fileId))
+            assertTrue(AndroidUpdates.shouldStopDownloadServiceOnPause(app, pkgB.fileId))
+            dlRelease.countDown()
+            assertFalse(job.await())
+            assertEquals(UpdateStage.Paused, app.state.value.stage)
+        }
+
+    @Test
+    fun withdrawnPersistsAcrossEmptyAutoAndOfflineRebuildEvenWithoutPausedMarker() =
+        runBlocking {
+            val pkgA = build(36)
+            val root = folder.newFolder("withdrawn-no-paused")
+            val store =
+                AppUpdateStore(root, { item, _, _ ->
+                    Response
+                        .Builder()
+                        .request(Request.Builder().url(item.apkUrl).build())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("ok")
+                        .body(data.toResponseBody())
+                        .build()
+                }) { _, _ -> true }
+            var feed: () -> ClientRelease? = { pkgA }
+            val first =
+                AppUpdates(
+                    scope = scope,
+                    installed = 35,
+                    feed = ReleaseLookup { _, _, _ -> feed() },
+                    store = store,
+                    unmetered = { false },
+                    schedule = {},
+                )
+            assertTrue(first.check().await())
+            feed = { throw UpdateFailure(UpdateIssue.Withdrawn, http = 404, tag = pkgA.build.tag) }
+            assertFalse(first.check().await())
+            assertTrue(first.isWithdrawn(pkgA.fileId))
+
+            // Simulate empty automatic result clearing paused marker, followed by late automatic A and offline rebuild.
+            store.clearPausedIfMatches(pkgA)
+            feed = { pkgA }
+            assertTrue(first.check(automatic = true).await())
+            assertEquals(UpdateStage.Blocked, first.state.value.stage)
+            assertEquals(UpdateIssue.Withdrawn, first.state.value.issue)
+
+            val offlineRebuilt =
+                AppUpdates(
+                    scope = scope,
+                    installed = 35,
+                    feed = ReleaseLookup { _, _, _ -> throw IOException("offline") },
+                    store = store,
+                    unmetered = { false },
+                    schedule = {},
+                )
+            assertFalse(offlineRebuilt.check(automatic = true).await())
+            assertEquals(UpdateStage.Blocked, offlineRebuilt.state.value.stage)
+            assertEquals(UpdateIssue.Withdrawn, offlineRebuilt.state.value.issue)
+            assertTrue(offlineRebuilt.isWithdrawn(pkgA.fileId))
+            assertFalse(offlineRebuilt.request(pkgA, allowMetered = true).await())
+        }
+
+    @Test
+    fun concurrentManualCheckIsNotDroppedWhileAutomaticCheckIsInFlight() =
+        runBlocking {
+            val pkgA = build(36)
+            val root = folder.newFolder("concurrent-manual-auto")
+            val store = AppUpdateStore(root, { _, _, _ -> error("unused") }) { _, _ -> true }
+            val autoStarted = CountDownLatch(1)
+            val autoRelease = CountDownLatch(1)
+            val calls = AtomicInteger(0)
+            var feed: () -> ClientRelease? = { pkgA }
+            val app =
+                AppUpdates(
+                    scope = scope,
+                    installed = 35,
+                    feed =
+                        ReleaseLookup { _, _, req ->
+                            if (calls.incrementAndGet() == 1) {
+                                assertTrue(req.automatic)
+                                autoStarted.countDown()
+                                autoRelease.await(5, TimeUnit.SECONDS)
+                                throw UpdateFailure(UpdateIssue.Withdrawn, http = 404, tag = pkgA.build.tag)
+                            }
+                            assertFalse(req.automatic)
+                            feed()
+                        },
+                    store = store,
+                    unmetered = { false },
+                    schedule = {},
+                )
+            val autoCheck = app.check(automatic = true)
+            assertTrue(autoStarted.await(5, TimeUnit.SECONDS))
+            val manualCheck = app.check(automatic = false)
+            assertFalse(autoCheck === manualCheck)
+            assertTrue(manualCheck === app.check(automatic = false))
+            autoRelease.countDown()
+            assertFalse(autoCheck.await())
+            assertTrue(manualCheck.await())
+            assertEquals(2, calls.get())
+            assertEquals(UpdateStage.Available, app.state.value.stage)
+            assertNull(app.state.value.issue)
+        }
+
+    @Test
+    fun api429AndMissingSha256SumsRequiresApkHead404BeforeMarkingWithdrawn() =
+        runBlocking {
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String) = listOf(loopback)
+                        },
+                    ).build()
+            try {
+                MockWebServer().use { server ->
+                    server.useHttps(serverKeys.sslSocketFactory(), false)
+                    var apkHeadCode = 200
+                    server.dispatcher =
+                        object : Dispatcher() {
+                            override fun dispatch(request: RecordedRequest): MockResponse =
+                                when {
+                                    request.method == "HEAD" &&
+                                        request.path
+                                            ?.contains("/releases/latest") == true ->
+                                        MockResponse()
+                                            .setResponseCode(302)
+                                            .setHeader(
+                                                "Location",
+                                                "https://github.com/505406227/hermes-android/releases/tag/v1.0.4-36",
+                                            )
+                                    request.path?.contains("/releases/tags/v1.0.4-36") == true ->
+                                        MockResponse().setResponseCode(429)
+                                    request.path?.endsWith("SHA256SUMS.txt") == true ->
+                                        MockResponse().setResponseCode(404)
+                                    request.method == "HEAD" ->
+                                        MockResponse().setResponseCode(apkHeadCode)
+                                    else -> MockResponse().setResponseCode(404)
+                                }
+                        }
+                    server.start(loopback, 0)
+                    val routedHttp =
+                        http
+                            .newBuilder()
+                            .addInterceptor { chain ->
+                                val u = chain.request().url
+                                val target =
+                                    server
+                                        .url(u.encodedPath)
+                                        .newBuilder()
+                                        .query(u.encodedQuery)
+                                        .build()
+                                chain.proceed(
+                                    chain
+                                        .request()
+                                        .newBuilder()
+                                        .url(target)
+                                        .build(),
+                                )
+                            }.build()
+                    val gh = GitHubUpdates(routedHttp, abi = ReleaseAbi.ARM64)
+
+                    val head200Err =
+                        runCatching { gh.latest(35, null, UpdateRequest(automatic = false)) }
+                            .exceptionOrNull() as? UpdateFailure
+                    assertEquals(UpdateIssue.Metadata, head200Err?.issue)
+
+                    apkHeadCode = 404
+                    val head404Err =
+                        runCatching { gh.latest(35, null, UpdateRequest(automatic = false)) }
+                            .exceptionOrNull() as? UpdateFailure
+                    assertEquals(UpdateIssue.Withdrawn, head404Err?.issue)
+                }
+            } finally {
+                http.dispatcher.executorService.shutdown()
+                http.connectionPool.evictAll()
+            }
+        }
+
+    @Test
+    fun knownReadyReleaseStillVerifiesApkHeadAndStaysNonWithdrawnOffline() =
+        runBlocking {
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String) = listOf(loopback)
+                        },
+                    ).build()
+            try {
+                MockWebServer().use { server ->
+                    server.useHttps(serverKeys.sslSocketFactory(), false)
+                    var apkHeadMode = "404"
+                    val apkHeadHits = AtomicInteger(0)
+                    server.dispatcher =
+                        object : Dispatcher() {
+                            override fun dispatch(request: RecordedRequest): MockResponse =
+                                when {
+                                    request.method == "HEAD" &&
+                                        request.path
+                                            ?.contains("/releases/latest") == true ->
+                                        MockResponse()
+                                            .setResponseCode(302)
+                                            .setHeader(
+                                                "Location",
+                                                "https://github.com/505406227/hermes-android/releases/tag/v1.0.4-36",
+                                            )
+                                    request.method == "HEAD" -> {
+                                        apkHeadHits.incrementAndGet()
+                                        if (apkHeadMode == "404") {
+                                            MockResponse().setResponseCode(404)
+                                        } else {
+                                            MockResponse().setSocketPolicy(
+                                                okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START,
+                                            )
+                                        }
+                                    }
+                                    else -> MockResponse().setResponseCode(500)
+                                }
+                        }
+                    server.start(loopback, 0)
+                    val routedHttp =
+                        http
+                            .newBuilder()
+                            .addInterceptor { chain ->
+                                val u = chain.request().url
+                                val target =
+                                    server
+                                        .url(u.encodedPath)
+                                        .newBuilder()
+                                        .query(u.encodedQuery)
+                                        .build()
+                                chain.proceed(
+                                    chain
+                                        .request()
+                                        .newBuilder()
+                                        .url(target)
+                                        .build(),
+                                )
+                            }.build()
+                    val knownWithNotes =
+                        ClientRelease(
+                            requireNotNull(StableBuild.from("v1.0.4-36", ReleaseAbi.ARM64)),
+                            data.size.toLong(),
+                            data.toByteString().sha256().hex(),
+                            "已有发行说明",
+                        )
+
+                    // Unchanged latest tag with withdrawn APK asset HEAD 404 MUST throw Withdrawn even with known notes.
+                    val gh404 = GitHubUpdates(routedHttp, abi = ReleaseAbi.ARM64, services = ServiceAvailability())
+                    val withdrawnErr =
+                        runCatching { gh404.latest(35, knownWithNotes, UpdateRequest(automatic = true)) }
+                            .exceptionOrNull() as? UpdateFailure
+                    assertEquals(UpdateIssue.Withdrawn, withdrawnErr?.issue)
+                    assertEquals(1, apkHeadHits.get())
+
+                    // Isolated ServiceAvailability ensures the second APK HEAD actually executes without 404 backoff.
+                    apkHeadMode = "disconnect"
+                    val ghOffline = GitHubUpdates(routedHttp, abi = ReleaseAbi.ARM64, services = ServiceAvailability())
+                    assertEquals(knownWithNotes, ghOffline.latest(35, knownWithNotes, UpdateRequest(automatic = true)))
+                    assertEquals(2, apkHeadHits.get())
+                }
+            } finally {
+                http.dispatcher.executorService.shutdown()
+                http.connectionPool.evictAll()
+            }
+        }
+
+    @Test
+    fun manualCheckStartedBeforeWithdrawalCannotClearItAndRestartAbandonsStaleSession() =
+        runBlocking {
+            val pkgA = build(36)
+            // Simulate download 404 withdrawal happening concurrently with an in-flight manual check.
+            val staleStore =
+                AppUpdateStore(folder.newFolder("withdrawal-epoch-404"), { item, _, _ ->
+                    Response
+                        .Builder()
+                        .request(Request.Builder().url(item.apkUrl).build())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body(ByteArray(0).toResponseBody())
+                        .build()
+                }) { _, _ -> true }
+            val raceEntered = CountDownLatch(1)
+            val raceRelease = CountDownLatch(1)
+            val raceApp =
+                AppUpdates(
+                    scope = scope,
+                    installed = 35,
+                    feed =
+                        ReleaseLookup { _, _, req ->
+                            if (!req.automatic) {
+                                raceEntered.countDown()
+                                raceRelease.await(5, TimeUnit.SECONDS)
+                            }
+                            pkgA
+                        },
+                    store = staleStore,
+                    unmetered = { false },
+                    schedule = {},
+                )
+            assertTrue(raceApp.check(automatic = true).await())
+            val inFlightManual = raceApp.check(automatic = false)
+            assertTrue(raceEntered.await(5, TimeUnit.SECONDS))
+            assertFalse(raceApp.request(pkgA, allowMetered = true).await())
+            assertTrue(raceApp.isWithdrawn(pkgA.fileId))
+            raceRelease.countDown()
+            assertTrue(inFlightManual.await())
+            assertTrue(raceApp.isWithdrawn(pkgA.fileId))
+            assertEquals(UpdateStage.Blocked, raceApp.state.value.stage)
+            assertEquals(UpdateIssue.Withdrawn, raceApp.state.value.issue)
+
+            // Process restart with persisted withdrawn-ids + stale active session & pending install for A.
+            staleStore.save(pkgA)
+            staleStore.recordWithdrawn(pkgA.fileId)
+            var persistedSession: ActiveInstallSession? = ActiveInstallSession(77, pkgA.fileId)
+            var persistedPending: String? = pkgA.fileId
+            val restartedAbandoned = mutableListOf<Pair<Int, String>>()
+            val restarted =
+                AppUpdates(
+                    scope = scope,
+                    installed = 35,
+                    feed = ReleaseLookup { _, _, _ -> throw IOException("offline") },
+                    store = staleStore,
+                    unmetered = { false },
+                    schedule = {},
+                    initialPendingInstallFileId = persistedPending,
+                    persistPendingInstallFileId = { persistedPending = it },
+                    initialActiveInstallSession = persistedSession,
+                    persistActiveInstallSession = { persistedSession = it },
+                    abandonInstallSession = { sid, fid -> restartedAbandoned += sid to fid },
+                )
+            assertFalse(restarted.check(automatic = true).await())
+            assertEquals(UpdateStage.Blocked, restarted.state.value.stage)
+            assertEquals(UpdateIssue.Withdrawn, restarted.state.value.issue)
+            assertNull(restarted.activeInstallSession())
+            assertNull(restarted.pendingInstallFileId())
+            assertNull(persistedSession)
+            assertNull(persistedPending)
+            assertEquals(listOf(77 to pkgA.fileId), restartedAbandoned)
+        }
 }

@@ -22,65 +22,86 @@ class ClientReleaseTest {
     private val tag = "v1.0.4-36"
     private val apk = "Hermes-Android-1.0.4-36-arm64.apk"
     private val digest = "a".repeat(64)
-    private fun release() = JSONObject()
-        .put("tag_name", tag).put("draft", false).put("prerelease", false)
-        .put("body", "[下载 APK](https://example.org)\n\n- 改进提醒。\n- 支持续传。")
-        .put("assets", JSONArray().put(JSONObject()
-            .put("state", "uploaded").put("size", 207000000L).put("name", apk)
-            .put("digest", "sha256:$digest").put("browser_download_url", "$base/download/$tag/$apk")))
+
+    private fun release() =
+        JSONObject()
+            .put("tag_name", tag)
+            .put("draft", false)
+            .put("prerelease", false)
+            .put("body", "[下载 APK](https://example.org)\n\n- 改进提醒。\n- 支持续传。")
+            .put(
+                "assets",
+                JSONArray().put(
+                    JSONObject()
+                        .put("state", "uploaded")
+                        .put("size", 207000000L)
+                        .put("name", apk)
+                        .put("digest", "sha256:$digest")
+                        .put("browser_download_url", "$base/download/$tag/$apk"),
+                ),
+            )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun coldStartEveryResumeAndEachForegroundHourAreIndependent() = runTest {
-        var checks = 0
-        val trigger = ForegroundUpdateChecks(backgroundScope) { checks++ }
-        trigger.resume()
-        runCurrent()
-        assertEquals(1, checks)
-        advanceTimeBy(3_599_999L)
-        runCurrent()
-        assertEquals(1, checks)
-        advanceTimeBy(1L)
-        runCurrent()
-        assertEquals(2, checks)
-        repeat(4) {
-            trigger.pause()
+    fun coldStartEveryResumeAndEachForegroundHourAreIndependent() =
+        runTest {
+            var checks = 0
+            val trigger = ForegroundUpdateChecks(backgroundScope) { checks++ }
             trigger.resume()
             runCurrent()
+            assertEquals(1, checks)
+            advanceTimeBy(3_599_999L)
+            runCurrent()
+            assertEquals(1, checks)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(2, checks)
+            repeat(4) {
+                trigger.pause()
+                trigger.resume()
+                runCurrent()
+            }
+            assertEquals(6, checks)
+            advanceTimeBy(7_200_000L)
+            runCurrent()
+            assertEquals(8, checks)
+            trigger.pause()
+            advanceTimeBy(3_600_001L)
+            runCurrent()
+            assertEquals(8, checks)
         }
-        assertEquals(6, checks)
-        advanceTimeBy(7_200_000L)
-        runCurrent()
-        assertEquals(8, checks)
-        trigger.pause()
-        advanceTimeBy(3_600_001L)
-        runCurrent()
-        assertEquals(8, checks)
-    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun repeatedResumeDoesNotAccumulateHourlyTimers() = runTest {
-        var checks = 0
-        val ticker = ForegroundUpdateChecks(backgroundScope) { checks++ }
-        repeat(3) {
-            ticker.resume()
+    @Test
+    fun repeatedResumeDoesNotAccumulateHourlyTimers() =
+        runTest {
+            var checks = 0
+            val ticker = ForegroundUpdateChecks(backgroundScope) { checks++ }
+            repeat(3) {
+                ticker.resume()
+                runCurrent()
+            }
+            assertEquals(3, checks)
+            advanceTimeBy(2 * UpdateInterval)
             runCurrent()
+            assertEquals(5, checks)
+            ticker.pause()
         }
-        assertEquals(3, checks)
-        advanceTimeBy(2 * UpdateInterval)
-        runCurrent()
-        assertEquals(5, checks)
-        ticker.pause()
-    }
 
-    @Test fun stoppedRequestCannotSendAnApiFallbackOrRedirect() {
+    @Test
+    fun stoppedRequestCannotSendAnApiFallbackOrRedirect() {
         val operation = UpdateRequest(automatic = true)
         var calls = 0
-        val source = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
-            calls++
-            operation.stop()
-            response(chain.request(), 404)
-        }.build())
+        val source =
+            GitHubUpdates(
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        calls++
+                        operation.stop()
+                        response(chain.request(), 404)
+                    }.build(),
+            )
         assertTrue(runCatching { source.latest(35, null, operation) }.isFailure)
         assertEquals(1, calls)
     }
@@ -98,8 +119,11 @@ class ClientReleaseTest {
         assertNull(ClientRelease.parse(release().put("tag_name", "v1.0.4-36-preview.2"), tag))
         assertNull(ClientRelease.parse(release(), "v1.0.4-37"))
         for ((key, value) in listOf(
-            "name" to apk.replace("arm64", "x86"), "digest" to "sha256:unknown",
-            "size" to -1, "size" to Long.MAX_VALUE, "state" to "starter",
+            "name" to apk.replace("arm64", "x86"),
+            "digest" to "sha256:unknown",
+            "size" to -1,
+            "size" to Long.MAX_VALUE,
+            "state" to "starter",
             "browser_download_url" to "https://github.com/others/project/releases/download/$tag/$apk",
         )) {
             val item = release()
@@ -111,39 +135,57 @@ class ClientReleaseTest {
     @Test
     fun eachWakeChecksTheStablePointerEvenWithinOneSecond() {
         val calls = mutableListOf<String>()
-        val source = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            assertNull(req.header("Authorization"))
-            assertNull(req.header("Cookie"))
-            calls.add(req.method)
-            when (req.url.host) {
-                "github.com" -> response(req, 302).newBuilder().header("Location", "$base/tag/$tag").build()
-                "api.github.com" -> response(req, 200, release().toString())
-                else -> error("Unexpected host")
-            }
-        }.build())
+        val source =
+            GitHubUpdates(
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        assertNull(req.header("Authorization"))
+                        assertNull(req.header("Cookie"))
+                        calls.add("${req.method} ${req.url.host}${req.url.encodedPath}")
+                        when {
+                            req.url.host == "github.com" && req.url.encodedPath.endsWith("/releases/latest") ->
+                                response(req, 302).newBuilder().header("Location", "$base/tag/$tag").build()
+                            req.url.host == "github.com" && req.url.encodedPath.endsWith(".apk") ->
+                                response(req, 200)
+                            req.url.host == "api.github.com" -> response(req, 200, release().toString())
+                            else -> error("Unexpected request: ${req.url}")
+                        }
+                    }.build(),
+            )
         repeat(3) { assertNull(source.latest(36, null, UpdateRequest())) }
         assertNull(source.latest(37, null, UpdateRequest()))
-        assertEquals(listOf("HEAD", "HEAD", "HEAD", "HEAD"), calls)
+        assertEquals(4, calls.size)
+        assertTrue(calls.all { it.startsWith("HEAD github.com/") && it.endsWith("/releases/latest") })
         val next = requireNotNull(source.latest(35, null, UpdateRequest()))
         assertEquals(next, source.latest(35, next, UpdateRequest()))
-        assertEquals(listOf("HEAD", "GET", "HEAD"), calls.takeLast(3))
+        val tail = calls.takeLast(4)
+        assertTrue(tail[0].startsWith("HEAD github.com/") && tail[0].endsWith("/releases/latest"))
+        assertTrue(tail[1].startsWith("GET api.github.com/"))
+        assertTrue(tail[2].startsWith("HEAD github.com/") && tail[2].endsWith("/releases/latest"))
+        assertTrue(tail[3].startsWith("HEAD github.com/") && tail[3].endsWith(".apk"))
     }
 
     @Test
     fun aCacheIgnoringHeadersCannotHideANewReleaseAcrossWakes() {
         val seen = mutableMapOf<String, String>()
         var published = "v1.0.4-35"
-        val lookup = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            if (req.method == "HEAD") {
-                val tagAtFirstCheck = seen.getOrPut(req.url.toString()) { published }
-                response(req, 302).newBuilder().header("Location", "$base/tag/$tagAtFirstCheck").build()
-            } else {
-                assertEquals("api.github.com", req.url.host)
-                response(req, 200, release().toString())
-            }
-        }.build())
+        val lookup =
+            GitHubUpdates(
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        if (req.method == "HEAD") {
+                            val tagAtFirstCheck = seen.getOrPut(req.url.toString()) { published }
+                            response(req, 302).newBuilder().header("Location", "$base/tag/$tagAtFirstCheck").build()
+                        } else {
+                            assertEquals("api.github.com", req.url.host)
+                            response(req, 200, release().toString())
+                        }
+                    }.build(),
+            )
         assertNull(lookup.latest(35, null, UpdateRequest()))
         published = tag
         val found = lookup.latest(35, null, UpdateRequest())
@@ -155,22 +197,36 @@ class ClientReleaseTest {
     @Test
     fun fallbackChecksAlsoRefreshTheLatestMetadata() {
         val prior = mutableSetOf<String>()
-        val lookup = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            if (req.method == "HEAD") response(req, 405) else {
-                assertEquals("api.github.com", req.url.host)
-                assertTrue(prior.add(req.url.toString()))
-                response(req, 200, release().toString())
-            }
-        }.build())
+        val lookup =
+            GitHubUpdates(
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        if (req.method == "HEAD") {
+                            response(req, 405)
+                        } else {
+                            assertEquals("api.github.com", req.url.host)
+                            assertTrue(prior.add(req.url.toString()))
+                            response(req, 200, release().toString())
+                        }
+                    }.build(),
+            )
         repeat(2) { assertEquals(36L, lookup.latest(35, null, UpdateRequest())?.code) }
     }
 
     @Test
     fun downloadHostsAndReleaseNamesAreRestricted() {
         assertTrue(isGitHubAsset("https://release-assets.githubusercontent.com/github-production-release-asset/123"))
-        for (u in listOf("https://evil.com/", "http://github.com/", "https://github.com.evil.com/",
-            "https://x@github.com/", "https://github.com:8000/")) assertFalse(isGitHubAsset(u))
+        for (u in listOf(
+            "https://evil.com/",
+            "http://github.com/",
+            "https://github.com.evil.com/",
+            "https://x@github.com/",
+            "https://github.com:8000/",
+        )) {
+            assertFalse(isGitHubAsset(u))
+        }
         for (t in listOf("v1.0.4-36-preview", "v1.0.4-36-alpha.1", "v1.0.4-36/../../foo", "v1.0.4-0", "36")) {
             assertNull(StableBuild.from(t))
         }
@@ -180,27 +236,39 @@ class ClientReleaseTest {
     fun anonymousQuotaDoesNotBlockARealStableReleaseOrTrustAThirdPartyRedirect() {
         var thirdParty = false
         val hits = mutableListOf<String>()
-        val source = GitHubUpdates(OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            hits.add(req.url.host)
-            if (req.url.encodedPath.endsWith(".apk") || req.url.host == "release-assets.githubusercontent.com") {
-                if (!thirdParty) assertEquals("HEAD", req.method)
-            }
-            when {
-                req.url.encodedPath.endsWith("/releases/latest") ->
-                    response(req, 302).newBuilder().header("Location", "$base/tag/$tag").build()
-                req.url.host == "api.github.com" -> response(req, 403)
-                req.url.encodedPath.endsWith("SHA256SUMS.txt") ->
-                    response(req, 200, "$digest  $apk\n$digest  other.zip\n")
-                req.url.host == "github.com" -> response(req, 302).newBuilder().header(
-                    "Location",
-                    if (thirdParty) "https://example.invalid/unsigned.apk" else "https://release-assets.githubusercontent.com/a",
-                ).build()
-                req.url.host == "release-assets.githubusercontent.com" ->
-                    response(req, 200).newBuilder().header("Content-Length", "207000000").build()
-                else -> error("Foreign request")
-            }
-        }.build())
+        val source =
+            GitHubUpdates(
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        hits.add(req.url.host)
+                        if (req.url.encodedPath.endsWith(".apk") || req.url.host == "release-assets.githubusercontent.com") {
+                            if (!thirdParty) assertEquals("HEAD", req.method)
+                        }
+                        when {
+                            req.url.encodedPath.endsWith("/releases/latest") ->
+                                response(req, 302).newBuilder().header("Location", "$base/tag/$tag").build()
+                            req.url.host == "api.github.com" -> response(req, 403)
+                            req.url.encodedPath.endsWith("SHA256SUMS.txt") ->
+                                response(req, 200, "$digest  $apk\n$digest  other.zip\n")
+                            req.url.host == "github.com" ->
+                                response(req, 302)
+                                    .newBuilder()
+                                    .header(
+                                        "Location",
+                                        if (thirdParty) {
+                                            "https://example.invalid/unsigned.apk"
+                                        } else {
+                                            "https://release-assets.githubusercontent.com/a"
+                                        },
+                                    ).build()
+                            req.url.host == "release-assets.githubusercontent.com" ->
+                                response(req, 200).newBuilder().header("Content-Length", "207000000").build()
+                            else -> error("Foreign request")
+                        }
+                    }.build(),
+            )
         val next = requireNotNull(source.latest(35, null, UpdateRequest()))
         assertEquals(next, ClientRelease.restored(next.saved()))
         assertEquals(digest, next.sha256)
@@ -213,11 +281,17 @@ class ClientReleaseTest {
     @Test
     fun unsupportedHeadCanUseLatestMetadataButNeverOffersAPreview() {
         var preview = false
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            if (req.method == "HEAD") response(req, 405)
-            else response(req, 200, release().put("prerelease", preview).toString())
-        }.build()
+        val client =
+            OkHttpClient
+                .Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    if (req.method == "HEAD") {
+                        response(req, 405)
+                    } else {
+                        response(req, 200, release().put("prerelease", preview).toString())
+                    }
+                }.build()
         val source = GitHubUpdates(client)
         assertEquals(36L, source.latest(35L, null, UpdateRequest())?.code)
         preview = true
@@ -282,25 +356,27 @@ class ClientReleaseTest {
         val x86Lookup =
             GitHubUpdates(
                 client =
-                    OkHttpClient.Builder().addInterceptor { chain ->
-                        val req = chain.request()
-                        when {
-                            req.url.encodedPath.endsWith("/releases/latest") ->
-                                response(req, 302)
-                                    .newBuilder()
-                                    .header("Location", "$base/tag/$tag")
-                                    .build()
-                            req.url.host == "api.github.com" -> response(req, 403)
-                            req.url.encodedPath.endsWith("SHA256SUMS.txt") ->
-                                response(req, 200, "$digest  $apk\n$x86Digest  $x86Apk\n")
-                            req.url.encodedPath.endsWith(x86Apk) ->
-                                response(req, 200)
-                                    .newBuilder()
-                                    .header("Content-Length", "215000000")
-                                    .build()
-                            else -> error("Unexpected request: ${req.url}")
-                        }
-                    }.build(),
+                    OkHttpClient
+                        .Builder()
+                        .addInterceptor { chain ->
+                            val req = chain.request()
+                            when {
+                                req.url.encodedPath.endsWith("/releases/latest") ->
+                                    response(req, 302)
+                                        .newBuilder()
+                                        .header("Location", "$base/tag/$tag")
+                                        .build()
+                                req.url.host == "api.github.com" -> response(req, 403)
+                                req.url.encodedPath.endsWith("SHA256SUMS.txt") ->
+                                    response(req, 200, "$digest  $apk\n$x86Digest  $x86Apk\n")
+                                req.url.encodedPath.endsWith(x86Apk) ->
+                                    response(req, 200)
+                                        .newBuilder()
+                                        .header("Content-Length", "215000000")
+                                        .build()
+                                else -> error("Unexpected request: ${req.url}")
+                            }
+                        }.build(),
                 abi = ReleaseAbi.X86_64,
             )
         val resolved = requireNotNull(x86Lookup.latest(35L, null, UpdateRequest()))
@@ -310,6 +386,16 @@ class ClientReleaseTest {
         assertEquals("$base/download/$tag/$x86Apk", resolved.apkUrl)
     }
 
-    private fun response(request: Request, code: Int, text: String = "") = Response.Builder()
-        .protocol(Protocol.HTTP_1_1).request(request).code(code).message("").body(text.toResponseBody()).build()
+    private fun response(
+        request: Request,
+        code: Int,
+        text: String = "",
+    ) = Response
+        .Builder()
+        .protocol(Protocol.HTTP_1_1)
+        .request(request)
+        .code(code)
+        .message("")
+        .body(text.toResponseBody())
+        .build()
 }
