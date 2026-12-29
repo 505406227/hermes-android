@@ -4389,6 +4389,7 @@ private fun ParityMobileGrantsRoute(
                 activeTaskId = activeTaskId,
                 activeSessionId = sessionId,
                 botDisplayName = activeProfileLabel,
+                localCalendarHandlerEnabled = api.phone != null,
                 onPolicyChanged = {
                     val account = dashboardAccount ?: return@MobileGrantPolicyOverview
                     policySyncJob?.cancel()

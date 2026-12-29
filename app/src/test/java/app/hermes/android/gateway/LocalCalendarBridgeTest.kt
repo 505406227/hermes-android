@@ -3,9 +3,7 @@ package app.hermes.android.gateway
 import app.hermes.android.CalendarDetailLevel
 import app.hermes.android.CalendarProviderBackend
 import app.hermes.android.CalendarRecurrenceScope
-import app.hermes.android.DenialReason
 import app.hermes.android.InMemoryMobileGrantStorage
-import app.hermes.android.MobileActionAccessRequest
 import app.hermes.android.MobileCalendarCreateInput
 import app.hermes.android.MobileCalendarEventRecord
 import app.hermes.android.MobileCalendarInfo
@@ -14,7 +12,6 @@ import app.hermes.android.MobileCapability
 import app.hermes.android.MobileCapabilityGrant
 import app.hermes.android.MobileConfirmationMode
 import app.hermes.android.MobileDataScope
-import app.hermes.android.MobileGrantDecision
 import app.hermes.android.MobileGrantDuration
 import app.hermes.android.MobileGrantPolicyEngine
 import app.hermes.android.MobileGrantStore
@@ -204,6 +201,7 @@ class LocalCalendarBridgeTest {
         boundTaskId: String? = null,
         boundSessionId: String? = null,
         allowBackground: Boolean = false,
+        localCalendarMutationsGranted: Boolean = false,
     ): MobileGrantStore {
         val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
         store.upsert(
@@ -219,53 +217,10 @@ class LocalCalendarBridgeTest {
                 boundSessionId = boundSessionId,
                 allowBackground = allowBackground,
                 createdAtWallMs = nowMs - 1_000L,
+                localCalendarMutationsGranted = localCalendarMutationsGranted,
             ),
         )
         return store
-    }
-
-    /** Test-only evaluator simulating Stage 4 enabling UPDATE/DELETE in MobileGrantPolicy while still enforcing store revocation. */
-    private class Stage4MutationGrantEvaluator(
-        private val store: MobileGrantStore,
-        private val nowProvider: () -> Long,
-    ) : CalendarGrantEvaluator {
-        override fun evaluate(request: MobileActionAccessRequest): MobileGrantDecision {
-            if (store.isRetired(request.subject)) {
-                return MobileGrantDecision.Deny(DenialReason.REVOKED, "Retired.")
-            }
-            val grant =
-                store
-                    .activeGrantsFor(request.subject, nowProvider())
-                    .firstOrNull {
-                        it.capability == MobileCapability.CALENDAR &&
-                            it.subject.matches(request.subject) &&
-                            it.isPermittingAt(nowProvider()) &&
-                            request.operation in it.allowedOperations &&
-                            (
-                                it.dataScope.allCalendars ||
-                                    request.requestedCalendarIds.all { cid -> cid in it.dataScope.calendarIds }
-                            )
-                    }
-                    ?: return MobileGrantDecision.Deny(
-                        DenialReason.EXPLICITLY_DENIED,
-                        "No matching grant.",
-                    )
-            return MobileGrantDecision.AllowAutonomous(grant, 1L, 1L)
-        }
-
-        override fun isRetired(subject: MobileGrantSubject): Boolean = store.isRetired(subject)
-
-        override fun activeCalendarGrants(
-            subject: MobileGrantSubject,
-            nowWallMs: Long,
-        ): List<MobileCapabilityGrant> =
-            store.activeGrantsFor(subject, nowWallMs).filter { it.capability == MobileCapability.CALENDAR }
-
-        override fun consumeOnceGrant(
-            subject: MobileGrantSubject,
-            grantId: String,
-            nowWallMs: Long,
-        ): Boolean = store.consumeOnceGrant(subject, grantId, nowWallMs)
     }
 
     @Test
@@ -302,7 +257,7 @@ class LocalCalendarBridgeTest {
         assertEquals("LOCAL_CALENDAR_BRIDGE", created.body.getString("channel"))
         val eventId = created.body.getJSONObject("event").getString("id")
 
-        // Default MobileGrantPolicyEngine does not expose UPDATE/DELETE on CALENDAR yet -> fails closed.
+        // Default {READ, CREATE} grant denies reschedule.
         val moveDenied =
             handler.handle(
                 ownership(callId = "c-2", idempotencyKey = "idem-move"),
@@ -310,6 +265,21 @@ class LocalCalendarBridgeTest {
             )
         assertEquals(403, moveDenied.status)
         assertEquals("authorization_required", moveDenied.body.getString("code"))
+
+        // Legacy grant carrying UPDATE without localCalendarMutationsGranted opt-in also fails closed.
+        val legacyStore =
+            grantStoreWith(
+                ops = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                localCalendarMutationsGranted = false,
+            )
+        val legacyHandler = PhoneCalendarTaskHandler(backend, legacyStore, MobileGrantPolicyEngine(legacyStore), wallClock = { nowMs })
+        val legacyMove =
+            legacyHandler.handle(
+                ownership(callId = "c-3", idempotencyKey = "idem-legacy-move"),
+                JSONObject().put("action", "reschedule").put("event_id", eventId).put("new_start", "2026-12-30T10:00:00+08:00"),
+            )
+        assertEquals(403, legacyMove.status)
+        assertEquals("authorization_required", legacyMove.body.getString("code"))
     }
 
     @Test
@@ -402,11 +372,13 @@ class LocalCalendarBridgeTest {
             grantStoreWith(
                 ops = setOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.UPDATE, MobileOperationType.DELETE),
                 calendarIds = setOf("cal-1", "cal-ro"),
+                localCalendarMutationsGranted = true,
             )
         val handler =
             PhoneCalendarTaskHandler(
                 backend = backend,
-                grantEvaluator = Stage4MutationGrantEvaluator(store) { nowMs },
+                grantStore = store,
+                policyEngine = MobileGrantPolicyEngine(store),
                 wallClock = { nowMs },
             )
         backend.events["e-1"] =
@@ -496,6 +468,20 @@ class LocalCalendarBridgeTest {
         assertEquals(501, unsupportedSplit.status)
         assertEquals("unsupported_recurrence_scope", unsupportedSplit.body.getString("code"))
         assertTrue(backend.events.containsKey("rec-1"))
+
+        val unsupportedFollowing =
+            handler.handle(
+                ownership(callId = "c-rec-fol", idempotencyKey = "idem-rec-fol"),
+                JSONObject()
+                    .put("action", "update")
+                    .put("event_id", "rec-1")
+                    .put("title", "Following")
+                    .put("recurrence_scope", "following")
+                    .put("instance_start", "2026-12-30T09:00:00+08:00"),
+            )
+        assertEquals(501, unsupportedFollowing.status)
+        assertEquals("unsupported_recurrence_scope", unsupportedFollowing.body.getString("code"))
+        assertEquals("Weekly", backend.events.getValue("rec-1").title)
 
         val updatedAll =
             handler.handle(

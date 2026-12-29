@@ -523,7 +523,8 @@ internal class MobileGrantPolicyEvaluator(
     private val grantStore: MobileGrantStore,
     private val policyEngine: MobileGrantPolicyEngine,
 ) : CalendarGrantEvaluator {
-    override fun evaluate(request: MobileActionAccessRequest): MobileGrantDecision = policyEngine.evaluate(request)
+    override fun evaluate(request: MobileActionAccessRequest): MobileGrantDecision =
+        policyEngine.evaluate(request, localCalendarHandlerEnabled = true)
 
     override fun isRetired(subject: MobileGrantSubject): Boolean = grantStore.isRetired(subject)
 
@@ -533,7 +534,7 @@ internal class MobileGrantPolicyEvaluator(
     ): List<MobileCapabilityGrant> =
         grantStore
             .activeGrantsFor(subject, nowWallMs)
-            .filter { it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs) }
+            .filter { it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs, localCalendarHandlerEnabled = true) }
 
     override fun consumeOnceGrant(
         subject: MobileGrantSubject,

@@ -463,10 +463,10 @@ private fun evaluateCalendarPermissions(
                     statusLabel = runtimeStatusLabel(writeState),
                     detail =
                         when (writeState) {
-                            RuntimePermissionState.GRANTED -> "已获系统许可，可向所选可写日历创建日程。"
+                            RuntimePermissionState.GRANTED -> "已获系统许可，可修改所选可写日历中的日程。"
                             RuntimePermissionState.PERMANENTLY_DENIED -> "日历写入权限已被永久拒绝，请在应用系统设置中手动开启日历权限后返回。"
                             RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许日历写入，可重新按需申请。"
-                            else -> "创建日程需要 Android 日历读写权限。"
+                            else -> "新建、修改或删除日程需要 Android 日历读写权限。"
                         },
                     actionLabel =
                         when (writeState) {

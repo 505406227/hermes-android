@@ -139,6 +139,7 @@ internal fun resolveActiveCalendarSubject(
     serverOrigin: String?,
     store: MobileGrantStore,
     nowWallMs: Long = System.currentTimeMillis(),
+    localCalendarHandlerEnabled: Boolean = false,
 ): MobileGrantSubject? {
     val normalizedOrigin = serverOrigin?.trim()?.removeSuffix("/")?.takeIf { it.isNotBlank() }
     val matching =
@@ -147,7 +148,7 @@ internal fun resolveActiveCalendarSubject(
                 subject.botProfile == profile &&
                 (normalizedOrigin == null || subject.normalizedOrigin == normalizedOrigin) &&
                 store.activeGrantsFor(subject, nowWallMs).any {
-                    it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs)
+                    it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs, localCalendarHandlerEnabled)
                 }
         }
     return matching.singleOrNull()

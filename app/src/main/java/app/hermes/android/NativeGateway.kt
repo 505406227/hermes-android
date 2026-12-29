@@ -1401,7 +1401,13 @@ internal class NativeGateway private constructor(
                             serverOrigin = serverOrigin,
                             calendarSubjectProvider = {
                                 if (grantStore != null) {
-                                    resolveActiveCalendarSubject(account, bot, serverOrigin, grantStore)
+                                    resolveActiveCalendarSubject(
+                                        account,
+                                        bot,
+                                        serverOrigin,
+                                        grantStore,
+                                        localCalendarHandlerEnabled = true,
+                                    )
                                 } else {
                                     null
                                 }
