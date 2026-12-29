@@ -73,6 +73,8 @@ class LocalCalendarBridgeTest {
         var beforeCreateHook: (() -> Unit)? = null
         var beforeUpdateHook: (() -> Unit)? = null
         var failAfterCommitAttempt: RuntimeException? = null
+        var failAfterOnCommitted: RuntimeException? = null
+        var queryOverride: ((Set<String>, Instant, Instant, ZoneId) -> List<MobileCalendarEventRecord>)? = null
         val seenUpdateScopes = mutableListOf<CalendarRecurrenceScope?>()
         val seenDeleteScopes = mutableListOf<CalendarRecurrenceScope?>()
 
@@ -89,9 +91,10 @@ class LocalCalendarBridgeTest {
             end: Instant,
             zone: ZoneId,
         ): List<MobileCalendarEventRecord> =
-            events.values.filter {
-                it.calendarId in calendarIds && it.end.isAfter(start) && it.start.isBefore(end)
-            }
+            queryOverride?.invoke(calendarIds, start, end, zone)
+                ?: events.values.filter {
+                    it.calendarId in calendarIds && it.end.isAfter(start) && it.start.isBefore(end)
+                }
 
         override fun getEventById(eventId: String): MobileCalendarEventRecord? = events[eventId]
 
@@ -125,6 +128,7 @@ class LocalCalendarBridgeTest {
                 )
             events[id] = record
             onCommitted()
+            failAfterOnCommitted?.let { throw it }
             return record
         }
 
@@ -561,6 +565,158 @@ class LocalCalendarBridgeTest {
         val lateUnsupported = errHandler.handle(ownership(callId = "unsup-1", idempotencyKey = "idem-unsup-1"), createJson)
         assertEquals(409, lateUnsupported.status)
         assertEquals("outcome_unknown", lateUnsupported.body.getString("code"))
+    }
+
+    @Test
+    fun review87a15ad6OnceUpdateOnlyPostCommitIseRecurringQueryAndExplicitEventId() {
+        // [H1] + [M3]: ONCE {UPDATE, DELETE}-only grant mutates by explicit event_id, consumes once, blocks second call & query lookup.
+        val backend = FakeCalendarBackend()
+        backend.calendars.add(MobileCalendarInfo("cal-2", 2L, "Other", "local", "local", writable = true))
+        backend.events["evt-own"] =
+            MobileCalendarEventRecord(
+                id = "evt-own",
+                calendarId = "cal-1",
+                title = "Target",
+                start = Instant.parse("2026-12-30T01:00:00Z"),
+                end = Instant.parse("2026-12-30T02:00:00Z"),
+                timezone = "Asia/Shanghai",
+            )
+        backend.events["evt-other"] =
+            backend.events.getValue("evt-own").copy(id = "evt-other", calendarId = "cal-2")
+        val onceStore =
+            grantStoreWith(
+                ops = setOf(MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                calendarIds = setOf("cal-1"),
+                duration = MobileGrantDuration.ONCE,
+                localCalendarMutationsGranted = true,
+            )
+        val onceHandler = PhoneCalendarTaskHandler(backend, onceStore, MobileGrantPolicyEngine(onceStore), wallClock = { nowMs })
+        val byQueryDenied =
+            onceHandler.handle(
+                ownership(callId = "q-deny", idempotencyKey = "idem-q-deny"),
+                JSONObject().put("action", "reschedule").put("query", "Target").put("new_start", "2026-12-30T10:00:00+08:00"),
+            )
+        assertEquals(403, byQueryDenied.status)
+        val otherCalDenied =
+            onceHandler.handle(
+                ownership(callId = "cal-deny", idempotencyKey = "idem-cal-deny"),
+                JSONObject().put("action", "reschedule").put("event_id", "evt-other").put("new_start", "2026-12-30T10:00:00+08:00"),
+            )
+        assertEquals(403, otherCalDenied.status)
+        assertEquals("calendar_not_authorized", otherCalDenied.body.getString("code"))
+        val firstMove =
+            onceHandler.handle(
+                ownership(callId = "once-upd-1", idempotencyKey = "idem-once-upd-1"),
+                JSONObject().put("action", "reschedule").put("event_id", "evt-own").put("new_start", "2026-12-30T10:00:00+08:00"),
+            )
+        assertEquals(200, firstMove.status)
+        assertFalse(onceStore.isGrantStillActive(subject, "grant-1", nowMs, localCalendarHandlerEnabled = true))
+        val secondMove =
+            onceHandler.handle(
+                ownership(callId = "once-upd-2", idempotencyKey = "idem-once-upd-2"),
+                JSONObject().put("action", "delete").put("event_id", "evt-own"),
+            )
+        assertEquals(403, secondMove.status)
+        assertTrue(backend.events.containsKey("evt-own"))
+
+        // [H2]: IllegalStateException AFTER onCommitted() must record outcome_unknown in durable ledger and block duplicate retry.
+        val storage = InMemoryLocalCalendarReceiptStorage()
+        val iseBackend = FakeCalendarBackend()
+        val fullStore =
+            grantStoreWith(
+                ops = setOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                localCalendarMutationsGranted = true,
+            )
+        val iseHandler =
+            PhoneCalendarTaskHandler(
+                backend = iseBackend,
+                grantStore = fullStore,
+                policyEngine = MobileGrantPolicyEngine(fullStore),
+                ledger = DurableLocalCalendarIdempotencyLedger(storage),
+                wallClock = { nowMs },
+            )
+        iseBackend.failAfterOnCommitted = IllegalStateException("post-commit readback failed")
+        val createJson =
+            JSONObject()
+                .put("action", "create")
+                .put("title", "Once Post Commit")
+                .put("start", "2026-12-30T09:00:00+08:00")
+                .put("end", "2026-12-30T10:00:00+08:00")
+        val postCommit = iseHandler.handle(ownership(callId = "pc-1", idempotencyKey = "idem-pc-1"), createJson)
+        assertEquals(409, postCommit.status)
+        assertEquals("outcome_unknown", postCommit.body.getString("code"))
+        assertTrue(storage.readAll().values.single().contains("\"state\":\"unknown\""))
+        iseBackend.failAfterOnCommitted = null
+        val retryBlocked = iseHandler.handle(ownership(callId = "pc-1", idempotencyKey = "idem-pc-1"), createJson)
+        assertEquals(409, retryBlocked.status)
+        assertEquals("outcome_unknown", retryBlocked.body.getString("code"))
+        assertEquals(1, iseBackend.events.size)
+
+        // [M2]: Multiple Instances rows for one recurring event deduplicate cleanly and resolve master series before conflict check.
+        val master =
+            MobileCalendarEventRecord(
+                id = "rec-q",
+                calendarId = "cal-1",
+                title = "Standup",
+                start = Instant.parse("2026-12-01T01:00:00Z"),
+                end = Instant.parse("2026-12-01T01:30:00Z"),
+                timezone = "Asia/Shanghai",
+                rrule = "FREQ=DAILY",
+            )
+        iseBackend.events["rec-q"] = master
+        iseBackend.queryOverride = { _, _, _, _ ->
+            listOf(
+                master.copy(start = Instant.parse("2026-12-30T01:00:00Z"), end = Instant.parse("2026-12-30T01:30:00Z")),
+                master.copy(start = Instant.parse("2026-12-31T01:00:00Z"), end = Instant.parse("2026-12-31T01:30:00Z")),
+                master.copy(start = Instant.parse("2027-01-01T01:00:00Z"), end = Instant.parse("2027-01-01T01:30:00Z")),
+            )
+        }
+        val needScope =
+            iseHandler.handle(
+                ownership(callId = "rec-q-1", idempotencyKey = "idem-rec-q-1"),
+                JSONObject().put("action", "update").put("query", "Standup").put("title", "Standup 2"),
+            )
+        assertEquals(409, needScope.status)
+        assertEquals("recurrence_scope_required", needScope.body.getString("code"))
+        val thisOnly =
+            iseHandler.handle(
+                ownership(callId = "rec-q-2", idempotencyKey = "idem-rec-q-2"),
+                JSONObject()
+                    .put("action", "update")
+                    .put("query", "Standup")
+                    .put("title", "Single")
+                    .put("recurrence_scope", "this_only")
+                    .put("instance_start", "2026-12-30T09:00:00+08:00"),
+            )
+        assertEquals(501, thisOnly.status)
+        assertEquals("unsupported_recurrence_scope", thisOnly.body.getString("code"))
+        val updatedAll =
+            iseHandler.handle(
+                ownership(callId = "rec-q-3", idempotencyKey = "idem-rec-q-3"),
+                JSONObject()
+                    .put("action", "update")
+                    .put("query", "Standup")
+                    .put("title", "Standup All")
+                    .put("recurrence_scope", "all"),
+            )
+        assertEquals(200, updatedAll.status)
+        assertEquals("Standup All", iseBackend.events.getValue("rec-q").title)
+
+        // [L1]: Ledger full of unresolved unknown/in_flight rows fails closed without dropping entries.
+        val fullStorage = InMemoryLocalCalendarReceiptStorage()
+        val boundedLedger = DurableLocalCalendarIdempotencyLedger(fullStorage, maxEntries = 1)
+        assertEquals(LocalCalendarClaimResult.Claimed, boundedLedger.claimOrGet("stuck-1", nowMs))
+        val overflowHandler =
+            PhoneCalendarTaskHandler(
+                backend = iseBackend,
+                grantStore = fullStore,
+                policyEngine = MobileGrantPolicyEngine(fullStore),
+                ledger = boundedLedger,
+                wallClock = { nowMs },
+            )
+        val overflowRes = overflowHandler.handle(ownership(callId = "ov-1", idempotencyKey = "idem-ov-1"), createJson)
+        assertEquals(500, overflowRes.status)
+        assertEquals(1, fullStorage.readAll().size)
     }
 
     @Test

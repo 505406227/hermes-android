@@ -214,31 +214,38 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
         def raise_failed(sid, name, payload, *, timeout):
             raise _StubClientError("handler threw", reason="failed")
 
+        def raise_no_client(sid, name, payload, *, timeout):
+            raise _StubClientError("no client attached", reason="no_client")
+
+        def raise_unsupported(sid, name, payload, *, timeout):
+            raise _StubClientError("unsupported client request", reason="unsupported")
+
         def return_auth_denied(sid, name, payload, *, timeout):
             return {"error": "Calendar authorization has been revoked.", "code": "authorization_revoked"}
 
         tool_unanswered = self._register(raise_unanswered)
         tool_failed = self._register(raise_failed)
+        tool_no_client = self._register(raise_no_client)
+        tool_unsupported = self._register(raise_unsupported)
         tool_denied = self._register(return_auth_denied)
         kw = {"task_id": "task-7", "session_id": "sess-7"}
+        create_args = {
+            "action": "create", "title": "Dentist",
+            "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
+        }
         with self._mock_runtime():
             with _bind_upstream_call("call-u"):
-                mut = json.loads(tool_unanswered["handler"]({
-                    "action": "create", "title": "Dentist",
-                    "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
-                }, **kw))
+                mut = json.loads(tool_unanswered["handler"](create_args, **kw))
                 rd = json.loads(tool_unanswered["handler"]({"action": "list_calendars"}, **kw))
             with _bind_upstream_call("call-f"):
-                mut_failed = json.loads(tool_failed["handler"]({
-                    "action": "create", "title": "Dentist",
-                    "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
-                }, **kw))
+                mut_failed = json.loads(tool_failed["handler"](create_args, **kw))
                 rd_failed = json.loads(tool_failed["handler"]({"action": "list_calendars"}, **kw))
+            with _bind_upstream_call("call-nc"):
+                mut_no_client = json.loads(tool_no_client["handler"](create_args, **kw))
+            with _bind_upstream_call("call-us"):
+                mut_unsupported = json.loads(tool_unsupported["handler"](create_args, **kw))
             with _bind_upstream_call("call-d"):
-                denied = json.loads(tool_denied["handler"]({
-                    "action": "create", "title": "Dentist",
-                    "start": "2026-12-30T09:00:00+08:00", "end": "2026-12-30T10:00:00+08:00",
-                }, **kw))
+                denied = json.loads(tool_denied["handler"](create_args, **kw))
 
         self.assertEqual(mut, {
             "error": "The write outcome could not be confirmed.",
@@ -253,6 +260,9 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
             "outcome_unknown": True,
         })
         self.assertEqual(rd_failed, {"error": "Calendar request failed.", "code": "bridge_error"})
+        # Proven pre-dispatch reasons (no_client, unsupported) are bridge_unavailable, not outcome_unknown.
+        self.assertEqual(mut_no_client, {"error": "Phone calendar is unavailable.", "code": "bridge_unavailable"})
+        self.assertEqual(mut_unsupported, {"error": "Phone calendar is unavailable.", "code": "bridge_unavailable"})
         # Explicit authorization denial from the handler remains distinct.
         self.assertEqual(denied, {
             "error": "Calendar authorization has been revoked.",

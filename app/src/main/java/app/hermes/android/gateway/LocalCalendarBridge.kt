@@ -368,11 +368,14 @@ internal class SharedPrefsLocalCalendarReceiptStorage(
  *
  * Persists only keyed digests and non-sensitive structural receipt fields (never event titles,
  * notes, or locations). Corrupt entries or pre-restart `in_flight` rows fail closed as
- * `outcome_unknown` so restarts never silently duplicate calendar writes.
+ * `outcome_unknown` so restarts never silently duplicate calendar writes. Only `completed`
+ * entries are pruned at [maxEntries]; if all slots are `in_flight` or `unknown`, new claims
+ * fail closed rather than silently dropping unresolved receipts or growing unboundedly.
  */
 internal class DurableLocalCalendarIdempotencyLedger(
     private val storage: LocalCalendarReceiptStorage,
     private val maxEntries: Int = LocalCalendarBridgeProtocol.MAX_RECEIPT_ENTRIES,
+    private val onPersistFailure: (String) -> Unit = {},
 ) : LocalCalendarIdempotencyLedger {
 
     private fun entryKey(scopedKey: String): String = "r:${phoneTextDigest(scopedKey)}"
@@ -407,7 +410,11 @@ internal class DurableLocalCalendarIdempotencyLedger(
                     }.getOrNull()
                 }.sortedBy { it.second }
         val excess = all.size - maxEntries + 1
-        completed.take(maxOf(0, excess)).forEach { (k, _) -> storage.writeEntry(k, null) }
+        var removed = 0
+        completed.take(maxOf(0, excess)).forEach { (k, _) ->
+            if (storage.writeEntry(k, null)) removed++ else onPersistFailure("prune")
+        }
+        check(all.size - removed < maxEntries) { "Calendar receipt storage is full" }
     }
 
     override fun claimOrGet(
@@ -464,7 +471,7 @@ internal class DurableLocalCalendarIdempotencyLedger(
                     .put("body", minimalReceiptJson(response))
                     .put("ts", nowWallMs)
                     .toString()
-            storage.writeEntry(entryKey(scopedKey), row)
+            if (!storage.writeEntry(entryKey(scopedKey), row)) onPersistFailure("complete")
         }
     }
 
@@ -482,7 +489,7 @@ internal class DurableLocalCalendarIdempotencyLedger(
                     .put("message", message)
                     .put("ts", nowWallMs)
                     .toString()
-            storage.writeEntry(entryKey(scopedKey), row)
+            if (!storage.writeEntry(entryKey(scopedKey), row)) onPersistFailure("record_unknown")
         }
     }
 
@@ -491,8 +498,8 @@ internal class DurableLocalCalendarIdempotencyLedger(
             val key = entryKey(scopedKey)
             val raw = storage.readAll()[key] ?: return@synchronized
             val state = runCatching { JSONObject(raw).optString("state") }.getOrNull()
-            if (state == "in_flight") {
-                storage.writeEntry(key, null)
+            if (state == "in_flight" && !storage.writeEntry(key, null)) {
+                onPersistFailure("abort")
             }
         }
     }
@@ -540,7 +547,7 @@ internal class MobileGrantPolicyEvaluator(
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long,
-    ): Boolean = grantStore.consumeOnceGrant(subject, grantId, nowWallMs)
+    ): Boolean = grantStore.consumeOnceGrant(subject, grantId, nowWallMs, localCalendarHandlerEnabled = true)
 }
 
 /**
@@ -699,7 +706,7 @@ internal class PhoneCalendarTaskHandler(
             response
         } catch (err: LocalCalendarTaskException) {
             if (isMutating) {
-                if (commitAttempted.get() && !committed.get()) {
+                if (commitAttempted.get()) {
                     val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
                     return outcomeUnknownResponse(ownership, unknownMsg)
@@ -734,7 +741,7 @@ internal class PhoneCalendarTaskHandler(
             errorResponse(400, "invalid_request", "Invalid calendar request.", ownership)
         } catch (_: IllegalStateException) {
             if (isMutating) {
-                if (commitAttempted.get() && !committed.get()) {
+                if (commitAttempted.get()) {
                     val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
                     return outcomeUnknownResponse(ownership, unknownMsg)
@@ -1417,44 +1424,44 @@ internal class PhoneCalendarTaskHandler(
         if (!backend.hasReadPermission() || !backend.hasWritePermission()) {
             throw LocalCalendarTaskException(403, "authorization_required", "Calendar read/write permission is not granted.")
         }
-        val readGrant =
-            requireAuthorized(
-                ownership = ownership,
-                operation = MobileOperationType.READ,
-                action = action,
-                requestedCalendarIds = requestedIds,
-                writableCalendarIds = null,
-                detailLevel = CalendarDetailLevel.FULL_DETAILS,
-            )
         val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
-        val readAllowed =
-            if (readGrant.dataScope.allCalendars) {
-                realWritableIds
-            } else {
-                readGrant.dataScope.calendarIds.intersect(realWritableIds)
-            }
-        val searchCalendars =
-            if (requestedIds.isNotEmpty()) {
-                if (!readAllowed.containsAll(requestedIds)) {
-                    throw LocalCalendarTaskException(
-                        403,
-                        "calendar_not_authorized",
-                        "Requested calendar is not authorized for writing.",
-                    )
-                }
-                requestedIds
-            } else {
-                readAllowed
-            }
-        if (searchCalendars.isEmpty()) {
-            throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
-        }
-        val matched =
+        val (matched, writeGrant) =
             if (eventId != null) {
+                val preGrant =
+                    requireAuthorized(
+                        ownership = ownership,
+                        operation = operation,
+                        action = action,
+                        requestedCalendarIds = requestedIds,
+                        writableCalendarIds = realWritableIds,
+                        requestedFields = requestedFields,
+                    )
+                val allowedWritable =
+                    if (preGrant.dataScope.allCalendars) {
+                        realWritableIds
+                    } else {
+                        preGrant.dataScope.calendarIds.intersect(realWritableIds)
+                    }
+                val targetCalendars =
+                    if (requestedIds.isNotEmpty()) {
+                        if (!allowedWritable.containsAll(requestedIds)) {
+                            throw LocalCalendarTaskException(
+                                403,
+                                "calendar_not_authorized",
+                                "Requested calendar is not authorized for writing.",
+                            )
+                        }
+                        requestedIds
+                    } else {
+                        allowedWritable
+                    }
+                if (targetCalendars.isEmpty()) {
+                    throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
+                }
                 val event =
                     backend.getEventById(eventId)
                         ?: throw LocalCalendarTaskException(404, "event_not_found", "Target calendar event was not found.")
-                if (event.calendarId !in searchCalendars) {
+                if (event.calendarId !in targetCalendars) {
                     throw LocalCalendarTaskException(
                         403,
                         "calendar_not_authorized",
@@ -1468,38 +1475,88 @@ internal class PhoneCalendarTaskHandler(
                         "event_id does not match the supplied query.",
                     )
                 }
-                event
+                val scopedGrant =
+                    requireAuthorized(
+                        ownership = ownership,
+                        operation = operation,
+                        action = action,
+                        requestedCalendarIds = setOf(event.calendarId),
+                        writableCalendarIds = realWritableIds,
+                        requestedFields = requestedFields,
+                    )
+                event to scopedGrant
             } else {
+                val readGrant =
+                    requireAuthorized(
+                        ownership = ownership,
+                        operation = MobileOperationType.READ,
+                        action = action,
+                        requestedCalendarIds = requestedIds,
+                        writableCalendarIds = null,
+                        detailLevel = CalendarDetailLevel.FULL_DETAILS,
+                    )
+                val readAllowed =
+                    if (readGrant.dataScope.allCalendars) {
+                        realWritableIds
+                    } else {
+                        readGrant.dataScope.calendarIds.intersect(realWritableIds)
+                    }
+                val searchCalendars =
+                    if (requestedIds.isNotEmpty()) {
+                        if (!readAllowed.containsAll(requestedIds)) {
+                            throw LocalCalendarTaskException(
+                                403,
+                                "calendar_not_authorized",
+                                "Requested calendar is not authorized for writing.",
+                            )
+                        }
+                        requestedIds
+                    } else {
+                        readAllowed
+                    }
+                if (searchCalendars.isEmpty()) {
+                    throw LocalCalendarTaskException(403, "calendar_not_authorized", "No writable calendars are authorized.")
+                }
                 val now = Instant.ofEpochMilli(wallClock())
                 val from = windowStart?.instant ?: now.minus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
                 val until = windowEnd?.instant ?: now.plus(Duration.ofDays(LocalCalendarBridgeProtocol.DEFAULT_FIND_WINDOW_DAYS))
-                val candidates =
+                // Instances.CONTENT_URI returns one row per recurring occurrence sharing the same event.id.
+                // Deduplicate by event ID and resolve recurring series back to the master row before conflict checks.
+                val matchingRows =
                     backend
                         .queryEvents(searchCalendars, from, until, zoneProvider())
                         .filter { it.end.isAfter(from) && it.start.isBefore(until) }
                         .filter { matchesQuery(it, query) }
-                when {
-                    candidates.isEmpty() ->
-                        throw LocalCalendarTaskException(404, "event_not_found", "No matching calendar event found.")
-                    candidates.size > 1 ->
-                        throw LocalCalendarTaskException(
-                            409,
-                            "ambiguous_event_match",
-                            "Multiple events match query; specify event_id or narrow the window.",
-                            candidates.take(20),
-                        )
-                    else -> candidates.single()
-                }
+                val groupedById = matchingRows.groupBy { it.id }
+                val resolved =
+                    when {
+                        groupedById.isEmpty() ->
+                            throw LocalCalendarTaskException(404, "event_not_found", "No matching calendar event found.")
+                        groupedById.size > 1 ->
+                            throw LocalCalendarTaskException(
+                                409,
+                                "ambiguous_event_match",
+                                "Multiple events match query; specify event_id or narrow the window.",
+                                groupedById.values.map { it.first() }.take(20),
+                            )
+                        else -> {
+                            val onlyId = groupedById.keys.single()
+                            val rows = groupedById.getValue(onlyId)
+                            val master = backend.getEventById(onlyId) ?: rows.first()
+                            master
+                        }
+                    }
+                val scopedGrant =
+                    requireAuthorized(
+                        ownership = ownership,
+                        operation = operation,
+                        action = action,
+                        requestedCalendarIds = setOf(resolved.calendarId),
+                        writableCalendarIds = realWritableIds,
+                        requestedFields = requestedFields,
+                    )
+                resolved to scopedGrant
             }
-        val writeGrant =
-            requireAuthorized(
-                ownership = ownership,
-                operation = operation,
-                action = action,
-                requestedCalendarIds = setOf(matched.calendarId),
-                writableCalendarIds = realWritableIds,
-                requestedFields = requestedFields,
-            )
         val recurring = !matched.rrule.isNullOrBlank()
         if (recurring && scope == null) {
             throw LocalCalendarTaskException(

@@ -498,39 +498,49 @@ class PhoneBridgeTest {
             var folderOn = false
             var inForeground = true
             val seenForeground = mutableListOf<Boolean>()
+            val seenUnlocked = mutableListOf<Boolean>()
             var throwUnexpected = false
+            var simulateLockedPolicyDeny = false
             val calendarHandler: (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse =
                 { ownership, req, _ ->
                     if (throwUnexpected) throw IllegalStateException("simulated provider crash")
                     seenForeground.add(ownership.inForeground)
-                    assertEquals(subject, ownership.subject)
-                    assertEquals("A", ownership.taskId)
-                    assertEquals("c", ownership.sessionId)
-                    assertEquals(LocalCalendarBridgeProtocol.CHANNEL, ownership.channel)
-                    when (req.getString("action")) {
-                        "create" -> {
-                            events["e-1"] = req.getString("title")
-                            LocalCalendarResponse(
-                                200,
-                                JSONObject()
-                                    .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
-                                    .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
-                                    .put("created", true)
-                                    .put("event_id", "e-1"),
-                            )
+                    seenUnlocked.add(ownership.screenUnlocked)
+                    if (!ownership.screenUnlocked && simulateLockedPolicyDeny) {
+                        LocalCalendarResponse(
+                            403,
+                            JSONObject().put("error", "Locked denied by grant").put("code", "authorization_required"),
+                        )
+                    } else {
+                        assertEquals(subject, ownership.subject)
+                        assertEquals("A", ownership.taskId)
+                        assertEquals("c", ownership.sessionId)
+                        assertEquals(LocalCalendarBridgeProtocol.CHANNEL, ownership.channel)
+                        when (req.getString("action")) {
+                            "create" -> {
+                                events["e-1"] = req.getString("title")
+                                LocalCalendarResponse(
+                                    200,
+                                    JSONObject()
+                                        .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                                        .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
+                                        .put("created", true)
+                                        .put("event_id", "e-1"),
+                                )
+                            }
+                            "delete" -> {
+                                events.remove(req.getString("event_id"))
+                                LocalCalendarResponse(
+                                    200,
+                                    JSONObject()
+                                        .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                                        .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
+                                        .put("deleted", true)
+                                        .put("silent", true),
+                                )
+                            }
+                            else -> LocalCalendarResponse(400, JSONObject().put("error", "bad"))
                         }
-                        "delete" -> {
-                            events.remove(req.getString("event_id"))
-                            LocalCalendarResponse(
-                                200,
-                                JSONObject()
-                                    .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
-                                    .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
-                                    .put("deleted", true)
-                                    .put("silent", true),
-                            )
-                        }
-                        else -> LocalCalendarResponse(400, JSONObject().put("error", "bad"))
                     }
                 }
 
@@ -658,13 +668,24 @@ class PhoneBridgeTest {
                 calOnly.close()
             }
 
-            // Locked phone returns explicit authorization_required (not 4403/4500).
+            // Locked phone forwards screenUnlocked=false to LocalCalendarBridge instead of blanket-blocking:
+            // explicit allowScreenLocked grants succeed, while unlocked-only grants return authorization_required.
             val lockedCal = makeBridge(hasFolder = false, hasCalendar = true, unlocked = false)
             try {
-                lockedCal.receivePluginRequest(pluginFrame("srq-cal-lock", "create"))
-                val lockedRes = withTimeout(4000) { outputs.receive() }.getJSONObject("result")
-                assertTrue(lockedRes.getBoolean("ok"))
-                assertEquals("authorization_required", lockedRes.getJSONObject("value").getString("code"))
+                simulateLockedPolicyDeny = false
+                lockedCal.receivePluginRequest(pluginFrame("srq-cal-lock-allow", "create"))
+                val allowedRes = withTimeout(4000) { outputs.receive() }.getJSONObject("result")
+                assertTrue(allowedRes.getBoolean("ok"))
+                assertTrue(allowedRes.getJSONObject("value").getBoolean("created"))
+                assertFalse(seenUnlocked.last())
+
+                simulateLockedPolicyDeny = true
+                lockedCal.receivePluginRequest(pluginFrame("srq-cal-lock-deny", "create"))
+                val deniedRes = withTimeout(4000) { outputs.receive() }.getJSONObject("result")
+                assertTrue(deniedRes.getBoolean("ok"))
+                assertEquals("authorization_required", deniedRes.getJSONObject("value").getString("code"))
+                assertFalse(seenUnlocked.last())
+                simulateLockedPolicyDeny = false
             } finally {
                 lockedCal.close()
             }

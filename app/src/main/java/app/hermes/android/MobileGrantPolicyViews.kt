@@ -898,6 +898,7 @@ internal fun MobileGrantPolicyOverview(
                 commitState = GrantEditorCommitState()
                 editingTarget = null
                 revision++
+                onPolicyChanged()
             },
             calendarInfos = effectiveCalendars,
             connectorAvailability = connectorAvailability,
@@ -1261,7 +1262,7 @@ internal fun MobileGrantEditorDialog(
     var selectedOps by remember(seed, capability, localCalendarHandlerEnabled) {
         mutableStateOf(seed?.effectiveSupportedOperations(localCalendarHandlerEnabled) ?: setOf(MobileOperationType.READ))
     }
-    var deleteAlwaysAskOverride by remember(seed, capability) {
+    var deleteAlwaysAskOverride by remember(seed, capability, localCalendarHandlerEnabled) {
         mutableStateOf(
             MobileOperationType.DELETE in supportedOps &&
                 seed?.operationConfirmationOverrides?.get(MobileOperationType.DELETE) == MobileConfirmationMode.ALWAYS_ASK,

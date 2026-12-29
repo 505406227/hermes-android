@@ -123,33 +123,40 @@ def _is_legacy_app_entry(entry):
 def _load_seeded_plugins():
     path = HOME / OWNERSHIP_FILE
     if not path.exists():
-        return set()
+        return set(), False
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
+        return set(), True
     if not isinstance(raw, dict):
-        return set()
+        return set(), True
     seeded = raw.get("seeded_plugins")
+    if seeded is None:
+        return set(), False
     if not isinstance(seeded, list):
-        return set()
-    return {item for item in seeded if isinstance(item, str) and item}
+        return set(), True
+    return {item for item in seeded if isinstance(item, str) and item}, False
 
 
-def _seed_phone_calendar_on_upgrade(cfg, seeded_plugins):
-    if CALENDAR_PLUGIN in seeded_plugins:
+def _seed_phone_calendar_on_upgrade(cfg, seeded_plugins, ledger_corrupt=False):
+    if ledger_corrupt or CALENDAR_PLUGIN in seeded_plugins:
         return seeded_plugins
     plugins_cfg = cfg.get("plugins")
     if not isinstance(plugins_cfg, dict):
         return seeded_plugins
     disabled = plugins_cfg.get("disabled")
+    if disabled is not None and not isinstance(disabled, list):
+        return seeded_plugins
     disabled_set = {item for item in disabled if isinstance(item, str)} if isinstance(disabled, list) else set()
     if CALENDAR_PLUGIN in disabled_set:
         return seeded_plugins | {CALENDAR_PLUGIN}
     enabled = plugins_cfg.get("enabled")
-    if isinstance(enabled, list) and ("phone_documents" in enabled or CONNECTOR_PLUGIN in enabled):
-        if CALENDAR_PLUGIN not in enabled:
-            enabled.append(CALENDAR_PLUGIN)
+    if not isinstance(enabled, list):
+        return seeded_plugins
+    if CALENDAR_PLUGIN in enabled:
+        return seeded_plugins | {CALENDAR_PLUGIN}
+    if "phone_documents" in enabled or CONNECTOR_PLUGIN in enabled:
+        enabled.append(CALENDAR_PLUGIN)
         toolsets_cfg = cfg.get("platform_toolsets")
         if isinstance(toolsets_cfg, dict) and isinstance(toolsets_cfg.get("cli"), list):
             cli_tools = toolsets_cfg["cli"]
@@ -278,7 +285,12 @@ def configure(data):
         if not isinstance(cfg, dict):
             raise ValueError("config")
         # Preserve user edits to platform_toolsets, skills, and plugins across restarts.
-        seeded_plugins = _seed_phone_calendar_on_upgrade(cfg, _load_seeded_plugins())
+        prior_seeded, ledger_corrupt = _load_seeded_plugins()
+        seeded_plugins = (
+            prior_seeded | {CALENDAR_PLUGIN}
+            if ledger_corrupt
+            else _seed_phone_calendar_on_upgrade(cfg, prior_seeded, ledger_corrupt=False)
+        )
         managed_providers, has_ledger = _load_managed_providers()
         allow_legacy = not has_ledger
         existing_raw = cfg.get("custom_providers")
@@ -341,11 +353,12 @@ def configure(data):
         webapp_cfg = {}
         cfg["webapp"] = webapp_cfg
     webapp_cfg["enabled"] = False
+    # Persist seeded_plugins before swapping config.yaml so a failed save never re-enables a user-removed plugin.
+    _save_managed_providers(app_profiles, seeded_plugins)
     tmp = path.with_suffix(".partial")
     with tmp.open("w", encoding="utf-8") as output:
         profile_yaml().dump(cfg, output)
     tmp.replace(path)
-    _save_managed_providers(app_profiles, seeded_plugins)
 
 
 def connect(gateway, diagnostics):

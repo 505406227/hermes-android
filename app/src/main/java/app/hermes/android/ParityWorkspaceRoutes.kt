@@ -4397,6 +4397,9 @@ private fun ParityMobileGrantsRoute(
                         scope.launch {
                             refreshLocalTargets()
                             cancellableRunCatching {
+                                api.nativeGateway.updatePhoneAccess(activeProfile)
+                            }
+                            cancellableRunCatching {
                                 MobileSharingSession(
                                     context = context,
                                     account = account,

@@ -317,6 +317,44 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(saved_docs_off["plugins"]["enabled"], ["hermes-mobile-app-connector", "phone_calendar"])
             self.assertIn("phone_calendar", saved_docs_off["platform_toolsets"]["cli"])
 
+            # Corrupt ledger fails closed (never auto-seeds phone_calendar on either boot 1 or boot 2).
+            ledger.write_text("{corrupt", encoding="utf8")
+            corrupt_cfg = {
+                "platform_toolsets": {"cli": ["todo", "memory", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"]},
+            }
+            cfg.write_text(json.dumps(corrupt_cfg), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_corrupt = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_corrupt["plugins"]["enabled"])
+            self.assertNotIn("phone_calendar", saved_corrupt["platform_toolsets"]["cli"])
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_corrupt_2 = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_corrupt_2["plugins"]["enabled"])
+
+            # Already in plugins.enabled without toolset entry must not re-append to platform_toolsets.cli.
+            ledger.unlink(missing_ok=True)
+            no_toolset = {
+                "platform_toolsets": {"cli": ["todo", "memory", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "phone_calendar", "hermes-mobile-app-connector"]},
+            }
+            cfg.write_text(json.dumps(no_toolset), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_no_toolset = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_no_toolset["platform_toolsets"]["cli"])
+
+            # Non-list plugins.disabled fails closed without enabling phone_calendar.
+            ledger.unlink(missing_ok=True)
+            bad_disabled = {
+                "platform_toolsets": {"cli": ["todo", "memory", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"], "disabled": {"phone_calendar": True}},
+            }
+            cfg.write_text(json.dumps(bad_disabled), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_bad_disabled = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_bad_disabled["plugins"]["enabled"])
+            self.assertNotIn("phone_calendar", saved_bad_disabled["platform_toolsets"]["cli"])
+
     def test_cold_start_preserves_selected_app_provider_b_and_refreshes_transport(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
                 patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):

@@ -452,6 +452,7 @@ internal class PhoneBridge(
         val job: Job,
         val generation: Long,
         val execution: Execution?,
+        val isCalendar: Boolean = false,
     )
 
     private class Execution(
@@ -461,20 +462,29 @@ internal class PhoneBridge(
 
     init {
         val watcher = phoneLock.observe(::locked)
-        val revoke = profileAccess.onRevoked(::locked)
+        val revoke = profileAccess.onRevoked(::profileRevoked)
         supervisor.invokeOnCompletion {
             revoke.dispose()
             watcher.close()
         }
     }
 
-    // Keep the folder selection and socket. Retire every permission issued before
-    // this boundary, including approvals and calls that have not started running.
+    // Keep the folder selection and socket. Retire every non-calendar permission issued before
+    // this boundary, including approvals and calls that have not started running. Calendar calls
+    // honor per-grant `allowScreenLocked` inside LocalCalendarBridge rather than blanket refusal.
     private fun locked() {
         val ended = generation.getAndIncrement()
-        pending.values.filter { it.generation <= ended }.forEach { it.job.cancel() }
+        pending.values.filter { !it.isCalendar && it.generation <= ended }.forEach { it.job.cancel() }
         grants.values.filter { it.generation <= ended }.forEach { it.revoke() }
     }
+
+    private fun profileRevoked() {
+        generation.incrementAndGet()
+        pending.values.forEach { it.job.cancel() }
+        grants.values.forEach { it.revoke() }
+    }
+
+    private fun calendarLive(): Boolean = supervisor.isActive && profileAccess.current && current()
 
     private fun live(ticket: Long): Boolean {
         if (!supervisor.isActive || !profileAccess.current || generation.get() != ticket) return false
@@ -692,10 +702,6 @@ internal class PhoneBridge(
         if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
         if (pending.size >= 24) return error(id, 4403)
         val ticket = generation.get()
-        if (!phoneLock.unlocked()) {
-            locked()
-            return sendCalendarAuthError(id, "authorization_required", "Phone is locked.")
-        }
         val owner =
             scope(sid)
                 ?: return sendCalendarAuthError(id, "authorization_revoked", "Session or task scope is no longer active.")
@@ -711,21 +717,20 @@ internal class PhoneBridge(
                 try {
                     if (scope(sid) != owner ||
                         !protocol.acceptsCalendarRequest(profile, params.opt("profile")) ||
-                        !live(ticket)
+                        !calendarLive()
                     ) {
                         sendCalendarAuthError(id, "authorization_revoked", "Calendar authorization is no longer active.")
                         return@launch
                     }
-                    val body = executeCalendar(owner, payload, ticket)
+                    val body = executeCalendar(owner, payload)
                     currentCoroutineContext().ensureActive()
-                    if (!live(ticket)) throw SecurityException()
+                    if (!calendarLive()) throw SecurityException()
                     val reply = JSONObject().put("ok", true).put("value", body)
                     synchronized(replyLock) {
-                        if (!phoneLock.unlocked()) locked()
                         val valid =
                             pending[id]?.job?.isActive == true &&
                                 profileAccess.current &&
-                                generation.get() == ticket &&
+                                current() &&
                                 scope(sid) == owner
                         if (!valid) throw SecurityException()
                         send(envelope(id).put("result", reply))
@@ -740,7 +745,7 @@ internal class PhoneBridge(
                     error(id, 4500)
                 }
             }
-        pending[id] = Pending(sid, job, ticket, null)
+        pending[id] = Pending(sid, job, ticket, null, isCalendar = true)
         job.invokeOnCompletion {
             pending.remove(id)
             if (!entered.get() && supervisor.isActive) {
@@ -753,7 +758,6 @@ internal class PhoneBridge(
     private fun executeCalendar(
         owner: PhoneCallScope,
         envelope: JSONObject,
-        ticket: Long,
     ): JSONObject {
         val handler =
             calendarHandler
@@ -781,7 +785,7 @@ internal class PhoneBridge(
                 turnEpoch = owner.epoch,
             )
         return handler(ownership, requestJson) {
-            !live(ticket) || scope(owner.session) != owner
+            !calendarLive() || scope(owner.session) != owner
         }.body
     }
 

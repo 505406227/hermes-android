@@ -628,12 +628,16 @@ def _run_client(args, request_client, cancelled, task_id, session_id, call_id) -
             return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
         return _error_dict("timeout", "Calendar read timed out.")
     except Exception as exc:
-        # Per upstream hermes_cli/plugin_rpc.py:25-32,73-79, reason="failed" means
-        # the client handler raised an error and does NOT prove authorization denial.
-        # Mutating calls with uncertain replies must report outcome_unknown.
+        # Per upstream hermes_cli/plugin_rpc.py:25-32,73-79, only no_client / unsupported
+        # prove the request was never dispatched to a client handler. reason="failed" means
+        # the handler raised an error and does NOT prove authorization denial; mutating calls
+        # with uncertain replies must report outcome_unknown.
+        reason = getattr(exc, "reason", None)
+        if reason in ("no_client", "unsupported"):
+            return _error_dict("bridge_unavailable", "Phone calendar is unavailable.")
         if is_mutating:
             return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
-        if getattr(exc, "reason", None) == "failed":
+        if reason == "failed":
             return _error_dict("bridge_error", "Calendar request failed.")
         return _error_dict("bridge_unavailable", "Phone calendar is unavailable.")
     return _sanitize_public_response(result)

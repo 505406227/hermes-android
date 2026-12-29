@@ -418,13 +418,15 @@ internal class MobileGrantStore(
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long = clockWallMs(),
-    ): Boolean = !isRetired(subject) && grantById(subject, grantId)?.isPermittingAt(nowWallMs) == true
+        localCalendarHandlerEnabled: Boolean = false,
+    ): Boolean = !isRetired(subject) && grantById(subject, grantId)?.isPermittingAt(nowWallMs, localCalendarHandlerEnabled) == true
 
     fun consumeOnceGrant(
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long = clockWallMs(),
         onConsumedBeforeNotify: () -> Unit = {},
+        localCalendarHandlerEnabled: Boolean = false,
     ): Boolean {
         val consumed =
             synchronized(lock) {
@@ -433,7 +435,9 @@ internal class MobileGrantStore(
                 val target =
                     record.grants.firstOrNull { it.grantId == grantId && it.subject.matches(subject) }
                         ?: return@synchronized false
-                if (target.duration != MobileGrantDuration.ONCE || !target.isPermittingAt(nowWallMs)) {
+                if (target.duration != MobileGrantDuration.ONCE ||
+                    !target.isPermittingAt(nowWallMs, localCalendarHandlerEnabled)
+                ) {
                     return@synchronized false
                 }
                 val updated =

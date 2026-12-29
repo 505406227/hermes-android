@@ -2105,12 +2105,17 @@ internal class MobileExecutionCoordinator(
                     false
                 } else {
                     val recheckReq = handle.originalRequest.copy(nowWallMs = nowWallMs)
-                    when (val decision = evaluator.evaluate(recheckReq)) {
+                    val localCal =
+                        saved.capability == MobileCapability.CALENDAR && saved.localCalendarMutationsGranted
+                    when (val decision = evaluator.evaluate(recheckReq, localCalendarHandlerEnabled = localCal)) {
                         is MobileGrantDecision.Deny -> true
                         is MobileGrantDecision.AllowAutonomous -> false
                         is MobileGrantDecision.RequireConfirmation ->
                             handle.autonomous ||
-                                (handle.grantId == saved.grantId && !saved.coversRequestAt(recheckReq, nowWallMs)) ||
+                                (
+                                    handle.grantId == saved.grantId &&
+                                        !saved.coversRequestAt(recheckReq, nowWallMs, localCalendarHandlerEnabled = localCal)
+                                ) ||
                                 (
                                     decision.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY &&
                                         recheckReq.capability == MobileCapability.CALENDAR &&
