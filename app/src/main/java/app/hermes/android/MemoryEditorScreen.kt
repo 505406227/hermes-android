@@ -1308,11 +1308,10 @@ private fun ExternalMemoryProviderSheet(
                                 singleLine = field.kind != "json",
                                 enabled = !busy,
                                 modifier =
-                                    if (field.isSecret) {
-                                        Modifier.fillMaxWidth().semantics { password() }
-                                    } else {
-                                        Modifier.fillMaxWidth()
-                                    },
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .then(if (field.isSecret) Modifier.semantics { password() } else Modifier)
+                                        .blockSecretCopyCut(active = field.isSecret),
                             )
                         }
                     }

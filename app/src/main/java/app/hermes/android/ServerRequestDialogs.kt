@@ -618,7 +618,12 @@ internal fun ServerRequestPromptDialog(
                     label = { Text("验证码 / 2FA") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-code-input").semantics { password() },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("server-request-vault-code-input")
+                            .semantics { password() }
+                            .blockSecretCopyCut(),
                 )
             }
         }

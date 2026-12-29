@@ -27,7 +27,7 @@ internal fun Modifier.blockSecretCopyCut(active: Boolean = true): Modifier {
             when {
                 key == Key.Copy || key == Key.Cut -> true
                 (event.isCtrlPressed || event.isMetaPressed) &&
-                    (key == Key.C || key == Key.X || key == Key.Insert) -> true
+                    (key == Key.C || key == Key.X || key == Key.Insert || key == Key.NumPadInsert) -> true
                 event.isShiftPressed && key == Key.Delete -> true
                 else -> false
             }

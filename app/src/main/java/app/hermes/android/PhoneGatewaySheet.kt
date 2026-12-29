@@ -1072,16 +1072,13 @@ internal fun PhoneGatewaySheet(
                                     problem = null
                                 }
                             }
-                            OutlinedTextField(
+                            PhoneLocalApiKeyField(
                                 value = secret,
                                 onValueChange = {
-                                    secret = sanitizeSingleLineSecretInput(it)
+                                    secret = it
                                     problem = null
                                 },
-                                singleLine = true,
-                                label = {
-                                    Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
-                                },
+                                reuse = reuse,
                                 isError = invalidKey,
                                 supportingText =
                                     if (invalidKey) {
@@ -1095,19 +1092,6 @@ internal fun PhoneGatewaySheet(
                                         null
                                     },
                                 shape = fieldShape,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .testTag("local-key")
-                                        .semantics { password() }
-                                        .blockSecretCopyCut(),
-                                keyboardOptions =
-                                    KeyboardOptions(
-                                        keyboardType = KeyboardType.Password,
-                                        autoCorrectEnabled = false,
-                                        imeAction = ImeAction.Done,
-                                    ),
                             )
                             if (endpoint != null) {
                                 Text(
@@ -1735,27 +1719,11 @@ internal fun PhoneLocalSetupPreview(
                         },
                         customize = { form = form.toggleDetails() },
                     )
-                    OutlinedTextField(
+                    PhoneLocalApiKeyField(
                         value = secret,
-                        onValueChange = { secret = sanitizeSingleLineSecretInput(it) },
-                        singleLine = true,
-                        label = {
-                            Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
-                        },
+                        onValueChange = { secret = it },
+                        reuse = reuse,
                         shape = fieldShape,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .testTag("local-key")
-                                .semantics { password() }
-                                .blockSecretCopyCut(),
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                autoCorrectEnabled = false,
-                                imeAction = ImeAction.Done,
-                            ),
                     )
                 } else {
                     PhoneAccountProviderList(
@@ -1778,4 +1746,39 @@ internal fun PhoneLocalSetupPreview(
             }
         }
     }
+}
+
+@Composable
+internal fun PhoneLocalApiKeyField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    reuse: Boolean,
+    shape: RoundedCornerShape,
+    isError: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(sanitizeSingleLineSecretInput(it)) },
+        singleLine = true,
+        label = {
+            Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
+        },
+        isError = isError,
+        supportingText = supportingText,
+        shape = shape,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("local-key")
+                .semantics { password() }
+                .blockSecretCopyCut(),
+        keyboardOptions =
+            KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Done,
+            ),
+    )
 }

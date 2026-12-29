@@ -440,7 +440,7 @@
   - **Local Gateway (`PhoneGatewaySheet.kt` + `PhoneAccountLogin.kt`, `R28`)**:
     - Unified `ConnectionHeader` (`本机` | `远端` segmented control).
     - **Real Device-Code OAuth (`PhoneAccountLogin.kt`)**: Displays `AccountChallenge.code` with `IS_SENSITIVE` clipboard copy and launches external system browser (`Intent.ACTION_VIEW` + `CATEGORY_BROWSABLE`) — never an in-app browser.
-    - **Security**: Applies `WindowManager.LayoutParams.FLAG_SECURE` whenever an API key or OAuth challenge is active, uses `OutlinedSecureTextField` (excluded from saved state/logs), auto-discovers models (`binding.discover`) with manual fallback, and shows `"管理模型服务 / 停止运行"` when active.
+    - **Security**: Applies `WindowManager.LayoutParams.FLAG_SECURE` whenever an API key or OAuth challenge is active, uses value-based `OutlinedTextField` (excluded from saved state/logs) with `PasswordVisualTransformation()`, `.semantics { password() }`, and `.blockSecretCopyCut()` (via shared `PhoneLocalApiKeyField` for `local-key`) instead of `OutlinedSecureTextField` due to the Compose Foundation `1.13.1` `BasicSecureTextField` `EditableText` masking bug, auto-discovers models (`binding.discover`) with manual fallback, and shows `"管理模型服务 / 停止运行"` when active.
   - **Remote Login (`NousLoginScreen.kt`, `HermesNativeAuth.kt`, `HermesLoginProtocol.kt`, `MainActivity.kt`)**:
     - Dynamically probes `GET /api/auth/providers` (`discoverProviders`) — only shows `Nous`/`密码` switcher if server actually advertises both.
     - Launches **system external browser** (`Intent.ACTION_VIEW`) for Nous OAuth PKCE (strictly separate from GeckoView `EmbeddedBrowser.kt`, preserving system browser passkeys/cookies and isolating credentials).

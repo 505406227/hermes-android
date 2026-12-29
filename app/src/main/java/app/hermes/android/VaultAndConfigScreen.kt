@@ -507,7 +507,11 @@ internal fun VaultAndConfigScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().semantics { password() },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .semantics { password() }
+                                .blockSecretCopyCut(),
                     )
                 }
             },
@@ -1333,7 +1337,11 @@ private fun VaultEntryEditorDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().semantics { password() },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { password() }
+                            .blockSecretCopyCut(),
                 )
                 OutlinedTextField(
                     value = url,
@@ -1386,7 +1394,11 @@ private fun EnvVarEditorDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().semantics { password() },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { password() }
+                            .blockSecretCopyCut(),
                 )
             }
         },
@@ -1547,7 +1559,11 @@ private fun WebhookRouteEditorDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().semantics { password() },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { password() }
+                            .blockSecretCopyCut(),
                 )
                 if (errors.isNotEmpty()) {
                     Text(

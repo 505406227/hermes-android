@@ -1256,7 +1256,11 @@ private fun CatalogSetupDialog(
                     clearResult()
                     apiKey = it
                 },
-                Modifier.fillMaxWidth().testTag("catalog-api-key").semantics { password() },
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("catalog-api-key")
+                    .semantics { password() }
+                    .blockSecretCopyCut(),
                 enabled = !busy,
                 label = { Text(if (local) "API 密钥（可选）" else "API 密钥") },
                 supportingText = { Text(route.keyEnv) },
@@ -1466,7 +1470,10 @@ private fun CustomEndpointEditorDialog(
                 if (it.isNotBlank()) clearSavedKey = false
                 clearProbe()
             },
-            Modifier.fillMaxWidth().semantics { password() },
+            Modifier
+                .fillMaxWidth()
+                .semantics { password() }
+                .blockSecretCopyCut(),
             enabled = !busy,
             label = { Text("API 密钥") },
             supportingText = {
@@ -1663,7 +1670,10 @@ private fun OAuthSessionDialog(
                     code = it
                     problem = null
                 },
-                Modifier.fillMaxWidth().semantics { password() },
+                Modifier
+                    .fillMaxWidth()
+                    .semantics { password() }
+                    .blockSecretCopyCut(),
                 enabled = !busy,
                 label = { Text("授权码或回调地址") },
                 singleLine = true,

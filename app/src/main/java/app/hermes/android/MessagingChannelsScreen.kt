@@ -953,11 +953,10 @@ private fun EnvVarFieldRow(
                     KeyboardOptions.Default
                 },
             modifier =
-                if (field.isPassword) {
-                    Modifier.fillMaxWidth().semantics { password() }
-                } else {
-                    Modifier.fillMaxWidth()
-                },
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (field.isPassword) Modifier.semantics { password() } else Modifier)
+                    .blockSecretCopyCut(active = field.isPassword),
         )
         Row(
             modifier = Modifier.fillMaxWidth(),

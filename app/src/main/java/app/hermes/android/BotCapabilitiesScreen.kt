@@ -750,7 +750,11 @@ private fun AddRemoteMcpDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                             singleLine = true,
                             enabled = !busy,
-                            modifier = Modifier.fillMaxWidth().semantics { password() },
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .semantics { password() }
+                                    .blockSecretCopyCut(),
                         )
                     }
                 } else {
@@ -792,7 +796,11 @@ private fun AddRemoteMcpDialog(
                         minLines = 2,
                         maxLines = 4,
                         enabled = !busy,
-                        modifier = if (showEnv) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().semantics { password() },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .then(if (!showEnv) Modifier.semantics { password() } else Modifier)
+                                .blockSecretCopyCut(active = !showEnv),
                     )
                 }
             }

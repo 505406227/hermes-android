@@ -507,7 +507,11 @@ private fun ToolsetConfigSheet(
                                             ),
                                         singleLine = true,
                                         enabled = !busy,
-                                        modifier = Modifier.fillMaxWidth().semantics { password() },
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .semantics { password() }
+                                                .blockSecretCopyCut(),
                                     )
                                 }
                             }

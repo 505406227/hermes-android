@@ -1080,7 +1080,11 @@ private fun GatewayConnectionEditorDialog(
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    modifier = Modifier.fillMaxWidth().semantics { password() },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { password() }
+                            .blockSecretCopyCut(),
                 )
                 if (initial.id != null && initial.keepExistingToken && token.isBlank()) {
                     Row(
