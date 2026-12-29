@@ -4335,25 +4335,27 @@ private fun ParityMobileGrantsRoute(
     var enrollmentRefreshTick by remember { mutableIntStateOf(0) }
     var showPairingPanel by remember(activeProfile) { mutableStateOf(false) }
     val subject =
-        remember(api.origin, api.phone, dashboardAccount, activeProfile, enrollmentRefreshTick, registrationRevision, mobileGrantStore) {
+        remember(api.origin, dashboardAccount, activeProfile, enrollmentRefreshTick, registrationRevision) {
             resolveEnrolledMobileGrantSubject(context, api, dashboardAccount, activeProfile)
-                ?: if (api.phone != null && dashboardAccount != null) {
-                    resolveLocalCalendarGrantSubject(
-                        owner = dashboardAccount.storage.identity,
-                        profile = activeProfile,
-                        serverOrigin =
-                            api.origin
-                                .toString()
-                                .trimEnd('/'),
-                        store = mobileGrantStore,
-                    )
-                } else {
-                    null
-                }
+        }
+    val localCalendarSubject =
+        remember(api.origin, api.phone, dashboardAccount, activeProfile, subject) {
+            if (subject == null && api.phone != null && dashboardAccount != null) {
+                localCalendarFallbackSubject(
+                    owner = dashboardAccount.storage.identity,
+                    profile = activeProfile,
+                    serverOrigin =
+                        api.origin
+                            .toString()
+                            .trimEnd('/'),
+                )
+            } else {
+                null
+            }
         }
     var availableCalendars by remember(activeProfile) { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
     var availableFolderRoots by remember(dashboardAccount, activeProfile) { mutableStateOf<List<String>>(emptyList()) }
-    var policySyncJob by remember(subject) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var policySyncJob by remember(subject, localCalendarSubject) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     suspend fun refreshLocalTargets() {
         availableCalendars =
@@ -4388,6 +4390,17 @@ private fun ParityMobileGrantsRoute(
     }
 
     LaunchedEffect(subject, dashboardAccount, activeProfile, enrollmentRefreshTick, showPairingPanel, resume) {
+        if (subject != null && api.phone != null) {
+            val migrated =
+                withContext(Dispatchers.IO) {
+                    cancellableRunCatching {
+                        consolidateLocalCalendarGrantsIntoEnrolled(mobileGrantStore, mobileCoordinator, subject)
+                    }.getOrDefault(0)
+                }
+            if (migrated > 0) {
+                cancellableRunCatching { api.nativeGateway.updatePhoneAccess(activeProfile) }
+            }
+        }
         refreshLocalTargets()
     }
 
@@ -4442,6 +4455,26 @@ private fun ParityMobileGrantsRoute(
                 store = mobileGrantStore,
                 coordinator = mobileCoordinator,
             )
+            if (localCalendarSubject != null) {
+                LocalCalendarOnlyGrantsSection(
+                    subject = localCalendarSubject,
+                    store = mobileGrantStore,
+                    coordinator = mobileCoordinator,
+                    availableCalendars = availableCalendars,
+                    activeTaskId = activeTaskId,
+                    activeSessionId = sessionId,
+                    onPolicyChanged = {
+                        policySyncJob?.cancel()
+                        policySyncJob =
+                            scope.launch {
+                                refreshLocalTargets()
+                                cancellableRunCatching {
+                                    api.nativeGateway.updatePhoneAccess(activeProfile)
+                                }
+                            }
+                    },
+                )
+            }
             SettingsNoticeCard(
                 text = "当前 Bot（$activeProfileLabel）尚未完成手机配对。完成本机配对后，还可管理日历、提醒、通讯录、健康、定位等自主授权策略。",
                 tone = HermesBadgeTone.Warning,

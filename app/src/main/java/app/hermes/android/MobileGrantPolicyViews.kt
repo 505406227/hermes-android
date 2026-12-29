@@ -750,7 +750,25 @@ internal fun MobileGrantPolicyOverview(
                         if (confirmRevokeAll) {
                             confirmRevokeAll = false
                             val now = nowWallMs()
-                            val revokeError = runCatching { coordinator.revokeSubject(subject, now) }.exceptionOrNull()
+                            val revokeError =
+                                runCatching {
+                                    coordinator.revokeSubject(subject, now)
+                                    if (localCalendarHandlerEnabled) {
+                                        val fallback =
+                                            localCalendarFallbackSubject(
+                                                subject.accountIdentity,
+                                                subject.botProfile,
+                                                subject.normalizedOrigin,
+                                            )
+                                        if (fallback.deviceId != subject.deviceId &&
+                                            store
+                                                .activeGrantsFor(fallback, now)
+                                                .any { it.capability == MobileCapability.CALENDAR }
+                                        ) {
+                                            coordinator.revokeCapability(fallback, MobileCapability.CALENDAR, now)
+                                        }
+                                    }
+                                }.exceptionOrNull()
                             if (revokeError != null) {
                                 changeIssue = revokeFailureMessage(revokeError)
                                 revision++
@@ -762,6 +780,7 @@ internal fun MobileGrantPolicyOverview(
                             }
                             clearAndReleaseStagedFolderRoots(now, savedGrant = null)
                             revision++
+                            onPolicyChanged()
                         } else {
                             confirmRevokeAll = true
                         }
@@ -879,6 +898,21 @@ internal fun MobileGrantPolicyOverview(
                         } else {
                             coordinator.revokeCapability(subject, capability, now)
                         }
+                        if (localCalendarHandlerEnabled && capability == MobileCapability.CALENDAR) {
+                            val fallback =
+                                localCalendarFallbackSubject(
+                                    subject.accountIdentity,
+                                    subject.botProfile,
+                                    subject.normalizedOrigin,
+                                )
+                            if (fallback.deviceId != subject.deviceId &&
+                                store
+                                    .activeGrantsFor(fallback, now)
+                                    .any { it.capability == MobileCapability.CALENDAR }
+                            ) {
+                                coordinator.revokeCapability(fallback, MobileCapability.CALENDAR, now)
+                            }
+                        }
                     }.exceptionOrNull()
                 if (revokeError != null) {
                     val message = revokeFailureMessage(revokeError)
@@ -910,6 +944,224 @@ internal fun MobileGrantPolicyOverview(
                 pickedFolderRoots = (pickedFolderRoots + pickedUri).distinct()
             },
             saveError = commitState.lastError,
+        )
+    }
+}
+
+/**
+ * Calendar-only grant section for unpaired on-device users (`api.phone != null`).
+ *
+ * Strictly scoped to the deterministic local-calendar subject so existing unpaired
+ * `InlinePhoneControlSwitchRow`, file access, and `MobileSharingPanel` UX remain untouched and
+ * no other capabilities are exposed before pairing (#1297).
+ */
+@Composable
+internal fun LocalCalendarOnlyGrantsSection(
+    subject: MobileGrantSubject,
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator,
+    availableCalendars: List<DeviceCalendar> = emptyList(),
+    activeTaskId: String? = null,
+    activeSessionId: String? = null,
+    nowWallMs: () -> Long = System::currentTimeMillis,
+    onPolicyChanged: () -> Unit = {},
+) {
+    SelfAppControlGuard.ProtectScreen()
+
+    val context = LocalContext.current
+    var revision by remember(subject) { mutableIntStateOf(0) }
+    var editing by remember(subject) { mutableStateOf(false) }
+    var editingGrant by remember(subject) { mutableStateOf<MobileCapabilityGrant?>(null) }
+    var saveError by remember(subject) { mutableStateOf<String?>(null) }
+    var liveCalendars by remember(subject) { mutableStateOf<List<MobileCalendarInfo>>(emptyList()) }
+
+    DisposableEffect(store, subject) {
+        val sub =
+            store.addListener { changed ->
+                if (changed == null || changed.matches(subject)) {
+                    revision++
+                }
+            }
+        onDispose { sub.close() }
+    }
+
+    val currentNow = nowWallMs()
+    val storeUnreadable = remember(subject, revision) { store.isUnreadable(subject) }
+    val calendarGrants =
+        remember(subject, revision, currentNow) {
+            store
+                .activeGrantsFor(subject, currentNow)
+                .filter { it.capability == MobileCapability.CALENDAR }
+        }
+    val primary = calendarGrants.firstOrNull { it.duration == MobileGrantDuration.DENY } ?: calendarGrants.firstOrNull()
+    val permissionController =
+        rememberMobileGrantPermissionController(
+            probeHealthConnect = false,
+            folderOwner = subject.accountIdentity,
+            folderProfile = subject.botProfile,
+            folderSiteKey = subject.normalizedOrigin,
+            persistOnPick = false,
+        )
+
+    LaunchedEffect(context, permissionController.snapshot.calendarReadGranted) {
+        liveCalendars =
+            if (permissionController.snapshot.calendarReadGranted) {
+                withContext(Dispatchers.IO) {
+                    runCatching { AndroidCalendarProviderBackend(context).listCalendars(includeReadOnly = true) }
+                        .getOrDefault(emptyList())
+                }
+            } else {
+                emptyList()
+            }
+    }
+
+    val effectiveCalendars =
+        remember(liveCalendars, availableCalendars) {
+            if (liveCalendars.isNotEmpty()) {
+                liveCalendars
+            } else {
+                availableCalendars.map { cal ->
+                    MobileCalendarInfo(
+                        id = cal.id.toString(),
+                        providerId = cal.id,
+                        title = cal.name,
+                        accountName = "",
+                        accountType = "",
+                        writable = true,
+                    )
+                }
+            }
+        }
+
+    val statusBadge: Pair<String, HermesBadgeTone>? =
+        when {
+            primary == null -> null
+            primary.duration == MobileGrantDuration.DENY -> "已禁止" to HermesBadgeTone.Danger
+            primary.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled = true) ->
+                "旧规则" to HermesBadgeTone.Warning
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.CALENDAR,
+                selectedOperations = primary.effectiveSupportedOperations(localCalendarHandlerEnabled = true),
+                dataScope = primary.dataScope,
+                allowBackground = primary.allowBackground,
+                snapshot = permissionController.snapshot,
+            ).any { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED } ->
+                "去授权" to HermesBadgeTone.Warning
+            primary.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE -> "已开启" to HermesBadgeTone.Success
+            else -> "按需确认" to HermesBadgeTone.Primary
+        }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("local-calendar-only-grants-section"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SettingsSectionHeader("本机日历授权")
+        if (storeUnreadable) {
+            SettingsNoticeCard(
+                text = "本机日历授权记录已损坏，当前已停用修改。请前往「手机共享」页手动重置后再重新授权。",
+                tone = HermesBadgeTone.Warning,
+            )
+        }
+        SettingsSegmentedGroup {
+            ProfileSettingsRow(
+                title = MobileCapability.CALENDAR.label,
+                value =
+                    if (primary != null) {
+                        formatCompactGrantedSummary(
+                            MobileCapability.CALENDAR,
+                            primary,
+                            currentNow,
+                            localCalendarHandlerEnabled = true,
+                        )
+                    } else {
+                        shortCapabilityHint(MobileCapability.CALENDAR, localCalendarHandlerEnabled = true)
+                    },
+                iconRes = capabilityIcon(MobileCapability.CALENDAR),
+                index = 0,
+                count = 1,
+                trailing =
+                    statusBadge?.let { (label, tone) ->
+                        {
+                            HermesBadge(
+                                text = label,
+                                tone = tone,
+                                tabular = false,
+                            )
+                        }
+                    },
+                modifier = Modifier.testTag("local-calendar-only-grant-row"),
+                onClick = {
+                    if (!storeUnreadable) {
+                        saveError = null
+                        editingGrant = primary
+                        editing = true
+                    }
+                },
+            )
+        }
+        saveError?.let { msg ->
+            SettingsNoticeCard(msg, tone = HermesBadgeTone.Warning)
+        }
+    }
+
+    if (editing) {
+        MobileGrantEditorDialog(
+            subject = subject,
+            capability = MobileCapability.CALENDAR,
+            existing = editingGrant,
+            availableCalendars = availableCalendars,
+            calendarInfos = effectiveCalendars,
+            activeTaskId = activeTaskId,
+            activeSessionId = activeSessionId,
+            nowWallMs = nowWallMs(),
+            localCalendarHandlerEnabled = true,
+            osPermissionSnapshot = permissionController.snapshot,
+            onRequestPermissionAction = permissionController.dispatch,
+            permissionNotice = permissionController.lastNotice,
+            saveError = saveError,
+            onDismiss = {
+                saveError = null
+                editingGrant = null
+                editing = false
+            },
+            onSave = { updated ->
+                val now = nowWallMs()
+                val res =
+                    runCatching {
+                        coordinator.updateGrant(updated, now)
+                    }
+                val err = res.exceptionOrNull()
+                if (err != null) {
+                    saveError = err.message?.takeIf(String::isNotBlank) ?: "保存日历授权失败，请重试。"
+                } else {
+                    saveError = null
+                    editingGrant = null
+                    editing = false
+                    revision++
+                    onPolicyChanged()
+                }
+            },
+            onRevoke = {
+                val now = nowWallMs()
+                val revokeId = editingGrant?.grantId
+                val revokeErr =
+                    runCatching {
+                        if (revokeId != null) {
+                            coordinator.revokeGrant(subject, revokeId, now)
+                        } else {
+                            coordinator.revokeCapability(subject, MobileCapability.CALENDAR, now)
+                        }
+                    }.exceptionOrNull()
+                if (revokeErr != null) {
+                    saveError = revokeFailureMessage(revokeErr)
+                } else {
+                    saveError = null
+                    editingGrant = null
+                    editing = false
+                    revision++
+                    onPolicyChanged()
+                }
+            },
         )
     }
 }

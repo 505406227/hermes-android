@@ -547,6 +547,164 @@ class PhoneBridgeTest {
     }
 
     @Test
+    fun unpairedLocalCalendarGrantConsolidatesIntoPairedSubjectWithoutSplitBrainOrCrossOriginLeak() {
+        val nowMs = 1_767_000_000_000L
+        val owner = "acct-journey"
+        val profile = "rose"
+        val localOrigin = "https://phone.local"
+        val otherOrigin = "https://other.example"
+        val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        val coordinator = MobileExecutionCoordinator(store, clockWallMs = { nowMs })
+
+        // 1. Unpaired local-calendar grant + an unrelated grant on a different origin.
+        val fallbackSubject = localCalendarFallbackSubject(owner, profile, localOrigin)
+        val otherOriginSubject = localCalendarFallbackSubject(owner, profile, otherOrigin)
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "local-pre-pair",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.UPDATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "other-origin-cal",
+                subject = otherOriginSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-other"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+            ),
+        )
+        assertEquals(
+            fallbackSubject,
+            resolveActiveCalendarSubject(owner, profile, localOrigin, store, nowMs, localCalendarHandlerEnabled = true),
+        )
+
+        // 2. First pair occurs with a distinct deviceId and its own calendar grant.
+        val pairedSubject = MobileGrantSubject(localOrigin, owner, "paired-dev-99", profile)
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "paired-cal-1",
+                subject = pairedSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.DELETE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        // Before consolidation runs, resolveActiveCalendarSubject must NOT return null (no singleOrNull split-brain).
+        assertEquals(
+            pairedSubject,
+            resolveActiveCalendarSubject(owner, profile, localOrigin, store, nowMs, localCalendarHandlerEnabled = true),
+        )
+
+        // Consolidate pre-existing fallback calendar grant into pairedSubject.
+        val migrated = consolidateLocalCalendarGrantsIntoEnrolled(store, coordinator, pairedSubject, nowMs)
+        assertEquals(1, migrated)
+        assertTrue(store.activeGrantsFor(fallbackSubject, nowMs).isEmpty())
+        val pairedGrants = store.activeGrantsFor(pairedSubject, nowMs)
+        assertEquals(setOf("local-pre-pair", "paired-cal-1"), pairedGrants.mapTo(mutableSetOf()) { it.grantId })
+        val movedGrant = pairedGrants.single { it.grantId == "local-pre-pair" }
+        assertTrue(movedGrant.localCalendarMutationsGranted)
+        assertEquals(MobileConfirmationMode.ALWAYS_ASK, movedGrant.confirmationMode)
+        // Zero cross-origin leak: other.example grant stays untouched.
+        assertEquals(1, store.activeGrantsFor(otherOriginSubject, nowMs).size)
+
+        // 3. Revoke all on pairedSubject removes both the migrated pre-existing grant and the newly paired grant.
+        coordinator.revokeSubject(pairedSubject, nowMs + 10L)
+        assertTrue(store.activeGrantsFor(pairedSubject, nowMs + 10L).isEmpty())
+        assertTrue(store.activeGrantsFor(fallbackSubject, nowMs + 10L).isEmpty())
+        assertNull(
+            resolveActiveCalendarSubject(owner, profile, localOrigin, store, nowMs + 10L, localCalendarHandlerEnabled = true),
+        )
+        // Other-origin grant still intact.
+        assertEquals(1, store.activeGrantsFor(otherOriginSubject, nowMs + 10L).size)
+
+        // 4. Reopen consolidation is idempotent and never revives revoked grants.
+        assertEquals(0, consolidateLocalCalendarGrantsIntoEnrolled(store, coordinator, pairedSubject, nowMs + 20L))
+        assertTrue(store.activeGrantsFor(pairedSubject, nowMs + 20L).isEmpty())
+        assertEquals(1, store.activeGrantsFor(otherOriginSubject, nowMs + 20L).size)
+    }
+
+    @Test
+    fun consolidateLocalCalendarGrantsPreservesDenyAndResolvesCollidingGrantId() {
+        val nowMs = 1_767_000_000_000L
+        val owner = "acct-collision"
+        val profile = "rose"
+        val localOrigin = "https://phone.local"
+        val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        val coordinator = MobileExecutionCoordinator(store, clockWallMs = { nowMs })
+        val fallbackSubject = localCalendarFallbackSubject(owner, profile, localOrigin)
+        val pairedSubject = MobileGrantSubject(localOrigin, owner, "paired-dev-100", profile)
+
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "shared-cal-id",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-legacy"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "legacy-deny",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.DELETE),
+                dataScope = MobileDataScope(allCalendars = true, calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.DENY,
+                createdAtWallMs = nowMs - 1_500L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "shared-cal-id",
+                subject = pairedSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-paired"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+            ),
+        )
+
+        val migrated = consolidateLocalCalendarGrantsIntoEnrolled(store, coordinator, pairedSubject, nowMs)
+        assertEquals(2, migrated)
+        assertTrue(store.activeGrantsFor(fallbackSubject, nowMs).isEmpty())
+        val migratedId = "migrated-shared-cal-id-${fallbackSubject.deviceId.take(8)}"
+        val pairedGrants = store.activeGrantsFor(pairedSubject, nowMs)
+        assertEquals(setOf("shared-cal-id", migratedId, "legacy-deny"), pairedGrants.mapTo(mutableSetOf()) { it.grantId })
+        assertEquals(setOf("cal-paired"), pairedGrants.single { it.grantId == "shared-cal-id" }.dataScope.calendarIds)
+        assertEquals(setOf("cal-legacy"), pairedGrants.single { it.grantId == migratedId }.dataScope.calendarIds)
+        assertEquals(MobileGrantDuration.DENY, pairedGrants.single { it.grantId == "legacy-deny" }.duration)
+
+        // Revoking pairedSubject clears original, renamed collision, and DENY grants together.
+        coordinator.revokeSubject(pairedSubject, nowMs + 10L)
+        assertTrue(store.activeGrantsFor(pairedSubject, nowMs + 10L).isEmpty())
+        assertEquals(0, consolidateLocalCalendarGrantsIntoEnrolled(store, coordinator, pairedSubject, nowMs + 20L))
+    }
+
+    @Test
     fun calendarPluginRequestLifecycleAndIndependentRevocation() =
         runBlocking {
             val roster = PhoneProfileGrants().apply { retain(listOf("rose")) }

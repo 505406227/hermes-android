@@ -140,6 +140,7 @@ internal fun resolveActiveCalendarSubject(
     store: MobileGrantStore,
     nowWallMs: Long = System.currentTimeMillis(),
     localCalendarHandlerEnabled: Boolean = false,
+    preferredDeviceId: String? = null,
 ): MobileGrantSubject? {
     val normalizedOrigin = serverOrigin?.trim()?.removeSuffix("/")?.takeIf { it.isNotBlank() }
     val matching =
@@ -151,16 +152,48 @@ internal fun resolveActiveCalendarSubject(
                     it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs, localCalendarHandlerEnabled)
                 }
         }
-    return matching.singleOrNull()
+    if (matching.isEmpty()) return null
+    if (matching.size == 1) return matching.single()
+    if (!preferredDeviceId.isNullOrBlank()) {
+        matching.firstOrNull { it.deviceId == preferredDeviceId }?.let { return it }
+    }
+    if (normalizedOrigin != null) {
+        val fallbackId = localCalendarDeterministicDeviceId(normalizedOrigin, owner, profile)
+        matching.firstOrNull { it.deviceId != fallbackId }?.let { return it }
+    }
+    return matching.firstOrNull()
 }
 
 internal fun calendarDeviceIdForSubject(subject: MobileGrantSubject): String =
     subject.deviceId.takeIf(String::isNotBlank) ?: phoneTextDigest("calendar\u0000${subject.storageKey()}").take(32)
 
+internal fun localCalendarDeterministicDeviceId(
+    serverOrigin: String,
+    owner: String,
+    profile: String,
+): String {
+    val normalizedOrigin = serverOrigin.trim().removeSuffix("/")
+    return phoneTextDigest("local-calendar\u0000$normalizedOrigin\u0000$owner\u0000$profile").take(32)
+}
+
+internal fun localCalendarFallbackSubject(
+    owner: String,
+    profile: String,
+    serverOrigin: String,
+): MobileGrantSubject {
+    val normalizedOrigin = serverOrigin.trim().removeSuffix("/")
+    return MobileGrantSubject(
+        serverOrigin = normalizedOrigin,
+        accountIdentity = owner,
+        deviceId = localCalendarDeterministicDeviceId(normalizedOrigin, owner, profile),
+        botProfile = profile,
+    )
+}
+
 /**
  * Resolves or provisions the deterministic local on-device [MobileGrantSubject] so unpaired
- * on-device calendar-only users (`api.phone != null`) can configure grants directly in the normal
- * Grants UI without `CONNECTOR_V2` pairing, matching [resolveActiveCalendarSubject] identically.
+ * on-device calendar-only users (`api.phone != null`) can configure calendar grants without
+ * `CONNECTOR_V2` pairing, matching [resolveActiveCalendarSubject] identically.
  */
 internal fun resolveLocalCalendarGrantSubject(
     owner: String,
@@ -185,13 +218,58 @@ internal fun resolveLocalCalendarGrantSubject(
                 subject.botProfile == profile &&
                 subject.normalizedOrigin == normalizedOrigin
         }?.let { return it }
-    val deviceId = phoneTextDigest("local-calendar\u0000$normalizedOrigin\u0000$owner\u0000$profile").take(32)
-    return MobileGrantSubject(
-        serverOrigin = normalizedOrigin,
-        accountIdentity = owner,
-        deviceId = deviceId,
-        botProfile = profile,
-    )
+    return localCalendarFallbackSubject(owner, profile, normalizedOrigin)
+}
+
+/**
+ * Consolidates pre-existing `CALENDAR` grants (including `DENY` rules) stored under the unpaired
+ * deterministic fallback subject into the newly paired [enrolledSubject] for the exact same
+ * `(accountIdentity, botProfile, normalizedOrigin)`, preventing invisible old grants, split-brain
+ * routing, or cross-origin leakage.
+ */
+internal fun consolidateLocalCalendarGrantsIntoEnrolled(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator,
+    enrolledSubject: MobileGrantSubject,
+    nowWallMs: Long = System.currentTimeMillis(),
+): Int {
+    val owner = enrolledSubject.accountIdentity
+    val profile = enrolledSubject.botProfile
+    val origin = enrolledSubject.normalizedOrigin
+    val fallbackDeviceId = localCalendarDeterministicDeviceId(origin, owner, profile)
+    if (enrolledSubject.deviceId == fallbackDeviceId) return 0
+    val legacySubjects =
+        store.registeredSubjects().filter { candidate ->
+            candidate.accountIdentity == owner &&
+                candidate.botProfile == profile &&
+                candidate.normalizedOrigin == origin &&
+                candidate.deviceId == fallbackDeviceId
+        }
+    if (legacySubjects.isEmpty()) return 0
+    var migrated = 0
+    for (legacy in legacySubjects) {
+        val activeCalendarGrants =
+            store
+                .activeGrantsFor(legacy, nowWallMs)
+                .filter { it.capability == MobileCapability.CALENDAR }
+        for (grant in activeCalendarGrants) {
+            val targetGrantId =
+                if (store.grantById(enrolledSubject, grant.grantId) == null) {
+                    grant.grantId
+                } else {
+                    "migrated-${grant.grantId}-${legacy.deviceId.take(8)}"
+                }
+            store.upsert(
+                grant.copy(
+                    grantId = targetGrantId,
+                    subject = enrolledSubject,
+                ),
+            )
+            coordinator.revokeGrant(legacy, grant.grantId, nowWallMs)
+            migrated++
+        }
+    }
+    return migrated
 }
 
 internal interface PhoneExecution {
