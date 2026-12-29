@@ -1096,7 +1096,12 @@ internal fun PhoneGatewaySheet(
                                     },
                                 shape = fieldShape,
                                 visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() }.blockSecretCopyCut(),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .testTag("local-key")
+                                        .semantics { password() }
+                                        .blockSecretCopyCut(),
                                 keyboardOptions =
                                     KeyboardOptions(
                                         keyboardType = KeyboardType.Password,
@@ -1739,7 +1744,12 @@ internal fun PhoneLocalSetupPreview(
                         },
                         shape = fieldShape,
                         visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() }.blockSecretCopyCut(),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("local-key")
+                                .semantics { password() }
+                                .blockSecretCopyCut(),
                         keyboardOptions =
                             KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
