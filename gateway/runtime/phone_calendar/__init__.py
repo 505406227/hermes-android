@@ -1,9 +1,7 @@
 """Local Android calendar tool registered through the standard Hermes plugin API.
 
-This plugin routes requests exclusively through the embedded gateway's live,
-revocable task-bound device route (``route_for_task(kwargs.get("task_id"))`` on
-``LOCAL_CALENDAR_BRIDGE``). It is not exposed through ``CONNECTOR_V2`` and has
-no standalone port or process-level bearer bypass.
+Routes calls through ``route_for_task(kwargs.get("task_id"))`` and reads the
+active call ID strictly from ``approval.context.current_tool_call_id()``.
 """
 from . import events
 

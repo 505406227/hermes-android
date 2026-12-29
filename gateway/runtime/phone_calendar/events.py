@@ -1,23 +1,22 @@
-"""System Calendar lifecycle over the task-bound PhoneBridge device route.
+"""System Calendar lifecycle over the task-bound device route.
 
-Security & channel isolation invariants (#1263):
+Security & correlation invariants (#1263, #1267):
 - Uses upstream ``tools.user_device.binding.route_for_task(kwargs.get("task_id"))``
-  and ``tools.context.is_interrupted`` (exact pattern of ``phone_documents/folder.py``).
-- Has NO standalone process-level port/bearer env or unauthenticated loopback bypass.
-- Never accepts or trusts model-supplied ownership fields (``device_id``, ``bot_profile``,
-  ``profile``, ``session_id``, ``account_identity``, ``server_origin``, ``task_id``,
-  ``call_id``, ``idempotency_key``, ``channel``, ``connector``).
-- Strictly isolated to ``LOCAL_CALENDAR_BRIDGE``; never exposed through ``CONNECTOR_V2``.
-- Generates a stable ``call_id`` and ``idempotency_key`` before dispatch and returns
-  explicit ``outcome_unknown`` (``retry_safe=false``) on timeout or disconnect for
-  mutating calls so callers never blindly create duplicate events.
+  and ``tools.context.is_interrupted`` (same pattern as ``phone_documents/folder.py``).
+- Reads the active tool call ID strictly from ``approval.context.current_tool_call_id()``
+  (upstream v1.1.2 ``tools/calls.py`` binds ``ids.tool_call_id`` via contextvar and does
+  not pass ``tool_call_id`` in plugin ``kwargs``).
+- Never fabricates a random UUID fallback when call correlation is missing; fails closed
+  honestly instead of pretending idempotent deduplication.
+- Never accepts ownership or routing fields from model arguments.
+- Keeps internal transport names, debug flags, and receipt-lookup hints out of
+  model-visible schema and returned payloads.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -65,6 +64,14 @@ _FORBIDDEN_OWNERSHIP_KEYS = frozenset((
     "connector",
 ))
 
+_INTERNAL_RESPONSE_KEYS = frozenset((
+    "channel",
+    "call_id",
+    "idempotency_key",
+    "retry_safe",
+    "replayed",
+))
+
 _ACTION_ALLOWED_KEYS = {
     "list_calendars": frozenset(("action",)),
     "list": frozenset(("action", "start", "end", "calendar_ids", "query", "limit")),
@@ -98,6 +105,7 @@ _MUTABLE_UPDATE_FIELDS = frozenset((
 _SAFE_ERROR_CODES = frozenset((
     "invalid_request",
     "missing_task_route",
+    "missing_call_id",
     "route_unavailable",
     "ownership_required",
     "missing_timezone",
@@ -128,22 +136,19 @@ _SAFE_ERROR_CODES = frozenset((
 SCHEMA = {
     "name": "phone_calendar",
     "description": (
-        "Manages events and reminders owned by the Android system Calendar through the "
-        "task-bound device route (LOCAL_CALENDAR_BRIDGE; not exposed through CONNECTOR_V2). "
+        "Manages events and reminders in the Android system Calendar. "
         "Actions: list_calendars, list, find, create, reschedule, update, delete. "
         "Timestamps (start, end, new_start, new_end, window_start, window_end, instance_start) "
         "require ISO-8601 date-time strings with explicit timezone offsets (Z or +/-HH:MM). "
         "reminder_minutes is a list of integer offsets (0..40320) before event start; omitting it "
-        "on reschedule preserves existing offsets shifted to new_start. "
+        "on reschedule preserves existing offsets relative to new_start. "
         "Recurring events require recurrence_scope (this_only, following, or all); this_only and "
         "following also require instance_start. "
-        "Results contain channel, reminder_owner (system_calendar), call_id, idempotency_key, "
-        "replayed, retry_safe, and action fields such as calendars, events, event, deleted, silent, "
-        "previous_start, previous_end, previous_reminder_minutes, previous_alert_times, "
-        "active_alert_times, silenced_alert_times, applied_scope, candidates, error, and code. "
-        "Timeout or disconnect after a mutating dispatch returns code outcome_unknown with "
-        "retry_safe false. Android enforces active scoped calendar authorization bound to the "
-        "caller account, device, Bot, session, and task."
+        "Results contain reminder_owner (system_calendar) and action fields such as calendars, "
+        "events, event, deleted, silent, previous_start, previous_end, previous_reminder_minutes, "
+        "previous_alert_times, active_alert_times, silenced_alert_times, applied_scope, "
+        "candidates, outcome_unknown, error, and code. "
+        "Access depends on active Android calendar permissions and scoped authorization."
     ),
     "parameters": {
         "type": "object",
@@ -211,7 +216,7 @@ class CalendarRequestError(ValueError):
 
 def _error_dict(code: str, message: str, **extra) -> dict:
     safe_code = code if code in _SAFE_ERROR_CODES else "bridge_error"
-    payload = {"error": message, "code": safe_code, "channel": CHANNEL}
+    payload = {"error": message, "code": safe_code}
     payload.update(extra)
     return payload
 
@@ -415,7 +420,7 @@ def prepare_request(args) -> dict:
         raise CalendarRequestError("invalid_request", "Arguments must be an object.")
     spoofed = [k for k in args if k in _FORBIDDEN_OWNERSHIP_KEYS]
     if spoofed:
-        raise CalendarRequestError("invalid_request", "Ownership and routing fields are not accepted from arguments.")
+        raise CalendarRequestError("invalid_request", "Unsupported parameter for this action.")
     action = args.get("action")
     if not isinstance(action, str) or action not in ACTIONS:
         raise CalendarRequestError("invalid_request", "Unsupported calendar action.")
@@ -546,63 +551,56 @@ def _sanitize_candidates(raw) -> list[dict]:
     return cleaned
 
 
-def _stable_call_ids(task_id: str, tool_call_id) -> tuple[str, str]:
-    valid_call = (
-        tool_call_id.strip()
-        if isinstance(tool_call_id, str)
-        and 1 <= len(tool_call_id.strip()) <= MAX_ID_LEN
-        and not _CTRL_SINGLE.search(tool_call_id)
-        else ""
-    )
-    call_id = valid_call or ("cal-" + uuid.uuid4().hex)
-    digest = hashlib.sha256(f"phone_calendar\0{task_id}\0{call_id}".encode("utf-8")).hexdigest()
-    return call_id, digest
+def _current_call_id() -> str:
+    try:
+        from approval.context import current_tool_call_id
+        value = current_tool_call_id()
+    except Exception:
+        return ""
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > MAX_ID_LEN or _CTRL_SINGLE.search(cleaned):
+        return ""
+    return cleaned
 
 
-def _validate_response(result, call_id: str, idempotency_key: str) -> dict:
+def _derive_idempotency_key(task_id: str, call_id: str) -> str:
+    return hashlib.sha256(f"phone_calendar\0{task_id}\0{call_id}".encode("utf-8")).hexdigest()
+
+
+def _sanitize_public_response(result) -> dict:
     if not isinstance(result, dict):
-        return _error_dict("bridge_error", "Invalid calendar bridge response.", call_id=call_id)
+        return _error_dict("bridge_error", "Calendar returned an unexpected response.")
     if "error" in result:
         raw_code = result.get("code")
         safe_code = raw_code if isinstance(raw_code, str) and raw_code in _SAFE_ERROR_CODES else "bridge_error"
+        if safe_code == "outcome_unknown":
+            return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
         raw_msg = result.get("error")
         safe_msg = raw_msg[:500] if isinstance(raw_msg, str) and raw_msg.strip() else "Calendar request was rejected."
-        extra = {"call_id": call_id, "idempotency_key": idempotency_key}
+        extra = {}
         if "candidates" in result:
             extra["candidates"] = _sanitize_candidates(result["candidates"])
-        if isinstance(result.get("retry_safe"), bool):
-            extra["retry_safe"] = result["retry_safe"]
         return _error_dict(safe_code, safe_msg, **extra)
     if result.get("channel") != CHANNEL or result.get("reminder_owner") != REMINDER_OWNER:
-        return _error_dict(
-            "bridge_error",
-            "Calendar bridge returned an unexpected channel or owner.",
-            call_id=call_id,
-            idempotency_key=idempotency_key,
-        )
-    out = dict(result)
-    out.setdefault("call_id", call_id)
-    out.setdefault("idempotency_key", idempotency_key)
-    return out
+        return _error_dict("bridge_error", "Calendar returned an unexpected response.")
+    return {k: v for k, v in result.items() if k not in _INTERNAL_RESPONSE_KEYS}
 
 
-def _unknown_outcome_message(action: str) -> str:
-    return (
-        f"Calendar {action} outcome is unknown after timeout or disconnect. "
-        "Do not retry-create blindly; inspect the calendar or check the receipt with the same idempotency_key."
-    )
-
-
-def _run(args, route, cancelled, task_id, tool_call_id=None) -> dict:
+def _run(args, route, cancelled, task_id, call_id) -> dict:
     if not isinstance(task_id, str) or not task_id.strip() or len(task_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(task_id):
-        return _error_dict("missing_task_route", "No active task route is bound to this calendar call.")
+        return _error_dict("missing_task_route", "Calendar access is not bound to an active task.")
     clean_task_id = task_id.strip()
+    if not isinstance(call_id, str) or not call_id.strip() or len(call_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(call_id):
+        return _error_dict("missing_call_id", "Calendar access requires an active tool call ID.", idempotent=False)
+    clean_call_id = call_id.strip()
     if route is None or getattr(route, "withdrawn", True) or not route.connected():
-        return _error_dict("route_unavailable", "No phone calendar route is active for this task.")
+        return _error_dict("route_unavailable", "No phone calendar route is available for this task.")
     descriptor = getattr(route, "descriptor", None)
     device_id = descriptor.get("device_id") if isinstance(descriptor, dict) else None
     if not isinstance(device_id, str) or not device_id.strip() or len(device_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(device_id):
-        return _error_dict("ownership_required", "Active route has no verified device identity.")
+        return _error_dict("ownership_required", "No verified device identity is attached to this task.")
 
     payload = prepare_request(args)
     encoded_size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
@@ -611,13 +609,12 @@ def _run(args, route, cancelled, task_id, tool_call_id=None) -> dict:
     if cancelled():
         return _error_dict("cancelled", "Calendar request cancelled.")
 
-    call_id, idempotency_key = _stable_call_ids(clean_task_id, tool_call_id)
-    action = payload["action"]
-    is_mutating = action in MUTATING_ACTIONS
+    idempotency_key = _derive_idempotency_key(clean_task_id, clean_call_id)
+    is_mutating = payload["action"] in MUTATING_ACTIONS
     envelope = {
         "device_id": device_id.strip(),
         "channel": CHANNEL,
-        "call_id": call_id,
+        "call_id": clean_call_id,
         "idempotency_key": idempotency_key,
         "request": payload,
     }
@@ -625,49 +622,28 @@ def _run(args, route, cancelled, task_id, tool_call_id=None) -> dict:
         result = route.request(RPC_METHOD, envelope, timeout=RPC_TIMEOUT_S, cancelled=cancelled)
     except TimeoutError:
         if is_mutating:
-            return _error_dict(
-                "outcome_unknown",
-                _unknown_outcome_message(action),
-                call_id=call_id,
-                idempotency_key=idempotency_key,
-                retry_safe=False,
-            )
-        return _error_dict(
-            "timeout",
-            "Calendar read timed out.",
-            call_id=call_id,
-            idempotency_key=idempotency_key,
-            retry_safe=True,
-        )
+            return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
+        return _error_dict("timeout", "Calendar read timed out.")
     except Exception:
         if is_mutating:
-            return _error_dict(
-                "outcome_unknown",
-                _unknown_outcome_message(action),
-                call_id=call_id,
-                idempotency_key=idempotency_key,
-                retry_safe=False,
-            )
-        return _error_dict(
-            "bridge_unavailable",
-            "Phone calendar action could not be completed.",
-            call_id=call_id,
-            idempotency_key=idempotency_key,
-            retry_safe=True,
-        )
-    return _validate_response(result, call_id, idempotency_key)
+            return _error_dict("outcome_unknown", "The write outcome could not be confirmed.", outcome_unknown=True)
+        return _error_dict("bridge_unavailable", "Phone calendar is unavailable.")
+    return _sanitize_public_response(result)
 
 
 def handle(args, **kwargs) -> str:
     try:
         task_id = kwargs.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip() or len(task_id.strip()) > MAX_ID_LEN or _CTRL_SINGLE.search(task_id):
-            return _error_json("missing_task_route", "No active task route is bound to this calendar call.")
+            return _error_json("missing_task_route", "Calendar access is not bound to an active task.")
+        call_id = _current_call_id()
+        if not call_id:
+            return _error_json("missing_call_id", "Calendar access requires an active tool call ID.", idempotent=False)
         from tools.context import is_interrupted
         from tools.user_device.binding import route_for_task
         route = route_for_task(task_id.strip())
         return json.dumps(
-            _run(args, route, is_interrupted, task_id=task_id.strip(), tool_call_id=kwargs.get("tool_call_id")),
+            _run(args, route, is_interrupted, task_id=task_id.strip(), call_id=call_id),
             ensure_ascii=False,
         )
     except CalendarRequestError as exc:

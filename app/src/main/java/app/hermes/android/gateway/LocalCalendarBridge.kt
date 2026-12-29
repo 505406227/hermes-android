@@ -473,7 +473,7 @@ internal class PhoneCalendarTaskHandler(
                 LocalCalendarClaimResult.AlreadyInFlight ->
                     return outcomeUnknownResponse(
                         ownership,
-                        "Calendar $action is already in flight for this idempotency_key. Do not retry-create blindly.",
+                        "A matching calendar request is already in flight.",
                     )
                 is LocalCalendarClaimResult.PreviousUnknown ->
                     return outcomeUnknownResponse(ownership, claim.message)
@@ -506,7 +506,7 @@ internal class PhoneCalendarTaskHandler(
         } catch (err: LocalCalendarTaskException) {
             if (isMutating) {
                 if (commitAttempted.get() && !committed.get()) {
-                    val unknownMsg = "Calendar $action outcome is unknown after commit attempt. Do not retry-create blindly."
+                    val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
                     return outcomeUnknownResponse(ownership, unknownMsg)
                 }
@@ -516,7 +516,7 @@ internal class PhoneCalendarTaskHandler(
         } catch (_: UnsupportedOperationException) {
             if (isMutating) {
                 if (commitAttempted.get()) {
-                    val unknownMsg = "Calendar $action outcome is unknown after unsupported operation. Do not retry-create blindly."
+                    val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
                     return outcomeUnknownResponse(ownership, unknownMsg)
                 }
@@ -531,7 +531,7 @@ internal class PhoneCalendarTaskHandler(
         } catch (_: IllegalArgumentException) {
             if (isMutating) {
                 if (commitAttempted.get()) {
-                    val unknownMsg = "Calendar $action outcome is unknown after invalid commit state. Do not retry-create blindly."
+                    val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
                     return outcomeUnknownResponse(ownership, unknownMsg)
                 }
@@ -541,7 +541,7 @@ internal class PhoneCalendarTaskHandler(
         } catch (_: IllegalStateException) {
             if (isMutating) {
                 if (commitAttempted.get() && !committed.get()) {
-                    val unknownMsg = "Calendar $action outcome is unknown after interruption. Do not retry-create blindly."
+                    val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
                     return outcomeUnknownResponse(ownership, unknownMsg)
                 }
@@ -551,7 +551,7 @@ internal class PhoneCalendarTaskHandler(
         } catch (_: Exception) {
             if (isMutating) {
                 if (commitAttempted.get()) {
-                    val unknownMsg = "Calendar $action outcome is unknown after provider failure. Do not retry-create blindly."
+                    val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
                     return outcomeUnknownResponse(ownership, unknownMsg)
                 }
@@ -563,7 +563,7 @@ internal class PhoneCalendarTaskHandler(
 
     private fun validateOwnership(ownership: LocalCalendarOwnership): LocalCalendarResponse? {
         if (ownership.channel != LocalCalendarBridgeProtocol.CHANNEL) {
-            return errorResponse(403, "origin_forbidden", "Unsupported calendar bridge channel.", ownership)
+            return errorResponse(403, "origin_forbidden", "Calendar request rejected.", ownership)
         }
         val ids = listOf(ownership.sessionId, ownership.taskId, ownership.callId, ownership.idempotencyKey)
         if (ids.any { it.isBlank() || it.length > LocalCalendarBridgeProtocol.MAX_ID_LEN || it.any(Char::isISOControl) }) {
@@ -1752,6 +1752,7 @@ internal class PhoneCalendarTaskHandler(
             JSONObject()
                 .put("error", message)
                 .put("code", "outcome_unknown")
+                .put("outcome_unknown", true)
                 .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
                 .put("call_id", ownership.callId)
                 .put("idempotency_key", ownership.idempotencyKey)

@@ -1,5 +1,5 @@
 name: phone_calendar
 version: "1.0.0"
-description: Task-bound local Android calendar event and reminder lifecycle tool over PhoneBridge.
+description: Android system Calendar events and reminders.
 provides_tools:
   - phone_calendar
