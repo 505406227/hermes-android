@@ -383,7 +383,7 @@ class AutonomousLongTask300sDeviceTest {
     }
 
     @Test
-    fun autonomousForwardProgressTurnCompletesWithZeroInteractionsAndPersistedReceipt() =
+    fun autonomousForwardProgressTurnCompletesWithZeroInteractionsAndPersistedReceipt(): Unit =
         runBlocking {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val prefsName = "long-task-checkpoint-${UUID.randomUUID()}"
@@ -506,7 +506,7 @@ class AutonomousLongTask300sDeviceTest {
         }
 
     @Test
-    fun stallTriggersReadOnlyReceiptCheckWithoutAutoResend() =
+    fun stallTriggersReadOnlyReceiptCheckWithoutAutoResend(): Unit =
         runBlocking {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val prefsName = "long-task-stall-${UUID.randomUUID()}"
@@ -577,7 +577,7 @@ class AutonomousLongTask300sDeviceTest {
         }
 
     @Test
-    fun explicitStopSendsInterruptCancelsCleanlyAndRetainsPartialTextAndCheckpoint() =
+    fun explicitStopSendsInterruptCancelsCleanlyAndRetainsPartialTextAndCheckpoint(): Unit =
         runBlocking {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val prefsName = "long-task-stop-${UUID.randomUUID()}"
@@ -672,7 +672,7 @@ class AutonomousLongTask300sDeviceTest {
         }
 
     @Test
-    fun revocationBlocksPreSubmitAndHostCancelRetainsStateWithoutAutoResend() =
+    fun revocationBlocksPreSubmitAndHostCancelRetainsStateWithoutAutoResend(): Unit =
         runBlocking {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val prefsName = "long-task-revoke-${UUID.randomUUID()}"
@@ -762,7 +762,7 @@ class AutonomousLongTask300sDeviceTest {
         }
 
     @Test
-    fun disconnectRetainsCheckpointAndReconnectsReadOnlyWithoutAutoResend() =
+    fun disconnectRetainsCheckpointAndReconnectsReadOnlyWithoutAutoResend(): Unit =
         runBlocking {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val prefsName = "long-task-disconnect-${UUID.randomUUID()}"
@@ -867,7 +867,7 @@ class AutonomousLongTask300sDeviceTest {
         }
 
     @Test
-    fun unknownWriteErrorKeepsUncertainCheckpointAndBlocksAutomaticResend() =
+    fun unknownWriteErrorKeepsUncertainCheckpointAndBlocksAutomaticResend(): Unit =
         runBlocking {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val prefsName = "long-task-unknown-${UUID.randomUUID()}"

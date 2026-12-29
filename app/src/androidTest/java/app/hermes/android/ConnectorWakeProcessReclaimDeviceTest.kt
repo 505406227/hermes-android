@@ -571,7 +571,7 @@ class ConnectorWakeProcessReclaimDeviceTest {
         phoneLock: PhoneLock,
         clockWallMs: () -> Long,
     ): ConnectorBackgroundBinding? {
-        // Simulate process death by dropping in-memory binding/runtime refs while preserving disk state.
+        // Drop in-memory binding/runtime refs while preserving persisted disk state (in-process reload).
         MobileConnectorBackgroundRegistry.clearBinding(clearPersisted = false)
         return MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(
             context = fixture.app,
