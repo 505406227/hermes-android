@@ -138,3 +138,13 @@ class RuntimePayloadTest(unittest.TestCase):
         self.pack(self.files + [self.files[-1]])
         with self.assertRaisesRegex(ValueError, "Unexpected"):
             verify(self.archive)
+
+    def test_mobile_files_and_source_archive_include_phone_calendar(self):
+        import source_archive
+
+        expected_plugin = {"__init__.py", "plugin.yaml", "events.py"}
+        runtime_paths = {path for path, _, _ in mobile_files()}
+        archive_paths = {path for path, _ in source_archive.local_sources()}
+        for name in expected_plugin:
+            self.assertIn(f"app/plugins/phone_calendar/{name}", runtime_paths)
+            self.assertIn(f"gateway/runtime/phone_calendar/{name}", archive_paths)
