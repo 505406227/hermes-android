@@ -12,6 +12,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -437,6 +438,7 @@ internal data class AccountPlanOverview(
 
 internal enum class IdempotencyPendingKind {
     RETRYABLE_REFUSAL,
+    IN_FLIGHT_UNCONFIRMED,
     AMBIGUOUS_UNCONFIRMED,
     TRACKED_CHARGE_PENDING,
     UPGRADE_REQUIRES_ACTION,
@@ -454,8 +456,16 @@ internal data class TrackedIdempotencyEntry(
 
 private val verificationPendingKinds =
     setOf(
+        IdempotencyPendingKind.IN_FLIGHT_UNCONFIRMED,
         IdempotencyPendingKind.AMBIGUOUS_UNCONFIRMED,
         IdempotencyPendingKind.TRACKED_CHARGE_PENDING,
+        IdempotencyPendingKind.UPGRADE_REQUIRES_ACTION,
+    )
+
+private val unconfirmedWritePendingKinds =
+    setOf(
+        IdempotencyPendingKind.IN_FLIGHT_UNCONFIRMED,
+        IdempotencyPendingKind.AMBIGUOUS_UNCONFIRMED,
         IdempotencyPendingKind.UPGRADE_REQUIRES_ACTION,
     )
 
@@ -467,9 +477,10 @@ internal class BillingPendingVerificationStore(
 
     fun load(): String? = prefs.getString("pending_entries", null)
 
-    fun save(snapshot: String) {
-        prefs.edit().putString("pending_entries", snapshot).apply()
-    }
+    fun save(snapshot: String): Boolean =
+        runCatching {
+            prefs.edit().putString("pending_entries", snapshot).commit()
+        }.getOrDefault(false)
 }
 
 /**
@@ -479,8 +490,60 @@ internal class BillingPendingVerificationStore(
 internal class BillingIdempotencyCoordinator(
     private val keyGenerator: () -> String = { UUID.randomUUID().toString() },
     private val onChanged: ((String) -> Unit)? = null,
+    private val persist: ((String) -> Boolean)? = null,
 ) {
     private val entries = LinkedHashMap<String, TrackedIdempotencyEntry>()
+    private val settledChargeIds = LinkedHashSet<String>()
+    private val settledKeys = LinkedHashSet<String>()
+
+    private fun recordBounded(
+        set: LinkedHashSet<String>,
+        value: String,
+        limit: Int = 256,
+    ) {
+        set.remove(value)
+        set.add(value)
+        while (set.size > limit) {
+            val oldest = set.iterator()
+            if (oldest.hasNext()) {
+                oldest.next()
+                oldest.remove()
+            } else {
+                break
+            }
+        }
+    }
+
+    private fun settledChargeToken(
+        subjectKey: String,
+        chargeId: String,
+    ): String = "${subjectKey.trim()}|charge_id:${chargeId.trim()}"
+
+    private fun settledKeyToken(
+        subjectKey: String,
+        key: String,
+    ): String = "${subjectKey.trim()}|settled_key:${key.trim()}"
+
+    fun isChargeTerminal(
+        chargeId: String,
+        subjectKey: String? = null,
+    ): Boolean {
+        val cleanId = chargeId.trim()
+        if (cleanId.isEmpty()) return false
+        return if (subjectKey == null) {
+            settledChargeIds.any { it.endsWith("|charge_id:$cleanId") }
+        } else {
+            settledChargeIds.contains(settledChargeToken(subjectKey, cleanId))
+        }
+    }
+
+    fun isKeySettled(
+        key: String,
+        subjectKey: String = "",
+    ): Boolean {
+        val cleanKey = key.trim()
+        return cleanKey.isNotEmpty() && settledKeys.contains(settledKeyToken(subjectKey, cleanKey))
+    }
 
     private fun fp(
         subjectKey: String,
@@ -488,8 +551,14 @@ internal class BillingIdempotencyCoordinator(
         target: String,
     ): String = "${subjectKey.trim()}|$action:$target"
 
-    private fun notifyChanged() {
-        onChanged?.invoke(encodePendingSnapshot())
+    private fun notifyChanged(): Boolean {
+        val snapshot = encodePendingSnapshot()
+        val writer = persist
+        if (writer != null) {
+            return runCatching { writer.invoke(snapshot) }.getOrDefault(false)
+        }
+        onChanged?.invoke(snapshot)
+        return true
     }
 
     fun encodePendingSnapshot(): String {
@@ -569,6 +638,145 @@ internal class BillingIdempotencyCoordinator(
         }
     }
 
+    fun pendingUnconfirmedWritesFor(subjectKey: String): List<TrackedIdempotencyEntry> {
+        val cleanSubject = subjectKey.trim()
+        return entries.values.filter {
+            it.pendingKind in unconfirmedWritePendingKinds &&
+                it.subjectKey == cleanSubject
+        }
+    }
+
+    fun hasPendingWriteMatchingScope(
+        serverLabel: String?,
+        serverUserId: String?,
+        botKey: String?,
+        action: String,
+        target: String,
+        requireNonBlankOrgId: Boolean = false,
+    ): Boolean {
+        val cleanServer = serverLabel?.trim().orEmpty()
+        val cleanUser = serverUserId?.trim().orEmpty()
+        val cleanBot = botKey?.trim().orEmpty()
+        val prefix = "$cleanServer\u001f$cleanUser\u001f"
+        return entries.values.any { entry ->
+            if (entry.pendingKind !in verificationPendingKinds) return@any false
+            if (entry.action != action || entry.target != target) return@any false
+            if (!entry.subjectKey.startsWith(prefix)) return@any false
+            val parts = entry.subjectKey.split("\u001f")
+            if (requireNonBlankOrgId && parts.getOrNull(2).orEmpty().isEmpty()) return@any false
+            val entryBot = parts.getOrNull(5).orEmpty()
+            cleanBot.isEmpty() || entryBot.isEmpty() || entryBot == cleanBot
+        }
+    }
+
+    fun pendingOrgNameOnlyEntriesForScope(
+        serverLabel: String?,
+        serverUserId: String?,
+        botKey: String?,
+        orgName: String? = null,
+        action: String? = null,
+        target: String? = null,
+    ): List<TrackedIdempotencyEntry> {
+        val cleanServer = serverLabel?.trim().orEmpty()
+        val cleanUser = serverUserId?.trim().orEmpty()
+        val cleanBot = botKey?.trim().orEmpty()
+        val cleanOrgName = orgName?.trim().orEmpty()
+        return entries.values.filter { entry ->
+            if (entry.pendingKind !in verificationPendingKinds) return@filter false
+            if (action != null && entry.action != action) return@filter false
+            if (target != null && entry.target != target) return@filter false
+            val parts = entry.subjectKey.split("\u001f")
+            if (parts.getOrNull(0).orEmpty() != cleanServer) return@filter false
+            if (parts.getOrNull(1).orEmpty() != cleanUser) return@filter false
+            if (parts.getOrNull(2).orEmpty().isNotEmpty()) return@filter false
+            val entryOrgName = parts.getOrNull(3).orEmpty()
+            if (entryOrgName.isEmpty()) return@filter false
+            if (cleanOrgName.isNotEmpty() && !entryOrgName.equals(cleanOrgName, ignoreCase = true)) return@filter false
+            parts.getOrNull(5).orEmpty() == cleanBot
+        }
+    }
+
+    fun adoptPendingOrgNameEntries(
+        serverLabel: String?,
+        serverUserId: String?,
+        botKey: String?,
+        orgName: String?,
+        targetSubjectKey: String,
+        expectedOrgName: String? = null,
+    ): Boolean {
+        val cleanOrgName = orgName?.trim().orEmpty()
+        val cleanExpectedOrgName = expectedOrgName?.trim().orEmpty()
+        val cleanTarget = targetSubjectKey.trim()
+        if (cleanOrgName.isEmpty() || cleanTarget.isEmpty()) return false
+        // Never auto-migrate by a bill/org name that conflicts with the authoritative subscription org name (#1160).
+        if (cleanExpectedOrgName.isNotEmpty() && !cleanOrgName.equals(cleanExpectedOrgName, ignoreCase = true)) {
+            return false
+        }
+        val cleanServer = serverLabel?.trim().orEmpty()
+        val cleanUser = serverUserId?.trim().orEmpty()
+        val cleanBot = botKey?.trim().orEmpty()
+        val targetParts = cleanTarget.split("\u001f")
+        if (targetParts.getOrNull(0).orEmpty() != cleanServer) return false
+        if (targetParts.getOrNull(1).orEmpty() != cleanUser) return false
+        if (targetParts.getOrNull(2).orEmpty().isEmpty()) return false
+        if (targetParts.getOrNull(5).orEmpty() != cleanBot) return false
+        val legacySubjectKey =
+            if (cleanBot.isEmpty()) {
+                listOf(cleanServer, cleanUser, "", cleanOrgName).joinToString("\u001f")
+            } else {
+                listOf(cleanServer, cleanUser, "", cleanOrgName, "", cleanBot).joinToString("\u001f")
+            }
+        if (legacySubjectKey == cleanTarget) return false
+        var changed = false
+        for ((oldFp, entry) in entries.entries.toList()) {
+            if (entry.subjectKey != legacySubjectKey || entry.pendingKind !in verificationPendingKinds) continue
+            val newFp = fp(cleanTarget, entry.action, entry.target)
+            if (entries.containsKey(newFp)) continue
+            entries.remove(oldFp)
+            entries[newFp] = entry.copy(subjectKey = cleanTarget)
+            changed = true
+        }
+        if (changed) notifyChanged()
+        return changed
+    }
+
+    fun recordWriteDispatchedPending(
+        action: String,
+        target: String,
+        key: String,
+        subjectKey: String = "",
+    ): Boolean {
+        val cleanSubject = subjectKey.trim()
+        val cleanKey = key.trim()
+        // Never re-pend an idempotency key belonging to an already-settled order (#1146).
+        if (cleanKey.isNotEmpty() && isKeySettled(cleanKey, cleanSubject)) {
+            return false
+        }
+        val fingerprint = fp(cleanSubject, action, target)
+        val existing = entries[fingerprint]
+        if (existing?.pendingKind == IdempotencyPendingKind.TRACKED_CHARGE_PENDING && !existing.chargeId.isNullOrBlank()) {
+            return true
+        }
+        val preservedKey = cleanKey.takeIf { it.isNotEmpty() } ?: existing?.key ?: keyGenerator()
+        entries[fingerprint] =
+            TrackedIdempotencyEntry(
+                action = action,
+                target = target,
+                key = preservedKey,
+                pendingKind = IdempotencyPendingKind.IN_FLIGHT_UNCONFIRMED,
+                subjectKey = cleanSubject,
+            )
+        if (!notifyChanged()) {
+            if (existing != null) {
+                entries[fingerprint] = existing
+            } else {
+                entries.remove(fingerprint)
+            }
+            return false
+        }
+        return true
+    }
+
     fun keyFor(
         action: String,
         target: String,
@@ -593,11 +801,23 @@ internal class BillingIdempotencyCoordinator(
         chargeId: String,
         echoedKey: String? = null,
         subjectKey: String = "",
-    ) {
+        expectedKey: String? = null,
+    ): Boolean {
         val cleanSubject = subjectKey.trim()
         val fingerprint = fp(cleanSubject, action, target)
         val existing = entries[fingerprint]
-        val preservedKey = echoedKey?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.key ?: keyGenerator()
+        val cleanExpectedKey = expectedKey?.trim()?.takeIf(String::isNotEmpty)
+        val cleanEchoedKey = echoedKey?.trim()?.takeIf(String::isNotEmpty)
+        // Never resurrect or re-pend a cleared settled charge or settled key (#1146).
+        if (isChargeTerminal(chargeId, cleanSubject)) return false
+        if (cleanExpectedKey != null && isKeySettled(cleanExpectedKey, cleanSubject)) return false
+        if (cleanEchoedKey != null && isKeySettled(cleanEchoedKey, cleanSubject)) return false
+        // Never let a late callback from an older request overwrite or downgrade the active key (#1139).
+        if (existing != null) {
+            if (cleanExpectedKey != null && existing.key != cleanExpectedKey) return false
+            if (cleanExpectedKey == null && cleanEchoedKey != null && existing.key != cleanEchoedKey) return false
+        }
+        val preservedKey = cleanEchoedKey ?: existing?.key ?: cleanExpectedKey ?: keyGenerator()
         entries[fingerprint] =
             TrackedIdempotencyEntry(
                 action = action,
@@ -608,21 +828,31 @@ internal class BillingIdempotencyCoordinator(
                 subjectKey = cleanSubject,
             )
         notifyChanged()
+        return true
     }
 
     fun recordChargeTerminal(
         chargeId: String,
         subjectKey: String? = null,
     ) {
+        val cleanId = chargeId.trim()
+        if (cleanId.isEmpty()) return
         val cleanSubject = subjectKey?.trim()
         var removed = false
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next().value
-            if (entry.chargeId == chargeId && (cleanSubject == null || entry.subjectKey == cleanSubject)) {
+            if (entry.chargeId == cleanId && (cleanSubject == null || entry.subjectKey == cleanSubject)) {
+                recordBounded(settledChargeIds, settledChargeToken(entry.subjectKey, cleanId))
+                if (entry.key.isNotBlank()) {
+                    recordBounded(settledKeys, settledKeyToken(entry.subjectKey, entry.key))
+                }
                 iterator.remove()
                 removed = true
             }
+        }
+        if (!removed) {
+            recordBounded(settledChargeIds, settledChargeToken(cleanSubject.orEmpty(), cleanId))
         }
         if (removed) notifyChanged()
     }
@@ -631,11 +861,18 @@ internal class BillingIdempotencyCoordinator(
         target: String,
         echoedKey: String? = null,
         subjectKey: String = "",
-    ) {
+        expectedKey: String? = null,
+    ): Boolean {
         val cleanSubject = subjectKey.trim()
         val fingerprint = fp(cleanSubject, "upgrade", target)
         val existing = entries[fingerprint]
-        val preservedKey = echoedKey?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.key ?: keyGenerator()
+        val cleanExpectedKey = expectedKey?.trim()?.takeIf(String::isNotEmpty)
+        val cleanEchoedKey = echoedKey?.trim()?.takeIf(String::isNotEmpty)
+        if (existing != null) {
+            if (cleanExpectedKey != null && existing.key != cleanExpectedKey) return false
+            if (cleanExpectedKey == null && cleanEchoedKey != null && existing.key != cleanEchoedKey) return false
+        }
+        val preservedKey = cleanEchoedKey ?: existing?.key ?: cleanExpectedKey ?: keyGenerator()
         entries[fingerprint] =
             TrackedIdempotencyEntry(
                 action = "upgrade",
@@ -645,6 +882,7 @@ internal class BillingIdempotencyCoordinator(
                 subjectKey = cleanSubject,
             )
         notifyChanged()
+        return true
     }
 
     fun recordUpgradeVerified(
@@ -677,9 +915,21 @@ internal class BillingIdempotencyCoordinator(
         ambiguous: Boolean = error?.policy?.ambiguousMidPoll == true,
         echoedKey: String? = null,
         subjectKey: String = "",
+        expectedKey: String? = null,
     ) {
         val fingerprint = fp(subjectKey, action, target)
         val existing = entries[fingerprint] ?: return
+        val cleanExpectedKey = expectedKey?.trim()?.takeIf(String::isNotEmpty)
+        if (cleanExpectedKey != null && isKeySettled(cleanExpectedKey, subjectKey)) {
+            return
+        }
+        if (cleanExpectedKey != null && existing.key != cleanExpectedKey) {
+            return
+        }
+        // Never let a late outcome overwrite or downgrade an already accepted tracked charge with a chargeId (#1131).
+        if (existing.pendingKind == IdempotencyPendingKind.TRACKED_CHARGE_PENDING && !existing.chargeId.isNullOrBlank()) {
+            return
+        }
         if (succeeded) {
             entries.remove(fingerprint)
             notifyChanged()
@@ -695,12 +945,15 @@ internal class BillingIdempotencyCoordinator(
                     )
                 notifyChanged()
             }
-            error?.policy?.reuseIdempotencyKey == true ->
+            error?.policy?.reuseIdempotencyKey == true -> {
+                val wasPersisted = existing.pendingKind in verificationPendingKinds
                 entries[fingerprint] =
                     existing.copy(
                         key = preserved,
                         pendingKind = IdempotencyPendingKind.RETRYABLE_REFUSAL,
                     )
+                if (wasPersisted) notifyChanged()
+            }
             else -> {
                 entries.remove(fingerprint)
                 notifyChanged()
@@ -709,6 +962,8 @@ internal class BillingIdempotencyCoordinator(
     }
 
     fun clear() {
+        settledChargeIds.clear()
+        settledKeys.clear()
         if (entries.isNotEmpty()) {
             entries.clear()
             notifyChanged()
@@ -1037,30 +1292,84 @@ internal fun parseBillingEnvelopeError(obj: JSONObject): BillingEnvelopeError? {
     )
 }
 
+internal fun mergeBillingUsageModels(
+    primary: BillingUsageModel,
+    fallback: BillingUsageModel,
+): BillingUsageModel {
+    val seenLabels = HashSet<String>()
+    val mergedWindows =
+        buildList {
+            for (row in primary.usageWindows + fallback.usageWindows) {
+                if (seenLabels.add(row.label.lowercase())) add(row)
+            }
+        }
+    return BillingUsageModel(
+        available = primary.available || fallback.available,
+        status = primary.status ?: fallback.status,
+        planName = primary.planName ?: fallback.planName,
+        renewsAt = primary.renewsAt ?: fallback.renewsAt,
+        renewsDisplay = primary.renewsDisplay ?: fallback.renewsDisplay,
+        subscriptionRemainingDisplay =
+            primary.subscriptionRemainingDisplay ?: fallback.subscriptionRemainingDisplay,
+        topupRemainingDisplay = primary.topupRemainingDisplay ?: fallback.topupRemainingDisplay,
+        totalSpendableDisplay = primary.totalSpendableDisplay ?: fallback.totalSpendableDisplay,
+        hasTopup = primary.hasTopup || fallback.hasTopup,
+        planBar = primary.planBar ?: fallback.planBar,
+        topupBar = primary.topupBar ?: fallback.topupBar,
+        usageWindowKind = primary.usageWindowKind ?: fallback.usageWindowKind,
+        usageWindows = mergedWindows,
+    )
+}
+
+private fun parseMergedUsageModel(obj: JSONObject): BillingUsageModel {
+    val nested = obj.optJSONObject("usage")?.let(::parseUsageModel)
+    val topLevel =
+        if (obj.has("plan_usage") || obj.has("gauges") || obj.has("windows")) {
+            parseUsageModel(obj)
+        } else {
+            null
+        }
+    return when {
+        nested == null -> topLevel ?: BillingUsageModel()
+        topLevel == null -> nested
+        else -> mergeBillingUsageModels(nested, topLevel)
+    }
+}
+
 internal fun parseUsageModel(obj: JSONObject): BillingUsageModel {
     val available = obj.opt("available") == true
     val planBar = obj.optJSONObject("plan_bar")?.let { parseUsageBar(it, UsageBarKind.PLAN) }
     val topupBar = obj.optJSONObject("topup_bar")?.let { parseUsageBar(it, UsageBarKind.TOPUP) }
     val windowBlock = obj.optJSONObject("plan_usage")
     val windowsArr = windowBlock?.optJSONArray("windows") ?: obj.optJSONArray("windows")
+    val gaugesArr = windowBlock?.optJSONArray("gauges") ?: obj.optJSONArray("gauges")
     val windows =
         buildList {
-            if (windowsArr != null) {
-                for (i in 0 until windowsArr.length()) {
-                    val row = windowsArr.optJSONObject(i) ?: continue
-                    val label = row.firstNonBlank("label") ?: continue
-                    val used = (row.opt("used_percent") as? Number)?.toDouble()?.takeIf(Double::isFinite) ?: continue
+            val seenLabels = HashSet<String>()
+
+            fun appendRows(arr: JSONArray?) {
+                if (arr == null) return
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val label = row.firstNonBlank("label", "title", "name") ?: continue
+                    val used =
+                        row.optNumberDouble("used_percent", "usedPercent")
+                            ?: row.optNumberDouble("left_fraction", "leftFraction")?.let { (1.0 - it) * 100.0 }
+                            ?: continue
+                    if (!seenLabels.add(label.lowercase())) continue
                     add(
                         UsageWindowGauge(
                             label = label,
                             usedPercent = used.coerceIn(0.0, 100.0),
-                            resetsAt = row.firstNonBlank("resets_at", "resetsAt"),
+                            resetsAt = row.optResetTimestamp("resets_at_ms", "resetsAtMs", "resets_at", "resetsAt"),
                             remainingDisplay = row.firstNonBlank("remaining_display"),
                             totalDisplay = row.firstNonBlank("total_display"),
                         ),
                     )
                 }
             }
+            appendRows(windowsArr)
+            appendRows(gaugesArr)
         }
     return BillingUsageModel(
         available = available,
@@ -1104,7 +1413,7 @@ private fun parseUsageBar(
 internal fun parseBillingState(obj: JSONObject): BillingStateSnapshot {
     val error = parseBillingEnvelopeError(obj)
     val ok = obj.opt("ok") != false && error == null
-    val usage = obj.optJSONObject("usage")?.let(::parseUsageModel) ?: BillingUsageModel()
+    val usage = parseMergedUsageModel(obj)
     val loggedIn = obj.opt("logged_in") as? Boolean
     val freeTierAccount = obj.opt("free_tier_account") == true
     val freeTierModel = obj.firstNonBlank("free_tier_model")
@@ -1424,7 +1733,7 @@ internal fun parseSubscriptionState(obj: JSONObject): SubscriptionStateSnapshot 
         renewsAt = obj.firstNonBlank("renews_at", "renewsAt") ?: currentObj?.firstNonBlank("cycle_ends_at"),
         tiers = tiers,
         pendingChange = pendingChange,
-        usage = obj.optJSONObject("usage")?.let(::parseUsageModel) ?: BillingUsageModel(),
+        usage = parseMergedUsageModel(obj),
         portalUrl = safeBillingPortalUrl(obj.firstNonBlank("portal_url", "portalUrl"))?.toString(),
         error = error,
         loggedIn = obj.opt("logged_in") as? Boolean,
@@ -1549,6 +1858,30 @@ internal fun parseFreeTierStatus(obj: JSONObject): FreeTierStatusSnapshot {
         portalUrl = safeBillingPortalUrl(obj.firstNonBlank("portal_url"))?.toString(),
         error = error,
     )
+}
+
+private fun JSONObject.optResetTimestamp(vararg keys: String): String? {
+    for (key in keys) {
+        val raw = opt(key)
+        when (raw) {
+            is Number -> {
+                val value = raw.toDouble()
+                if (value.isFinite() && value > 0.0) {
+                    return runCatching { Instant.ofEpochMilli(value.toLong()).toString() }.getOrNull()
+                }
+            }
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty() || trimmed.any(Char::isISOControl)) continue
+                val millis = trimmed.toLongOrNull()?.takeIf { it > 0L && trimmed.all(Char::isDigit) }
+                if (millis != null) {
+                    return runCatching { Instant.ofEpochMilli(millis).toString() }.getOrNull()
+                }
+                return trimmed
+            }
+        }
+    }
+    return null
 }
 
 private fun JSONObject.optNumberDouble(vararg keys: String): Double? {

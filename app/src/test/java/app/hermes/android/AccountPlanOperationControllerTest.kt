@@ -38,7 +38,7 @@ class AccountPlanOperationControllerTest {
         var freeTierCalls = 0
 
         var openPortalResult: (HttpUrl) -> Result<Unit> = { Result.success(Unit) }
-        var refreshResult: () -> Result<Unit> = { Result.success(Unit) }
+        var refreshResult: suspend () -> Result<Unit> = { Result.success(Unit) }
         var signOutResult: () -> Result<Unit> = { Result.success(Unit) }
         var previewResult: suspend (String) -> Result<SubscriptionPreviewResult> = { tierId ->
             Result.success(SubscriptionPreviewResult(ok = true, targetTierId = tierId, effect = "charge_now"))
@@ -52,8 +52,17 @@ class AccountPlanOperationControllerTest {
         var pollResult: suspend (String) -> Result<BillingChargeStatusResult> = { id ->
             Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "settled"))
         }
-        var autoReloadResult: (Boolean, Double?, Double?) -> Result<BillingMutationResult> = { _, _, _ ->
+        var autoReloadResult: suspend (Boolean, Double?, Double?) -> Result<BillingMutationResult> = { _, _, _ ->
             Result.success(BillingMutationResult(ok = true))
+        }
+        var resumeResult: suspend () -> Result<BillingMutationResult> = {
+            Result.success(BillingMutationResult(ok = true))
+        }
+        var keepGoingResult: suspend (Boolean) -> Result<BillingMutationResult> = {
+            Result.success(BillingMutationResult(ok = true))
+        }
+        var freeTierResult: suspend () -> Result<FreeTierStatusSnapshot> = {
+            Result.success(FreeTierStatusSnapshot(supported = true, active = true))
         }
         var stepUpHandler: suspend ((BillingStepUpVerification) -> Unit) -> Result<BillingStepUpResult> = {
             Result.success(BillingStepUpResult(ok = true, granted = true))
@@ -108,7 +117,7 @@ class AccountPlanOperationControllerTest {
 
         override suspend fun resumeSubscription(): Result<BillingMutationResult> {
             resumeCalls++
-            return Result.success(BillingMutationResult(ok = true))
+            return resumeResult()
         }
 
         override suspend fun startTopUp(
@@ -135,7 +144,7 @@ class AccountPlanOperationControllerTest {
 
         override suspend fun updateKeepGoingOnCredits(enabled: Boolean): Result<BillingMutationResult> {
             keepGoingCalls += enabled
-            return Result.success(BillingMutationResult(ok = true))
+            return keepGoingResult(enabled)
         }
 
         override suspend fun requestStepUp(onVerification: (BillingStepUpVerification) -> Unit): Result<BillingStepUpResult> {
@@ -145,7 +154,7 @@ class AccountPlanOperationControllerTest {
 
         override suspend fun provisionOrClaimFreeTier(): Result<FreeTierStatusSnapshot> {
             freeTierCalls++
-            return Result.success(FreeTierStatusSnapshot(supported = true, active = true))
+            return freeTierResult()
         }
     }
 
@@ -616,8 +625,14 @@ class AccountPlanOperationControllerTest {
     fun pendingChargeBlocksFreshKeyResubmitChecksByChargeIdAndAllowsIndependentAmount() =
         runTest {
             val actions = FakeAccountPlanActions()
+            var topUpSeq = 0
             actions.topUpResult = { amount, key ->
-                val cid = if (amount == 25.0) "chg_101" else "chg_202"
+                val cid =
+                    when {
+                        amount == 25.0 && ++topUpSeq == 1 -> "chg_101"
+                        amount == 25.0 -> "chg_303"
+                        else -> "chg_202"
+                    }
                 Result.success(BillingChargeResult(ok = true, chargeId = cid, idempotencyKey = key))
             }
             actions.pollResult = { id ->
@@ -650,8 +665,16 @@ class AccountPlanOperationControllerTest {
             assertNull(controller.idempotency.pendingChargeIdFor("charge", "25.00", subjectKey = dk))
             assertEquals(2, actions.refreshCalls)
 
+            // Second $25.00 top-up receives distinct chg_303 and becomes visibly pending in UI state.
+            actions.pollResult = { id ->
+                Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending"))
+            }
             controller.executeTopUp(25.0)
             assertEquals(listOf(25.0 to "key-1", 50.0 to "key-2", 25.0 to "key-3"), actions.topUpCalls)
+            assertEquals("chg_303", controller.idempotency.pendingChargeIdFor("charge", "25.00", subjectKey = dk))
+            assertEquals("chg_303", controller.localChargeStatus?.chargeId)
+            assertEquals("pending", controller.localChargeStatus?.status)
+            assertEquals(listOf("chg_101", "chg_101", "chg_202", "chg_101", "chg_303"), actions.pollCalls)
         }
 
     @Test
@@ -686,8 +709,10 @@ class AccountPlanOperationControllerTest {
     fun failedChargeClearsKeyForFreshRetryAndSurfacesLocalizedReason() =
         runTest {
             val actions = FakeAccountPlanActions()
+            var topUpSeq = 0
             actions.topUpResult = { _, key ->
-                Result.success(BillingChargeResult(ok = true, chargeId = "chg_fail", idempotencyKey = key))
+                val cid = if (++topUpSeq == 1) "chg_fail" else "chg_retry_2"
+                Result.success(BillingChargeResult(ok = true, chargeId = cid, idempotencyKey = key))
             }
             actions.pollResult = { id ->
                 Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "failed", reason = "card_declined"))
@@ -715,6 +740,13 @@ class AccountPlanOperationControllerTest {
             }
             controller.executeTopUp(25.0)
             assertEquals(listOf(25.0 to "key-1", 25.0 to "key-2"), actions.topUpCalls)
+            assertEquals(
+                "chg_retry_2",
+                controller.idempotency.pendingChargeIdFor("charge", "25.00", subjectKey = defaultSubject.storageKey()),
+            )
+            assertEquals("chg_retry_2", controller.localChargeStatus?.chargeId)
+            assertEquals("pending", controller.localChargeStatus?.status)
+            assertNull(controller.localBoundError)
         }
 
     @Test
@@ -1043,6 +1075,10 @@ class AccountPlanOperationControllerTest {
             actions.pollResult = { id ->
                 Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending"))
             }
+            controller.reconcileObservedSubscription(
+                SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-1", orgName = "Org A"),
+                subjectA,
+            )
             controller.executeTopUp(25.0)
             assertEquals(listOf("chg_ret"), actions.pollCalls)
             assertTrue(controller.openPortal("https://portal.nousresearch.com/billing", subject = subjectA, chargeId = "chg_ret"))
@@ -1666,5 +1702,1382 @@ class AccountPlanOperationControllerTest {
             assertEquals("chg_a1", controller.idempotency.pendingChargeIdFor("charge", "25.00", subjectKey = subjectA.storageKey()))
             assertTrue(controller.showTopUpDialog)
             assertTrue(actions.pollCalls.isEmpty())
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancellationMidTopUpAndMidUpgradePersistsUnconfirmedWriteForExplicitVerificationWithoutFreshKeyOrAutoResend() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A")
+            val subjectB = BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org B")
+            val subA = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A")
+            var persisted = ""
+            var seq = 0
+            val writer =
+                BillingIdempotencyCoordinator(
+                    keyGenerator = { "key-${++seq}" },
+                    onChanged = { persisted = it },
+                )
+            val topUpStarted = CompletableDeferred<Unit>()
+            val upgradeStarted = CompletableDeferred<Unit>()
+            val actions = FakeAccountPlanActions()
+            actions.topUpResult = { _, _ ->
+                topUpStarted.complete(Unit)
+                CompletableDeferred<Result<BillingChargeResult>>().await()
+            }
+            actions.upgradeResult = { _, _ ->
+                upgradeStarted.complete(Unit)
+                CompletableDeferred<Result<SubscriptionUpgradeResult>>().await()
+            }
+            val controller = AccountPlanOperationController(actions, writer)
+            controller.reconcileObservedSubscription(subA, subjectA)
+
+            val topUpJob = launch { controller.executeTopUp(25.0, subject = subjectA) }
+            topUpStarted.await()
+            topUpJob.cancel()
+            runCurrent()
+            assertTrue(persisted.contains("IN_FLIGHT_UNCONFIRMED"))
+            assertTrue(persisted.contains("key-1"))
+            assertFalse(persisted.contains("verification_url"))
+            assertFalse(persisted.contains("user_code"))
+
+            val upgradeJob = launch { controller.executeUpgrade("tier_max", subject = subjectA) }
+            upgradeStarted.await()
+            upgradeJob.cancel()
+            runCurrent()
+            assertTrue(persisted.contains("tier_max"))
+            assertTrue(persisted.contains("key-2"))
+
+            // Recreate coordinator + controller from persisted snapshot: zero auto-resend, same keys preserved.
+            val restored = BillingIdempotencyCoordinator(keyGenerator = { "fresh-should-not-mint" })
+            restored.restorePendingSnapshot(persisted)
+            val newActions = FakeAccountPlanActions()
+            val reopened = AccountPlanOperationController(newActions, restored)
+            reopened.reconcileObservedSubscription(subA, subjectA)
+
+            assertTrue(newActions.topUpCalls.isEmpty())
+            assertTrue(newActions.upgradeCalls.isEmpty())
+            val pendingA = reopened.pendingUnconfirmedWritesForSubject(subjectA)
+            assertEquals(listOf("charge", "upgrade"), pendingA.map { it.action })
+            assertEquals(listOf("key-1", "key-2"), pendingA.map { it.key })
+            assertTrue(reopened.pendingUnconfirmedWritesForSubject(subjectB).isEmpty())
+            assertEquals("key-1", restored.keyFor("charge", "25.00", subjectKey = subjectA.storageKey()))
+            assertEquals("key-2", restored.keyFor("upgrade", "tier_max", subjectKey = subjectA.storageKey()))
+
+            // Cross-org same tierId must NOT clear A's persisted upgrade; matching org A clears only the upgrade.
+            reopened.reconcileObservedSubscription(
+                SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = "Org B", currentTierId = "tier_max"),
+                subjectB,
+            )
+            assertEquals(2, reopened.pendingUnconfirmedWritesForSubject(subjectA).size)
+            reopened.reconcileObservedSubscription(subA.copy(currentTierId = "tier_max"), subjectA)
+            assertEquals(listOf("charge"), reopened.pendingUnconfirmedWritesForSubject(subjectA).map { it.action })
+        }
+
+    @Test
+    fun orgDisplayNameRenamePreservesPendingOrdersAndBlankOrgSubjectsWithAccountOrBotKeysDoNotCollide() {
+        val orgOld = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A")
+        val orgRenamed = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A Renamed")
+        assertEquals(orgOld.storageKey(), orgRenamed.storageKey())
+
+        val actions = FakeAccountPlanActions()
+        val controller = AccountPlanOperationController(actions, sequentialCoordinator())
+        controller.reconcileObservedSubscription(
+            SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A"),
+            orgOld,
+        )
+        controller.idempotency.recordChargeAccepted("charge", "25.00", "chg_keep", "k-1", subjectKey = orgOld.storageKey())
+        controller.openTopUpDialog()
+        controller.reconcileObservedSubscription(
+            SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A Renamed"),
+            orgRenamed,
+        )
+        assertTrue(controller.showTopUpDialog)
+        assertEquals(listOf("chg_keep"), controller.pendingChargesForSubject(orgRenamed).map { it.chargeId })
+
+        val blankOrg1 = BillingSubjectIdentity("https://a.example", "user-1", null, "Team A")
+        val blankOrg2 = BillingSubjectIdentity("https://a.example", "user-1", "  ", "Team B")
+        assertNotEquals(blankOrg1.storageKey(), blankOrg2.storageKey())
+
+        val acct1 = BillingSubjectIdentity(null, null, null, null, accountKey = "acct-1")
+        val acct2 = BillingSubjectIdentity(null, null, null, null, accountKey = "acct-2")
+        assertNotEquals(acct1.storageKey(), acct2.storageKey())
+
+        val bot1 = BillingSubjectIdentity(null, null, null, null, botKey = "bot-1")
+        val bot2 = BillingSubjectIdentity(null, null, null, null, botKey = "bot-2")
+        assertNotEquals(bot1.storageKey(), bot2.storageKey())
+
+        val stateRenamedOld =
+            AccountPlanUiState(
+                serverLabel = "https://a.example",
+                serverUserId = "user-1",
+                overview =
+                    AccountPlanOverview(
+                        subscription = SubscriptionStateSnapshot(ok = true, orgId = "org-a", orgName = "Old Name"),
+                    ),
+            )
+        val stateRenamedNew =
+            stateRenamedOld.copy(
+                overview =
+                    AccountPlanOverview(
+                        subscription = SubscriptionStateSnapshot(ok = true, orgId = "org-a", orgName = "New Name"),
+                    ),
+            )
+        assertEquals(
+            stateRenamedOld.billingSubjectIdentity().storageKey(),
+            stateRenamedNew.billingSubjectIdentity().storageKey(),
+        )
+
+        val emailA = AccountPlanUiState(accountEmail = "a@example.com").billingSubjectIdentity()
+        val emailB = AccountPlanUiState(accountEmail = "b@example.com").billingSubjectIdentity()
+        assertNotEquals(emailA.storageKey(), emailB.storageKey())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun subjectSwitchCancelsStepUpAndDropsLateResponsesForResumeAutoReloadKeepGoingAndFreeTier() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A")
+            val subjectB = BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org B")
+            val subA =
+                SubscriptionStateSnapshot(
+                    ok = true,
+                    loggedIn = true,
+                    orgId = "org-a",
+                    orgName = "Org A",
+                    currentTierId = "tier_pro",
+                    pendingChange = PendingSubscriptionChange(kind = "cancellation"),
+                )
+            val subB =
+                SubscriptionStateSnapshot(
+                    ok = true,
+                    loggedIn = true,
+                    orgId = "org-b",
+                    orgName = "Org B",
+                    currentTierId = "tier_pro",
+                    pendingChange = PendingSubscriptionChange(kind = "cancellation"),
+                )
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator())
+            controller.reconcileObservedSubscription(subA, subjectA)
+
+            // 1. Step-up: switching A -> B cancels A and drops A's late verification URL and grant.
+            val stepUpADeferred = CompletableDeferred<Result<BillingStepUpResult>>()
+            var stepUpACallback: ((BillingStepUpVerification) -> Unit)? = null
+            var stepUpBCallback: ((BillingStepUpVerification) -> Unit)? = null
+            val stepUpBDeferred = CompletableDeferred<Result<BillingStepUpResult>>()
+            var stepSeq = 0
+            actions.stepUpHandler = { cb ->
+                if (++stepSeq == 1) {
+                    stepUpACallback = cb
+                    stepUpADeferred.await()
+                } else {
+                    stepUpBCallback = cb
+                    stepUpBDeferred.await()
+                }
+            }
+            controller.launchStepUp(this)
+            runCurrent()
+            assertTrue(controller.stepUpInProgress)
+
+            controller.reconcileObservedSubscription(subB, subjectB)
+            assertFalse(controller.stepUpInProgress)
+            assertNull(controller.activeStepUpVerification)
+            stepUpACallback?.invoke(BillingStepUpVerification("https://portal.nousresearch.com/a", "A-CODE"))
+            assertNull(controller.activeStepUpVerification)
+
+            controller.launchStepUp(this)
+            runCurrent()
+            val verifB = BillingStepUpVerification("https://portal.nousresearch.com/b", "B-CODE")
+            stepUpBCallback?.invoke(verifB)
+            stepUpADeferred.complete(Result.success(BillingStepUpResult(ok = true, granted = true)))
+            runCurrent()
+            assertTrue(controller.stepUpInProgress)
+            assertEquals(verifB, controller.activeStepUpVerification)
+            assertEquals(0, actions.refreshCalls)
+            controller.cancelStepUp()
+            stepUpBDeferred.cancel()
+            runCurrent()
+
+            // 2. Resume: late A response never closes B's newly opened dialog or sets verification state.
+            controller.reconcileObservedSubscription(subA, subjectA)
+            val resumeADeferred = CompletableDeferred<Result<BillingMutationResult>>()
+            actions.resumeResult = { resumeADeferred.await() }
+            controller.openResumeDialog(subA, subjectA)
+            val resumeJobA = launch { controller.confirmResumeSubscription(subA, subjectA) }
+            runCurrent()
+            controller.reconcileObservedSubscription(subB, subjectB)
+            controller.openResumeDialog(subB, subjectB)
+            resumeADeferred.complete(Result.success(BillingMutationResult(ok = true)))
+            resumeJobA.join()
+            assertNotNull(controller.resumeConfirmDialog)
+            assertNull(controller.activeResumeVerification)
+            assertEquals(0, actions.refreshCalls)
+
+            // 3. Auto-reload: late A response never closes B's dialog or leaks errors to B.
+            controller.reconcileObservedSubscription(subA, subjectA)
+            val autoReloadADeferred = CompletableDeferred<Result<BillingMutationResult>>()
+            actions.autoReloadResult = { _, _, _ -> autoReloadADeferred.await() }
+            val autoJobA = launch { controller.updateAutoReload(true, 5.0, 20.0, subjectA) }
+            runCurrent()
+            controller.reconcileObservedSubscription(subB, subjectB)
+            controller.openAutoReloadDialog()
+            autoReloadADeferred.complete(Result.success(BillingMutationResult(ok = true)))
+            autoJobA.join()
+            assertTrue(controller.showAutoReloadDialog)
+            assertEquals(0, actions.refreshCalls)
+            assertNull(controller.effectiveBoundError(AccountPlanUiState(), subjectB))
+
+            // 4. Keep-going: late A error never leaks onto B.
+            controller.reconcileObservedSubscription(subA, subjectA)
+            val keepGoingADeferred = CompletableDeferred<Result<BillingMutationResult>>()
+            actions.keepGoingResult = { keepGoingADeferred.await() }
+            val keepGoingJobA = launch { controller.updateKeepGoing(false, subjectA) }
+            runCurrent()
+            controller.reconcileObservedSubscription(subB, subjectB)
+            keepGoingADeferred.complete(
+                Result.success(
+                    BillingMutationResult(ok = false, error = BillingEnvelopeError("validation_failed", "bad A")),
+                ),
+            )
+            keepGoingJobA.join()
+            assertNull(controller.effectiveBoundError(AccountPlanUiState(), subjectB))
+            assertEquals(0, actions.refreshCalls)
+
+            // 5. Free-tier: late A success never refreshes B and late A error never leaks onto B.
+            controller.reconcileObservedSubscription(subA, subjectA)
+            val freeTierADeferred = CompletableDeferred<Result<FreeTierStatusSnapshot>>()
+            actions.freeTierResult = { freeTierADeferred.await() }
+            val freeTierJobA = launch { controller.provisionFreeTier(subjectA) }
+            runCurrent()
+            controller.reconcileObservedSubscription(subB, subjectB)
+            freeTierADeferred.complete(Result.success(FreeTierStatusSnapshot(supported = true, active = true)))
+            freeTierJobA.join()
+            assertEquals(0, actions.refreshCalls)
+
+            // Explicit stale subject A calls while B is active produce zero writes.
+            val beforeResume = actions.resumeCalls
+            val beforeAuto = actions.autoReloadCalls.size
+            val beforeKeep = actions.keepGoingCalls.size
+            val beforeFree = actions.freeTierCalls
+            controller.confirmResumeSubscription(subA, subjectA)
+            controller.updateAutoReload(true, 10.0, 30.0, subjectA)
+            controller.updateKeepGoing(true, subjectA)
+            controller.provisionFreeTier(subjectA)
+            assertEquals(beforeResume, actions.resumeCalls)
+            assertEquals(beforeAuto, actions.autoReloadCalls.size)
+            assertEquals(beforeKeep, actions.keepGoingCalls.size)
+            assertEquals(beforeFree, actions.freeTierCalls)
+        }
+
+    @Test
+    fun previewTargetMismatchFailsClosedWithZeroWritesAndUnknownProrationAmountIsAllowed() =
+        runTest {
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator()).bindDefaultSubject()
+
+            actions.previewResult = {
+                Result.success(SubscriptionPreviewResult(ok = true, targetTierId = "tier_other", effect = "charge_now"))
+            }
+            controller.previewTier("tier_max", defaultSubject)
+            assertNull(controller.previewDialog)
+            assertEquals("preview_rejected", controller.localBoundError?.error?.code)
+
+            actions.previewResult = {
+                Result.success(SubscriptionPreviewResult(ok = true, targetTierId = "   ", effect = "charge_now"))
+            }
+            controller.previewTier("tier_max", defaultSubject)
+            assertNull(controller.previewDialog)
+            assertEquals("preview_rejected", controller.localBoundError?.error?.code)
+
+            val wrongDialogState =
+                subscriptionPreviewDialogState(
+                    preview = SubscriptionPreviewResult(ok = true, targetTierId = "tier_other", effect = "charge_now"),
+                    requestedTierId = "tier_max",
+                    submitting = false,
+                )
+            assertFalse(wrongDialogState.targetMatchesRequest)
+            assertFalse(wrongDialogState.confirmEnabled)
+            assertNotNull(wrongDialogState.mismatchWarning)
+
+            val blankDialogState =
+                subscriptionPreviewDialogState(
+                    preview = SubscriptionPreviewResult(ok = true, targetTierId = "", effect = "charge_now"),
+                    requestedTierId = "tier_max",
+                    submitting = false,
+                )
+            assertFalse(blankDialogState.targetMatchesRequest)
+            assertFalse(blankDialogState.confirmEnabled)
+
+            // Valid matching preview with unknown proration amount (amountDueNowCents == null) is allowed cleanly.
+            actions.previewResult = { tierId ->
+                Result.success(
+                    SubscriptionPreviewResult(
+                        ok = true,
+                        targetTierId = tierId,
+                        targetTierName = "Max",
+                        effect = "charge_now",
+                        amountDueNowCents = null,
+                    ),
+                )
+            }
+            controller.previewTier("tier_max", defaultSubject)
+            assertNotNull(controller.previewDialog)
+            val unknownAmountState =
+                subscriptionPreviewDialogState(
+                    preview = controller.previewDialog!!,
+                    requestedTierId = controller.previewDialogRequestedTierId,
+                    submitting = false,
+                )
+            assertTrue(unknownAmountState.targetMatchesRequest)
+            assertTrue(unknownAmountState.confirmEnabled)
+            assertNull(unknownAmountState.mismatchWarning)
+            assertTrue(unknownAmountState.amountSummary?.contains("按比例立即结算") == true)
+
+            // Mismatched tier passed to executeUpgrade / scheduleTierChange fails closed with zero writes.
+            controller.executeUpgrade("tier_other", subject = defaultSubject)
+            assertTrue(actions.upgradeCalls.isEmpty())
+            assertEquals("preview_rejected", controller.localBoundError?.error?.code)
+
+            controller.previewTier("tier_max", defaultSubject)
+            controller.scheduleTierChange("tier_other", cancel = false, subject = defaultSubject)
+            assertTrue(actions.scheduleCalls.isEmpty())
+            assertEquals("preview_rejected", controller.localBoundError?.error?.code)
+
+            // Matching tier executes cleanly even when amountDueNowCents == null.
+            controller.previewTier("tier_max", defaultSubject)
+            controller.executeUpgrade("tier_max", subject = defaultSubject)
+            assertEquals(1, actions.upgradeCalls.size)
+            assertEquals("tier_max", actions.upgradeCalls.single().first)
+        }
+
+    @Test
+    fun completedConfirmedReceiptReplacesStaleVerifyingCopyAndWindowedPlanKeepsKeepGoingToggleVisible() {
+        val unconfirmedCompleted =
+            SubscriptionUpgradeReceipt(
+                outcome = SubscriptionUpgradeOutcomeKind.COMPLETED,
+                targetTierId = "tier_max",
+                targetTierName = "Max",
+                status = "upgraded",
+                reason = null,
+                recoveryUrl = null,
+                message = "已提交升级至 Max，正在核对最新订阅状态",
+                confirmedBySubscriptionState = false,
+            )
+        val (pendingMsg, pendingPortal) = upgradeReceiptDisplayState(unconfirmedCompleted)
+        assertEquals("已提交升级至 Max，正在核对最新订阅状态", pendingMsg)
+        assertFalse(pendingPortal)
+
+        val (confirmedMsg, confirmedPortal) = upgradeReceiptDisplayState(unconfirmedCompleted.copy(confirmedBySubscriptionState = true))
+        assertEquals("已确认当前方案为 Max。", confirmedMsg)
+        assertFalse(confirmedPortal)
+
+        val unavailableWithToggle = usageCardDisplayState(BillingUsageModel(available = false), keepGoingOnCredits = true)
+        assertTrue(unavailableWithToggle.showUnavailableNotice)
+        assertTrue(unavailableWithToggle.showKeepGoingToggle)
+
+        val windowedWithToggle =
+            usageCardDisplayState(
+                BillingUsageModel(available = false, usageWindows = listOf(UsageWindowGauge("5h Window", 35.0))),
+                keepGoingOnCredits = false,
+            )
+        assertFalse(windowedWithToggle.showUnavailableNotice)
+        assertTrue(windowedWithToggle.showKeepGoingToggle)
+
+        val withoutToggle = usageCardDisplayState(BillingUsageModel(available = false), keepGoingOnCredits = null)
+        assertFalse(withoutToggle.showKeepGoingToggle)
+    }
+
+    @Test
+    fun distinctBotKeySeparatesSameServerSameUserMissingOrgSubjects() {
+        val stateBotA =
+            AccountPlanUiState(
+                serverLabel = "https://a.example",
+                serverUserId = "user-1",
+                botKey = "bot-alpha",
+            )
+        val stateBotB =
+            AccountPlanUiState(
+                serverLabel = "https://a.example",
+                serverUserId = "user-1",
+                botKey = "bot-beta",
+            )
+        val subA = stateBotA.billingSubjectIdentity()
+        val subB = stateBotB.billingSubjectIdentity()
+        assertEquals("bot-alpha", subA.botKey)
+        assertEquals("bot-beta", subB.botKey)
+        assertNotEquals(subA.storageKey(), subB.storageKey())
+
+        val actions = FakeAccountPlanActions()
+        val controller = AccountPlanOperationController(actions, sequentialCoordinator())
+        controller.idempotency.recordChargeAccepted("charge", "25.00", "chg_bot_a", "k-a", subjectKey = subA.storageKey())
+        assertEquals(listOf("chg_bot_a"), controller.pendingChargesForSubject(subA).map { it.chargeId })
+        assertTrue(controller.pendingChargesForSubject(subB).isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun stepUpRefreshAndWriteLockCoverBothGrantedTrueAndFalseAcrossAccountSwitchAndPortalOpenDoesNotSwitch() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subjectB = BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org B", botKey = "bot-1")
+            val subA = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A")
+            val subB = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = "Org B")
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator())
+            controller.reconcileObservedSubscription(subA, subjectA)
+
+            // Opening Portal alone is read-only navigation, not an account switch.
+            controller.openTopUpDialog()
+            assertTrue(controller.openPortal("https://portal.nousresearch.com/billing", subject = subjectA))
+            assertTrue(controller.showTopUpDialog)
+            assertFalse(controller.isAccountVerificationBlockingWrites)
+            assertEquals(0, actions.refreshCalls)
+
+            // Case 1: granted == true with slow verification refresh that switches A -> B.
+            val refreshDeferred1 = CompletableDeferred<Result<Unit>>()
+            actions.refreshResult = { refreshDeferred1.await() }
+            actions.stepUpHandler = { Result.success(BillingStepUpResult(ok = true, granted = true)) }
+            val stepJob1 = launch { controller.requestStepUp() }
+            runCurrent()
+            assertFalse(controller.stepUpInProgress)
+            assertTrue(controller.postStepUpVerificationInFlight)
+            assertTrue(controller.isAccountVerificationBlockingWrites)
+            assertEquals(1, actions.refreshCalls)
+
+            // Old account A confirm/pay writes are blocked while post-step-up refresh is still pending.
+            controller.executeTopUp(25.0, subject = subjectA)
+            controller.executeUpgrade("tier_max", subject = subjectA)
+            controller.scheduleTierChange("tier_starter", cancel = false, subject = subjectA)
+            controller.updateAutoReload(true, 5.0, 20.0, subjectA)
+            controller.updateKeepGoing(false, subjectA)
+            controller.provisionFreeTier(subjectA)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertTrue(actions.upgradeCalls.isEmpty())
+            assertTrue(actions.scheduleCalls.isEmpty())
+            assertTrue(actions.autoReloadCalls.isEmpty())
+            assertTrue(actions.keepGoingCalls.isEmpty())
+            assertEquals(0, actions.freeTierCalls)
+            assertEquals("account_verification_pending", controller.localBoundError?.error?.code)
+
+            // Account switched A -> B while refresh is pending, then refresh completes.
+            controller.reconcileObservedSubscription(subB, subjectB)
+            refreshDeferred1.complete(Result.success(Unit))
+            stepJob1.join()
+            assertFalse(controller.postStepUpVerificationInFlight)
+            assertFalse(controller.isAccountVerificationBlockingWrites)
+            controller.executeTopUp(25.0, subject = subjectA)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("stale_target", controller.localBoundError?.error?.code)
+
+            // Case 2: granted == false also triggers read-only refresh and blocks writes during slow refresh.
+            controller.reconcileObservedSubscription(subA, subjectA)
+            val refreshDeferred2 = CompletableDeferred<Result<Unit>>()
+            actions.refreshResult = { refreshDeferred2.await() }
+            actions.stepUpHandler = { Result.success(BillingStepUpResult(ok = true, granted = false)) }
+            val stepJob2 = launch { controller.requestStepUp() }
+            runCurrent()
+            assertFalse(controller.stepUpInProgress)
+            assertTrue(controller.postStepUpVerificationInFlight)
+            assertTrue(controller.isAccountVerificationBlockingWrites)
+            assertEquals(2, actions.refreshCalls)
+            assertEquals("insufficient_scope", controller.localBoundError?.error?.code)
+            assertTrue(
+                controller.localBoundError
+                    ?.error
+                    ?.message
+                    ?.contains("不会据此判定扣费结果") == true,
+            )
+
+            controller.executeTopUp(50.0, subject = subjectA)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("account_verification_pending", controller.localBoundError?.error?.code)
+
+            controller.reconcileObservedSubscription(subB, subjectB)
+            refreshDeferred2.complete(Result.success(Unit))
+            stepJob2.join()
+            assertFalse(controller.postStepUpVerificationInFlight)
+            assertNull(controller.effectiveBoundError(AccountPlanUiState(), subjectB))
+            controller.executeTopUp(50.0, subject = subjectA)
+            assertTrue(actions.topUpCalls.isEmpty())
+        }
+
+    @Test
+    fun genericPortalReturnRefreshesOverviewDespitePendingChargeAndFormalPersonalFreeFirstSubscribeBuildsUrl() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-42", "Org 42")
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator()).bindDefaultSubject()
+            controller.idempotency.recordChargeAccepted("charge", "25.00", "chg_live", "k-1", subjectKey = subjectA.storageKey())
+
+            // Generic billing portal trip (chargeId == null) refreshes full overview even when a pending charge exists.
+            assertTrue(controller.openPortal("https://portal.nousresearch.com/billing", subject = subjectA, chargeId = null))
+            controller.onLifecyclePause()
+            controller.verifyOnReturnToSameSubject(subjectA)
+            assertEquals(1, actions.refreshCalls)
+            assertTrue(actions.pollCalls.isEmpty())
+
+            // Charge-bound portal trip polls that charge directly; default settled poll triggers a follow-up refresh.
+            assertTrue(controller.openPortal("https://portal.nousresearch.com/billing", subject = subjectA, chargeId = "chg_live"))
+            controller.onLifecyclePause()
+            controller.verifyOnReturnToSameSubject(subjectA)
+            assertEquals(2, actions.refreshCalls)
+            assertEquals(listOf("chg_live"), actions.pollCalls)
+            assertNull(controller.idempotency.pendingChargeIdFor("charge", "25.00", subjectKey = subjectA.storageKey()))
+
+            // Formal personal Free first-subscribe is distinct from anonymous trial, existing paid plans, and team plans.
+            val personalFree =
+                SubscriptionStateSnapshot(
+                    ok = true,
+                    loggedIn = true,
+                    canChangePlan = true,
+                    paidPlan = false,
+                    context = "personal",
+                    orgId = "org_42",
+                    currentTierId = null,
+                    portalUrl = "https://portal.nousresearch.com/billing?tab=old",
+                    tiers = listOf(SubscriptionTierOption(id = "tier_pro", name = "Pro", priceDisplay = "$20/mo")),
+                )
+            assertTrue(isFormalPersonalFreeFirstSubscribe(personalFree, isAnonymousFreeTier = false))
+            assertFalse(isFormalPersonalFreeFirstSubscribe(personalFree, isAnonymousFreeTier = true))
+            assertFalse(isFormalPersonalFreeFirstSubscribe(personalFree.copy(currentTierId = "tier_pro")))
+            assertFalse(isFormalPersonalFreeFirstSubscribe(personalFree.copy(paidPlan = true)))
+            assertFalse(isFormalPersonalFreeFirstSubscribe(personalFree.copy(loggedIn = false)))
+            assertFalse(isFormalPersonalFreeFirstSubscribe(personalFree.copy(canChangePlan = false)))
+            assertFalse(isFormalPersonalFreeFirstSubscribe(personalFree.copy(context = "team")))
+
+            assertEquals(
+                "https://portal.nousresearch.com/manage-subscription?org_id=org_42&plan=tier_pro",
+                buildManageSubscriptionSubscribeUrl(personalFree, "tier_pro")?.toString(),
+            )
+            assertEquals(
+                "https://portal.nousresearch.com/manage-subscription?plan=tier_pro",
+                buildManageSubscriptionSubscribeUrl(personalFree.copy(orgId = null), "tier_pro")?.toString(),
+            )
+            assertNull(buildManageSubscriptionSubscribeUrl(personalFree.copy(portalUrl = "http://insecure.invalid"), "tier_pro"))
+            assertNull(buildManageSubscriptionSubscribeUrl(personalFree, "  "))
+        }
+
+    @Test
+    fun failedPostStepUpRefreshKeepsWritesLockedSurfacesRetryBannerAndUnlocksOnSuccessfulRetry() =
+        runTest {
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator()).bindDefaultSubject()
+
+            // Case 1: granted == true with failed post-step-up refresh (Result.failure).
+            actions.stepUpHandler = { Result.success(BillingStepUpResult(ok = true, granted = true)) }
+            actions.refreshResult = { Result.failure(IOException("offline after step-up")) }
+            controller.requestStepUp()
+
+            assertTrue(controller.postStepUpVerificationInFlight)
+            assertTrue(controller.postStepUpVerificationFailed)
+            assertTrue(controller.isAccountVerificationBlockingWrites)
+            val banner1 = controller.localBoundError
+            assertNotNull(banner1)
+            assertEquals("account_verification_refresh_failed", banner1!!.error.code)
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), banner1.retryAction)
+            assertEquals("刷新核对当前账号", retryButtonLabel(banner1))
+
+            // Blocked write must NOT overwrite the reachable RetryRead(Refresh) banner or send any write.
+            controller.executeTopUp(25.0, subject = defaultSubject)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals(banner1, controller.localBoundError)
+
+            // Retrying refresh and succeeding unlocks writes cleanly.
+            actions.refreshResult = { Result.success(Unit) }
+            controller.retry(banner1)
+            assertFalse(controller.postStepUpVerificationInFlight)
+            assertFalse(controller.postStepUpVerificationFailed)
+            assertFalse(controller.isAccountVerificationBlockingWrites)
+            assertNull(controller.localBoundError)
+
+            // Case 2: granted == false where refresh throws a non-cancellation exception directly.
+            actions.stepUpHandler = { Result.success(BillingStepUpResult(ok = true, granted = false)) }
+            actions.refreshResult = { throw IllegalStateException("unexpected refresh crash") }
+            controller.requestStepUp()
+
+            assertTrue(controller.postStepUpVerificationInFlight)
+            assertTrue(controller.postStepUpVerificationFailed)
+            assertTrue(controller.isAccountVerificationBlockingWrites)
+            val banner2 = controller.localBoundError
+            assertNotNull(banner2)
+            assertEquals("account_verification_refresh_failed", banner2!!.error.code)
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), banner2.retryAction)
+            assertEquals("刷新核对当前账号", retryButtonLabel(banner2))
+
+            controller.executeUpgrade("tier_max", subject = defaultSubject)
+            assertTrue(actions.upgradeCalls.isEmpty())
+            assertEquals(banner2, controller.localBoundError)
+
+            actions.refreshResult = { Result.success(Unit) }
+            controller.retry(banner2)
+            assertFalse(controller.postStepUpVerificationInFlight)
+            assertFalse(controller.postStepUpVerificationFailed)
+            assertFalse(controller.isAccountVerificationBlockingWrites)
+
+            // Writes work normally again once verification refresh succeeds.
+            controller.executeTopUp(25.0, subject = defaultSubject)
+            assertEquals(1, actions.topUpCalls.size)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun incompleteOrgIdentityBlocksWritePriorVerifyDoesNotLeakLateA1TimeoutKeepsA2ChargeIdAndPersistFailureStopsSend() =
+        runTest {
+            val subjectAWithOrgId = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subjectAMissingOrg = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subjectB = BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org B", botKey = "bot-1")
+            val subA = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A")
+            val subB = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = "Org B")
+
+            // 1. subscription.state timed out while billing.state had orgName: must not mint a fresh key.
+            val actions1 = FakeAccountPlanActions()
+            val coord1 = sequentialCoordinator()
+            val controller1 = AccountPlanOperationController(actions1, coord1)
+            coord1.recordChargeAccepted("charge", "25.00", "chg_orig_a", "orig-key-a", subjectKey = subjectAWithOrgId.storageKey())
+            controller1.reconcileObservedSubscription(subscription = null, observedSubject = subjectAMissingOrg)
+
+            controller1.executeTopUp(25.0, subject = subjectAMissingOrg)
+            assertTrue(actions1.topUpCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller1.localBoundError?.error?.code)
+            assertTrue(
+                controller1.localBoundError
+                    ?.error
+                    ?.message
+                    ?.contains("待核对账单记录") == true,
+            )
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), controller1.localBoundError?.retryAction)
+
+            controller1.executeUpgrade("tier_max", subject = subjectAMissingOrg)
+            assertTrue(actions1.upgradeCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller1.localBoundError?.error?.code)
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), controller1.localBoundError?.retryAction)
+
+            // 2. Cross-subject priorVerify must NOT leak from A's poll timeout onto B's failed refresh.
+            val actions2 = FakeAccountPlanActions()
+            val controller2 = AccountPlanOperationController(actions2, sequentialCoordinator())
+            controller2.reconcileObservedSubscription(subA, subjectAWithOrgId)
+            actions2.pollResult = { Result.failure(IOException("poll timeout A")) }
+            controller2.pollCharge("chg_a_timeout", subjectAWithOrgId)
+            assertTrue(controller2.localBoundError?.retryAction is BoundRetryAction.VerifyReconcile)
+
+            controller2.reconcileObservedSubscription(subB, subjectB)
+            actions2.refreshResult = { Result.failure(IOException("refresh fail B")) }
+            controller2.refresh()
+            val bBanner = controller2.localBoundError
+            assertNotNull(bBanner)
+            assertEquals(AccountPlanOperation.Refresh, bBanner!!.operation)
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), bBanner.retryAction)
+            assertFalse(bBanner.retryAction is BoundRetryAction.VerifyReconcile)
+
+            // 3. Late A1 timeout after A2 got chargeId (A1 -> B -> A) must NOT downgrade A2's chargeId.
+            val actions3 = FakeAccountPlanActions()
+            val topUpA1Deferred = CompletableDeferred<Result<BillingChargeResult>>()
+            var callSeq = 0
+            actions3.topUpResult = { _, key ->
+                if (++callSeq == 1) {
+                    topUpA1Deferred.await()
+                } else {
+                    Result.success(BillingChargeResult(ok = true, chargeId = "chg_a2", idempotencyKey = key))
+                }
+            }
+            actions3.pollResult = { id -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending")) }
+            val controller3 = AccountPlanOperationController(actions3, sequentialCoordinator())
+            controller3.reconcileObservedSubscription(subA, subjectAWithOrgId)
+            val jobA1 = launch { controller3.executeTopUp(25.0, subject = subjectAWithOrgId) }
+            runCurrent()
+
+            controller3.reconcileObservedSubscription(subB, subjectB)
+            controller3.reconcileObservedSubscription(subA, subjectAWithOrgId)
+            controller3.executeTopUp(25.0, subject = subjectAWithOrgId)
+            assertEquals("chg_a2", controller3.idempotency.pendingChargeIdFor("charge", "25.00", subjectAWithOrgId.storageKey()))
+
+            topUpA1Deferred.complete(Result.failure(IOException("A1 timed out late")))
+            jobA1.join()
+            assertEquals("chg_a2", controller3.idempotency.pendingChargeIdFor("charge", "25.00", subjectAWithOrgId.storageKey()))
+            assertTrue(controller3.pendingUnconfirmedWritesForSubject(subjectAWithOrgId).isEmpty())
+
+            // 4. Pre-send persistence failure fails closed with zero writes sent.
+            val actions4 = FakeAccountPlanActions()
+            val failPersistCoord = BillingIdempotencyCoordinator(keyGenerator = { "k-fail" }, persist = { false })
+            val controller4 = AccountPlanOperationController(actions4, failPersistCoord)
+            controller4.reconcileObservedSubscription(subA, subjectAWithOrgId)
+            controller4.executeTopUp(25.0, subject = subjectAWithOrgId)
+            controller4.executeUpgrade("tier_max", subject = subjectAWithOrgId)
+            assertTrue(actions4.topUpCalls.isEmpty())
+            assertTrue(actions4.upgradeCalls.isEmpty())
+            assertEquals("persistence_failed", controller4.localBoundError?.error?.code)
+            assertFalse(failPersistCoord.hasPendingVerification)
+        }
+
+    @Test
+    fun loggedOutOrMissingOrgSubscriptionContradictingBillingBlocksDuplicateChargeByOrgName() =
+        runTest {
+            val subjectAWithOrgId = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subjectAMissingOrg = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val actions = FakeAccountPlanActions()
+            val coord = sequentialCoordinator()
+            val controller = AccountPlanOperationController(actions, coord)
+            coord.recordChargeAccepted("charge", "25.00", "chg_orig_a", "orig-key-a", subjectKey = subjectAWithOrgId.storageKey())
+
+            // Upstream {ok:true, logged_in:false, org_id:null, error:null} contradicting billing.can_charge=true.
+            val loggedOutSub = SubscriptionStateSnapshot(ok = true, loggedIn = false, orgId = null, error = null)
+            controller.reconcileObservedSubscription(loggedOutSub, subjectAMissingOrg)
+            controller.executeTopUp(25.0, subject = subjectAMissingOrg)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            assertTrue(
+                controller.localBoundError
+                    ?.error
+                    ?.message
+                    ?.contains("待核对账单记录") == true,
+            )
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), controller.localBoundError?.retryAction)
+
+            // Same contradiction with non-blank orgId still fails closed while subscription.logged_in == false.
+            controller.reconcileObservedSubscription(loggedOutSub, subjectAWithOrgId)
+            controller.executeTopUp(25.0, subject = subjectAWithOrgId)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+
+            // Even {ok:true, logged_in:true, org_id:null, error:null} blocks minting a new key when an orgId order exists.
+            val missingOrgLoggedInSub = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = null, error = null)
+            controller.reconcileObservedSubscription(missingOrgLoggedInSub, subjectAMissingOrg)
+            controller.executeTopUp(25.0, subject = subjectAMissingOrg)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+
+            // Once subscription verifies logged_in=true + org_id="org-a", same-amount top-up polls existing chargeId.
+            val verifiedSubA = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A")
+            controller.reconcileObservedSubscription(verifiedSubA, subjectAWithOrgId)
+            actions.pollResult = { id -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending")) }
+            controller.executeTopUp(25.0, subject = subjectAWithOrgId)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals(listOf("chg_orig_a"), actions.pollCalls)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun stepUpReverificationTimeoutWithSameOrgMissingOrgIdKeepsWriteLockAndErrorAndBlocksAllMutations() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subjectAMissingOrg = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subA =
+                SubscriptionStateSnapshot(
+                    ok = true,
+                    loggedIn = true,
+                    orgId = "org-a",
+                    orgName = "Org A",
+                    currentTierId = "tier_pro",
+                    pendingChange = PendingSubscriptionChange(kind = "cancellation"),
+                )
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator())
+            controller.reconcileObservedSubscription(subA, subjectA)
+
+            actions.stepUpHandler = { Result.success(BillingStepUpResult(ok = true, granted = true)) }
+            actions.refreshResult = {
+                // Simulate Routes emitting an incomplete snapshot (missing orgId) while reporting refresh failure.
+                controller.reconcileObservedSubscription(subscription = null, observedSubject = subjectAMissingOrg)
+                Result.failure(IOException("subscription.state timeout"))
+            }
+            controller.requestStepUp()
+
+            // Incomplete same-org snapshot must NOT clear the write lock or hide the retryable error banner.
+            assertTrue(controller.postStepUpVerificationInFlight)
+            assertTrue(controller.postStepUpVerificationFailed)
+            assertTrue(controller.isAccountVerificationBlockingWrites)
+            val banner = controller.effectiveBoundError(AccountPlanUiState(), subjectAMissingOrg)
+            assertNotNull(banner)
+            assertEquals("account_verification_refresh_failed", banner!!.error.code)
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), banner.retryAction)
+
+            // ALL billing mutations stay blocked with zero writes sent.
+            controller.openResumeDialog(subA, subjectA)
+            controller.updateAutoReload(true, 5.0, 20.0, subjectAMissingOrg)
+            controller.updateKeepGoing(false, subjectAMissingOrg)
+            controller.executeUpgrade("tier_max", subject = subjectAMissingOrg)
+            controller.executeTopUp(25.0, subject = subjectAMissingOrg)
+            controller.scheduleTierChange("tier_starter", cancel = false, subject = subjectAMissingOrg)
+            controller.confirmResumeSubscription(subA, subjectA)
+            controller.provisionFreeTier(subjectAMissingOrg)
+            assertTrue(actions.autoReloadCalls.isEmpty())
+            assertTrue(actions.keepGoingCalls.isEmpty())
+            assertTrue(actions.upgradeCalls.isEmpty())
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertTrue(actions.scheduleCalls.isEmpty())
+            assertEquals(0, actions.resumeCalls)
+            assertEquals(0, actions.freeTierCalls)
+            assertEquals(banner, controller.effectiveBoundError(AccountPlanUiState(), subjectAMissingOrg))
+
+            // Successful retry restores verified state and unlocks writes.
+            actions.refreshResult = {
+                controller.reconcileObservedSubscription(subA, subjectA)
+                Result.success(Unit)
+            }
+            controller.retry(banner)
+            assertFalse(controller.postStepUpVerificationInFlight)
+            assertFalse(controller.postStepUpVerificationFailed)
+            assertFalse(controller.isAccountVerificationBlockingWrites)
+            controller.updateAutoReload(true, 5.0, 20.0, subjectA)
+            assertEquals(1, actions.autoReloadCalls.size)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun sameAmountNewKeyA3IsUnaffectedByLateResponseForOldKeyA1() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subA = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A")
+            val actions = FakeAccountPlanActions()
+            val deferredA1 = CompletableDeferred<Result<BillingChargeResult>>()
+            var callCount = 0
+            var seq = 0
+            val coord = BillingIdempotencyCoordinator(keyGenerator = { "key-${++seq}" })
+            actions.topUpResult = { _, key ->
+                when (++callCount) {
+                    1 -> deferredA1.await()
+                    else -> Result.success(BillingChargeResult(ok = true, chargeId = "chg_a3", idempotencyKey = key))
+                }
+            }
+            actions.pollResult = { id -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending")) }
+            val controller = AccountPlanOperationController(actions, coord)
+            controller.reconcileObservedSubscription(subA, subjectA)
+
+            // Start A1 with key-1 (in flight), then explicitly start A3 with pinned key-3.
+            val jobA1 = launch { controller.executeTopUp(25.0, subject = subjectA) }
+            runCurrent()
+            controller.reconcileObservedSubscription(
+                SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = "Org B"),
+                BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org B", botKey = "bot-1"),
+            )
+            controller.reconcileObservedSubscription(subA, subjectA)
+            controller.executeTopUp(25.0, pinnedKey = "key-a3", subject = subjectA)
+            assertEquals("chg_a3", coord.pendingChargeIdFor("charge", "25.00", subjectA.storageKey()))
+            assertEquals("key-a3", coord.keyFor("charge", "25.00", subjectA.storageKey()))
+
+            // Late settled response carrying old key-1 must NOT overwrite A3's key or chargeId or trigger poll for chg_a1.
+            deferredA1.complete(Result.success(BillingChargeResult(ok = true, chargeId = "chg_a1_late", idempotencyKey = "key-1")))
+            jobA1.join()
+            assertEquals("chg_a3", coord.pendingChargeIdFor("charge", "25.00", subjectA.storageKey()))
+            assertEquals("key-a3", coord.keyFor("charge", "25.00", subjectA.storageKey()))
+            assertEquals("chg_a3", controller.localChargeStatus?.chargeId)
+            assertEquals(listOf("chg_a3"), actions.pollCalls)
+        }
+
+    @Test
+    fun authoritativeLoggedOutSubscriptionAfterVerifiedOrgAFailsClosedWhilePreservingLockAndBanner() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subjectAMissingOrgSameName = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subjectAMissingOrgBlankName = BillingSubjectIdentity("https://a.example", "user-1", null, null, botKey = "bot-1")
+            val verifiedSubA =
+                SubscriptionStateSnapshot(
+                    ok = true,
+                    loggedIn = true,
+                    orgId = "org-a",
+                    orgName = "Org A",
+                    currentTierId = "tier_pro",
+                    pendingChange = PendingSubscriptionChange(kind = "cancellation"),
+                )
+            val signedOutSub = SubscriptionStateSnapshot(ok = true, loggedIn = false, orgId = null, error = null)
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator())
+            controller.reconcileObservedSubscription(verifiedSubA, subjectA)
+
+            // Trigger a failed step-up verification refresh so lock + error banner are active.
+            actions.stepUpHandler = { Result.success(BillingStepUpResult(ok = true, granted = true)) }
+            actions.refreshResult = { Result.failure(IOException("transient error")) }
+            controller.requestStepUp()
+            assertTrue(controller.postStepUpVerificationInFlight)
+            val priorBanner = controller.localBoundError
+            assertNotNull(priorBanner)
+
+            // Authoritative sign-out arrives with orgName="Org A" (or blank orgName):
+            // lastObservedSubscription updates to loggedIn=false while preserving lock + banner.
+            controller.reconcileObservedSubscription(signedOutSub, subjectAMissingOrgSameName)
+            assertTrue(controller.postStepUpVerificationInFlight)
+            assertEquals(priorBanner, controller.effectiveBoundError(AccountPlanUiState(), subjectAMissingOrgSameName))
+
+            controller.reconcileObservedSubscription(signedOutSub, subjectAMissingOrgBlankName)
+            assertTrue(controller.postStepUpVerificationInFlight)
+            assertEquals(priorBanner, controller.effectiveBoundError(AccountPlanUiState(), subjectAMissingOrgBlankName))
+
+            // Even after clearing the step-up lock via a subsequent refresh that returns signedOutSub,
+            // lastObservedSubscription.loggedIn == false still blocks ALL billing mutations with zero writes.
+            actions.refreshResult = {
+                controller.reconcileObservedSubscription(signedOutSub, subjectAMissingOrgBlankName)
+                Result.success(Unit)
+            }
+            controller.retry(priorBanner!!)
+            assertFalse(controller.postStepUpVerificationInFlight)
+
+            controller.openResumeDialog(verifiedSubA, subjectA)
+            controller.executeTopUp(25.0, subject = subjectA)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            controller.executeUpgrade("tier_max", subject = subjectA)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            controller.scheduleTierChange("tier_starter", cancel = false, subject = subjectA)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            controller.confirmResumeSubscription(verifiedSubA, subjectA)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            controller.updateAutoReload(true, 5.0, 20.0, subjectA)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            controller.updateKeepGoing(false, subjectA)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            controller.provisionFreeTier(subjectA)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertTrue(actions.upgradeCalls.isEmpty())
+            assertTrue(actions.scheduleCalls.isEmpty())
+            assertEquals(0, actions.resumeCalls)
+            assertTrue(actions.autoReloadCalls.isEmpty())
+            assertTrue(actions.keepGoingCalls.isEmpty())
+            assertEquals(0, actions.freeTierCalls)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun loadingAndUnverifiedSubscriptionBlockPreviewAndMutationsEvenWithPriorOrgId() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subjectAMissingOrg = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subA = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A", currentTierId = "tier_pro")
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions, sequentialCoordinator())
+            controller.reconcileObservedSubscription(subA, subjectA)
+
+            // Open a valid preview dialog, then mark overview loading == true.
+            controller.previewTier("tier_max", subjectA)
+            assertNotNull(controller.previewDialog)
+            controller.onOverviewLoadingChanged(true)
+            assertTrue(controller.isAccountVerificationBlockingWrites)
+
+            // Preview and commit are blocked while loading == true, preserving the open draft/dialog.
+            controller.previewTier("tier_ultra", subjectA)
+            controller.executeUpgrade("tier_max", subject = subjectA)
+            controller.executeTopUp(25.0, subject = subjectA)
+            assertEquals(listOf("tier_max"), actions.previewCalls)
+            assertTrue(actions.upgradeCalls.isEmpty())
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertNotNull(controller.previewDialog)
+
+            // Loading finishes with subscription timeout (null) while old subjectA still has non-blank orgId.
+            controller.onOverviewLoadingChanged(false)
+            controller.reconcileObservedSubscription(subscription = null, observedSubject = subjectAMissingOrg)
+            assertTrue(controller.isSubscriptionUnverified)
+
+            controller.previewTier("tier_ultra", subjectA)
+            controller.executeUpgrade("tier_max", subject = subjectA)
+            controller.executeTopUp(25.0, subject = subjectA)
+            controller.updateAutoReload(true, 5.0, 20.0, subjectA)
+            controller.updateKeepGoing(false, subjectA)
+            controller.scheduleTierChange("tier_starter", cancel = false, subject = subjectA)
+            controller.provisionFreeTier(subjectA)
+            assertEquals(listOf("tier_max"), actions.previewCalls)
+            assertTrue(actions.upgradeCalls.isEmpty())
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertTrue(actions.autoReloadCalls.isEmpty())
+            assertTrue(actions.keepGoingCalls.isEmpty())
+            assertTrue(actions.scheduleCalls.isEmpty())
+            assertEquals(0, actions.freeTierCalls)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+
+            // Fresh complete subscription snapshot restores verified state and unlocks actions.
+            controller.reconcileObservedSubscription(subA, subjectA)
+            assertFalse(controller.isSubscriptionUnverified)
+            controller.previewTier("tier_max", subjectA)
+            controller.executeUpgrade("tier_max", subject = subjectA)
+            assertEquals(1, actions.upgradeCalls.size)
+        }
+
+    @Test
+    fun orgNamePendingOrderIsAdoptedWhenOrgIdArrivesAndSettledOrderCannotBeRepended() =
+        runTest {
+            val subjectOrgNameOnly = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subjectWithOrgId = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subOrgNameOnly = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = null, orgName = "Org A")
+            val subWithOrgId = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A")
+            val actions = FakeAccountPlanActions()
+            val coord = sequentialCoordinator()
+            actions.topUpResult = { _, key ->
+                Result.success(BillingChargeResult(ok = true, chargeId = "chg_name_1", idempotencyKey = key))
+            }
+            actions.pollResult = { id -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending")) }
+            val controller = AccountPlanOperationController(actions, coord)
+
+            // 1. Pending order created while subscription had logged_in=true, org_id=null (orgName-keyed).
+            controller.reconcileObservedSubscription(subOrgNameOnly, subjectOrgNameOnly)
+            controller.executeTopUp(25.0, subject = subjectOrgNameOnly)
+            assertEquals(listOf(25.0 to "key-1"), actions.topUpCalls)
+            assertEquals("chg_name_1", coord.pendingChargeIdFor("charge", "25.00", subjectOrgNameOnly.storageKey()))
+
+            // 2. org_id="org-a" later arrives -> retrying same amount adopts order and polls chg_name_1 (NO 2nd charge!).
+            controller.reconcileObservedSubscription(subWithOrgId, subjectWithOrgId)
+            assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectOrgNameOnly.storageKey()))
+            assertEquals("chg_name_1", coord.pendingChargeIdFor("charge", "25.00", subjectWithOrgId.storageKey()))
+            controller.executeTopUp(25.0, subject = subjectWithOrgId)
+            assertEquals(1, actions.topUpCalls.size)
+            assertEquals(listOf("chg_name_1", "chg_name_1"), actions.pollCalls)
+
+            // 3. Order settles and clears -> late pending poll or late acceptance CANNOT re-pend chg_name_1.
+            actions.pollResult = { id -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "settled")) }
+            controller.pollCharge("chg_name_1", subjectWithOrgId)
+            assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectWithOrgId.storageKey()))
+
+            actions.pollResult = { id -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending")) }
+            controller.pollCharge("chg_name_1", subjectWithOrgId)
+            assertEquals("settled", controller.localChargeStatus?.status)
+            assertFalse(
+                coord.recordChargeAccepted(
+                    "charge",
+                    "25.00",
+                    "chg_name_1",
+                    echoedKey = "key-1",
+                    subjectKey = subjectWithOrgId.storageKey(),
+                    expectedKey = "key-1",
+                ),
+            )
+            assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectKey = subjectWithOrgId.storageKey()))
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun planNameAConflictWithSubscriptionOrgIdBDoesNotMigrateAndLateErrorDoesNotOverwriteNewerOp() =
+        runTest {
+            // 1. billing.orgName="Org A" must NOT contaminate subscription.orgId="org-b"/orgName="Org B".
+            val mixedState =
+                AccountPlanUiState(
+                    serverLabel = "https://a.example",
+                    serverUserId = "user-1",
+                    botKey = "bot-1",
+                    overview =
+                        AccountPlanOverview(
+                            billing = BillingStateSnapshot(ok = true, orgName = "Org A"),
+                            subscription =
+                                SubscriptionStateSnapshot(
+                                    ok = true,
+                                    loggedIn = true,
+                                    orgId = "org-b",
+                                    orgName = "Org B",
+                                ),
+                        ),
+                )
+            val derivedSubject = mixedState.billingSubjectIdentity()
+            assertEquals("org-b", derivedSubject.orgId)
+            assertEquals("Org B", derivedSubject.orgName)
+
+            // 2. Pending order under Org A (no orgId) must NOT migrate onto Org B when billing.orgName conflicts.
+            val subjectANameOnly = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subjectB = BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org B", botKey = "bot-1")
+            val subB = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = "Org B")
+            val actions = FakeAccountPlanActions()
+            val coord = sequentialCoordinator()
+            coord.recordWriteDispatchedPending("charge", "25.00", "key-a", subjectKey = subjectANameOnly.storageKey())
+            coord.recordChargeAccepted("charge", "25.00", "chg_a", "key-a", subjectKey = subjectANameOnly.storageKey())
+            val controller = AccountPlanOperationController(actions, coord)
+            controller.reconcileObservedSubscription(subB, subjectB, billingOrgName = "Org A")
+            assertEquals("chg_a", coord.pendingChargeIdFor("charge", "25.00", subjectANameOnly.storageKey()))
+            assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectB.storageKey()))
+            controller.executeTopUp(25.0, subject = subjectB)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+
+            // 3. Once billing/subscription agree on Org B, late error from older op must NOT overwrite newer op UI.
+            controller.reconcileObservedSubscription(subB, subjectB, billingOrgName = "Org B")
+            val oldPollDeferred = CompletableDeferred<Result<BillingChargeStatusResult>>()
+            actions.pollResult = { id ->
+                if (id == "chg_old") {
+                    oldPollDeferred.await()
+                } else {
+                    Result.success(
+                        BillingChargeStatusResult(
+                            ok = false,
+                            chargeId = id,
+                            error = BillingEnvelopeError("stripe_unavailable", "newer op error"),
+                        ),
+                    )
+                }
+            }
+            val oldPollJob = launch { controller.pollCharge("chg_old", subjectB) }
+            runCurrent()
+            controller.pollCharge("chg_new", subjectB)
+            assertEquals("chg_new", controller.localChargeStatus?.chargeId)
+            assertEquals("stripe_unavailable", controller.localBoundError?.error?.code)
+
+            oldPollDeferred.complete(
+                Result.success(
+                    BillingChargeStatusResult(
+                        ok = false,
+                        chargeId = "chg_old",
+                        error = BillingEnvelopeError("network_error", "old stale error"),
+                    ),
+                ),
+            )
+            oldPollJob.join()
+            assertEquals("chg_new", controller.localChargeStatus?.chargeId)
+            assertEquals("stripe_unavailable", controller.localBoundError?.error?.code)
+            assertEquals("newer op error", controller.localBoundError?.error?.message)
+        }
+
+    @Test
+    fun orgNameOnlyPendingWithNullSubOrgNameAndNewOrgIdBlocksDuplicateOnlyForAmbiguousTarget() =
+        runTest {
+            val subjectANameOnly = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subjectBFromBillingName = BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org A", botKey = "bot-1")
+            val otherUser = BillingSubjectIdentity("https://a.example", "user-2", "org-b", null, botKey = "bot-1")
+            val subOrgBNoName = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = null)
+            val subOtherUser = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = "Org B")
+            val actions = FakeAccountPlanActions()
+            val coord = sequentialCoordinator()
+            coord.recordWriteDispatchedPending("charge", "25.00", "key-a", subjectKey = subjectANameOnly.storageKey())
+            coord.recordChargeAccepted("charge", "25.00", "chg_a", "key-a", subjectKey = subjectANameOnly.storageKey())
+            val controller = AccountPlanOperationController(actions, coord)
+
+            controller.reconcileObservedSubscription(subOrgBNoName, subjectBFromBillingName, billingOrgName = "Org A")
+            // Does NOT falsely migrate Org A's order onto org-b; keeps original record visible & checkable.
+            assertEquals("chg_a", coord.pendingChargeIdFor("charge", "25.00", subjectANameOnly.storageKey()))
+            assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectBFromBillingName.storageKey()))
+            assertEquals(listOf("chg_a"), controller.ambiguousOrgNamePendingForSubject(subjectBFromBillingName).map { it.chargeId })
+
+            // Same target ($25.00) is blocked from opening a fresh second order until reconciled.
+            controller.executeTopUp(25.0, subject = subjectBFromBillingName)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+
+            // Distinct amount ($50.00) is NOT blocked.
+            actions.topUpResult = { _, key ->
+                Result.success(BillingChargeResult(ok = true, chargeId = "chg_50", idempotencyKey = key))
+            }
+            actions.pollResult = { id -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending")) }
+            controller.executeTopUp(50.0, subject = subjectBFromBillingName)
+            assertEquals(listOf(50.0 to "key-1"), actions.topUpCalls)
+
+            // Unrelated user (user-2) is NOT blocked even for $25.00.
+            controller.reconcileObservedSubscription(subOtherUser, otherUser, billingOrgName = "Org B")
+            actions.topUpResult = { _, key ->
+                Result.success(BillingChargeResult(ok = true, chargeId = "chg_u2_25", idempotencyKey = key))
+            }
+            controller.executeTopUp(25.0, subject = otherUser)
+            assertEquals(listOf(50.0 to "key-1", 25.0 to "key-2"), actions.topUpCalls)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun overlappingAutoAndManualPollOnSameChargeKeepsSettledUiAndRefreshesExactlyOnce() =
+        runTest {
+            val subjectA = BillingSubjectIdentity("https://a.example", "user-1", "org-a", "Org A", botKey = "bot-1")
+            val subA = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-a", orgName = "Org A")
+            val actions = FakeAccountPlanActions()
+            val coord = sequentialCoordinator()
+            coord.recordWriteDispatchedPending("charge", "25.00", "key-1", subjectKey = subjectA.storageKey())
+            coord.recordChargeAccepted("charge", "25.00", "chg_same", "key-1", subjectKey = subjectA.storageKey())
+            val p1Deferred = CompletableDeferred<Result<BillingChargeStatusResult>>()
+            val p2Deferred = CompletableDeferred<Result<BillingChargeStatusResult>>()
+            var pollSeq = 0
+            actions.pollResult = {
+                if (++pollSeq == 1) p1Deferred.await() else p2Deferred.await()
+            }
+            val controller = AccountPlanOperationController(actions, coord)
+            controller.reconcileObservedSubscription(subA, subjectA)
+
+            val autoPollP1 = launch { controller.pollCharge("chg_same", subjectA) }
+            runCurrent()
+            val manualPollP2 = launch { controller.pollCharge("chg_same", subjectA) }
+            runCurrent()
+
+            // P1 resolves settled first -> marks terminal, updates UI to settled, refreshes balance ONCE.
+            p1Deferred.complete(Result.success(BillingChargeStatusResult(ok = true, chargeId = "chg_same", status = "settled")))
+            autoPollP1.join()
+            assertEquals("settled", controller.localChargeStatus?.status)
+            assertEquals(1, actions.refreshCalls)
+            assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectA.storageKey()))
+
+            // P2 fails with network error afterwards -> must NOT replace settled UI or show error banner or re-refresh.
+            p2Deferred.complete(Result.failure(IOException("network dropped after P1 settled")))
+            manualPollP2.join()
+            assertEquals("chg_same", controller.localChargeStatus?.chargeId)
+            assertEquals("settled", controller.localChargeStatus?.status)
+            assertNull(controller.localBoundError)
+            assertEquals(1, actions.refreshCalls)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun pollingAmbiguousLegacyChargeClearsLegacyKeyShieldsLateP2FailureAndUnblocksNewTopUp() =
+        runTest {
+            val subjectANameOnly = BillingSubjectIdentity("https://a.example", "user-1", null, "Org A", botKey = "bot-1")
+            val subjectBFromBillingName = BillingSubjectIdentity("https://a.example", "user-1", "org-b", "Org A", botKey = "bot-1")
+            val subOrgBNoName = SubscriptionStateSnapshot(ok = true, loggedIn = true, orgId = "org-b", orgName = null)
+            val actions = FakeAccountPlanActions()
+            val coord = sequentialCoordinator()
+            // Legacy org-name-only pending charge chg_a plus an independent org-b pending charge on $50.00.
+            coord.recordWriteDispatchedPending("charge", "25.00", "key-a", subjectKey = subjectANameOnly.storageKey())
+            coord.recordChargeAccepted("charge", "25.00", "chg_a", "key-a", subjectKey = subjectANameOnly.storageKey())
+            coord.recordWriteDispatchedPending("charge", "50.00", "key-b50", subjectKey = subjectBFromBillingName.storageKey())
+            coord.recordChargeAccepted("charge", "50.00", "chg_b50", "key-b50", subjectKey = subjectBFromBillingName.storageKey())
+
+            val p1Deferred = CompletableDeferred<Result<BillingChargeStatusResult>>()
+            val p2Deferred = CompletableDeferred<Result<BillingChargeStatusResult>>()
+            var pollSeq = 0
+            actions.pollResult = { id ->
+                when {
+                    id == "chg_a" && ++pollSeq == 1 -> p1Deferred.await()
+                    id == "chg_a" -> p2Deferred.await()
+                    else -> Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = "pending"))
+                }
+            }
+            val controller = AccountPlanOperationController(actions, coord)
+            controller.reconcileObservedSubscription(subOrgBNoName, subjectBFromBillingName, billingOrgName = "Org A")
+
+            // Before polling chg_a, $25.00 is blocked under subjectBFromBillingName.
+            controller.executeTopUp(25.0, subject = subjectBFromBillingName)
+            assertTrue(actions.topUpCalls.isEmpty())
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+
+            // Overlapping P1 and P2 poll chg_a using the current org-b subject.
+            val p1 = launch { controller.pollCharge("chg_a", subjectBFromBillingName) }
+            runCurrent()
+            val p2 = launch { controller.pollCharge("chg_a", subjectBFromBillingName) }
+            runCurrent()
+
+            p1Deferred.complete(Result.success(BillingChargeStatusResult(ok = true, chargeId = "chg_a", status = "settled")))
+            p1.join()
+            // Legacy key A is cleared (org-b's chg_b50 untouched!), UI reflects settled, and refresh runs once.
+            assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectANameOnly.storageKey()))
+            assertTrue(coord.isChargeTerminal("chg_a", subjectANameOnly.storageKey()))
+            assertFalse(coord.isChargeTerminal("chg_a", subjectBFromBillingName.storageKey()))
+            assertEquals("chg_b50", coord.pendingChargeIdFor("charge", "50.00", subjectBFromBillingName.storageKey()))
+            assertEquals("settled", controller.localChargeStatus?.status)
+            assertEquals(1, actions.refreshCalls)
+
+            // Late failing P2 on chg_a is shielded by legacyKeyA's terminal mark.
+            p2Deferred.complete(Result.failure(IOException("late P2 drop")))
+            p2.join()
+            assertEquals("chg_a", controller.localChargeStatus?.chargeId)
+            assertEquals("settled", controller.localChargeStatus?.status)
+            assertNull(controller.localBoundError)
+            assertEquals(1, actions.refreshCalls)
+
+            // Sequential polls started AFTER P1 settled still resolve legacyKeyA via resolvedLegacyChargeSubjectKeys.
+            actions.pollResult = { Result.failure(IOException("sequential drop")) }
+            controller.pollCharge("chg_a", subjectBFromBillingName)
+            assertEquals("chg_a", controller.localChargeStatus?.chargeId)
+            assertEquals("settled", controller.localChargeStatus?.status)
+            assertNull(controller.localBoundError)
+            assertEquals(1, actions.refreshCalls)
+
+            actions.pollResult = { id ->
+                val status = if (id == "chg_a") "settled" else "pending"
+                Result.success(BillingChargeStatusResult(ok = true, chargeId = id, status = status))
+            }
+            controller.pollCharge("chg_a", subjectBFromBillingName)
+            assertEquals("chg_a", controller.localChargeStatus?.chargeId)
+            assertEquals("settled", controller.localChargeStatus?.status)
+            assertNull(controller.localBoundError)
+            assertEquals(1, actions.refreshCalls)
+
+            // Subsequent $25.00 top-up under org-b is now unblocked and receives its own fresh charge.
+            actions.topUpResult = { _, key ->
+                Result.success(BillingChargeResult(ok = true, chargeId = "chg_b_new_25", idempotencyKey = key))
+            }
+            controller.executeTopUp(25.0, subject = subjectBFromBillingName)
+            assertEquals(listOf(25.0 to "key-1"), actions.topUpCalls)
+            assertEquals("chg_b_new_25", coord.pendingChargeIdFor("charge", "25.00", subjectBFromBillingName.storageKey()))
+            assertEquals("chg_b_new_25", controller.localChargeStatus?.chargeId)
+        }
+
+    @Test
+    fun ordinaryRefreshSubscriptionTimeoutKeepsDisplayDataButBlocksStaleQuoteUntilFreshSuccess() =
+        runTest {
+            val actions = FakeAccountPlanActions()
+            val controller = AccountPlanOperationController(actions)
+            val subjectA =
+                BillingSubjectIdentity(
+                    serverLabel = "srv-1",
+                    serverUserId = "u-1",
+                    orgId = "org-a",
+                    orgName = "Org A",
+                    botKey = "bot-1",
+                )
+            val subA =
+                SubscriptionStateSnapshot(
+                    ok = true,
+                    loggedIn = true,
+                    orgId = "org-a",
+                    orgName = "Org A",
+                )
+            controller.reconcileObservedSubscription(subA, subjectA, billingOrgName = "Org A")
+            assertFalse(controller.isSubscriptionUnverified)
+
+            // User opens preview dialog while charge settles and triggers an ordinary refresh whose subscription call times out.
+            actions.previewResult = { tier ->
+                Result.success(
+                    SubscriptionPreviewResult(
+                        ok = true,
+                        targetTierId = tier,
+                        effect = "charge_now",
+                    ),
+                )
+            }
+            controller.previewTier("scale", subjectA)
+            assertEquals("scale", controller.previewDialogRequestedTierId)
+
+            actions.refreshResult = { Result.failure(IOException("subscription timeout")) }
+            controller.refresh(fallbackMessage = "刷新失败", clearPriorError = false)
+            // Simulate ParityWorkspaceRoutes preserving prior subscription A for display while flagging failure.
+            controller.reconcileObservedSubscription(
+                subA,
+                subjectA,
+                billingOrgName = "Org A",
+                subscriptionRefreshFailed = true,
+                billingRefreshFailed = true,
+            )
+            assertTrue(controller.isSubscriptionUnverified)
+            assertTrue(controller.isBillingRefreshStale)
+
+            // Stale quote confirmation and billing writes must be rejected until a fresh clean refresh succeeds.
+            controller.executeUpgrade("scale", subject = subjectA)
+            assertEquals(0, actions.upgradeCalls.size)
+            assertEquals("org_identity_unverified", controller.localBoundError?.error?.code)
+            assertEquals(BoundRetryAction.RetryRead(AccountPlanOperation.Refresh), controller.localBoundError?.retryAction)
+
+            controller.executeTopUp(25.0, subject = subjectA)
+            assertEquals(0, actions.topUpCalls.size)
+
+            // billingRefreshFailed alone blocks charge & auto_reload without marking subscription unverified.
+            controller.reconcileObservedSubscription(
+                subA,
+                subjectA,
+                billingOrgName = "Org A",
+                subscriptionRefreshFailed = false,
+                billingRefreshFailed = true,
+            )
+            assertFalse(controller.isSubscriptionUnverified)
+            assertTrue(controller.isBillingRefreshStale)
+            controller.executeTopUp(25.0, subject = subjectA)
+            assertEquals(0, actions.topUpCalls.size)
+            controller.updateAutoReload(enabled = true, thresholdUsd = 10.0, topUpAmountUsd = 25.0, subject = subjectA)
+            assertEquals(0, actions.autoReloadCalls.size)
+
+            // Clean refresh reopens paid confirmation and upgrade proceeds cleanly.
+            actions.refreshResult = { Result.success(Unit) }
+            controller.refresh()
+            controller.reconcileObservedSubscription(
+                subA,
+                subjectA,
+                billingOrgName = "Org A",
+                subscriptionRefreshFailed = false,
+                billingRefreshFailed = false,
+            )
+            assertFalse(controller.isSubscriptionUnverified)
+            assertFalse(controller.isBillingRefreshStale)
+            actions.upgradeResult = { _, key ->
+                Result.success(SubscriptionUpgradeResult(ok = true, status = "upgraded", targetTierName = "Scale", idempotencyKey = key))
+            }
+            controller.previewTier("scale", subjectA)
+            controller.executeUpgrade("scale", subject = subjectA)
+            assertEquals(1, actions.upgradeCalls.size)
         }
 }

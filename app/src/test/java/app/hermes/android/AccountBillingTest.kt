@@ -33,6 +33,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.Proxy
+import java.time.Instant
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -1260,5 +1261,413 @@ class AccountBillingTest {
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
         }
+    }
+
+    @Test
+    fun inFlightPendingWriteSurvivesSnapshotRoundTripWithoutSecretsAndClearsOnRetryableOrDefinitiveRefusal() {
+        val snapshots = mutableListOf<String>()
+        val coord =
+            BillingIdempotencyCoordinator(
+                keyGenerator = { "fresh-should-not-mint" },
+                onChanged = { snapshots.add(it) },
+            )
+        coord.recordWriteDispatchedPending("charge", "25.00", "key-in-flight", subjectKey = "subj-a")
+        coord.recordWriteDispatchedPending("upgrade", "tier_max", "key-up-1", subjectKey = "subj-a")
+
+        val encoded = snapshots.last()
+        assertTrue(encoded.contains("IN_FLIGHT_UNCONFIRMED"))
+        assertFalse(encoded.contains("verification_url"))
+        assertFalse(encoded.contains("user_code"))
+        assertFalse(encoded.contains("charge_id"))
+
+        val restored = BillingIdempotencyCoordinator(keyGenerator = { "should-not-mint" })
+        restored.restorePendingSnapshot(encoded)
+        assertTrue(restored.hasPendingVerification)
+        assertEquals(listOf("charge", "upgrade"), restored.pendingUnconfirmedWritesFor("subj-a").map { it.action })
+        assertTrue(restored.pendingUnconfirmedWritesFor("subj-b").isEmpty())
+        assertEquals("key-in-flight", restored.keyFor("charge", "25.00", subjectKey = "subj-a"))
+        assertEquals("key-up-1", restored.keyFor("upgrade", "tier_max", subjectKey = "subj-a"))
+
+        // Tracked charge with chargeId must not be downgraded by recordWriteDispatchedPending.
+        coord.recordChargeAccepted("charge", "25.00", "chg_keep", "key-in-flight", subjectKey = "subj-a")
+        coord.recordWriteDispatchedPending("charge", "25.00", "other-key", subjectKey = "subj-a")
+        assertEquals("chg_keep", coord.pendingChargeIdFor("charge", "25.00", subjectKey = "subj-a"))
+
+        // Retryable refusal drops IN_FLIGHT_UNCONFIRMED from persisted snapshot while keeping key in memory.
+        val retrySnapshots = mutableListOf<String>()
+        val retryCoord = BillingIdempotencyCoordinator(keyGenerator = { "unused" }, onChanged = { retrySnapshots.add(it) })
+        retryCoord.recordWriteDispatchedPending("charge", "10.00", "key-retry", subjectKey = "subj-a")
+        assertTrue(retrySnapshots.last().contains("IN_FLIGHT_UNCONFIRMED"))
+        retryCoord.recordOutcome(
+            action = "charge",
+            target = "10.00",
+            succeeded = false,
+            error = BillingEnvelopeError("stripe_unavailable", "temp"),
+            subjectKey = "subj-a",
+        )
+        assertEquals("[]", retrySnapshots.last())
+        assertFalse(retryCoord.hasPendingVerification)
+        assertEquals("key-retry", retryCoord.keyFor("charge", "10.00", subjectKey = "subj-a"))
+
+        // Definitive refusal clears both persisted snapshot and in-memory key.
+        retryCoord.recordWriteDispatchedPending("upgrade", "tier_max", "key-up-del", subjectKey = "subj-a")
+        retryCoord.recordOutcome(
+            action = "upgrade",
+            target = "tier_max",
+            succeeded = false,
+            error = BillingEnvelopeError("idempotency_conflict", "conflict"),
+            subjectKey = "subj-a",
+        )
+        assertEquals("[]", retrySnapshots.last())
+        assertEquals("unused", retryCoord.keyFor("upgrade", "tier_max", subjectKey = "subj-a"))
+    }
+
+    @Test
+    fun parseUsageModelParsesPlanUsageGaugesLeftFractionAndMillisecondResetsAt() {
+        val resetMs = 1_766_426_400_000L
+        val resetMsStr = 1_766_512_800_000L
+        val json =
+            JSONObject()
+                .put("available", false)
+                .put(
+                    "plan_usage",
+                    JSONObject()
+                        .put("kind", "usage_window")
+                        .put(
+                            "gauges",
+                            JSONArray()
+                                .put(
+                                    JSONObject()
+                                        .put("label", "5h Window")
+                                        .put("left_fraction", 0.65)
+                                        .put("resets_at_ms", resetMs),
+                                ).put(
+                                    JSONObject()
+                                        .put("label", "7d Window")
+                                        .put("left_fraction", 1.2)
+                                        .put("resets_at_ms", resetMsStr.toString()),
+                                ).put(
+                                    JSONObject()
+                                        .put("label", "Exhausted")
+                                        .put("left_fraction", -0.1)
+                                        .put("resets_at", "2026-12-22T18:00:00Z"),
+                                ),
+                        ),
+                )
+        val parsed = parseUsageModel(json)
+        assertFalse(parsed.available)
+        assertEquals("usage_window", parsed.usageWindowKind)
+        assertEquals(3, parsed.usageWindows.size)
+        assertEquals(35.0, parsed.usageWindows[0].usedPercent, 0.001)
+        assertEquals(Instant.ofEpochMilli(resetMs).toString(), parsed.usageWindows[0].resetsAt)
+        assertEquals(0.0, parsed.usageWindows[1].usedPercent, 0.001)
+        assertEquals(Instant.ofEpochMilli(resetMsStr).toString(), parsed.usageWindows[1].resetsAt)
+        assertEquals(100.0, parsed.usageWindows[2].usedPercent, 0.001)
+        assertEquals("2026-12-22T18:00:00Z", parsed.usageWindows[2].resetsAt)
+
+        // Top-level gauges + windows merge without duplicating matching labels.
+        val merged =
+            parseUsageModel(
+                JSONObject()
+                    .put("available", true)
+                    .put(
+                        "windows",
+                        JSONArray().put(JSONObject().put("label", "5h Window").put("used_percent", 20.0)),
+                    ).put(
+                        "gauges",
+                        JSONArray()
+                            .put(JSONObject().put("label", "5h Window").put("left_fraction", 0.1))
+                            .put(JSONObject().put("label", "Weekly").put("left_fraction", 0.4)),
+                    ),
+            )
+        assertEquals(listOf("5h Window", "Weekly"), merged.usageWindows.map { it.label })
+        assertEquals(20.0, merged.usageWindows[0].usedPercent, 0.001)
+        assertEquals(60.0, merged.usageWindows[1].usedPercent, 0.001)
+    }
+
+    @Test
+    fun parseBillingAndSubscriptionStateMergeTopLevelPlanUsageGaugesWithResetsAtMs() {
+        val billingResetMs = 1_766_426_400_000L
+        val subResetMs = 1_766_512_800_000L
+        val billing =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("logged_in", true)
+                    .put("org_name", "Org A")
+                    .put("available", false)
+                    .put(
+                        "plan_usage",
+                        JSONObject()
+                            .put("kind", "usage_window")
+                            .put(
+                                "gauges",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("label", "5h Window")
+                                        .put("left_fraction", 0.65)
+                                        .put("resets_at_ms", billingResetMs),
+                                ),
+                            ),
+                    ),
+            )
+        assertTrue(billing.ok)
+        assertFalse(billing.usage.available)
+        assertEquals("usage_window", billing.usage.usageWindowKind)
+        assertEquals(
+            35.0,
+            billing.usage.usageWindows
+                .single()
+                .usedPercent,
+            0.001,
+        )
+        assertEquals(
+            Instant.ofEpochMilli(billingResetMs).toString(),
+            billing.usage.usageWindows
+                .single()
+                .resetsAt,
+        )
+
+        val sub =
+            parseSubscriptionState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("logged_in", true)
+                    .put("org_id", "org-a")
+                    .put("org_name", "Org A")
+                    .put(
+                        "usage",
+                        JSONObject()
+                            .put("available", false)
+                            .put(
+                                "windows",
+                                JSONArray().put(
+                                    JSONObject().put("label", "5h Window").put("used_percent", 40.0),
+                                ),
+                            ),
+                    ).put(
+                        "plan_usage",
+                        JSONObject()
+                            .put("kind", "usage_window")
+                            .put(
+                                "gauges",
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("label", "5h Window")
+                                            .put("left_fraction", 0.1)
+                                            .put("resets_at_ms", subResetMs),
+                                    ).put(
+                                        JSONObject()
+                                            .put("label", "7d Window")
+                                            .put("left_fraction", 0.25)
+                                            .put("resets_at_ms", subResetMs),
+                                    ),
+                            ),
+                    ),
+            )
+        assertEquals(listOf("5h Window", "7d Window"), sub.usage.usageWindows.map { it.label })
+        assertEquals(40.0, sub.usage.usageWindows[0].usedPercent, 0.001)
+        assertEquals(75.0, sub.usage.usageWindows[1].usedPercent, 0.001)
+        assertEquals(Instant.ofEpochMilli(subResetMs).toString(), sub.usage.usageWindows[1].resetsAt)
+
+        val overview =
+            AccountPlanOverview(
+                usage = BillingUsageModel(available = false),
+                billing = billing,
+                subscription = sub,
+            )
+        val effective = resolveEffectiveBillingUsage(overview)
+        assertEquals(listOf("5h Window", "7d Window"), effective.usageWindows.map { it.label })
+        assertEquals(35.0, effective.usageWindows[0].usedPercent, 0.001)
+        assertEquals(75.0, effective.usageWindows[1].usedPercent, 0.001)
+
+        // Logged-out billing payload must not leak gauges into the merged usage view.
+        val loggedOutOverview =
+            AccountPlanOverview(
+                usage = BillingUsageModel(available = false),
+                billing = billing.copy(loggedIn = false),
+                subscription = null,
+            )
+        assertTrue(resolveEffectiveBillingUsage(loggedOutOverview).usageWindows.isEmpty())
+    }
+
+    @Test
+    fun recordOutcomeNeverDowngradesTrackedChargeWithChargeIdAndFailedPersistRollsBack() {
+        val coord = BillingIdempotencyCoordinator(keyGenerator = { "k-1" })
+        assertTrue(coord.recordWriteDispatchedPending("charge", "25.00", "k-1", subjectKey = "subj-a"))
+        coord.recordChargeAccepted("charge", "25.00", "chg_a2", "k-1", subjectKey = "subj-a")
+
+        // Late timeout / refusal / success outcomes must never downgrade or wipe an accepted chargeId.
+        coord.recordOutcome(
+            action = "charge",
+            target = "25.00",
+            succeeded = false,
+            error = BillingEnvelopeError("network_error", "late timeout"),
+            ambiguous = true,
+            subjectKey = "subj-a",
+        )
+        assertEquals("chg_a2", coord.pendingChargeIdFor("charge", "25.00", subjectKey = "subj-a"))
+        coord.recordOutcome(
+            action = "charge",
+            target = "25.00",
+            succeeded = false,
+            error = BillingEnvelopeError("idempotency_conflict", "conflict"),
+            ambiguous = false,
+            subjectKey = "subj-a",
+        )
+        assertEquals("chg_a2", coord.pendingChargeIdFor("charge", "25.00", subjectKey = "subj-a"))
+        coord.recordOutcome("charge", "25.00", succeeded = true, error = null, subjectKey = "subj-a")
+        assertEquals("chg_a2", coord.pendingChargeIdFor("charge", "25.00", subjectKey = "subj-a"))
+
+        // Failing synchronous persist rolls back the in-memory IN_FLIGHT_UNCONFIRMED entry.
+        val failPersistCoord =
+            BillingIdempotencyCoordinator(
+                keyGenerator = { "k-fail" },
+                persist = { false },
+            )
+        assertFalse(failPersistCoord.recordWriteDispatchedPending("charge", "50.00", "k-fail", subjectKey = "subj-a"))
+        assertFalse(failPersistCoord.hasPendingVerification)
+        assertTrue(failPersistCoord.pendingUnconfirmedWritesFor("subj-a").isEmpty())
+    }
+
+    @Test
+    fun lateCallbackForSettledOldKeyA1NeverOverwritesActiveSameAmountKeyA3() {
+        val coord = BillingIdempotencyCoordinator(keyGenerator = { "key-a3" })
+        // A1 settled and cleared, then A3 started for the exact same amount with key-a3.
+        assertTrue(coord.recordWriteDispatchedPending("charge", "25.00", "key-a1", subjectKey = "subj-a"))
+        assertTrue(coord.recordChargeAccepted("charge", "25.00", "chg_a1", echoedKey = "key-a1", subjectKey = "subj-a"))
+        coord.recordChargeTerminal("chg_a1", subjectKey = "subj-a")
+        assertTrue(coord.recordWriteDispatchedPending("charge", "25.00", "key-a3", subjectKey = "subj-a"))
+
+        // Late callbacks carrying old key-a1 (with or without explicit expectedKey) must be rejected.
+        assertFalse(
+            coord.recordChargeAccepted(
+                "charge",
+                "25.00",
+                "chg_a1_late",
+                echoedKey = "key-a1",
+                subjectKey = "subj-a",
+                expectedKey = "key-a1",
+            ),
+        )
+        assertFalse(
+            coord.recordChargeAccepted(
+                "charge",
+                "25.00",
+                "chg_a1_late",
+                echoedKey = "key-a1",
+                subjectKey = "subj-a",
+            ),
+        )
+        coord.recordOutcome(
+            action = "charge",
+            target = "25.00",
+            succeeded = true,
+            error = null,
+            subjectKey = "subj-a",
+            expectedKey = "key-a1",
+        )
+        assertEquals("key-a3", coord.keyFor("charge", "25.00", subjectKey = "subj-a"))
+        assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectKey = "subj-a"))
+        assertEquals("key-a3", coord.pendingUnconfirmedWritesFor("subj-a").single().key)
+
+        // Matching expectedKey-a3 succeeds normally.
+        assertTrue(
+            coord.recordChargeAccepted(
+                "charge",
+                "25.00",
+                "chg_a3",
+                echoedKey = "key-a3",
+                subjectKey = "subj-a",
+                expectedKey = "key-a3",
+            ),
+        )
+        assertEquals("chg_a3", coord.pendingChargeIdFor("charge", "25.00", subjectKey = "subj-a"))
+    }
+
+    @Test
+    fun adoptPendingOrgNameEntriesMigratesToOrgIdAndSettledChargeCannotBeRepended() {
+        val legacySubjectKey = listOf("https://a.example", "user-1", "", "Org A", "", "bot-1").joinToString("\u001f")
+        val orgIdSubjectKey = listOf("https://a.example", "user-1", "org-a", "", "", "bot-1").joinToString("\u001f")
+        val coord = BillingIdempotencyCoordinator(keyGenerator = { "should-not-mint" })
+        assertTrue(coord.recordWriteDispatchedPending("charge", "25.00", "key-legacy-1", subjectKey = legacySubjectKey))
+        assertTrue(coord.recordChargeAccepted("charge", "25.00", "chg_legacy_1", "key-legacy-1", subjectKey = legacySubjectKey))
+
+        assertTrue(
+            coord.adoptPendingOrgNameEntries(
+                serverLabel = "https://a.example",
+                serverUserId = "user-1",
+                botKey = "bot-1",
+                orgName = "Org A",
+                targetSubjectKey = orgIdSubjectKey,
+            ),
+        )
+        assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectKey = legacySubjectKey))
+        assertEquals("chg_legacy_1", coord.pendingChargeIdFor("charge", "25.00", subjectKey = orgIdSubjectKey))
+        assertEquals("key-legacy-1", coord.keyFor("charge", "25.00", subjectKey = orgIdSubjectKey))
+
+        // Once settled/cleared, late acceptance or re-dispatch with old chargeId/key cannot resurrect it.
+        coord.recordChargeTerminal("chg_legacy_1", subjectKey = orgIdSubjectKey)
+        assertTrue(coord.isChargeTerminal("chg_legacy_1", subjectKey = orgIdSubjectKey))
+        assertTrue(coord.isKeySettled("key-legacy-1", subjectKey = orgIdSubjectKey))
+        assertFalse(
+            coord.recordChargeAccepted(
+                "charge",
+                "25.00",
+                "chg_legacy_1",
+                echoedKey = "key-legacy-1",
+                subjectKey = orgIdSubjectKey,
+                expectedKey = "key-legacy-1",
+            ),
+        )
+        assertFalse(coord.recordWriteDispatchedPending("charge", "25.00", "key-legacy-1", subjectKey = orgIdSubjectKey))
+        assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectKey = orgIdSubjectKey))
+        assertFalse(coord.hasPendingVerification)
+    }
+
+    @Test
+    fun adoptPendingOrgNameEntriesRefusesConflictWithExpectedOrgNameAndMismatchedTarget() {
+        val legacyKeyA = listOf("https://a.example", "user-1", "", "Org A", "", "bot-1").joinToString("\u001f")
+        val targetKeyB = listOf("https://a.example", "user-1", "org-b", "", "", "bot-1").joinToString("\u001f")
+        val targetBlankOrgId = listOf("https://a.example", "user-1", "", "Org A", "", "bot-1").joinToString("\u001f")
+        val targetOtherBot = listOf("https://a.example", "user-1", "org-a", "", "", "bot-2").joinToString("\u001f")
+        val coord = BillingIdempotencyCoordinator(keyGenerator = { "unused" })
+        assertTrue(coord.recordWriteDispatchedPending("charge", "25.00", "key-a", subjectKey = legacyKeyA))
+        assertTrue(coord.recordChargeAccepted("charge", "25.00", "chg_a", "key-a", subjectKey = legacyKeyA))
+
+        // Conflicting bill/org name A vs authoritative subscription org name B must NOT auto-migrate onto B.
+        assertFalse(
+            coord.adoptPendingOrgNameEntries(
+                serverLabel = "https://a.example",
+                serverUserId = "user-1",
+                botKey = "bot-1",
+                orgName = "Org A",
+                targetSubjectKey = targetKeyB,
+                expectedOrgName = "Org B",
+            ),
+        )
+        assertFalse(
+            coord.adoptPendingOrgNameEntries(
+                serverLabel = "https://a.example",
+                serverUserId = "user-1",
+                botKey = "bot-1",
+                orgName = "Org A",
+                targetSubjectKey = targetBlankOrgId,
+                expectedOrgName = "Org A",
+            ),
+        )
+        assertFalse(
+            coord.adoptPendingOrgNameEntries(
+                serverLabel = "https://a.example",
+                serverUserId = "user-1",
+                botKey = "bot-1",
+                orgName = "Org A",
+                targetSubjectKey = targetOtherBot,
+                expectedOrgName = "Org A",
+            ),
+        )
+        assertEquals("chg_a", coord.pendingChargeIdFor("charge", "25.00", subjectKey = legacyKeyA))
+        assertNull(coord.pendingChargeIdFor("charge", "25.00", subjectKey = targetKeyB))
     }
 }
