@@ -17,7 +17,14 @@ internal data class OnboardingSnapshot(
     val masteredCueIds: Set<String> = emptySet(),
     val lastHintAtMillis: Long = 0L,
     val lastSeenVersionCode: Int = 0,
+    val firstLaunchSetupStatus: FirstLaunchSetupStatus = FirstLaunchSetupStatus.LEGACY_EXEMPT,
+    val firstLaunchSkippedGroupIds: Set<String> = emptySet(),
+    val firstLaunchSetupCompletedAtMillis: Long = 0L,
+    val firstLaunchSetupVersion: Int = 0,
 ) {
+    val shouldShowFirstLaunchSetup: Boolean
+        get() = firstLaunchSetupStatus.shouldPresentAutomatically
+
     fun permits(
         cue: GuidanceCue,
         now: Long,
@@ -41,9 +48,17 @@ internal data class OnboardingSnapshot(
 internal class OnboardingStore(
     private val prefs: SharedPreferences,
     scopeKey: String,
+    private val existingInstallWithoutRecord: Boolean = false,
 ) {
     private val storageKey = "onboarding_state_v1:$scopeKey"
-    private val current = MutableStateFlow(load()?.snapshot() ?: OnboardingSnapshot(hintsEnabled = false))
+    private val current =
+        MutableStateFlow(
+            load()?.snapshot()
+                ?: OnboardingSnapshot(
+                    hintsEnabled = false,
+                    firstLaunchSetupStatus = FirstLaunchSetupStatus.LEGACY_EXEMPT,
+                ),
+        )
     val state: StateFlow<OnboardingSnapshot> = current.asStateFlow()
 
     /** The caller retains the listener only while its window is attached. */
@@ -59,7 +74,12 @@ internal class OnboardingStore(
 
     private fun refresh() =
         synchronized(writeLock) {
-            current.value = load()?.snapshot() ?: current.value.copy(hintsEnabled = false)
+            current.value =
+                load()?.snapshot()
+                    ?: current.value.copy(
+                        hintsEnabled = false,
+                        firstLaunchSetupStatus = FirstLaunchSetupStatus.LEGACY_EXEMPT,
+                    )
         }
 
     fun setHintsEnabled(enabled: Boolean) {
@@ -90,17 +110,76 @@ internal class OnboardingStore(
         update { it.copy(lastSeenVersionCode = maxOf(it.lastSeenVersionCode, versionCode)) }
     }
 
+    fun setFirstLaunchGroupSkipped(
+        groupId: String,
+        skipped: Boolean,
+    ): Boolean {
+        val cleanId = groupId.trim()
+        if (cleanId.isEmpty()) return false
+        return update(replaceUnreadable = false, mutateMemoryWhenUnreadable = false) { previous ->
+            val updated =
+                if (skipped) {
+                    previous.firstLaunchSkippedGroupIds + cleanId
+                } else {
+                    previous.firstLaunchSkippedGroupIds - cleanId
+                }
+            previous.copy(firstLaunchSkippedGroupIds = updated)
+        }
+    }
+
+    fun markFirstLaunchSetupCompleted(
+        skippedGroupIds: Set<String> = current.value.firstLaunchSkippedGroupIds,
+        nowMillis: Long = System.currentTimeMillis(),
+        version: Int = FIRST_LAUNCH_SETUP_SCHEMA_VERSION,
+    ) {
+        update(replaceUnreadable = true) { previous ->
+            previous.copy(
+                firstLaunchSetupStatus = FirstLaunchSetupStatus.COMPLETED,
+                firstLaunchSkippedGroupIds = skippedGroupIds.filterTo(linkedSetOf(), String::isNotBlank),
+                firstLaunchSetupCompletedAtMillis = nowMillis.coerceAtLeast(0L),
+                firstLaunchSetupVersion = version,
+            )
+        }
+    }
+
+    fun markFirstLaunchSetupSkipped(
+        skippedGroupIds: Set<String> = current.value.firstLaunchSkippedGroupIds,
+        nowMillis: Long = System.currentTimeMillis(),
+        version: Int = FIRST_LAUNCH_SETUP_SCHEMA_VERSION,
+    ) {
+        update(replaceUnreadable = true) { previous ->
+            previous.copy(
+                firstLaunchSetupStatus = FirstLaunchSetupStatus.SKIPPED,
+                firstLaunchSkippedGroupIds = skippedGroupIds.filterTo(linkedSetOf(), String::isNotBlank),
+                firstLaunchSetupCompletedAtMillis = nowMillis.coerceAtLeast(0L),
+                firstLaunchSetupVersion = version,
+            )
+        }
+    }
+
     private fun update(
         replaceUnreadable: Boolean = false,
+        mutateMemoryWhenUnreadable: Boolean = true,
         transform: (OnboardingSnapshot) -> OnboardingSnapshot,
     ): Boolean =
         synchronized(writeLock) {
-            val json = load()
-            val previous = json?.snapshot() ?: current.value.copy(hintsEnabled = false)
+            val loaded = load()
+            val previous =
+                loaded?.snapshot()
+                    ?: current.value.copy(
+                        hintsEnabled = false,
+                        firstLaunchSetupStatus = FirstLaunchSetupStatus.LEGACY_EXEMPT,
+                    )
             val next = transform(previous)
-            // Only an explicit change to the hints switch may replace an unreadable record.
-            if (next != previous && (json != null || replaceUnreadable)) {
-                val record = json ?: JSONObject()
+            // Only explicit user choices may replace an unreadable record.
+            val canPersist = loaded != null || replaceUnreadable
+            if (next != previous && !canPersist && !mutateMemoryWhenUnreadable) {
+                current.value = previous
+                return false
+            }
+            if (next != previous && canPersist) {
+                val record = loaded?.json ?: JSONObject()
+                val recordExisted = loaded?.existed == true
                 if (!record.has("hintsEnabled") || previous.hintsEnabled != next.hintsEnabled) {
                     record.put("hintsEnabled", next.hintsEnabled)
                 }
@@ -119,30 +198,58 @@ internal class OnboardingStore(
                 if (!record.has("lastSeenVersionCode") || previous.lastSeenVersionCode != next.lastSeenVersionCode) {
                     record.put("lastSeenVersionCode", next.lastSeenVersionCode)
                 }
+                if (previous.firstLaunchSetupStatus != next.firstLaunchSetupStatus) {
+                    record.put("firstLaunchSetupStatus", next.firstLaunchSetupStatus.wire)
+                }
+                if (previous.firstLaunchSkippedGroupIds != next.firstLaunchSkippedGroupIds) {
+                    record.put("firstLaunchSkippedGroupIds", JSONArray(next.firstLaunchSkippedGroupIds.sorted()))
+                }
+                if (previous.firstLaunchSetupCompletedAtMillis != next.firstLaunchSetupCompletedAtMillis) {
+                    record.put("firstLaunchSetupCompletedAtMillis", next.firstLaunchSetupCompletedAtMillis)
+                }
+                if (previous.firstLaunchSetupVersion != next.firstLaunchSetupVersion) {
+                    record.put("firstLaunchSetupVersion", next.firstLaunchSetupVersion)
+                }
                 prefs.edit().putString(storageKey, record.toString()).apply()
             }
             current.value = next
             next != previous
         }
 
-    private fun load(): JSONObject? =
+    private fun load(): LoadedOnboardingRecord? =
         try {
-            prefs.getString(storageKey, null)?.let { JSONObject(it) } ?: JSONObject()
+            val raw = prefs.getString(storageKey, null)
+            if (raw == null) {
+                LoadedOnboardingRecord(JSONObject(), existed = false)
+            } else {
+                LoadedOnboardingRecord(JSONObject(raw), existed = true)
+            }
         } catch (_: ClassCastException) {
             null
         } catch (_: org.json.JSONException) {
             null
         }
 
-    private fun JSONObject.snapshot() =
-        OnboardingSnapshot(
-            hintsEnabled = !has("hintsEnabled") || opt("hintsEnabled") == true,
-            seenCueIds = ids("seenCueIds"),
-            dismissedCueIds = ids("dismissedCueIds"),
-            masteredCueIds = ids("masteredCueIds"),
-            lastHintAtMillis = optLong("lastHintAtMillis", 0L).coerceAtLeast(0L),
-            lastSeenVersionCode = optInt("lastSeenVersionCode", 0),
+    private fun LoadedOnboardingRecord.snapshot(): OnboardingSnapshot {
+        val rawSetupStatus = json.opt("firstLaunchSetupStatus") as? String
+        return OnboardingSnapshot(
+            hintsEnabled = !json.has("hintsEnabled") || json.opt("hintsEnabled") == true,
+            seenCueIds = json.ids("seenCueIds"),
+            dismissedCueIds = json.ids("dismissedCueIds"),
+            masteredCueIds = json.ids("masteredCueIds"),
+            lastHintAtMillis = json.optLong("lastHintAtMillis", 0L).coerceAtLeast(0L),
+            lastSeenVersionCode = json.optInt("lastSeenVersionCode", 0),
+            firstLaunchSetupStatus =
+                FirstLaunchSetupStatus.fromStored(
+                    raw = rawSetupStatus,
+                    recordExisted = existed,
+                    existingInstallWithoutRecord = existingInstallWithoutRecord,
+                ),
+            firstLaunchSkippedGroupIds = json.ids("firstLaunchSkippedGroupIds"),
+            firstLaunchSetupCompletedAtMillis = json.optLong("firstLaunchSetupCompletedAtMillis", 0L).coerceAtLeast(0L),
+            firstLaunchSetupVersion = json.optInt("firstLaunchSetupVersion", 0),
         )
+    }
 
     private fun JSONObject.ids(name: String): Set<String> =
         buildSet {
@@ -151,6 +258,11 @@ internal class OnboardingStore(
                 (array.opt(index) as? String)?.takeIf(String::isNotBlank)?.let(::add)
             }
         }
+
+    private class LoadedOnboardingRecord(
+        val json: JSONObject,
+        val existed: Boolean,
+    )
 
     private companion object {
         val writeLock = Any()

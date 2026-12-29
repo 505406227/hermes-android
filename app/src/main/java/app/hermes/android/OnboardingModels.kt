@@ -11,6 +11,45 @@ internal enum class OnboardingStep(
     Preferences("preferences"),
 }
 
+internal const val FIRST_LAUNCH_SETUP_SCHEMA_VERSION = 1
+
+/**
+ * Local-only review state for the manual features & OS permissions dialog.
+ * Under #1260, installation-wide first-install prompting lives exclusively in [ProjectIntroduction],
+ * so missing records in per-account [OnboardingStore] resolve to [LEGACY_EXEMPT] and never auto-pop after login.
+ */
+internal enum class FirstLaunchSetupStatus(
+    val wire: String,
+) {
+    PENDING("pending"),
+    COMPLETED("completed"),
+    SKIPPED("skipped"),
+    LEGACY_EXEMPT("legacy_exempt"),
+    ;
+
+    val shouldPresentAutomatically: Boolean
+        get() = this == PENDING
+
+    companion object {
+        fun fromStored(
+            raw: String?,
+            recordExisted: Boolean,
+            existingInstallWithoutRecord: Boolean,
+        ): FirstLaunchSetupStatus {
+            val clean = raw?.trim().orEmpty()
+            return when {
+                clean == PENDING.wire -> PENDING
+                clean == COMPLETED.wire -> COMPLETED
+                clean == SKIPPED.wire -> SKIPPED
+                clean == LEGACY_EXEMPT.wire -> LEGACY_EXEMPT
+                // Missing keys, unknown future values, and fresh per-account records never auto-prompt post-login.
+                clean.isNotEmpty() || recordExisted || existingInstallWithoutRecord -> LEGACY_EXEMPT
+                else -> LEGACY_EXEMPT
+            }
+        }
+    }
+}
+
 internal enum class OnboardingFactsSource(
     val wire: String,
 ) {

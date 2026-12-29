@@ -62,6 +62,7 @@ internal fun OnboardingFlowScreen(
     var showTips by rememberSaveable { mutableStateOf(false) }
     var showNotes by rememberSaveable { mutableStateOf(false) }
     var showBots by rememberSaveable { mutableStateOf(false) }
+    var showFirstLaunchPermissions by rememberSaveable { mutableStateOf(false) }
     var problem by remember(activeBot, availableBots) { mutableStateOf<AppStringKey?>(null) }
     var managementIssue by remember(exampleDestination) { mutableStateOf<String?>(null) }
     val dims = HermesDesign.dimens
@@ -145,6 +146,28 @@ internal fun OnboardingFlowScreen(
             }
             ProfileSettingsRow(hermesString(AppStringKey.START_SWITCH), onClick = onSwitchServer)
             ProfileSettingsRow(hermesString(AppStringKey.START_THEME), onClick = { onOpen(ParityRoute.ThemeGallery) })
+            ProfileSettingsRow(
+                title = "功能与系统权限",
+                supportingContent = { GuideBotDetail("查看并按需开启常用、系统专属与健康权限") },
+                onClick = { showFirstLaunchPermissions = true },
+            )
+        }
+
+        if (showFirstLaunchPermissions) {
+            FirstLaunchSetupDialog(
+                store = store,
+                onDismiss = { showFirstLaunchPermissions = false },
+                onOpenBotGrants =
+                    if (activeBot != null) {
+                        {
+                            showFirstLaunchPermissions = false
+                            onOpen(ParityRoute.MobileGrants)
+                        }
+                    } else {
+                        null
+                    },
+                isReviewMode = true,
+            )
         }
 
         SettingsControlSection(hermesString(AppStringKey.START_TIPS)) {

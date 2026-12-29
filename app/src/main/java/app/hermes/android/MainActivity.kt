@@ -2781,6 +2781,7 @@ class MainActivity : ComponentActivity() {
                                     introduction.finish()
                                     if (local) dashboard.showPhone() else dashboard.dismissPhone()
                                 },
+                                introduction = introduction,
                             )
                         } else {
                             val entry = rememberSaveableStateHolder()
@@ -3043,6 +3044,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        MobileConnectorBackgroundRegistry.onUserEnteredForeground()
         localeManager.syncFromSystem()
         if (AndroidUpdates.get(this) != null) updateChecks.resume()
     }

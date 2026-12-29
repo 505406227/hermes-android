@@ -8,42 +8,59 @@
 
 ### 当前状态
 
-- **最新已推送基线**：`main` 提交 **`6417ce9`**（**`versionCode = 53`、`versionName = "1.1.2"`**，对齐上游 Hermes Agent `v1.1.2` `d8778557d325` 与连接器 `2.0.4`；`minSdk = 34` / `targetSdk = 36`；公开项目原创部分为 [MIT 许可证](../LICENSE)）。
-- **构建 52 之后已合入 `main` 的提交（`e25a6df..6417ce9`）**：
-  - `e25a6df`：内置运行时升至 `1.1.2`（打包 `anthropic` 与连接器 `2.0.4`），保留用户配置并收口 CI 汇总门禁（`#1194`、`#1212`）。
-  - `2455a18`（Wave-A / D5）：修复多日历歧义、提醒失败关闭与损坏授权隔离。
-  - `117686b`（Wave-B D1/D3/D4、Wave-C D6/D6b）：修复认证取消与快捷回复白名单等边界。
-  - `1f5f635`（Wave-D/E/F D7/D8/D9）：统一 `#1246` 受理前 RPC 分类并加固多端调用链。
-  - `c7f61ee`（Wave-H / Wave-I）：中继多线程 WSGI（`#1204`）、`#1002` 文档许可同步与触控让步监控（`#1203`）。
-  - `6417ce9`（Wave-G）：Health Connect 隐私边界、分组 IPC 与取消校验（`#1219`、`#1216`、`#1236`）。
-- **工作区状态**：`C:\Dev\mo-app-android` 直接承载 `main` 并跟踪 `origin/main`；两个仅手动触发的实验测试文件（`L07RealLlmPhoneControlDeviceTest.kt`、`RealWorldLongTasksDeviceTest.kt`）保持未入库。主工作树下 `build/v47`（`c591d42`）仍须保护，未经用户确认禁止删除。
+- **公开版本与草稿状态**：
+  - GitHub Releases 当前公开 `Latest` 为 **`v1.0.8`（构建 50）**。
+  - **构建 `51` 与 `52` 为已撤回草稿**：其中构建 `52` 在冷启动或目录尚未完成核实时调用了会抛出 `BotProfileProblem` 的 `BotProfileStore.profileGrant(...)`，会导致冷启动崩溃；主线提交 `418b32de` 已改用 `avatarGrant(...)` 与 `directoryVerified` 校验，并在撤销 Bot 授权时同步清理缓存预览与历史读态。
+  - 当前 `main` 配置（[`app/build.gradle.kts`](../app/build.gradle.kts)）：**`versionCode = 53`、`versionName = "1.1.2"`**，**`minSdk = 34`（Android 14）/ `targetSdk = 36`**，发布构建保持 **`isMinifyEnabled = false`**。内置运行时与协议基线对齐上游 Hermes Agent `v1.1.2` 与官方移动连接器 `2.0.4`，远端 `v1.1.1` 服务器继续兼容。原创部分采用 [MIT 许可证](../LICENSE)。
+- **当前 `main` 已实现能力（构建 53 源码）**：
+  - **本机与远端对话**：内置 Hermes Agent 运行时并沿用原版 Webapp/Gateway 认证与通信协议；支持多 Bot、私聊与群聊、会话检索、草稿保留、离线缓存预览及冷启动恢复（含 `418b32de` 的崩溃修复）。
+  - **授权与设备能力**：独立细粒度授权策略、多日历歧义保护、提醒失败关闭、损坏授权记录隔离、Health Connect 隐私边界与分组 IPC、取消前核查、受理前 RPC 分类及长任务恢复保护。
+  - **交互与基础支撑**：纯哑光 `HermesThemePackSpec` 主题体系、窄屏聊天优先双抽屉与宽屏分屏、悬浮气泡、分享默认图片渲染、触控让步及自托管中继多线程 WSGI。
+- **主要已知风险**：
+  - 构建 `53` 尚未完成全套里程碑回归、同签名升级核验（`50/51/52 → 53`）与真实服务端联调；尤其是已登录构建 `52` 升级至 `53` 后连续两次离线重开及重连零重发的路径仍须在隔离 API 34 模拟器上核实。
+  - 跨应用多步长任务仍可能受云端模型延迟预算影响而中途停止；涉及日历写入、提交或支付等敏感步骤仍需严格按授权或确认卡边界拦截核对。
+  - 真实外部三方服务（FCM 唤醒、Nous Portal/订阅、远端 GitHub `push`/PR、三方消息渠道）与 Android 14/15/16 ARM64 真机硬件行为（GPU 壁纸模糊、全双工语音、Health Connect、SAF、Predictive Back）为独立未覆盖项。
+  - `MainActivity.kt` 与 `ParityWorkspaceRoutes.kt` 仍偏大，计划在构建 `53` 稳定后按[模块边界蓝图](architecture/module-boundaries.md)分阶段拆分。
 
-**最近一次完整分层验证快照（`v1.1.1-52`：`0aea245` / `3a7e038`；尚未对 `6417ce9` 重跑全套里程碑回归）**
+### 分层验证覆盖（构建 53 当前口径）
 
-1. **L01–L04 静态与单元门禁**：`scripts/ui_copy_audit.py --check` `4,694` 条 **`FLAGGED=0`**（`test_ui_copy_audit.py` `8/8`）；`:app:lintDebug` `Fatal=0, Error=0, DefaultLocale=0, Warning=238`；`:app:ktlintCheck` `0` 违规（只读 `app/ktlint-baseline.sha256` 零改动）；JVM 单测 **323 套件 / 2,748 项全通过**；Wave 1–3.5 四批独立冷盲审全 `GO (0C/0H/0M)`。
-2. **L05 API 34 模拟器**：**18 / 18 独立套件、205 / 205 项全通过**，18 / 18 新界面截图 PIL 与人工核验通过（`BAD_COUNT=0`）。
-3. **L06 / L07 隔离未打补丁原版 Hermes `v1.1.1`（`4f198968`）Round 3**：双端并发 `dual_client_v111_e2e.py` **7 / 7**（`logout_invalidates_phone_only: true`）；`L07RealLlmPhoneControlDeviceTest` **7 / 7**（`extra_user_interactions_requested=0`、`password_leaked=false`、`sensitive_toggled=false`；`l07_v4_03` 弹出确认卡按预期未自动落库）；`RealWorldLongTasksDeviceTest` **2 / 3**（`rw_long2` 拒付 PASS；`rw_long1` 已领券加购至 `¥279` 仅差最后分享点击、`rw_long3` 已跳转打开 Fossify Notes 新建弹窗，二者均 `errors=[]` 受 300s 云端模型预算所限）。
-4. **诚实缺口与下一步（`6417ce9` / 构建 53）**：
-   - **`6417ce9` 待补齐门禁**：尚无针对构建 53（`1.1.2`）的完整 API 34 回归、隔离 `v1.1.2` / `v1.1.1` 双版本 L06/L07 实测与正式签名发布三件套记录。
-   - **长任务与后续工程**：`rw_long1` / `rw_long3` 完整 300s+ 收尾与 `l07_v4_03` 确认；构建 53 之后的模块边界增量拆分见[模块边界蓝图](architecture/module-boundaries.md)。
-   - **尚未覆盖的更高层门禁**：L08 真实外部三方服务（FCM、支付、远端 GitHub、OAuth）；L09 物理 ARM64 真机（Android 14/15/16）；R8 混淆（`isMinifyEnabled = true`）与物理真机覆盖升级。
+| 验证层 | 当前状态与已核证据 | 说明 |
+| --- | --- | --- |
+| 文档审计与文案门禁 | 本机脚本通过 | `matrix_test.py` `23/23` 通过；`matrix_facts.py` 格式校验通过（不代表覆盖率）；`ui_copy_audit.py --check` `5,272` 条 `FLAGGED=0`。 |
+| JVM 单元测试与 ktlint | 已核至 `b4cdd815`（候选提交待按需核验） | `b4cdd815`：远端构建机 JVM 单测 **`354` 套件 / `3,190` 项（`0F/0E/0S`，`170.19s`）**、`ktlint 1.5.0` exit `0`。 |
+| GitHub Actions CI | 已核至 `6417ce99`（候选提交待按需核验） | `6417ce99`：GitHub Actions CI JVM 单测 **`351` 套件 / `3,168` 项（`0F/0E/0S`）**。同一目标 SHA 已在一侧通过对应硬门禁时，无需在本地与云端重复跑两遍。 |
+| API 34 模拟器（L05） | 定向套件已过（`2455a18` / `6417ce99`）；升级链路待验 | 已过：`MobileActionDeviceTest + MobileGrantPolicyDeviceTest`（`28/28`）、`GuideSetupDeviceTest`（`5/5`）、`PhoneControlRow/PhoneControlReturn/GuideVisualDeviceTest`（`7/7`）。仍待在隔离 API 34 模拟器补验 **`50/51/52 → 53`** 覆盖升级（重点核实 **`52`** 已登录态、连续两次离线重开及重连零重发）。 |
+| 隔离原版 Hermes 联调（L06 / L07） | 待构建 53 核验 | 需分别覆盖 `v1.1.2` 与远端 `v1.1.1` 双版本协议及自主长任务。 |
+| 外部三方服务（L08） | 独立未覆盖 | 真实 FCM、Nous Portal/订阅、远端 GitHub `push`/PR 与三方消息渠道待隔离账号实测。 |
+| 物理 ARM64 真机（L09） | 独立未覆盖 | 不作为本地个人 APK 交付的前置阻塞或人工在场门禁；Android 14/15/16 真机硬件能力与日常连续使用路径单独登记未覆盖。 |
+| 本地签名、升级与资产校验（L10） | 待审查通过后执行 | 按「验证 → 本地签名 → 同发布签名 `50/51/52 → 53` 升级与资产校验 → 本地个人交付」顺序推进；禁止直接公开发布。发布构建保持 `isMinifyEnabled = false`。 |
 
-**范围、明细与架构速查**
+> 历史构建 `52`（已撤回草稿）的旧快照记录保留在[覆盖矩阵](feature-coverage.md)与[项目沿革](project-history.md)，仅供追溯，不代表当前构建 `53` 的验收结论。
 
-- [全量任务书](desktop-feature-parity.md)划定范围，[覆盖矩阵](feature-coverage.md)是唯一逐项进度台账；[逐功能审计索引](feature-audit/README.md)区分现行 `facts/`（`5,095` 条）与历史 `runs/`（构建 `47` / `93` 条失败记录，不代表当前状态）。
-- [兼容性与远端部署核对清单](compatibility.md)记录 `v1.1.2` 基线、旧服兼容与排查项；[模块边界蓝图](architecture/module-boundaries.md)记录构建 53 后 `MainActivity.kt` 与 `ParityWorkspaceRoutes.kt` 的增量拆分顺序。
+### 个人日常受限试用评估
+
+- **定位**：评估构建 `53` 是否可进入本地个人日常受限交付与试用；不等同于公开发布 `Latest`，也不将物理 ARM64 真机或 L08 设为前置阻塞。
+- **准入标准与交付顺序**：
+  1. **验证**：目标提交完成对应硬门禁核验（同一 SHA 已在一侧通过对应硬门禁时，不要求本地与云端重复重跑），并在隔离 API 34 模拟器完成 **`50/51/52 → 53`** 升级路径（重点覆盖 **`52`** 已登录态、连续两次离线重开、草稿与阅读位置保留、重连零重发）以及必要的隔离原版 Hermes `v1.1.2` / `v1.1.1` 协议核验。
+  2. **本地签名**：仅在审查确认通过后，使用本地发布签名打包（保持 `isMinifyEnabled = false`）。
+  3. **同发布签名升级与资产校验**：用同一发布签名验证 `50/51/52 → 53` 覆盖升级与 `scripts/release_assets.py` 资产校验和完整性。
+  4. **本地个人交付**：仅限本地个人交付试用，**禁止公开发布**。
+- **当前状态**：**待构建 53 候选完成验证、审查与本地签名校验**。物理 ARM64 真机（L09）与外部三方服务（L08）诚实单列为独立未覆盖项。
+
+### 范围、证据与长期原则
+
+- [全量任务书](desktop-feature-parity.md)划定范围，[覆盖矩阵](feature-coverage.md)是唯一逐项进度台账；[逐功能审计索引](feature-audit/README.md)提供按需查询入口，并区分现行 `facts/` 与历史基线 `runs/`。
+- [兼容性与远端部署核对清单](compatibility.md)记录 `v1.1.2` 基线、旧服兼容与排查项；[模块边界蓝图](architecture/module-boundaries.md)记录构建 `53` 稳定后的增量拆分顺序。
 - 关键源码：入口与 `SessionState` 在 `MainActivity.kt`；窄屏/宽屏壳在 `WorkspaceShell.kt` / `SplitWorkspaceLayout.kt`；哑光组件在 `designsystem/HermesComponents.kt`；连接在 `NativeGatewaySocket`；本机进程在 `gateway/GatewayService.kt` 与 `RuntimeWorker`；授权在 `MobileGrantPolicyEngine.evaluate`；网络与服务检测在 `NetworkEnvironment`、`ServiceChecks`。
-
-### 恢复研发与统一工作树约束
-
 - 主会话与执行代理须先读[核心产品哲学](product-philosophy.md)、[全量能力对齐任务书](desktop-feature-parity.md)与[覆盖矩阵](feature-coverage.md)；独立盲审按任务书第三章隔离。验收与规范见[真实任务验收模板](mobile-task-acceptance.md)、[设计索引](design-system/README.md)、[移动界面](mobile-interface.md)、[服务兼容性](compatibility.md)与[技术演进清单](technology-inventory.md)。
-- 主题只用 `HermesThemePackSpec`（无旧主题读取/迁移/回退）；保留其他用户数据与必要迁移。首启与关于页永久保留非官方身份、Nous Research 与 Hermes Agent 贡献者致谢、官方移动应用入口（用户主动打开）；关于页保留[六段第一人称项目缘起](design-system/plain-language.md#项目缘起)、许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
-- 联网核对远端时用 `git rev-parse HEAD origin/main` 和 `git ls-remote origin refs/heads/main`。最终统一前，整合负责人须审阅主工作树 `AGENTS.md` 的 `HERMES-ANDROID-HANDOFF-TRANSITION` 标记区并对照 `GEMINI.md` / `CLAUDE.md`，避免强切或整文件覆盖。
+- 授权绑定用户、设备、Bot、能力、操作类型、数据范围和有效期；范围内自动执行无需逐次确认，缺权、越界、用户指定确认、系统强制或存在实质性歧义时才请求额外操作，撤权立即生效。
+- 主题只用 `HermesThemePackSpec`（无旧主题读取/迁移/回退）；保留其他用户数据与必要迁移。首启与关于页永久保留非官方身份、Nous Research 与 Hermes Agent 贡献者致谢及官方移动应用入口；关于页保留[六段第一人称项目缘起](design-system/plain-language.md#项目缘起)、许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ---
 
-## 下游待验与正式构建
+## 下一步
 
-1. **构建 53（`6417ce9`）回归与 L07 / L09 真机验收**：完成 JVM / Lint / ktlint / API 34 与隔离原版 Hermes `v1.1.2`（及远端 `v1.1.1`）联调后，按[真实任务验收模板](mobile-task-acceptance.md)在 Android 14/15/16 ARM64 真机验证硬件 GPU 壁纸模糊、全双工语音、Health Connect/SAF 与 API 35/36 Predictive Back。
-2. **L08 外部服务实测**：隔离测试账号核验真实 FCM 唤醒、Nous Portal/订阅、远端 GitHub `push`/`create-pr` 与三方消息渠道。
-3. **L10 正式构建、升级与资产校验**：按 [Android 构建说明](android.md) 准备本地签名环境，单独验证 R8 混淆和覆盖升级。正式资产校验须在干净的目标提交上进行：设置 `ANDROID_HOME`，运行 `./gradlew :app:assembleRelease`，再用 `python -I -B scripts/release_assets.py --out build/release-assets` 生成新的资产目录。`--out` 在暂存目录内已完成完整 `verify()` 校验后再原子重命名为目标目录，因此常规本地产出无需立刻再跑一遍 `--verify`；**仅在资产目录经过转交、改动或怀疑被篡改/漂移时**，才运行 `python -I -B scripts/release_assets.py --verify build/release-assets` 重新回读 APK、源码包与校验和。可用 `--previous-sources` 复用上一正式版源码包，输入齐全后可用 `--offline`。本地校验不会发布。
+1. **隔离 API 34 升级与协议核验**：在目标提交按需补齐尚未在该 SHA 通过的门禁（避免同一 SHA 在本地与云端重复跑硬门禁）；在隔离 API 34 模拟器验证 **`50/51/52 → 53`** 覆盖升级（重点核实 **`52`** 已登录态、连续两次离线重开及重连零重发），并在隔离原版 Hermes `v1.1.2` 与 `v1.1.1` 上完成双版本协议及自主长任务核验，按[真实任务验收模板](mobile-task-acceptance.md)记录额外交互次数与终态证据。
+2. **本地签名、同发布签名升级与本地个人交付**：审查确认通过后，按[Android 构建说明](android.md)在干净目标提交准备本地签名环境（保持 `isMinifyEnabled = false`），运行 `./gradlew :app:assembleRelease` 与 `python -I -B scripts/release_assets.py --out build/release-assets`（`--out` 已在暂存目录完成校验后原子输出；仅在目录经转交或怀疑变动时再运行 `--verify`），完成同发布签名 `50/51/52 → 53` 升级校验后仅作本地个人交付；**禁止公开发布**。
+3. **独立未覆盖项后续补验**：物理 ARM64 真机（Android 14/15/16 的硬件 GPU 模糊、全双工语音、Health Connect/SAF 与 Predictive Back）与 L08 外部三方服务（真实 FCM、Nous Portal/订阅、远端 GitHub `push`/PR、三方渠道）单独登记并按条件独立补测，不作为本地个人交付前置门禁。
+4. **模块边界增量拆分**：构建 `53` 稳定后，按[模块边界蓝图](architecture/module-boundaries.md)分阶段推进 `MainActivity.kt` 与 `ParityWorkspaceRoutes.kt` 的低风险拆分。
