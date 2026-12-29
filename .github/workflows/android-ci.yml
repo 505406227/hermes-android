@@ -16,13 +16,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{ github.event_name == 'workflow_dispatch'
+    && format('android-ci-manual-{0}', github.run_id)
+    || format('android-ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   python-tests:
-    name: Gateway Runtime & Relay Tests (Python 3.14)
+    name: Gateway, Relay & UI Copy Audit (Python 3.14)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -31,17 +35,106 @@ jobs:
           python-version: "3.14"
 
       - name: Install gateway test dependencies
-        run: python -m pip install --disable-pip-version-check ruamel.yaml==0.18.16 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-python.jsonl
+          --phase "Install Python deps"
+          -- python -m pip install --disable-pip-version-check
+          ruamel.yaml==0.18.16 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2
 
       - name: Run gateway runtime unit tests
-        run: python -B -m unittest discover -s gateway/runtime/tests -p 'test_*.py' -v
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-python.jsonl
+          --phase "Gateway runtime tests"
+          -- python -B -m unittest discover -s gateway/runtime/tests -p 'test_*.py' -v
 
       - name: Run standalone relay unit tests
-        run: python -B -m unittest discover -s relay -p 'test_*.py' -v
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-python.jsonl
+          --phase "Relay unit tests"
+          -- python -B -m unittest discover -s relay -p 'test_*.py' -v
 
-  android-checks:
-    name: Android 14+ Lint, Unit Tests & ARM64 ABI Check (JDK 25)
+      - name: Run UI copy audit gate
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-python.jsonl
+          --phase "UI copy audit (--check)"
+          -- python -B scripts/ui_copy_audit.py --check
+
+      - name: Write step summary
+        if: always()
+        run: >-
+          python -B scripts/ci_step_summary.py summarize
+          --title "Python Tests & UI Copy Audit"
+          --timings build/ci-reports/timings-python.jsonl
+
+  android-style:
+    name: Android Style (ktlint & Baseline)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      # reviewKtlintBaseline executes `python -I -B scripts/ktlint_baseline.py`.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platform-tools
+            build-tools;37.0.0
+            platforms;android-37.2
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          build-scan-publish: false
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Verify Kotlin code style and reviewed baseline
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-style.jsonl
+          --phase "ktlintCheck & reviewKtlintBaseline"
+          --log build/ci-reports/gradle-style.log
+          -- ./gradlew :app:ktlintCheck :app:reviewKtlintBaseline
+          --no-daemon --build-cache --profile --console=plain
+
+      - name: Write step summary
+        if: always()
+        run: >-
+          python -B scripts/ci_step_summary.py summarize
+          --title "Android Style (ktlint)"
+          --timings build/ci-reports/timings-style.jsonl
+          --gradle-log build/ci-reports/gradle-style.log
+          --profile-dir build/reports/profile
+
+      - name: Upload style and profile reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-ci-style-reports
+          if-no-files-found: ignore
+          path: |
+            app/build/reports/ktlint
+            app/build/ktlint/observed.xml
+            app/build/ktlint/reviewed.xml
+            build/reports/profile
+            build/ci-reports/gradle-style.log
+
+  android-tests-and-apk:
+    name: Android Unit Tests, AndroidTest Compile & ARM64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -66,51 +159,152 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-home-cache-cleanup: true
+          build-scan-publish: false
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
-      - name: Cache embedded Hermes runtime & phone-shell downloads
+      - name: Cache embedded Hermes runtime & phone-shell downloads (arm64-v8a)
         uses: actions/cache@v4
         with:
           path: build/hermes-cache
-          key: hermes-runtime-cache-${{ hashFiles('gateway/runtime/sources.json', 'gateway/phone-shell/prepare.py') }}
-          restore-keys: hermes-runtime-cache-
+          key: hermes-runtime-cache-arm64-v8a-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
+          restore-keys: hermes-runtime-cache-arm64-v8a-
 
-      - name: Verify Gradle wrapper & Kotlin code style
-        run: ./gradlew :app:ktlintCheck --no-daemon
-
-      # Debug lint runs without release signing secrets; release lint requires KEYSTORE_FILE/KEYSTORE_PASS.
-      - name: Run JVM unit tests, AndroidTest compilation, Debug lint & ARM64 Debug APK
-        run: >
-          ./gradlew
-          :app:testDebugUnitTest
+      # --rerun keeps unit tests live even with --build-cache because tests read files outside Gradle inputs.
+      - name: Run JVM unit tests, AndroidTest compilation & ARM64 Debug APK
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-test-apk.jsonl
+          --phase "testDebugUnitTest, compileDebugAndroidTestKotlin & assembleDebug"
+          --log build/ci-reports/gradle-test-apk.log
+          -- ./gradlew
+          :app:testDebugUnitTest --rerun
           :app:compileDebugAndroidTestKotlin
-          :app:lintDebug
           :app:assembleDebug
           -PgatewayAbi=arm64-v8a
-          --no-daemon
+          --no-daemon --build-cache --profile --console=plain
+
+      - name: Verify JUnit XML reports are non-empty and clean
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-test-apk.jsonl
+          --phase "Verify JUnit XML"
+          -- python -B scripts/ci_verify_junit.py
+          app/build/test-results/testDebugUnitTest
+          --json build/ci-reports/junit-summary.json
 
       - name: Verify ARM64 APK ELF architecture, 16 KiB alignment and WebRTC
         run: |
           mkdir -p build/ci-reports
-          python gateway/runtime/verify_abi.py \
+          python -B scripts/ci_step_summary.py run \
+            --timings build/ci-reports/timings-test-apk.jsonl \
+            --phase "Verify ARM64 ABI" \
+            -- python gateway/runtime/verify_abi.py \
             app/build/outputs/apk/debug/app-debug.apk \
             build/ci-reports/abi-arm64.json
 
-      - name: Upload test, lint & ABI reports
+      - name: Write step summary
+        if: always()
+        run: >-
+          python -B scripts/ci_step_summary.py summarize
+          --title "Android Unit Tests & ARM64 Debug APK"
+          --timings build/ci-reports/timings-test-apk.jsonl
+          --gradle-log build/ci-reports/gradle-test-apk.log
+          --profile-dir build/reports/profile
+          --junit-json build/ci-reports/junit-summary.json
+          --junit-dir app/build/test-results/testDebugUnitTest
+          --abi-json build/ci-reports/abi-arm64.json
+
+      - name: Upload test, ABI and profile reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-ci-reports
+          name: android-ci-test-apk-reports
+          if-no-files-found: ignore
+          path: |
+            app/build/reports/tests/testDebugUnitTest
+            build/ci-reports/abi-arm64.json
+            build/ci-reports/junit-summary.json
+            build/reports/profile
+            build/ci-reports/gradle-test-apk.log
+            app/build/ktlint/observed.xml
+
+  android-lint:
+    name: Android Lint (Debug, ARM64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platform-tools
+            build-tools;37.0.0
+            platforms;android-37.2
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          build-scan-publish: false
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Cache embedded Hermes runtime & phone-shell downloads (arm64-v8a)
+        uses: actions/cache@v4
+        with:
+          path: build/hermes-cache
+          key: hermes-runtime-cache-arm64-v8a-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
+          restore-keys: hermes-runtime-cache-arm64-v8a-
+
+      # Debug lint runs without release signing secrets; release lint requires KEYSTORE_FILE/KEYSTORE_PASS.
+      - name: Run Debug lint (arm64-v8a)
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-lint.jsonl
+          --phase "lintDebug (arm64-v8a)"
+          --log build/ci-reports/gradle-lint.log
+          -- ./gradlew :app:lintDebug
+          -PgatewayAbi=arm64-v8a
+          --no-daemon --build-cache --profile --console=plain
+
+      - name: Write step summary
+        if: always()
+        run: >-
+          python -B scripts/ci_step_summary.py summarize
+          --title "Android Lint (Debug, arm64-v8a)"
+          --timings build/ci-reports/timings-lint.jsonl
+          --gradle-log build/ci-reports/gradle-lint.log
+          --profile-dir build/reports/profile
+          --lint-xml app/build/reports/lint-results-debug.xml
+
+      - name: Upload lint and profile reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-ci-lint-reports
           if-no-files-found: ignore
           path: |
             app/build/reports/lint-results-debug.html
             app/build/reports/lint-results-debug.xml
-            app/build/reports/tests/testDebugUnitTest
-            build/ci-reports/abi-arm64.json
+            app/build/reports/lint-results-debug.sarif
+            build/reports/profile
+            build/ci-reports/gradle-lint.log
 
   emulator-api34:
     name: Android 14 (API 34) x86_64 Instrumented Check
     if: github.event_name == 'workflow_dispatch' && inputs.run_emulator_api34 == true
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -135,13 +329,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-home-cache-cleanup: true
+          build-scan-publish: false
+          cache-read-only: false
 
-      - name: Cache embedded Hermes runtime & phone-shell downloads
+      - name: Cache embedded Hermes runtime & phone-shell downloads (x86_64)
         uses: actions/cache@v4
         with:
           path: build/hermes-cache
-          key: hermes-runtime-cache-${{ hashFiles('gateway/runtime/sources.json', 'gateway/phone-shell/prepare.py') }}
-          restore-keys: hermes-runtime-cache-
+          key: hermes-runtime-cache-x86_64-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
+          restore-keys: hermes-runtime-cache-x86_64-
 
       - name: Enable KVM for Android 14 x86_64 emulator
         run: |
@@ -158,14 +354,85 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: >
-            ./gradlew :app:connectedDebugAndroidTest
+            python -B scripts/ci_step_summary.py run
+            --timings build/ci-reports/timings-api34.jsonl
+            --phase "connectedDebugAndroidTest (InstallationTest)"
+            --log build/ci-reports/gradle-api34.log
+            -- ./gradlew :app:connectedDebugAndroidTest
             -PgatewayAbi=x86_64
             -Pandroid.testInstrumentationRunnerArguments.class=app.hermes.android.InstallationTest
-            --no-daemon
+            --no-daemon --build-cache --profile --console=plain
 
       - name: Verify x86_64 APK architecture, WebRTC library and 16 KiB alignment
         run: |
           mkdir -p build/ci-reports
-          python gateway/runtime/verify_abi.py \
+          python -B scripts/ci_step_summary.py run \
+            --timings build/ci-reports/timings-api34.jsonl \
+            --phase "Verify x86_64 ABI" \
+            -- python gateway/runtime/verify_abi.py \
             app/build/outputs/apk/debug/app-debug.apk \
             build/ci-reports/abi-x86_64.json
+
+      - name: Write step summary
+        if: always()
+        run: >-
+          python -B scripts/ci_step_summary.py summarize
+          --title "Android 14 (API 34) x86_64 Emulator Check"
+          --timings build/ci-reports/timings-api34.jsonl
+          --gradle-log build/ci-reports/gradle-api34.log
+          --profile-dir build/reports/profile
+          --abi-json build/ci-reports/abi-x86_64.json
+
+      - name: Upload API 34 emulator and profile reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-ci-api34-reports
+          if-no-files-found: ignore
+          path: |
+            app/build/reports/androidTests/connected
+            build/ci-reports/abi-x86_64.json
+            build/reports/profile
+            build/ci-reports/gradle-api34.log
+
+  ci-summary:
+    name: CI Summary Gate
+    needs: [python-tests, android-style, android-tests-and-apk, android-lint]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      COMMIT_SHA: ${{ github.sha }}
+      RESULT_PYTHON_TESTS: ${{ needs.python-tests.result }}
+      RESULT_ANDROID_STYLE: ${{ needs.android-style.result }}
+      RESULT_ANDROID_TESTS_APK: ${{ needs.android-tests-and-apk.result }}
+      RESULT_ANDROID_LINT: ${{ needs.android-lint.result }}
+    steps:
+      - name: Summarize required job results and enforce all-green gate
+        shell: bash
+        run: |
+          {
+            echo "### Android 14+ CI Summary"
+            echo ""
+            echo "| Job | Result | SHA |"
+            echo "| --- | --- | --- |"
+            echo "| \`python-tests\` | ${RESULT_PYTHON_TESTS} | \`${COMMIT_SHA}\` |"
+            echo "| \`android-style\` | ${RESULT_ANDROID_STYLE} | \`${COMMIT_SHA}\` |"
+            echo "| \`android-tests-and-apk\` | ${RESULT_ANDROID_TESTS_APK} | \`${COMMIT_SHA}\` |"
+            echo "| \`android-lint\` | ${RESULT_ANDROID_LINT} | \`${COMMIT_SHA}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          failed=0
+          for pair in \
+            "python-tests:${RESULT_PYTHON_TESTS}" \
+            "android-style:${RESULT_ANDROID_STYLE}" \
+            "android-tests-and-apk:${RESULT_ANDROID_TESTS_APK}" \
+            "android-lint:${RESULT_ANDROID_LINT}"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            if [[ "$res" != "success" ]]; then
+              echo "::error::Required job ${job} finished with result '${res}' (expected 'success')."
+              failed=1
+            fi
+          done
+          exit "$failed"
