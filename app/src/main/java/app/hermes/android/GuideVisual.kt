@@ -63,27 +63,40 @@ internal fun guideSwipeGesture(
         .build()
 }
 
-internal fun guideDragGesture(
+internal fun guideDragStartGesture(
+    fromX: Int,
+    fromY: Int,
+    holdMs: Long = 200L,
+): Pair<GestureDescription, GestureDescription.StrokeDescription> {
+    val startPath = Path().apply { moveTo(fromX.toFloat(), fromY.toFloat()) }
+    val holdStroke = GestureDescription.StrokeDescription(startPath, 0L, holdMs.coerceIn(1L, 1000L), true)
+    val gesture =
+        GestureDescription
+            .Builder()
+            .setDisplayId(Display.DEFAULT_DISPLAY)
+            .addStroke(holdStroke)
+            .build()
+    return gesture to holdStroke
+}
+
+internal fun guideDragContinueGesture(
+    holdStroke: GestureDescription.StrokeDescription,
     fromX: Int,
     fromY: Int,
     toX: Int,
     toY: Int,
     durationMs: Long = 520L,
 ): GestureDescription {
-    val holdMs = 200L
     val moveMs = durationMs.coerceIn(220L, 2000L)
-    val startPath = Path().apply { moveTo(fromX.toFloat(), fromY.toFloat()) }
     val movePath =
         Path().apply {
             moveTo(fromX.toFloat(), fromY.toFloat())
             lineTo(toX.toFloat(), toY.toFloat())
         }
-    val hold = GestureDescription.StrokeDescription(startPath, 0L, holdMs, true)
-    val drag = hold.continueStroke(movePath, holdMs, moveMs, false)
+    val moveStroke = holdStroke.continueStroke(movePath, 0L, moveMs, false)
     return GestureDescription
         .Builder()
         .setDisplayId(Display.DEFAULT_DISPLAY)
-        .addStroke(hold)
-        .addStroke(drag)
+        .addStroke(moveStroke)
         .build()
 }

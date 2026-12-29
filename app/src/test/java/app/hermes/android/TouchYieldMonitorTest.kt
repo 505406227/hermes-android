@@ -444,4 +444,52 @@ class TouchYieldMonitorTest {
         assertFalse(shouldForwardGestureCancelled(didSettle = true, paused = false, closed = true))
         assertFalse(shouldForwardGestureCancelled(didSettle = false, paused = true, closed = true))
     }
+
+    @Test
+    fun continuedDragStepTwoConsumesZeroEchoesAndYieldsImmediatelyOnOutsideTouch() {
+        val clock = FakeClock(8_000L)
+        val ledger = ScreenActionLedger(clockMs = clock::read)
+        val controller = TouchYieldController(ledger)
+        val bounds = TouchYieldBounds(40, 120, 480, 920)
+        controller.onSessionStarted()
+
+        // Step 1: hold stroke (willContinue = true) budgets exactly one ACTION_DOWN echo.
+        val holdPlan =
+            computeGestureOutsidePlanFromTimings(
+                listOf(GestureStrokeTiming(startTimeMs = 0L, durationMs = 200L, willContinue = true)),
+            )
+        assertEquals(GestureOutsidePlan(1, 0L), holdPlan)
+        val holdToken = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", bounds, holdPlan)
+        clock.nowMs += 30L
+        assertFalse(controller.onOutsideTouch())
+        clock.nowMs += 170L
+        controller.finishAction(holdToken)
+
+        // Step 2: continued move keeps the pointer down (0 new ACTION_DOWN echoes).
+        val continuePlan = GestureOutsidePlan(expectedDownCount = 0, maxDownStartDelayMs = 0L)
+        val moveToken = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", bounds, continuePlan)
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertFalse(ledger.consumeOutsideTouchEcho())
+        assertTrue(ledger.shouldSuppressSemantic(SemanticInteractionKind.Scroll, "com.example.app", bounds))
+
+        // Any ACTION_OUTSIDE during Step 2 immediately pauses with UserTouch and clears the ledger.
+        clock.nowMs += 120L
+        assertTrue(controller.onOutsideTouch())
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        assertEquals(0, ledger.activeCount())
+        controller.cancelAction(moveToken)
+
+        // Even if Step 1's echo never arrived, completing the 200ms hold leaves zero echo budget for Step 2.
+        assertTrue(controller.resume())
+        val unconsumedHold = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", bounds, holdPlan)
+        clock.nowMs += 200L
+        controller.finishAction(unconsumedHold)
+        val moveToken2 = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", bounds, continuePlan)
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertFalse(ledger.consumeOutsideTouchEcho())
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        controller.cancelAction(moveToken2)
+    }
 }

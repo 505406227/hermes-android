@@ -599,9 +599,11 @@ internal fun ProjectIdentity(welcome: Boolean = false) {
     val dimensions = HermesDesign.dimens
     val space = dimensions.spacing
     val largeText = HermesDesign.windowProfile.metrics.isLargeFont
+    val locale = LocalHermesLocale.current
+    val appTitle = if (locale == HermesLocale.ZH_CN) stringResource(R.string.app_name) else "Hermes Android"
     val title: @Composable () -> Unit = {
         Text(
-            stringResource(R.string.app_name),
+            appTitle,
             modifier = Modifier.semantics { heading() },
             style = HermesDesign.typography.headlineMedium,
         )

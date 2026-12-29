@@ -916,9 +916,11 @@ internal class ScreenGuideSession(
         timeoutMs: Long = 1800L,
         packageName: String? = null,
         bounds: TouchYieldBounds? = null,
+        outsidePlan: GestureOutsidePlan? = null,
     ): Boolean {
         if (paused || closed) return false
-        val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds, gesture.toOutsidePlan())
+        val plan = outsidePlan ?: gesture.toOutsidePlan()
+        val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds, plan)
         val settled = AtomicBoolean(false)
         var registeredWaiter: (() -> Unit)? = null
 
@@ -1550,12 +1552,26 @@ internal class ScreenGuideSession(
             return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
+        val dragBounds = dragSweep.toTouchYieldBounds()
+        val (holdGesture, holdStroke) = guideDragStartGesture(fx, fy)
+        val holdOk =
+            dispatchAndAwait(
+                holdGesture,
+                timeoutMs = 1200L,
+                packageName = frame.packageName,
+                bounds = dragBounds,
+                outsidePlan = holdGesture.toOutsidePlan(),
+            )
+        if (!holdOk || paused || closed || !live()) return pausedOr(::unknown)
+        currentCoroutineContext().ensureActive()
+        val moveGesture = guideDragContinueGesture(holdStroke, fx, fy, tx, ty)
         val ok =
             dispatchAndAwait(
-                guideDragGesture(fx, fy, tx, ty),
+                moveGesture,
                 timeoutMs = 2000L,
                 packageName = frame.packageName,
-                bounds = dragSweep.toTouchYieldBounds(),
+                bounds = dragBounds,
+                outsidePlan = GestureOutsidePlan(expectedDownCount = 0, maxDownStartDelayMs = 0L),
             )
         return if (ok) accepted() else pausedOr(::unknown)
     }

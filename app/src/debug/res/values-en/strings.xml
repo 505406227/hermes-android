@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hermes Android Debug</string>
+    <string name="phone_assist_label">Hermes Android Debug · Phone Assist</string>
+</resources>

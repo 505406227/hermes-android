@@ -88,7 +88,7 @@ python server.py --db "$DB" serve --port 8719 --firebase "$CLIENT_OPTIONS"
 - `{"hermes_sync": "1"}`：仅触发通知同步（`RelaySyncWorker`），Android 再向中继和原 Dashboard 核对，永不自动执行审批、发送或工具。
 - `{"hermes_wake": "1", "device_id": "<id>"}`：`deliver()` 优先于 `hermes_sync` 投递；Android 校验静默数据与发送方项目后触发 `MobileConnectorWakeWorker`（或轻推已在运行的接收器/前台服务）。执行前重新核对身份（`device_id` 与可选 `profile`）、登记有效且未暂停、会话代次、`allowBackground`，锁屏时另查 `allowScreenLocked`（当前仅 `CALENDAR`、`REMINDERS`、`CONTACTS`、`HEALTH` 支持锁屏继续；`LOCATION`、`FILES`、`DEVICE_EXECUTION`、`NOTIFICATIONS` 不支持）、租约与过期时间（`35s`）及撤销墓碑，仅执行明确授权的 `mobile_*` 请求。
 
-WorkManager 15 分钟定期补收仅覆盖通知同步，不兜底连接器唤醒。Android 15+（`targetSdk 35/36`）对 `dataSync` 前台服务施加滚动 **24 小时内最多 6 小时**的运行上限，`onTimeout` 会立即停止服务以避免系统异常；客户端尚未持久化 24 小时冷却期状态。
+WorkManager 15 分钟定期补收仅覆盖通知同步，不兜底连接器唤醒。Android 15+（`targetSdk 35/36`）对 `dataSync` 前台服务施加滚动 **24 小时内最多 6 小时**的运行上限；`onTimeout` 会先立即停止服务以避免系统异常，再通过 `ConnectorFgsQuotaStore`（`ConnectorFgsQuotaState`）将 24 小时冷却期状态持久化到 `SharedPreferences`，并转交 `MobileConnectorWakeWorker` / 通知同步兜底（不自动重发结果不明的在途请求）。冷却状态在滚动窗口到期后自动清除，或在用户回到应用前台时由 `MobileConnectorBackgroundRegistry.onUserEnteredForeground()` 提前清除。
 
 真实送达需在获授权的项目和匹配包名的设备上单独验证。让应用进程自然退出后产生测试事件，分别核对云端受理、手机唤醒、同步和通知栏。模拟回执、登记成功或手动触发系统任务都不能证明云端送达。系统可能延迟或合并唤醒，省电、断网和强行停止应用会影响投递。短时请求可能在补收前过期。
 
