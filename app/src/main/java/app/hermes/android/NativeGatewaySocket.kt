@@ -430,11 +430,12 @@ internal class NativeGatewaySocket(
                                             protocol = it
                                             deviceRequests = true
                                         }
-                                val status = if (access?.hasDeviceBridge == false && access.hasCalendar) {
-                                    GuideRouteStatus.Ready
-                                } else {
-                                    contract.route()
-                                }
+                                val status =
+                                    if (access?.hasDeviceBridge == false && access.hasCalendar) {
+                                        GuideRouteStatus.Ready
+                                    } else {
+                                        contract.route()
+                                    }
                                 if (status == GuideRouteStatus.Unsupported || status == GuideRouteStatus.UpgradeRequired) {
                                     pendingClear = true
                                     return@withTimeoutOrNull status

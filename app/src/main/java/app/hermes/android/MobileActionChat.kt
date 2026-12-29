@@ -1134,7 +1134,9 @@ internal fun ForegroundMobileGrantReceiver(
                 runOnMain {
                     val active = pendingLocalCalendar ?: return@runOnMain
                     val targetSubject = active.request.ownership.subject
-                    val targetGrantId = active.request.requireConfirmation.grant?.grantId
+                    val targetGrantId =
+                        active.request.requireConfirmation.grant
+                            ?.grantId
                     if (changed != null && !changed.matches(targetSubject)) return@runOnMain
                     val stillActive =
                         !grantStore.isRetired(targetSubject) &&

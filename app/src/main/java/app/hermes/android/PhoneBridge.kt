@@ -154,9 +154,8 @@ internal fun resolveActiveCalendarSubject(
     return matching.singleOrNull()
 }
 
-internal fun calendarDeviceIdForSubject(
-    subject: MobileGrantSubject,
-): String = subject.deviceId.takeIf(String::isNotBlank) ?: phoneTextDigest("calendar\u0000${subject.storageKey()}").take(32)
+internal fun calendarDeviceIdForSubject(subject: MobileGrantSubject): String =
+    subject.deviceId.takeIf(String::isNotBlank) ?: phoneTextDigest("calendar\u0000${subject.storageKey()}").take(32)
 
 internal interface PhoneExecution {
     suspend fun execute(

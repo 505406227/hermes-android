@@ -78,38 +78,107 @@ internal object LocalCalendarBridgeProtocol {
     const val MAX_ID_LEN = 256
     const val DEFAULT_FIND_WINDOW_DAYS = 365L
 
-    val ISO_TZ_REGEX = Regex(
-        "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:\\d{2})",
-    )
-    val VALID_ACTIONS = setOf(
-        "list_calendars",
-        "list",
-        "find",
-        "create",
-        "reschedule",
-        "update",
-        "delete",
-    )
+    val ISO_TZ_REGEX =
+        Regex(
+            "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:\\d{2})",
+        )
+    val VALID_ACTIONS =
+        setOf(
+            "list_calendars",
+            "list",
+            "find",
+            "create",
+            "reschedule",
+            "update",
+            "delete",
+        )
     val MUTATING_ACTIONS = setOf("create", "reschedule", "update", "delete")
-    val FORBIDDEN_OWNERSHIP_KEYS = setOf(
-        "device_id",
-        "bot_profile",
-        "profile",
-        "session_id",
-        "account_identity",
-        "server_origin",
-        "task_id",
-        "call_id",
-        "idempotency_key",
-        "channel",
-        "connector",
-    )
-    val ACTION_ALLOWED_KEYS: Map<String, Set<String>> = mapOf(
-        "list_calendars" to setOf("action"),
-        "list" to setOf("action", "start", "end", "calendar_ids", "query", "limit"),
-        "find" to setOf("action", "query", "start", "end", "calendar_ids", "limit"),
-        "create" to setOf(
-            "action",
+    val FORBIDDEN_OWNERSHIP_KEYS =
+        setOf(
+            "device_id",
+            "bot_profile",
+            "profile",
+            "session_id",
+            "account_identity",
+            "server_origin",
+            "task_id",
+            "call_id",
+            "idempotency_key",
+            "channel",
+            "connector",
+        )
+    val ACTION_ALLOWED_KEYS: Map<String, Set<String>> =
+        mapOf(
+            "list_calendars" to setOf("action"),
+            "list" to setOf("action", "start", "end", "calendar_ids", "query", "limit"),
+            "find" to setOf("action", "query", "start", "end", "calendar_ids", "limit"),
+            "create" to
+                setOf(
+                    "action",
+                    "title",
+                    "start",
+                    "end",
+                    "calendar_id",
+                    "timezone",
+                    "all_day",
+                    "notes",
+                    "location",
+                    "rrule",
+                    "reminder_minutes",
+                ),
+            "reschedule" to
+                setOf(
+                    "action",
+                    "event_id",
+                    "query",
+                    "window_start",
+                    "window_end",
+                    "calendar_ids",
+                    "new_start",
+                    "new_end",
+                    "timezone",
+                    "reminder_minutes",
+                    "recurrence_scope",
+                    "instance_start",
+                ),
+            "update" to
+                setOf(
+                    "action",
+                    "event_id",
+                    "query",
+                    "window_start",
+                    "window_end",
+                    "calendar_ids",
+                    "title",
+                    "start",
+                    "end",
+                    "calendar_id",
+                    "timezone",
+                    "all_day",
+                    "notes",
+                    "clear_notes",
+                    "location",
+                    "clear_location",
+                    "rrule",
+                    "clear_rrule",
+                    "reminder_minutes",
+                    "recurrence_scope",
+                    "instance_start",
+                ),
+            "delete" to
+                setOf(
+                    "action",
+                    "event_id",
+                    "query",
+                    "window_start",
+                    "window_end",
+                    "calendar_ids",
+                    "recurrence_scope",
+                    "instance_start",
+                ),
+        )
+    val MUTABLE_UPDATE_FIELDS =
+        setOf(
             "title",
             "start",
             "end",
@@ -120,67 +189,7 @@ internal object LocalCalendarBridgeProtocol {
             "location",
             "rrule",
             "reminder_minutes",
-        ),
-        "reschedule" to setOf(
-            "action",
-            "event_id",
-            "query",
-            "window_start",
-            "window_end",
-            "calendar_ids",
-            "new_start",
-            "new_end",
-            "timezone",
-            "reminder_minutes",
-            "recurrence_scope",
-            "instance_start",
-        ),
-        "update" to setOf(
-            "action",
-            "event_id",
-            "query",
-            "window_start",
-            "window_end",
-            "calendar_ids",
-            "title",
-            "start",
-            "end",
-            "calendar_id",
-            "timezone",
-            "all_day",
-            "notes",
-            "clear_notes",
-            "location",
-            "clear_location",
-            "rrule",
-            "clear_rrule",
-            "reminder_minutes",
-            "recurrence_scope",
-            "instance_start",
-        ),
-        "delete" to setOf(
-            "action",
-            "event_id",
-            "query",
-            "window_start",
-            "window_end",
-            "calendar_ids",
-            "recurrence_scope",
-            "instance_start",
-        ),
-    )
-    val MUTABLE_UPDATE_FIELDS = setOf(
-        "title",
-        "start",
-        "end",
-        "calendar_id",
-        "timezone",
-        "all_day",
-        "notes",
-        "location",
-        "rrule",
-        "reminder_minutes",
-    )
+        )
     val RRULE_FREQUENCIES = setOf("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
     val RRULE_DAYS = setOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
     val ALERT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
@@ -362,8 +371,7 @@ internal class SharedPrefsLocalCalendarReceiptStorage(
     override val syncLock: Any = sharedLocks.computeIfAbsent(accountKey) { Any() }
     private val prefs = context.applicationContext.accountPreferences("phone_calendar_receipts", accountKey)
 
-    override fun readAll(): Map<String, String> =
-        prefs.all.mapNotNull { (k, v) -> if (v is String) k to v else null }.toMap()
+    override fun readAll(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> if (v is String) k to v else null }.toMap()
 
     override fun writeEntry(
         key: String,
@@ -389,7 +397,6 @@ internal class DurableLocalCalendarIdempotencyLedger(
     private val maxEntries: Int = LocalCalendarBridgeProtocol.MAX_RECEIPT_ENTRIES,
     private val onPersistFailure: (String) -> Unit = {},
 ) : LocalCalendarIdempotencyLedger {
-
     private fun entryKey(scopedKey: String): String = "r:${phoneTextDigest(scopedKey)}"
 
     private fun minimalReceiptJson(response: LocalCalendarResponse): JSONObject {
@@ -1198,7 +1205,8 @@ internal class PhoneCalendarTaskHandler(
                 if (preAuth.grant.dataScope.allCalendars) {
                     realWritableIds
                 } else {
-                    preAuth.grant.dataScope.calendarIds.intersect(realWritableIds)
+                    preAuth.grant.dataScope.calendarIds
+                        .intersect(realWritableIds)
                 }
             if (requestedCalId !in authorizedIds) {
                 throw LocalCalendarTaskException(403, "calendar_not_authorized", "Requested calendar is not authorized for writing.")
@@ -1382,8 +1390,7 @@ internal class PhoneCalendarTaskHandler(
             .put(
                 "previous_end",
                 LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(baseStart.plus(baseDuration).atZone(previousZone)),
-            )
-            .put("previous_reminder_minutes", JSONArray(previousReminders))
+            ).put("previous_reminder_minutes", JSONArray(previousReminders))
             .put("previous_alert_times", JSONArray(previousAlerts.map { it.second }))
             .put("active_alert_times", JSONArray(activeAlerts.map { it.second }))
             .put("silenced_alert_times", JSONArray(silencedAlerts))
@@ -1748,7 +1755,12 @@ internal class PhoneCalendarTaskHandler(
             )
         val realIds = executor.listCalendars(includeReadOnly = true).mapTo(hashSetOf()) { it.id }
         val allowed =
-            if (auth.grant.dataScope.allCalendars) realIds else auth.grant.dataScope.calendarIds.intersect(realIds)
+            if (auth.grant.dataScope.allCalendars) {
+                realIds
+            } else {
+                auth.grant.dataScope.calendarIds
+                    .intersect(realIds)
+            }
         if (allowed.isEmpty()) {
             throw LocalCalendarTaskException(403, "calendar_not_authorized", "No authorized calendars are available.")
         }
@@ -1931,7 +1943,8 @@ internal class PhoneCalendarTaskHandler(
                     if (readAuth.grant.dataScope.allCalendars) {
                         realWritableIds
                     } else {
-                        readAuth.grant.dataScope.calendarIds.intersect(realWritableIds)
+                        readAuth.grant.dataScope.calendarIds
+                            .intersect(realWritableIds)
                     }
                 val searchCalendars =
                     if (requestedIds.isNotEmpty()) {
@@ -2585,8 +2598,7 @@ internal class PhoneCalendarTaskHandler(
             event.location.orEmpty().contains(query, ignoreCase = true)
     }
 
-    private fun resolvedZone(rawTimezone: String): ZoneId =
-        runCatching { ZoneId.of(rawTimezone.trim()) }.getOrDefault(ZoneOffset.UTC)
+    private fun resolvedZone(rawTimezone: String): ZoneId = runCatching { ZoneId.of(rawTimezone.trim()) }.getOrDefault(ZoneOffset.UTC)
 
     private fun normalizedReminders(minutes: List<Int>): List<Int> =
         minutes

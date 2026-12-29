@@ -107,8 +107,7 @@ class LocalCalendarBridgeTest {
 
         override fun getEventById(eventId: String): MobileCalendarEventRecord? = events[eventId]
 
-        override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord =
-            createEvent(input, {}, {})
+        override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord = createEvent(input, {}, {})
 
         override fun createEvent(
             input: MobileCalendarCreateInput,
@@ -119,7 +118,12 @@ class LocalCalendarBridgeTest {
             beforeCommit()
             failAfterCommitAttempt?.let { throw it }
             val id = "evt-${nextId++}"
-            val alertRows = input.reminderMinutes.distinct().sorted().map { 1 to it }.toMutableList()
+            val alertRows =
+                input.reminderMinutes
+                    .distinct()
+                    .sorted()
+                    .map { 1 to it }
+                    .toMutableList()
             rawReminders[id] = alertRows
             val record =
                 MobileCalendarEventRecord(
@@ -141,8 +145,7 @@ class LocalCalendarBridgeTest {
             return record
         }
 
-        override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord =
-            updateEvent(input, {}, {})
+        override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord = updateEvent(input, {}, {})
 
         override fun updateEvent(
             input: MobileCalendarUpdateInput,
@@ -158,9 +161,17 @@ class LocalCalendarBridgeTest {
             if (input.reminderMinutes != null) {
                 // Mirror b4cdd815 AndroidCalendarProviderBackend: replace only METHOD_ALERT (1).
                 rows.removeAll { it.first == 1 }
-                input.reminderMinutes.distinct().sorted().forEach { rows.add(1 to it) }
+                input.reminderMinutes
+                    .distinct()
+                    .sorted()
+                    .forEach { rows.add(1 to it) }
             }
-            val alertMinutes = rows.filter { it.first == 1 }.map { it.second }.distinct().sorted()
+            val alertMinutes =
+                rows
+                    .filter { it.first == 1 }
+                    .map { it.second }
+                    .distinct()
+                    .sorted()
             val updated =
                 existing.copy(
                     calendarId = input.calendarId ?: existing.calendarId,
@@ -695,7 +706,13 @@ class LocalCalendarBridgeTest {
         val postCommit = iseHandler.handle(ownership(callId = "pc-1", idempotencyKey = "idem-pc-1"), createJson)
         assertEquals(409, postCommit.status)
         assertEquals("outcome_unknown", postCommit.body.getString("code"))
-        assertTrue(storage.readAll().values.single().contains("\"state\":\"unknown\""))
+        assertTrue(
+            storage
+                .readAll()
+                .values
+                .single()
+                .contains("\"state\":\"unknown\""),
+        )
         iseBackend.failAfterOnCommitted = null
         val retryBlocked = iseHandler.handle(ownership(callId = "pc-1", idempotencyKey = "idem-pc-1"), createJson)
         assertEquals(409, retryBlocked.status)
@@ -837,7 +854,12 @@ class LocalCalendarBridgeTest {
             val created = askHandler.handleSuspending(ownership(callId = "ask-1", idempotencyKey = "idem-ask-1"), createJson)
             assertEquals(200, created.status)
             assertEquals(1, prompts.get())
-            assertTrue(seenReviews.single().review.details.contains("Confirm Me"))
+            assertTrue(
+                seenReviews
+                    .single()
+                    .review.details
+                    .contains("Confirm Me"),
+            )
             assertEquals(1, backend.events.size)
 
             // (2) Cancel returns user_cancelled and writes nothing.
@@ -1041,8 +1063,14 @@ class LocalCalendarBridgeTest {
             assertEquals(403, movedAgain.status)
 
             // (7) READ = USER_ALWAYS_ASK + UPDATE = AUTO_IN_SCOPE: cancelling READ prevents queryEvents & candidate leak.
-            backend.events["dup-1"] = backend.events.values.first().copy(id = "dup-1", calendarId = "cal-1", title = "Secret Meet 1")
-            backend.events["dup-2"] = backend.events.values.first().copy(id = "dup-2", calendarId = "cal-1", title = "Secret Meet 2")
+            backend.events["dup-1"] =
+                backend.events.values
+                    .first()
+                    .copy(id = "dup-1", calendarId = "cal-1", title = "Secret Meet 1")
+            backend.events["dup-2"] =
+                backend.events.values
+                    .first()
+                    .copy(id = "dup-2", calendarId = "cal-1", title = "Secret Meet 2")
             val readAskStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
             readAskStore.upsert(
                 MobileCapabilityGrant(
