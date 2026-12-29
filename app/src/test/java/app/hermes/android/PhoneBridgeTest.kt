@@ -23,6 +23,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class PhoneBridgeTest {
@@ -611,12 +614,13 @@ class PhoneBridgeTest {
         )
 
         // Consolidate pre-existing fallback calendar grant into pairedSubject.
+        val expectedMovedId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "local-pre-pair")
         val migrated = consolidateLocalCalendarGrantsIntoEnrolled(store, coordinator, pairedSubject, nowMs)
         assertEquals(1, migrated)
         assertTrue(store.activeGrantsFor(fallbackSubject, nowMs).isEmpty())
         val pairedGrants = store.activeGrantsFor(pairedSubject, nowMs)
-        assertEquals(setOf("local-pre-pair", "paired-cal-1"), pairedGrants.mapTo(mutableSetOf()) { it.grantId })
-        val movedGrant = pairedGrants.single { it.grantId == "local-pre-pair" }
+        assertEquals(setOf(expectedMovedId, "paired-cal-1"), pairedGrants.mapTo(mutableSetOf()) { it.grantId })
+        val movedGrant = pairedGrants.single { it.grantId == expectedMovedId }
         assertTrue(movedGrant.localCalendarMutationsGranted)
         assertEquals(MobileConfirmationMode.ALWAYS_ASK, movedGrant.confirmationMode)
         // Zero cross-origin leak: other.example grant stays untouched.
@@ -691,12 +695,13 @@ class PhoneBridgeTest {
         val migrated = consolidateLocalCalendarGrantsIntoEnrolled(store, coordinator, pairedSubject, nowMs)
         assertEquals(2, migrated)
         assertTrue(store.activeGrantsFor(fallbackSubject, nowMs).isEmpty())
-        val migratedId = "migrated-shared-cal-id-${fallbackSubject.deviceId.take(8)}"
+        val migratedId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "shared-cal-id")
+        val migratedDenyId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "legacy-deny")
         val pairedGrants = store.activeGrantsFor(pairedSubject, nowMs)
-        assertEquals(setOf("shared-cal-id", migratedId, "legacy-deny"), pairedGrants.mapTo(mutableSetOf()) { it.grantId })
+        assertEquals(setOf("shared-cal-id", migratedId, migratedDenyId), pairedGrants.mapTo(mutableSetOf()) { it.grantId })
         assertEquals(setOf("cal-paired"), pairedGrants.single { it.grantId == "shared-cal-id" }.dataScope.calendarIds)
         assertEquals(setOf("cal-legacy"), pairedGrants.single { it.grantId == migratedId }.dataScope.calendarIds)
-        assertEquals(MobileGrantDuration.DENY, pairedGrants.single { it.grantId == "legacy-deny" }.duration)
+        assertEquals(MobileGrantDuration.DENY, pairedGrants.single { it.grantId == migratedDenyId }.duration)
 
         // Revoking pairedSubject clears original, renamed collision, and DENY grants together.
         coordinator.revokeSubject(pairedSubject, nowMs + 10L)
@@ -856,9 +861,10 @@ class PhoneBridgeTest {
         val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
         val fallbackSubject = localCalendarFallbackSubject(owner, profile, localOrigin)
         val pairedSubject = MobileGrantSubject(localOrigin, owner, "paired-tomb", profile)
-        val baseCollisionId = "migrated-dup-id-${fallbackSubject.deviceId.take(8)}"
+        val baseCollisionId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "dup-id")
+        val secondMigratedId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "fb-second")
 
-        // Seed active "dup-id" + revoked tombstone matching the first derived collision key on pairedSubject.
+        // Seed active "dup-id" + revoked tombstone matching the deterministic migrated ID on pairedSubject.
         store.upsert(
             MobileCapabilityGrant(
                 grantId = "dup-id",
@@ -913,17 +919,210 @@ class PhoneBridgeTest {
         )
         assertEquals(2, store.activeGrantsFor(fallbackSubject, nowMs).size)
 
-        // Exercise coordinator = null path (matching NativeGateway's calendarSubjectProvider).
+        // Revoked deterministic target must NOT be resurrected; legacy "dup-id" is cleaned up while "fb-second" migrates.
         val migrated = consolidateLocalCalendarGrantsIntoEnrolled(store, coordinator = null, pairedSubject, nowMs)
-        assertEquals(2, migrated)
+        assertEquals(1, migrated)
         assertTrue(store.activeGrantsFor(fallbackSubject, nowMs).isEmpty())
         val pairedGrants = store.activeGrantsFor(pairedSubject, nowMs)
         assertEquals(
-            setOf("dup-id", "$baseCollisionId-2", "fb-second"),
+            setOf("dup-id", secondMigratedId),
             pairedGrants.mapTo(mutableSetOf()) { it.grantId },
         )
-        assertEquals(setOf("cal-fb-1"), pairedGrants.single { it.grantId == "$baseCollisionId-2" }.dataScope.calendarIds)
-        assertEquals(setOf("cal-fb-2"), pairedGrants.single { it.grantId == "fb-second" }.dataScope.calendarIds)
+        assertEquals(setOf("cal-fb-2"), pairedGrants.single { it.grantId == secondMigratedId }.dataScope.calendarIds)
+        assertTrue(store.grantById(pairedSubject, baseCollisionId)?.isRevoked == true)
+    }
+
+    @Test
+    fun localCalendarConsolidationIsReadOnlyOnProbeIdempotentUnderMidExitConcurrencyAndRevoke() {
+        val nowMs = 1_767_000_000_000L
+        val owner = "acct-idempotent"
+        val profile = "rose"
+        val localOrigin = "https://phone.local"
+        val fallbackSubject = localCalendarFallbackSubject(owner, profile, localOrigin)
+        val pairedSubject = MobileGrantSubject(localOrigin, owner, "paired-idem-1", profile)
+
+        // 1. Pure read-only probe mutates zero grants on either subject.
+        val probeStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        probeStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "fb-probe",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+            ),
+        )
+        assertEquals(
+            fallbackSubject,
+            resolveActiveCalendarSubject(
+                owner,
+                profile,
+                localOrigin,
+                probeStore,
+                nowMs,
+                localCalendarHandlerEnabled = true,
+                preferredDeviceId = pairedSubject.deviceId,
+            ),
+        )
+        assertEquals(1, probeStore.activeGrantsFor(fallbackSubject, nowMs).size)
+        assertTrue(probeStore.grantsFor(pairedSubject, includeInactive = true, nowWallMs = nowMs).isEmpty())
+
+        // 2. Repeat open (consolidate called 3x) yields exactly 1 grant with zero duplication.
+        assertEquals(1, consolidateLocalCalendarGrantsIntoEnrolled(probeStore, coordinator = null, pairedSubject, nowMs))
+        assertEquals(0, consolidateLocalCalendarGrantsIntoEnrolled(probeStore, coordinator = null, pairedSubject, nowMs + 1L))
+        assertEquals(0, consolidateLocalCalendarGrantsIntoEnrolled(probeStore, coordinator = null, pairedSubject, nowMs + 2L))
+        val targetProbeId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "fb-probe")
+        assertEquals(listOf(targetProbeId), probeStore.activeGrantsFor(pairedSubject, nowMs + 2L).map { it.grantId })
+        assertTrue(probeStore.activeGrantsFor(fallbackSubject, nowMs + 2L).isEmpty())
+
+        // 3. Mid-exit crash recovery: active targetGrantId already exists while legacy grant is still active.
+        val midExitStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        val midExitTargetId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "fb-mid")
+        midExitStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "fb-mid",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-m"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+            ),
+        )
+        midExitStore.upsert(
+            MobileCapabilityGrant(
+                grantId = midExitTargetId,
+                subject = pairedSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-m"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+            ),
+        )
+        assertEquals(0, consolidateLocalCalendarGrantsIntoEnrolled(midExitStore, coordinator = null, pairedSubject, nowMs))
+        assertTrue(midExitStore.activeGrantsFor(fallbackSubject, nowMs).isEmpty())
+        assertEquals(listOf(midExitTargetId), midExitStore.activeGrantsFor(pairedSubject, nowMs).map { it.grantId })
+
+        // 4. Concurrent race: 8 threads consolidating simultaneously produce exactly 1 active grant.
+        val raceStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        raceStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "fb-race",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-r"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+                localCalendarMutationsGranted = true,
+            ),
+        )
+        val pool = Executors.newFixedThreadPool(8)
+        val ready = CountDownLatch(8)
+        val go = CountDownLatch(1)
+        val done = CountDownLatch(8)
+        val totalMigrated = AtomicInteger(0)
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        try {
+            repeat(8) {
+                pool.submit {
+                    ready.countDown()
+                    try {
+                        go.await(5, TimeUnit.SECONDS)
+                        totalMigrated.addAndGet(
+                            consolidateLocalCalendarGrantsIntoEnrolled(raceStore, coordinator = null, pairedSubject, nowMs),
+                        )
+                    } catch (err: Throwable) {
+                        errors.add(err)
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            go.countDown()
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+        } finally {
+            pool.shutdownNow()
+        }
+        assertTrue("Unexpected concurrency errors: $errors", errors.isEmpty())
+        assertEquals(1, totalMigrated.get())
+        val raceTargetId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "fb-race")
+        assertEquals(listOf(raceTargetId), raceStore.activeGrantsFor(pairedSubject, nowMs).map { it.grantId })
+        assertTrue(raceStore.activeGrantsFor(fallbackSubject, nowMs).isEmpty())
+
+        // 5. Revoke-never-resurrects: even if a stale legacy copy with the same sourceGrantId remains active.
+        val revokeStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        val revokeTargetId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "fb-rev")
+        revokeStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "fb-rev",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-v"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+            ),
+        )
+        assertEquals(1, consolidateLocalCalendarGrantsIntoEnrolled(revokeStore, coordinator = null, pairedSubject, nowMs))
+        revokeStore.revokeGrant(pairedSubject, revokeTargetId, nowMs + 10L)
+        // Simulate a stale legacy row with the same sourceGrantId in a second store with the revoked tombstone.
+        val staleStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        staleStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "fb-rev",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-v"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+            ),
+        )
+        staleStore.upsert(
+            MobileCapabilityGrant(
+                grantId = revokeTargetId,
+                subject = pairedSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-v"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 2_000L,
+            ),
+        )
+        staleStore.revokeGrant(pairedSubject, revokeTargetId, nowMs + 10L)
+        assertEquals(0, consolidateLocalCalendarGrantsIntoEnrolled(staleStore, coordinator = null, pairedSubject, nowMs + 20L))
+        assertTrue(staleStore.activeGrantsFor(pairedSubject, nowMs + 20L).isEmpty())
+        assertTrue(staleStore.activeGrantsFor(fallbackSubject, nowMs + 20L).isEmpty())
+
+        // 6. Re-grant after revoke with a new grantId migrates cleanly (1 active).
+        staleStore.upsert(
+            MobileCapabilityGrant(
+                grantId = "fb-rev-new",
+                subject = fallbackSubject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-v2"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs + 30L,
+            ),
+        )
+        assertEquals(1, consolidateLocalCalendarGrantsIntoEnrolled(staleStore, coordinator = null, pairedSubject, nowMs + 40L))
+        val newTargetId = deterministicMigratedCalendarGrantId(fallbackSubject.deviceId, "fb-rev-new")
+        assertEquals(listOf(newTargetId), staleStore.activeGrantsFor(pairedSubject, nowMs + 40L).map { it.grantId })
+        assertTrue(staleStore.activeGrantsFor(fallbackSubject, nowMs + 40L).isEmpty())
     }
 
     @Test

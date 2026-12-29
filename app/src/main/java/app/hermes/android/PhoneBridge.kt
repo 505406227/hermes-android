@@ -245,85 +245,122 @@ internal fun resolveLocalCalendarGrantSubject(
     return localCalendarFallbackSubject(owner, profile, normalizedOrigin)
 }
 
+private val LOCAL_CALENDAR_MIGRATION_LOCK = Any()
+
+internal fun deterministicMigratedCalendarGrantId(
+    legacyDeviceId: String,
+    sourceGrantId: String,
+): String =
+    if (sourceGrantId.startsWith("migrated-local-cal-")) {
+        sourceGrantId
+    } else {
+        "migrated-local-cal-${phoneTextDigest("$legacyDeviceId\u0000$sourceGrantId").take(24)}"
+    }
+
 /**
  * Consolidates pre-existing `CALENDAR` grants (including `DENY` rules) stored under the unpaired
  * deterministic fallback subject into the newly paired [enrolledSubject] for the exact same
- * `(accountIdentity, botProfile, normalizedOrigin)`, preventing invisible old grants, split-brain
- * routing, or cross-origin leakage.
+ * `(accountIdentity, botProfile, normalizedOrigin)`, using a single process-wide lock and
+ * deterministic origin-keyed IDs so repeats, mid-exit retries, and concurrent runs cannot
+ * duplicate a grant or resurrect a revoked grant.
  */
 internal fun consolidateLocalCalendarGrantsIntoEnrolled(
     store: MobileGrantStore,
     coordinator: MobileExecutionCoordinator?,
     enrolledSubject: MobileGrantSubject,
     nowWallMs: Long = System.currentTimeMillis(),
-): Int {
-    val owner = enrolledSubject.accountIdentity
-    val profile = enrolledSubject.botProfile
-    val origin = enrolledSubject.normalizedOrigin
-    val fallbackDeviceId = localCalendarDeterministicDeviceId(origin, owner, profile)
-    if (enrolledSubject.deviceId == fallbackDeviceId) return 0
-    if (store.isUnreadable(enrolledSubject)) {
-        throw UnreadableMobileGrantStoreException(enrolledSubject)
-    }
-    val legacySubjects =
-        store.registeredSubjects().filter { candidate ->
-            candidate.accountIdentity == owner &&
-                candidate.botProfile == profile &&
-                candidate.normalizedOrigin == origin &&
-                candidate.deviceId == fallbackDeviceId
+): Int =
+    synchronized(LOCAL_CALENDAR_MIGRATION_LOCK) {
+        val owner = enrolledSubject.accountIdentity
+        val profile = enrolledSubject.botProfile
+        val origin = enrolledSubject.normalizedOrigin
+        val fallbackDeviceId = localCalendarDeterministicDeviceId(origin, owner, profile)
+        if (enrolledSubject.deviceId == fallbackDeviceId) return@synchronized 0
+        if (store.isUnreadable(enrolledSubject)) {
+            throw UnreadableMobileGrantStoreException(enrolledSubject)
         }
-    if (legacySubjects.isEmpty()) return 0
-    legacySubjects.firstOrNull { store.isUnreadable(it) }?.let { unreadable ->
-        throw UnreadableMobileGrantStoreException(unreadable)
-    }
-    val revokeGrant: (MobileGrantSubject, String, Long) -> Unit =
-        if (coordinator != null) {
-            { subject, grantId, at -> coordinator.revokeGrant(subject, grantId, at) }
-        } else {
-            { subject, grantId, at -> store.revokeGrant(subject, grantId, at) }
+        val legacySubjects =
+            store.registeredSubjects().filter { candidate ->
+                candidate.accountIdentity == owner &&
+                    candidate.botProfile == profile &&
+                    candidate.normalizedOrigin == origin &&
+                    candidate.deviceId == fallbackDeviceId
+            }
+        if (legacySubjects.isEmpty()) return@synchronized 0
+        legacySubjects.firstOrNull { store.isUnreadable(it) }?.let { unreadable ->
+            throw UnreadableMobileGrantStoreException(unreadable)
         }
-    val existingIds =
-        store
-            .grantsFor(enrolledSubject, includeInactive = true, nowWallMs = nowWallMs)
-            .mapTo(mutableSetOf()) { it.grantId }
-    var migrated = 0
-    for (legacy in legacySubjects) {
-        val activeCalendarGrants =
+        val revokeGrant: (MobileGrantSubject, String, Long) -> Unit =
+            if (coordinator != null) {
+                { subject, grantId, at -> coordinator.revokeGrant(subject, grantId, at) }
+            } else {
+                { subject, grantId, at -> store.revokeGrant(subject, grantId, at) }
+            }
+        val existingById =
             store
-                .activeGrantsFor(legacy, nowWallMs)
-                .filter { it.capability == MobileCapability.CALENDAR }
-        for (grant in activeCalendarGrants) {
-            val baseId =
-                if (grant.grantId !in existingIds) {
-                    grant.grantId
-                } else {
-                    "migrated-${grant.grantId}-${legacy.deviceId.take(8)}"
+                .grantsFor(enrolledSubject, includeInactive = true, nowWallMs = nowWallMs)
+                .associateBy { it.grantId }
+                .toMutableMap()
+        var migrated = 0
+        for (legacy in legacySubjects) {
+            val activeCalendarGrants =
+                store
+                    .activeGrantsFor(legacy, nowWallMs)
+                    .filter { it.capability == MobileCapability.CALENDAR }
+            for (grant in activeCalendarGrants) {
+                val targetGrantId = deterministicMigratedCalendarGrantId(legacy.deviceId, grant.grantId)
+                if (targetGrantId in existingById) {
+                    // Already migrated (mid-exit crash recovery) or previously revoked (never resurrect).
+                    revokeGrant(legacy, grant.grantId, nowWallMs)
+                    continue
                 }
-            var targetGrantId = baseId
-            var suffix = 2
-            while (targetGrantId in existingIds) {
-                targetGrantId = "$baseId-$suffix"
-                suffix++
+                val copied =
+                    grant.copy(
+                        grantId = targetGrantId,
+                        subject = enrolledSubject,
+                    )
+                store.upsert(copied)
+                try {
+                    revokeGrant(legacy, grant.grantId, nowWallMs)
+                } catch (err: Throwable) {
+                    if (grant.duration != MobileGrantDuration.DENY) {
+                        runCatching { revokeGrant(enrolledSubject, targetGrantId, nowWallMs) }
+                    }
+                    throw err
+                }
+                existingById[targetGrantId] = copied
+                migrated++
             }
-            store.upsert(
-                grant.copy(
-                    grantId = targetGrantId,
-                    subject = enrolledSubject,
-                ),
+        }
+        migrated
+    }
+
+internal fun revokeLocalCalendarFallbackGrants(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator?,
+    enrolledSubject: MobileGrantSubject,
+    nowWallMs: Long = System.currentTimeMillis(),
+) {
+    synchronized(LOCAL_CALENDAR_MIGRATION_LOCK) {
+        val fallback =
+            localCalendarFallbackSubject(
+                enrolledSubject.accountIdentity,
+                enrolledSubject.botProfile,
+                enrolledSubject.normalizedOrigin,
             )
-            try {
-                revokeGrant(legacy, grant.grantId, nowWallMs)
-            } catch (err: Throwable) {
-                if (grant.duration != MobileGrantDuration.DENY) {
-                    runCatching { revokeGrant(enrolledSubject, targetGrantId, nowWallMs) }
-                }
-                throw err
+        if (fallback.deviceId == enrolledSubject.deviceId) return
+        val hasActive =
+            store
+                .activeGrantsFor(fallback, nowWallMs)
+                .any { it.capability == MobileCapability.CALENDAR }
+        if (hasActive || store.isUnreadable(fallback)) {
+            if (coordinator != null) {
+                coordinator.revokeCapability(fallback, MobileCapability.CALENDAR, nowWallMs)
+            } else {
+                store.revokeCapability(fallback, MobileCapability.CALENDAR, nowWallMs)
             }
-            existingIds.add(targetGrantId)
-            migrated++
         }
     }
-    return migrated
 }
 
 internal interface PhoneExecution {

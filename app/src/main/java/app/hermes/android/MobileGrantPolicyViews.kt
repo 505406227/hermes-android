@@ -754,19 +754,7 @@ internal fun MobileGrantPolicyOverview(
                                 runCatching {
                                     coordinator.revokeSubject(subject, now)
                                     if (localCalendarHandlerEnabled) {
-                                        val fallback =
-                                            localCalendarFallbackSubject(
-                                                subject.accountIdentity,
-                                                subject.botProfile,
-                                                subject.normalizedOrigin,
-                                            )
-                                        if (fallback.deviceId != subject.deviceId &&
-                                            store
-                                                .activeGrantsFor(fallback, now)
-                                                .any { it.capability == MobileCapability.CALENDAR }
-                                        ) {
-                                            coordinator.revokeCapability(fallback, MobileCapability.CALENDAR, now)
-                                        }
+                                        revokeLocalCalendarFallbackGrants(store, coordinator, subject, now)
                                     }
                                 }.exceptionOrNull()
                             if (revokeError != null) {
@@ -899,19 +887,7 @@ internal fun MobileGrantPolicyOverview(
                             coordinator.revokeCapability(subject, capability, now)
                         }
                         if (localCalendarHandlerEnabled && capability == MobileCapability.CALENDAR) {
-                            val fallback =
-                                localCalendarFallbackSubject(
-                                    subject.accountIdentity,
-                                    subject.botProfile,
-                                    subject.normalizedOrigin,
-                                )
-                            if (fallback.deviceId != subject.deviceId &&
-                                store
-                                    .activeGrantsFor(fallback, now)
-                                    .any { it.capability == MobileCapability.CALENDAR }
-                            ) {
-                                coordinator.revokeCapability(fallback, MobileCapability.CALENDAR, now)
-                            }
+                            revokeLocalCalendarFallbackGrants(store, coordinator, subject, now)
                         }
                     }.exceptionOrNull()
                 if (revokeError != null) {
