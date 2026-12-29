@@ -324,7 +324,11 @@ internal fun ServerRequestPromptDialog(
                             Text(if (showSecret) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("server-request-sudo-input"),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("server-request-sudo-input")
+                            .then(if (!showSecret) Modifier.semantics { password() } else Modifier),
                 )
                 Text(
                     text = "密码仅发送给本次请求，不保存到本地或日志。",
@@ -400,7 +404,11 @@ internal fun ServerRequestPromptDialog(
                             Text(if (visible) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("server-request-secret-input"),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("server-request-secret-input")
+                            .then(if (!visible) Modifier.semantics { password() } else Modifier),
                 )
             }
         }
@@ -469,7 +477,11 @@ internal fun ServerRequestPromptDialog(
                             Text(if (showPassphrase) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-unlock-input"),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("server-request-vault-unlock-input")
+                            .then(if (!showPassphrase) Modifier.semantics { password() } else Modifier),
                 )
             }
         }
@@ -547,7 +559,11 @@ internal fun ServerRequestPromptDialog(
                             Text(if (showPassword) "隐藏" else "显示", style = typography.labelMedium)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-pw-input"),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("server-request-vault-pw-input")
+                            .then(if (!showPassword) Modifier.semantics { password() } else Modifier),
                 )
             }
         }
