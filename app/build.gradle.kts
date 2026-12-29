@@ -112,6 +112,10 @@ val embedRuntime =
             into("jni/$abi")
         }
         from(rootProject.file("gateway/notices")) { into("assets/notices") }
+        from(rootProject.file("LICENSE")) {
+            into("assets/licenses")
+            rename { "hermes-android.txt" }
+        }
         doFirst {
             require(archive.isFile) { "Missing runtime.tar.gz for $abi" }
             val elf = payload.resolve("lib/libproot.so").inputStream().use { it.readNBytes(20) }

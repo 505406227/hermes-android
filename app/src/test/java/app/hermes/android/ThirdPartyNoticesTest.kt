@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -204,6 +205,63 @@ class ThirdPartyNoticesTest {
             "ListeningService must pass explicit FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK",
             listeningSvc.contains("ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK"),
         )
+    }
+
+    @Test
+    fun projectMitLicenseReadmeAndBundledNoticeStayConsistent() {
+        val repoRoot = locateRepoRoot()
+        val licenseFile = File(repoRoot, "LICENSE")
+        assertTrue("Root LICENSE file must exist", licenseFile.isFile)
+        val licenseText = licenseFile.readText(Charsets.UTF_8)
+        assertFalse("LICENSE must use LF line endings", licenseText.contains("\r"))
+        val expectedMit =
+            """
+            MIT License
+
+            Copyright (c) 2026 505406227 and contributors
+
+            Permission is hereby granted, free of charge, to any person obtaining a copy
+            of this software and associated documentation files (the "Software"), to deal
+            in the Software without restriction, including without limitation the rights
+            to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+            copies of the Software, and to permit persons to whom the Software is
+            furnished to do so, subject to the following conditions:
+
+            The above copyright notice and this permission notice shall be included in all
+            copies or substantial portions of the Software.
+
+            THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+            IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+            FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+            AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+            LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+            OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+            SOFTWARE.
+            """.trimIndent() + "\n"
+        assertEquals(expectedMit, licenseText)
+
+        val readme = File(repoRoot, "README.md").readText(Charsets.UTF_8)
+        val readmeLines = readme.lines()
+        assertEquals("> 这是个人自用的非官方客户端，由 AI 辅助开发。", readmeLines[4])
+        assertEquals("本项目的原创部分采用 [MIT 许可证](LICENSE)。", readmeLines.last { it.isNotBlank() })
+        assertTrue("README must preserve Nous attribution", readme.contains("Nous Research"))
+        assertTrue("README must preserve THIRD_PARTY_NOTICES.md", readme.contains("THIRD_PARTY_NOTICES.md"))
+        val linkRegex = Regex("""\[[^\]]+]\(([^)]+)\)""")
+        for (match in linkRegex.findAll(readme)) {
+            val target = match.groupValues[1].trim()
+            if (target.startsWith("http://") || target.startsWith("https://")) continue
+            val resolved = File(repoRoot, target.substringBefore('#').removePrefix("./"))
+            assertTrue("Broken local link in README.md: $target -> ${resolved.path}", resolved.exists())
+        }
+
+        val appGradle = File(repoRoot, "app/build.gradle.kts").readText(Charsets.UTF_8)
+        assertTrue(
+            "app/build.gradle.kts must bundle root LICENSE as assets/licenses/hermes-android.txt",
+            appGradle.contains("rootProject.file(\"LICENSE\")") &&
+                appGradle.contains("into(\"assets/licenses\")") &&
+                appGradle.contains("rename { \"hermes-android.txt\" }"),
+        )
+        assertEquals("Hermes Android", formatNoticeDisplayTitle("hermes-android"))
     }
 
     private fun locateRepoRoot(): File {

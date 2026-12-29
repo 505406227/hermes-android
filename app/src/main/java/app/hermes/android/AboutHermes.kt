@@ -602,12 +602,13 @@ private fun NoticesScreen(
     }
 }
 
-private fun formatNoticeDisplayTitle(rawModules: String): String {
+internal fun formatNoticeDisplayTitle(rawModules: String): String {
     val parts = rawModules.split(" · ").map(String::trim).filter(String::isNotEmpty)
     if (parts.isEmpty()) return rawModules
     val mapped =
         parts.map { part ->
             when {
+                part == "hermes-android" -> "Hermes Android"
                 part == "hermes-agent" || part == "Hermes" -> "Hermes Agent"
                 part.startsWith("google-mobile-") -> "Google 移动组件声明"
                 part == "public-suffix-list-mpl-2.0" -> "Public Suffix List (MPL-2.0)"

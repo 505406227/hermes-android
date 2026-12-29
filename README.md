@@ -2,7 +2,7 @@
 
 在手机上运行 [Hermes Agent](https://github.com/NousResearch/hermes-agent)，也可以连接自己的服务器。
 
-> 这是个人自用的非官方客户端，由 AI 辅助开发。源码公开供学习和研究。
+> 这是个人自用的非官方客户端，由 AI 辅助开发。
 > 本项目与 [Nous Research](https://nousresearch.com/) 及 Hermes Agent 团队无隶属关系，未获官方背书。
 > 应用图标取自 [Hermes 桌面版](https://github.com/NousResearch/hermes-agent/blob/3158e0779add50282a6fa69e16e4eb2a26a9a623/apps/desktop/assets/icon.icon/Assets/art-light.png)。其他素材见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
@@ -32,4 +32,4 @@
 
 </details>
 
-项目原创部分尚未指定开源许可证。
+本项目的原创部分采用 [MIT 许可证](LICENSE)。
