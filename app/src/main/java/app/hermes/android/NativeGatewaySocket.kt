@@ -200,6 +200,7 @@ internal class NativeGatewaySocket(
         val response: CompletableDeferred<JSONObject>,
         val binding: Binding?,
         @Volatile var retryAfterMs: Long? = null,
+        val onStepUpVerification: ((JSONObject) -> Unit)? = null,
     )
 
     private val deviceMutex = Mutex()
@@ -779,6 +780,24 @@ internal class NativeGatewaySocket(
             beforeSend = beforeSend,
         )
 
+    suspend fun callBillingStepUp(
+        handle: NativeGatewayConnection,
+        input: JSONObject,
+        timeoutMillis: Long = rpcTimeoutMillis,
+        onVerification: (JSONObject) -> Unit,
+        beforeSend: () -> Unit = {},
+    ): JSONObject {
+        val params = boundRpcInput("billing.step_up", input, profile)
+        return request(
+            handle = handle,
+            method = "billing.step_up",
+            params = params,
+            beforeSend = beforeSend,
+            timeoutMillis = timeoutMillis,
+            onStepUpVerification = onVerification,
+        )
+    }
+
     private suspend fun request(
         handle: NativeGatewayConnection?,
         method: String,
@@ -788,6 +807,8 @@ internal class NativeGatewaySocket(
         beforeSend: () -> Unit = {},
         gate: RpcGateOptions = RpcGateOptions(),
         caller: CoroutineContext? = null,
+        timeoutMillis: Long = rpcTimeoutMillis,
+        onStepUpVerification: ((JSONObject) -> Unit)? = null,
     ): JSONObject {
         val callerContext = caller ?: currentCoroutineContext()
         val reply = CompletableDeferred<JSONObject>()
@@ -839,6 +860,9 @@ internal class NativeGatewaySocket(
                             workspace.allows(method, params)
                 }
             if (!allowed) throw permissionDenied()
+        }
+        if (onStepUpVerification != null && (method != "billing.step_up" || workspace !is NativeWorkspaceAccess.ParityTools)) {
+            throw permissionDenied()
         }
         if (handle != null && workspace == null && method == "session.events.since") {
             synchronized(lock) {
@@ -930,6 +954,9 @@ internal class NativeGatewaySocket(
                     throw ApiException("发送队列已满，请稍后重试", retryable = true, maybeAccepted = false)
                 }
                 val session = params.string("session_id")
+                if (method == "billing.step_up" && pending.values.any { it.method == "billing.step_up" }) {
+                    throw NativeGatewayRpcException(4009, "session_busy")
+                }
                 operation = if (services != null && verifiedTarget != null) services.begin(verifiedTarget) else null
                 if (method == "display.install") {
                     endInstall()
@@ -938,7 +965,7 @@ internal class NativeGatewaySocket(
                             DesktopInstall(id, desktopKey, it)
                         }
                 }
-                pendingRpc = PendingRpc(handle, method, session, reply, binding)
+                pendingRpc = PendingRpc(handle, method, session, reply, binding, onStepUpVerification = onStepUpVerification)
                 pending[id] = pendingRpc
                 if (binding != null) attaching = binding
                 active.send(frame)
@@ -951,7 +978,7 @@ internal class NativeGatewaySocket(
         }
         return try {
             onWritten?.invoke()
-            val result = withTimeoutOrNull(rpcTimeoutMillis) { reply.await() }
+            val result = withTimeoutOrNull(timeoutMillis) { reply.await() }
             if (result == null) {
                 operation?.failure(ServiceIssue.TIMEOUT)
                 throw ApiException("连接已中断", retryable = true, maybeAccepted = true)
@@ -1308,6 +1335,7 @@ internal class NativeGatewaySocket(
         outcome.backgroundSignal?.let { onBackgroundEvent(this, it) }
         outcome.moaSignal?.let { onMoaEvent(this, it) }
         outcome.reactionSignal?.let { onReactionEvent(this, it) }
+        outcome.stepUpDelivery?.let { (cb, payload) -> cb(payload) }
         for (flushed in flushedOutcomes) {
             flushed.backgroundSignal?.let { onBackgroundEvent(this, it) }
             flushed.moaSignal?.let { onMoaEvent(this, it) }
@@ -1475,6 +1503,7 @@ internal class NativeGatewaySocket(
         val moaSignal: MoaEventSignal? = null,
         val reactionSignal: MessageReactionSignal? = null,
         val catalogChanged: Boolean = false,
+        val stepUpDelivery: Pair<((JSONObject) -> Unit), JSONObject>? = null,
     )
 
     private fun acceptEvent(params: JSONObject): EventOutcome {
@@ -1488,6 +1517,23 @@ internal class NativeGatewaySocket(
             return EventOutcome()
         }
         if (readyEvent == null || !matchesProfile(params)) return EventOutcome()
+        if (type == "billing.step_up.verification") {
+            val rawSid = params.opt("session_id")
+            val validSid = rawSid == null || rawSid == JSONObject.NULL || (rawSid is String && rawSid.isEmpty())
+            val callback =
+                if (validSid) {
+                    pending.values
+                        .singleOrNull { it.method == "billing.step_up" && it.onStepUpVerification != null }
+                        ?.onStepUpVerification
+                } else {
+                    null
+                }
+            val payload = if (callback != null) params.optJSONObject("payload")?.copyJson() else null
+            if (payload != null && callback != null) {
+                return EventOutcome(stepUpDelivery = callback to payload)
+            }
+            return EventOutcome()
+        }
         if (type == "display.install.done") {
             val key = params.optJSONObject("payload")?.string("profile_key")
             if (key != null && key == install?.target) endInstall()

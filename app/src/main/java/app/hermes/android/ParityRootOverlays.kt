@@ -376,8 +376,17 @@ internal class ParityRootState(
     var chatCommands by mutableStateOf<SlashCommandCapabilities?>(null)
     var onCommandPaletteTarget: ((CommandPaletteTarget, CommandPaletteItem) -> Unit)? = null
 
-    fun openRoute(route: ParityRoute) {
-        activeRoute = route
+    fun openRoute(
+        route: ParityRoute,
+        focus: RouteFocus? = null,
+    ) {
+        val base = defaultPage(route)
+        navigation.overlay =
+            if (focus != null) {
+                NavigationOverlay.Page(base.route, base.owner, focus, base.profile, base.awaitingRoster)
+            } else {
+                base
+            }
     }
 
     fun openForBot(
@@ -1706,9 +1715,9 @@ internal fun ParityRootOverlaysHost(
                 online = online,
                 onDismiss = ::closePage,
                 onSelectBot = onSelectBot,
-                onNavigateRoute = { next ->
+                onNavigateRoute = { next, focus ->
                     val navigate: () -> Unit = {
-                        if (page.owner != null) parity.openForBot(next, page.owner) else parity.openRoute(next)
+                        if (page.owner != null) parity.openForBot(next, page.owner, focus) else parity.openRoute(next, focus)
                     }
                     if (route == ParityRoute.OnboardingReplay) {
                         parity.navigation.navigateGuide(page, navigate)

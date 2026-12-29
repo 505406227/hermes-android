@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import androidx.compose.runtime.Immutable
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -48,7 +49,7 @@ internal enum class KnownBillingRefusalCode(
     CONSENT_REQUIRED("consent_required", BillingRefusalPolicy(BillingRecovery.PORTAL)),
     ENDPOINT_UNAVAILABLE(
         "endpoint_unavailable",
-        BillingRefusalPolicy(BillingRecovery.RETRY, reuseIdempotencyKey = true),
+        BillingRefusalPolicy(BillingRecovery.RETRY, ambiguousMidPoll = true, reuseIdempotencyKey = true),
     ),
     IDEMPOTENCY_CONFLICT("idempotency_conflict", BillingRefusalPolicy(BillingRecovery.NONE)),
     IDEMPOTENCY_KEY_REQUIRED("idempotency_key_required", BillingRefusalPolicy(BillingRecovery.NONE)),
@@ -62,7 +63,7 @@ internal enum class KnownBillingRefusalCode(
     MONTHLY_CAP_EXCEEDED("monthly_cap_exceeded", BillingRefusalPolicy(BillingRecovery.PORTAL)),
     NETWORK_ERROR(
         "network_error",
-        BillingRefusalPolicy(BillingRecovery.RETRY, reuseIdempotencyKey = true),
+        BillingRefusalPolicy(BillingRecovery.RETRY, ambiguousMidPoll = true, reuseIdempotencyKey = true),
     ),
     NO_PAYMENT_METHOD("no_payment_method", BillingRefusalPolicy(BillingRecovery.PORTAL)),
     ORG_ACCESS_DENIED("org_access_denied", BillingRefusalPolicy(BillingRecovery.PORTAL)),
@@ -191,6 +192,13 @@ internal data class BillingEnvelopeError(
     val policy: BillingRefusalPolicy = resolveBillingRefusalPolicy(code),
 )
 
+internal enum class BillingPaymentMethodKind {
+    CARD,
+    LINK,
+    UNKNOWN,
+    NONE,
+}
+
 @Immutable
 internal data class BillingPaymentMethodSummary(
     val hasPaymentMethod: Boolean,
@@ -198,6 +206,12 @@ internal data class BillingPaymentMethodSummary(
     val last4: String? = null,
     val expMonth: Int? = null,
     val expYear: Int? = null,
+    val kind: BillingPaymentMethodKind = if (hasPaymentMethod) BillingPaymentMethodKind.CARD else BillingPaymentMethodKind.NONE,
+    val email: String? = null,
+    val wallet: String? = null,
+    val rawKind: String? = null,
+    val resolvedVia: String? = null,
+    val display: String? = null,
 )
 
 @Immutable
@@ -213,6 +227,9 @@ internal data class BillingMonthlySpendSummary(
     val currentMonthSpendUsd: Double? = null,
     val monthlyCapUsd: Double? = null,
     val defaultCapUsd: Double? = null,
+    val isDefaultCeiling: Boolean = false,
+    val limitDisplay: String? = null,
+    val spentDisplay: String? = null,
 ) {
     val capProgressFraction: Float?
         get() {
@@ -233,6 +250,22 @@ internal data class BillingStateSnapshot(
     val remoteSpendingEnabled: Boolean = false,
     val portalUrl: String? = null,
     val error: BillingEnvelopeError? = null,
+    val loggedIn: Boolean? = null,
+    val freeTierAccount: Boolean = false,
+    val freeTierModel: String? = null,
+    val orgName: String? = null,
+    val orgSlug: String? = null,
+    val role: String? = null,
+    val isAdmin: Boolean? = null,
+    val canChangePlan: Boolean? = null,
+    val canCharge: Boolean? = null,
+    val cliBillingEnabled: Boolean? = null,
+    val balanceUsd: Double? = null,
+    val balanceDisplay: String? = null,
+    val chargePresetsUsd: List<Double> = emptyList(),
+    val chargePresetsDisplay: List<String> = emptyList(),
+    val minChargeUsd: Double? = null,
+    val maxChargeUsd: Double? = null,
 )
 
 @Immutable
@@ -267,6 +300,16 @@ internal data class SubscriptionStateSnapshot(
     val usage: BillingUsageModel = BillingUsageModel(),
     val portalUrl: String? = null,
     val error: BillingEnvelopeError? = null,
+    val loggedIn: Boolean? = null,
+    val isAdmin: Boolean? = null,
+    val canChangePlan: Boolean? = null,
+    val paidPlan: Boolean? = null,
+    val orgName: String? = null,
+    val orgId: String? = null,
+    val role: String? = null,
+    val context: String? = null,
+    val cancelAtPeriodEnd: Boolean? = null,
+    val hasPendingDowngrade: Boolean? = null,
 )
 
 @Immutable
@@ -325,15 +368,30 @@ internal data class BillingChargeStatusResult(
 )
 
 @Immutable
+internal data class BillingStepUpVerification(
+    val verificationUrl: String,
+    val userCode: String? = null,
+) {
+    override fun toString(): String = "BillingStepUpVerification(redacted)"
+}
+
+@Immutable
 internal data class BillingStepUpResult(
     val ok: Boolean,
     val granted: Boolean = false,
-    val verificationUrl: String? = null,
-    val userCode: String? = null,
-    val expiresInSeconds: Int? = null,
     val portalUrl: String? = null,
     val error: BillingEnvelopeError? = null,
-)
+) {
+    override fun toString(): String = "BillingStepUpResult(ok=$ok, granted=$granted, hasError=${error != null})"
+}
+
+internal fun interface BillingStepUpCaller {
+    suspend fun callStepUp(
+        params: JSONObject,
+        onVerification: (BillingStepUpVerification) -> Unit,
+        beforeSend: () -> Unit,
+    ): JSONObject
+}
 
 @Immutable
 internal data class FreeTierStatusSnapshot(
@@ -364,47 +422,251 @@ internal data class AccountPlanOverview(
     val providerQuotas: Map<String, ProviderQuota> = emptyMap(),
     val isSelfHostedServer: Boolean = false,
 ) {
+    val isFreeTierAccount: Boolean
+        get() = billing?.freeTierAccount == true || portal.freeTier
+
+    val isNousLoggedIn: Boolean
+        get() =
+            !isFreeTierAccount &&
+                billing?.loggedIn != false &&
+                (billing?.loggedIn == true || subscription?.loggedIn == true || portal.loggedIn)
+
     val isSelfHostedWithoutNous: Boolean
-        get() = isSelfHostedServer && !portal.loggedIn && !portal.freeTier
+        get() = isSelfHostedServer && !isNousLoggedIn && !isFreeTierAccount
+}
+
+internal enum class IdempotencyPendingKind {
+    RETRYABLE_REFUSAL,
+    AMBIGUOUS_UNCONFIRMED,
+    TRACKED_CHARGE_PENDING,
+    UPGRADE_REQUIRES_ACTION,
+}
+
+@Immutable
+internal data class TrackedIdempotencyEntry(
+    val action: String,
+    val target: String,
+    val key: String,
+    val pendingKind: IdempotencyPendingKind? = null,
+    val chargeId: String? = null,
+    val subjectKey: String = "",
+)
+
+private val verificationPendingKinds =
+    setOf(
+        IdempotencyPendingKind.AMBIGUOUS_UNCONFIRMED,
+        IdempotencyPendingKind.TRACKED_CHARGE_PENDING,
+        IdempotencyPendingKind.UPGRADE_REQUIRES_ACTION,
+    )
+
+/** Minimal persisted store for pending charge IDs and unconfirmed billing keys (never stores URLs/codes). */
+internal class BillingPendingVerificationStore(
+    context: Context,
+) {
+    private val prefs = context.applicationContext.getSharedPreferences("hermes_billing_pending_v1", Context.MODE_PRIVATE)
+
+    fun load(): String? = prefs.getString("pending_entries", null)
+
+    fun save(snapshot: String) {
+        prefs.edit().putString("pending_entries", snapshot).apply()
+    }
 }
 
 /**
- * Tracks idempotency keys across transient retryable refusals (`reuseIdempotencyKey == true`),
- * rotating keys immediately when action parameters change or after terminal settlement/conflict.
+ * Tracks per-subject, per-target idempotency keys across retryable refusals, ambiguous drops, tracked charges,
+ * and SCA upgrades without letting plain overview refreshes clear pending verification state.
  */
 internal class BillingIdempotencyCoordinator(
     private val keyGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val onChanged: ((String) -> Unit)? = null,
 ) {
-    private var activeFingerprint: String? = null
-    private var activeKey: String? = null
-    private var ambiguousPendingVerification: Boolean = false
+    private val entries = LinkedHashMap<String, TrackedIdempotencyEntry>()
+
+    private fun fp(
+        subjectKey: String,
+        action: String,
+        target: String,
+    ): String = "${subjectKey.trim()}|$action:$target"
+
+    private fun notifyChanged() {
+        onChanged?.invoke(encodePendingSnapshot())
+    }
+
+    fun encodePendingSnapshot(): String {
+        val arr = JSONArray()
+        for (entry in entries.values) {
+            if (entry.pendingKind !in verificationPendingKinds) continue
+            val obj =
+                JSONObject()
+                    .put("subject_key", entry.subjectKey)
+                    .put("action", entry.action)
+                    .put("target", entry.target)
+                    .put("key", entry.key)
+                    .put("pending_kind", entry.pendingKind?.name.orEmpty())
+            entry.chargeId?.let { obj.put("charge_id", it) }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    fun restorePendingSnapshot(raw: String?) {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val arr = runCatching { JSONArray(text) }.getOrNull() ?: return
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val action = obj.optString("action").trim()
+            val target = obj.optString("target").trim()
+            val key = obj.optString("key").trim()
+            val kindName = obj.optString("pending_kind").trim()
+            val kind = runCatching { IdempotencyPendingKind.valueOf(kindName) }.getOrNull() ?: continue
+            if (kind !in verificationPendingKinds || action.isEmpty() || target.isEmpty() || key.isEmpty()) continue
+            val subjectKey = obj.optString("subject_key").trim()
+            val chargeId = obj.optString("charge_id").trim().takeIf { it.isNotEmpty() }
+            entries[fp(subjectKey, action, target)] =
+                TrackedIdempotencyEntry(
+                    action = action,
+                    target = target,
+                    key = key,
+                    pendingKind = kind,
+                    chargeId = chargeId,
+                    subjectKey = subjectKey,
+                )
+        }
+    }
 
     val hasPendingVerification: Boolean
-        get() = ambiguousPendingVerification && activeKey != null
+        get() = entries.values.any { it.pendingKind in verificationPendingKinds }
 
     fun pendingVerificationKeyFor(
         action: String,
         target: String,
-    ): String? = if (ambiguousPendingVerification && activeFingerprint == "$action:$target") activeKey else null
+        subjectKey: String = "",
+    ): String? = entries[fp(subjectKey, action, target)]?.takeIf { it.pendingKind in verificationPendingKinds }?.key
 
-    fun markReconciled() {
-        ambiguousPendingVerification = false
+    fun pendingChargeIdFor(
+        action: String,
+        target: String,
+        subjectKey: String = "",
+    ): String? =
+        entries[fp(subjectKey, action, target)]
+            ?.takeIf { it.pendingKind == IdempotencyPendingKind.TRACKED_CHARGE_PENDING }
+            ?.chargeId
+
+    fun trackedChargeById(
+        chargeId: String,
+        subjectKey: String? = null,
+    ): TrackedIdempotencyEntry? =
+        entries.values.firstOrNull {
+            it.chargeId == chargeId && (subjectKey == null || it.subjectKey == subjectKey.trim())
+        }
+
+    fun pendingChargesFor(subjectKey: String): List<TrackedIdempotencyEntry> {
+        val cleanSubject = subjectKey.trim()
+        return entries.values.filter {
+            it.pendingKind == IdempotencyPendingKind.TRACKED_CHARGE_PENDING &&
+                !it.chargeId.isNullOrBlank() &&
+                it.subjectKey == cleanSubject
+        }
     }
 
     fun keyFor(
         action: String,
         target: String,
+        subjectKey: String = "",
     ): String {
-        val fingerprint = "$action:$target"
-        val existing = activeKey
-        if (activeFingerprint == fingerprint && existing != null) {
-            return existing
-        }
+        val fingerprint = fp(subjectKey, action, target)
+        entries[fingerprint]?.let { return it.key }
         val fresh = keyGenerator()
-        activeFingerprint = fingerprint
-        activeKey = fresh
-        ambiguousPendingVerification = false
+        entries[fingerprint] =
+            TrackedIdempotencyEntry(
+                action = action,
+                target = target,
+                key = fresh,
+                subjectKey = subjectKey.trim(),
+            )
         return fresh
+    }
+
+    fun recordChargeAccepted(
+        action: String,
+        target: String,
+        chargeId: String,
+        echoedKey: String? = null,
+        subjectKey: String = "",
+    ) {
+        val cleanSubject = subjectKey.trim()
+        val fingerprint = fp(cleanSubject, action, target)
+        val existing = entries[fingerprint]
+        val preservedKey = echoedKey?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.key ?: keyGenerator()
+        entries[fingerprint] =
+            TrackedIdempotencyEntry(
+                action = action,
+                target = target,
+                key = preservedKey,
+                pendingKind = IdempotencyPendingKind.TRACKED_CHARGE_PENDING,
+                chargeId = chargeId,
+                subjectKey = cleanSubject,
+            )
+        notifyChanged()
+    }
+
+    fun recordChargeTerminal(
+        chargeId: String,
+        subjectKey: String? = null,
+    ) {
+        val cleanSubject = subjectKey?.trim()
+        var removed = false
+        val iterator = entries.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            if (entry.chargeId == chargeId && (cleanSubject == null || entry.subjectKey == cleanSubject)) {
+                iterator.remove()
+                removed = true
+            }
+        }
+        if (removed) notifyChanged()
+    }
+
+    fun recordUpgradeRequiresAction(
+        target: String,
+        echoedKey: String? = null,
+        subjectKey: String = "",
+    ) {
+        val cleanSubject = subjectKey.trim()
+        val fingerprint = fp(cleanSubject, "upgrade", target)
+        val existing = entries[fingerprint]
+        val preservedKey = echoedKey?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.key ?: keyGenerator()
+        entries[fingerprint] =
+            TrackedIdempotencyEntry(
+                action = "upgrade",
+                target = target,
+                key = preservedKey,
+                pendingKind = IdempotencyPendingKind.UPGRADE_REQUIRES_ACTION,
+                subjectKey = cleanSubject,
+            )
+        notifyChanged()
+    }
+
+    fun recordUpgradeVerified(
+        target: String,
+        subjectKey: String = "",
+    ) {
+        if (entries.remove(fp(subjectKey, "upgrade", target)) != null) {
+            notifyChanged()
+        }
+    }
+
+    fun discardUnconfirmedWithoutChargeId(
+        action: String,
+        target: String,
+        subjectKey: String = "",
+    ): Boolean {
+        val fingerprint = fp(subjectKey, action, target)
+        val entry = entries[fingerprint] ?: return false
+        if (entry.pendingKind == IdempotencyPendingKind.TRACKED_CHARGE_PENDING) return false
+        entries.remove(fingerprint)
+        notifyChanged()
+        return true
     }
 
     fun recordOutcome(
@@ -414,27 +676,43 @@ internal class BillingIdempotencyCoordinator(
         error: BillingEnvelopeError?,
         ambiguous: Boolean = error?.policy?.ambiguousMidPoll == true,
         echoedKey: String? = null,
+        subjectKey: String = "",
     ) {
-        val fingerprint = "$action:$target"
-        if (activeFingerprint != fingerprint) return
+        val fingerprint = fp(subjectKey, action, target)
+        val existing = entries[fingerprint] ?: return
         if (succeeded) {
-            clear()
+            entries.remove(fingerprint)
+            notifyChanged()
             return
         }
-        val preserved = echoedKey?.trim()?.takeIf { it.isNotEmpty() } ?: activeKey
-        val keep = ambiguous || error?.policy?.reuseIdempotencyKey == true
-        if (keep && preserved != null) {
-            activeKey = preserved
-            ambiguousPendingVerification = ambiguous
-        } else {
-            clear()
+        val preserved = echoedKey?.trim()?.takeIf { it.isNotEmpty() } ?: existing.key
+        when {
+            ambiguous -> {
+                entries[fingerprint] =
+                    existing.copy(
+                        key = preserved,
+                        pendingKind = IdempotencyPendingKind.AMBIGUOUS_UNCONFIRMED,
+                    )
+                notifyChanged()
+            }
+            error?.policy?.reuseIdempotencyKey == true ->
+                entries[fingerprint] =
+                    existing.copy(
+                        key = preserved,
+                        pendingKind = IdempotencyPendingKind.RETRYABLE_REFUSAL,
+                    )
+            else -> {
+                entries.remove(fingerprint)
+                notifyChanged()
+            }
         }
     }
 
     fun clear() {
-        activeFingerprint = null
-        activeKey = null
-        ambiguousPendingVerification = false
+        if (entries.isNotEmpty()) {
+            entries.clear()
+            notifyChanged()
+        }
     }
 }
 
@@ -472,6 +750,7 @@ internal class AccountBillingClient(
     authenticatedClient: OkHttpClient,
     private val rpc: GatewayRpcCaller,
     private val profile: String? = null,
+    private val stepUpCaller: BillingStepUpCaller? = null,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -608,7 +887,7 @@ internal class AccountBillingClient(
         idempotencyKey: String = UUID.randomUUID().toString(),
         beforeSend: () -> Unit = {},
     ): BillingChargeResult {
-        require(amountUsd.isFinite() && amountUsd > 0.0 && amountUsd <= 10_000.0) { "充值金额必须在有效范围内" }
+        require(amountUsd.isFinite() && amountUsd > 0.0 && amountUsd <= 1_000_000.0) { "充值金额必须在有效范围内" }
         require(idempotencyKey.isNotBlank() && idempotencyKey.length <= 128) { "幂等键无效" }
         val params =
             profileParams()
@@ -664,14 +943,14 @@ internal class AccountBillingClient(
     }
 
     suspend fun requestBillingStepUp(
-        sessionId: String? = null,
+        onVerification: (BillingStepUpVerification) -> Unit = {},
         beforeSend: () -> Unit = {},
     ): BillingStepUpResult {
-        val params =
-            JSONObject().apply {
-                sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
-            }
-        return parseBillingStepUp(rpc.call("billing.step_up", params, beforeSend))
+        val params = profileParams()
+        val reply =
+            stepUpCaller?.callStepUp(params, onVerification, beforeSend)
+                ?: rpc.call("billing.step_up", params, beforeSend)
+        return parseBillingStepUp(reply)
     }
 
     suspend fun fetchFreeTierStatus(beforeSend: () -> Unit = {}): FreeTierStatusSnapshot =
@@ -747,12 +1026,12 @@ internal fun parseBillingEnvelopeError(obj: JSONObject): BillingEnvelopeError? {
     val message =
         obj.firstNonBlank("message")?.let(::sanitizeFreeTextHostPaths)?.take(240)
             ?: defaultBillingErrorMessage(resolvedCode)
-    val retryAfter = (obj.opt("retry_after") ?: obj.opt("retryAfter")) as? Number
+    val retryAfterSeconds = obj.optNumberDouble("retry_after", "retryAfter")?.takeIf { it >= 0.0 }
     return BillingEnvelopeError(
         code = resolvedCode,
         message = message,
         portalUrl = portalUrl,
-        retryAfterSeconds = retryAfter?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 },
+        retryAfterSeconds = retryAfterSeconds,
         actor = obj.firstNonBlank("actor"),
         policy = resolveBillingRefusalPolicy(resolvedCode),
     )
@@ -826,21 +1105,59 @@ internal fun parseBillingState(obj: JSONObject): BillingStateSnapshot {
     val error = parseBillingEnvelopeError(obj)
     val ok = obj.opt("ok") != false && error == null
     val usage = obj.optJSONObject("usage")?.let(::parseUsageModel) ?: BillingUsageModel()
-    val pmObj = obj.optJSONObject("payment_method") ?: obj.optJSONObject("paymentMethod")
-    val paymentMethod =
-        pmObj?.let {
-            BillingPaymentMethodSummary(
-                hasPaymentMethod = it.opt("has_payment_method") != false && it.firstNonBlank("last4") != null,
-                brand = it.firstNonBlank("brand"),
-                last4 = it.firstNonBlank("last4"),
-                expMonth = ((it.opt("exp_month") ?: it.opt("expMonth")) as? Number)?.toInt(),
-                expYear = ((it.opt("exp_year") ?: it.opt("expYear")) as? Number)?.toInt(),
-            )
-        } ?: if (obj.has("has_payment_method")) {
-            BillingPaymentMethodSummary(hasPaymentMethod = obj.opt("has_payment_method") == true)
-        } else {
-            null
+    val loggedIn = obj.opt("logged_in") as? Boolean
+    val freeTierAccount = obj.opt("free_tier_account") == true
+    val freeTierModel = obj.firstNonBlank("free_tier_model")
+    val orgName = obj.firstNonBlank("org_name")
+    val orgSlug = obj.firstNonBlank("org_slug")
+    val role = obj.firstNonBlank("role")
+    val isAdmin = obj.opt("is_admin") as? Boolean
+    val canChangePlan = obj.opt("can_change_plan") as? Boolean
+    val canCharge = obj.opt("can_charge") as? Boolean
+    val cliBillingEnabled = obj.opt("cli_billing_enabled") as? Boolean
+    val balanceUsd = obj.optNumberDouble("balance_usd")
+    val balanceDisplay = obj.firstNonBlank("balance_display")
+    val presetsArray = obj.optJSONArray("charge_presets")
+    val chargePresetsUsd =
+        buildList {
+            if (presetsArray != null) {
+                for (i in 0 until presetsArray.length()) {
+                    val raw = presetsArray.opt(i)
+                    val parsed =
+                        when (raw) {
+                            is Number -> raw.toDouble()
+                            is String -> raw.trim().removePrefix("$").toDoubleOrNull()
+                            else -> null
+                        }?.takeIf { it.isFinite() && it > 0.0 }
+                    if (parsed != null && parsed !in this) {
+                        add(parsed)
+                    }
+                }
+            }
         }
+    val presetsDisplayArray = obj.optJSONArray("charge_presets_display")
+    val chargePresetsDisplay =
+        buildList {
+            if (presetsDisplayArray != null) {
+                for (i in 0 until presetsDisplayArray.length()) {
+                    val item = (presetsDisplayArray.opt(i) as? String)?.trim()?.takeIf(String::isNotEmpty)
+                    if (item != null) add(item)
+                }
+            }
+        }
+    val minChargeUsd = obj.optNumberDouble("min_usd", "minUsd")?.takeIf { it > 0.0 }
+    val maxChargeUsd = obj.optNumberDouble("max_usd", "maxUsd")?.takeIf { it > 0.0 }
+    val pmObj = obj.optJSONObject("payment_method") ?: obj.optJSONObject("paymentMethod")
+    val cardObj = obj.optJSONObject("card")
+    val paymentMethod =
+        pmObj?.let(::parsePaymentMethodObject)
+            ?: cardObj?.let(::parseCardFallbackObject)
+            ?: (obj.opt("has_payment_method") as? Boolean)?.let { has ->
+                BillingPaymentMethodSummary(
+                    hasPaymentMethod = has,
+                    kind = if (has) BillingPaymentMethodKind.UNKNOWN else BillingPaymentMethodKind.NONE,
+                )
+            }
     val autoObj = obj.optJSONObject("auto_reload") ?: obj.optJSONObject("auto_top_up")
     val autoReload =
         autoObj?.let {
@@ -858,13 +1175,40 @@ internal fun parseBillingState(obj: JSONObject): BillingStateSnapshot {
                 disabledReason = it.firstNonBlank("disabled_reason", "reason"),
             )
         }
-    val spendObj = obj.optJSONObject("monthly_spend") ?: obj
-    val spendUsd = spendObj.optNumberDouble("current_month_spend_usd", "month_spend_usd", "spent_this_month_usd")
-    val capUsd = spendObj.optNumberDouble("monthly_cap_usd", "monthly_limit_usd", "spend_cap_usd")
+    val spendObj =
+        obj.optJSONObject("monthly_cap")
+            ?: obj.optJSONObject("monthlyCap")
+            ?: obj.optJSONObject("monthly_spend")
+            ?: obj
+    val spendUsd =
+        spendObj.optNumberDouble(
+            "spent_this_month_usd",
+            "spentThisMonthUsd",
+            "current_month_spend_usd",
+            "month_spend_usd",
+        )
+    val capUsd =
+        spendObj.optNumberDouble(
+            "limit_usd",
+            "limitUsd",
+            "monthly_cap_usd",
+            "monthly_limit_usd",
+            "spend_cap_usd",
+        )
     val defaultCapUsd = spendObj.optNumberDouble("default_monthly_cap_usd", "default_cap_usd")
+    val isDefaultCeiling = spendObj.opt("is_default_ceiling") == true || spendObj.opt("isDefaultCeiling") == true
+    val limitDisplay = spendObj.firstNonBlank("limit_display", "limitDisplay")
+    val spentDisplay = spendObj.firstNonBlank("spent_display", "spentDisplay")
     val monthlySpend =
-        if (spendUsd != null || capUsd != null || defaultCapUsd != null) {
-            BillingMonthlySpendSummary(spendUsd, capUsd, defaultCapUsd)
+        if (spendUsd != null || capUsd != null || defaultCapUsd != null || limitDisplay != null || spentDisplay != null) {
+            BillingMonthlySpendSummary(
+                currentMonthSpendUsd = spendUsd,
+                monthlyCapUsd = capUsd,
+                defaultCapUsd = defaultCapUsd,
+                isDefaultCeiling = isDefaultCeiling,
+                limitDisplay = limitDisplay,
+                spentDisplay = spentDisplay,
+            )
         } else {
             null
         }
@@ -875,9 +1219,107 @@ internal fun parseBillingState(obj: JSONObject): BillingStateSnapshot {
         autoReload = autoReload,
         keepGoingOnCredits = obj.opt("keep_going_on_credits") as? Boolean,
         monthlySpend = monthlySpend,
-        remoteSpendingEnabled = obj.opt("remote_spending_enabled") == true,
+        remoteSpendingEnabled = obj.opt("remote_spending_enabled") == true || cliBillingEnabled == true,
         portalUrl = safeBillingPortalUrl(obj.firstNonBlank("portal_url", "portalUrl"))?.toString(),
         error = error,
+        loggedIn = loggedIn,
+        freeTierAccount = freeTierAccount,
+        freeTierModel = freeTierModel,
+        orgName = orgName,
+        orgSlug = orgSlug,
+        role = role,
+        isAdmin = isAdmin,
+        canChangePlan = canChangePlan,
+        canCharge = canCharge,
+        cliBillingEnabled = cliBillingEnabled,
+        balanceUsd = balanceUsd,
+        balanceDisplay = balanceDisplay,
+        chargePresetsUsd = chargePresetsUsd,
+        chargePresetsDisplay = chargePresetsDisplay,
+        minChargeUsd = minChargeUsd,
+        maxChargeUsd = maxChargeUsd,
+    )
+}
+
+private fun parsePaymentMethodObject(pmObj: JSONObject): BillingPaymentMethodSummary {
+    val rawKind = pmObj.firstNonBlank("kind")?.lowercase()
+    return when (rawKind) {
+        "link" -> {
+            val has = pmObj.opt("has_payment_method") != false
+            BillingPaymentMethodSummary(
+                hasPaymentMethod = has,
+                brand = if (has) "Link" else null,
+                last4 = null,
+                kind = if (has) BillingPaymentMethodKind.LINK else BillingPaymentMethodKind.NONE,
+                email = if (has) pmObj.firstNonBlank("email") else null,
+                resolvedVia = pmObj.firstNonBlank("resolved_via", "resolvedVia"),
+            )
+        }
+        "card" -> {
+            val last4 = pmObj.firstNonBlank("last4")
+            val brand = pmObj.firstNonBlank("brand")
+            val has = pmObj.opt("has_payment_method") != false && (last4 != null || brand != null)
+            BillingPaymentMethodSummary(
+                hasPaymentMethod = has,
+                brand = brand,
+                last4 = last4,
+                expMonth = ((pmObj.opt("exp_month") ?: pmObj.opt("expMonth")) as? Number)?.toInt(),
+                expYear = ((pmObj.opt("exp_year") ?: pmObj.opt("expYear")) as? Number)?.toInt(),
+                kind = if (has) BillingPaymentMethodKind.CARD else BillingPaymentMethodKind.NONE,
+                wallet = pmObj.firstNonBlank("wallet"),
+                resolvedVia = pmObj.firstNonBlank("resolved_via", "resolvedVia"),
+                display = pmObj.firstNonBlank("display", "masked"),
+            )
+        }
+        null -> {
+            val last4 = pmObj.firstNonBlank("last4")
+            val brand = pmObj.firstNonBlank("brand")
+            val isLinkBrand = brand.equals("link", ignoreCase = true) && last4 == null
+            val has = pmObj.opt("has_payment_method") != false && (last4 != null || brand != null)
+            BillingPaymentMethodSummary(
+                hasPaymentMethod = has,
+                brand = brand,
+                last4 = last4,
+                expMonth = ((pmObj.opt("exp_month") ?: pmObj.opt("expMonth")) as? Number)?.toInt(),
+                expYear = ((pmObj.opt("exp_year") ?: pmObj.opt("expYear")) as? Number)?.toInt(),
+                kind =
+                    when {
+                        !has -> BillingPaymentMethodKind.NONE
+                        isLinkBrand -> BillingPaymentMethodKind.LINK
+                        else -> BillingPaymentMethodKind.CARD
+                    },
+                email = pmObj.firstNonBlank("email"),
+                wallet = pmObj.firstNonBlank("wallet"),
+                resolvedVia = pmObj.firstNonBlank("resolved_via", "resolvedVia"),
+                display = pmObj.firstNonBlank("display", "masked"),
+            )
+        }
+        else -> {
+            val has = pmObj.opt("has_payment_method") != false
+            BillingPaymentMethodSummary(
+                hasPaymentMethod = has,
+                kind = if (has) BillingPaymentMethodKind.UNKNOWN else BillingPaymentMethodKind.NONE,
+                rawKind = pmObj.firstNonBlank("raw_kind", "rawKind") ?: rawKind,
+                resolvedVia = pmObj.firstNonBlank("resolved_via", "resolvedVia"),
+            )
+        }
+    }
+}
+
+private fun parseCardFallbackObject(cardObj: JSONObject): BillingPaymentMethodSummary? {
+    val brand = cardObj.firstNonBlank("brand")
+    val last4 = cardObj.firstNonBlank("last4")
+    val display = cardObj.firstNonBlank("display", "masked")
+    val resolvedVia = cardObj.firstNonBlank("resolved_via", "resolvedVia")
+    if (brand == null && last4 == null && display == null) return null
+    val isLink = brand.equals("link", ignoreCase = true) && last4 == null
+    return BillingPaymentMethodSummary(
+        hasPaymentMethod = true,
+        brand = brand,
+        last4 = last4,
+        kind = if (isLink) BillingPaymentMethodKind.LINK else BillingPaymentMethodKind.CARD,
+        resolvedVia = resolvedVia,
+        display = display,
     )
 }
 
@@ -955,6 +1397,25 @@ internal fun parseSubscriptionState(obj: JSONObject): SubscriptionStateSnapshot 
                 else -> null
             }
         }
+    val cancelAtPeriodEnd =
+        when {
+            currentObj?.has("cancel_at_period_end") == true ->
+                currentObj.opt("cancel_at_period_end") as? Boolean
+            obj.has("cancel_at_period_end") ->
+                obj.opt("cancel_at_period_end") as? Boolean
+            else -> null
+        }
+    val hasPendingDowngrade =
+        when {
+            currentObj != null &&
+                (currentObj.has("pending_downgrade_tier_name") || currentObj.has("pending_downgrade_tier_id")) ->
+                currentObj.firstNonBlank("pending_downgrade_tier_name") != null ||
+                    currentObj.firstNonBlank("pending_downgrade_tier_id") != null
+            pendingObj != null ->
+                pendingObj.firstNonBlank("kind", "effect", "type")?.equals("downgrade", ignoreCase = true) == true
+            obj.has("pending_change") -> false
+            else -> null
+        }
     return SubscriptionStateSnapshot(
         ok = ok,
         currentTierId = currentTierId,
@@ -966,6 +1427,16 @@ internal fun parseSubscriptionState(obj: JSONObject): SubscriptionStateSnapshot 
         usage = obj.optJSONObject("usage")?.let(::parseUsageModel) ?: BillingUsageModel(),
         portalUrl = safeBillingPortalUrl(obj.firstNonBlank("portal_url", "portalUrl"))?.toString(),
         error = error,
+        loggedIn = obj.opt("logged_in") as? Boolean,
+        isAdmin = obj.opt("is_admin") as? Boolean,
+        canChangePlan = obj.opt("can_change_plan") as? Boolean,
+        paidPlan = obj.opt("paid_plan") as? Boolean,
+        orgName = obj.firstNonBlank("org_name"),
+        orgId = obj.firstNonBlank("org_id"),
+        role = obj.firstNonBlank("role"),
+        context = obj.firstNonBlank("context"),
+        cancelAtPeriodEnd = cancelAtPeriodEnd,
+        hasPendingDowngrade = hasPendingDowngrade,
     )
 }
 
@@ -1048,18 +1519,18 @@ internal fun parseBillingChargeStatus(
     )
 }
 
+internal fun parseBillingStepUpVerification(payload: JSONObject): BillingStepUpVerification? {
+    val url = safeBillingPortalUrl(payload.firstNonBlank("verification_url"))?.toString() ?: return null
+    val code = payload.firstNonBlank("user_code")?.takeIf { it.length <= 64 && it.none(Char::isISOControl) }
+    return BillingStepUpVerification(verificationUrl = url, userCode = code)
+}
+
 internal fun parseBillingStepUp(obj: JSONObject): BillingStepUpResult {
     val error = parseBillingEnvelopeError(obj)
     val ok = obj.opt("ok") != false && error == null
     return BillingStepUpResult(
         ok = ok,
         granted = obj.opt("granted") == true,
-        verificationUrl =
-            safeBillingPortalUrl(
-                obj.firstNonBlank("verification_uri_complete", "verification_uri", "verification_url"),
-            )?.toString(),
-        userCode = obj.firstNonBlank("user_code", "userCode"),
-        expiresInSeconds = (obj.opt("expires_in") as? Number)?.toInt(),
         portalUrl = safeBillingPortalUrl(obj.firstNonBlank("portal_url"))?.toString(),
         error = error,
     )
@@ -1103,11 +1574,12 @@ internal fun defaultBillingErrorMessage(code: String): String =
         KnownBillingRefusalCode.REMOTE_SPENDING_DISABLED,
         -> "当前账号未开启应用内扣费，请前往 Nous Portal 开启"
         KnownBillingRefusalCode.CONSENT_REQUIRED -> "需要在 Nous Portal 完成消费授权确认"
+        KnownBillingRefusalCode.NETWORK_ERROR ->
+            "连接结算服务中断，无法确认是否扣款。请先查看账单状态，或按原请求重试"
         KnownBillingRefusalCode.ENDPOINT_UNAVAILABLE,
-        KnownBillingRefusalCode.NETWORK_ERROR,
         KnownBillingRefusalCode.STRIPE_UNAVAILABLE,
         KnownBillingRefusalCode.TEMPORARILY_UNAVAILABLE,
-        -> "结算服务暂时不可用，可安全重试且不会重复扣款"
+        -> "结算服务暂时不可用，本次未完成扣款，请按提示等待后使用原请求重试"
         KnownBillingRefusalCode.IDEMPOTENCY_CONFLICT -> "检测到冲突的提交请求，请刷新最新账单状态"
         KnownBillingRefusalCode.INSUFFICIENT_SCOPE -> "需要重新验证账单操作权限"
         KnownBillingRefusalCode.MONTHLY_CAP_EXCEEDED -> "已达到月度支出上限，请在 Portal 调整上限"
@@ -1116,7 +1588,7 @@ internal fun defaultBillingErrorMessage(code: String): String =
         KnownBillingRefusalCode.ROLE_REQUIRED,
         -> "当前组织角色无权执行计费变更，请前往 Portal 处理"
         KnownBillingRefusalCode.RATE_LIMITED -> "请求过于频繁，请稍后重试"
-        KnownBillingRefusalCode.REMOTE_SPENDING_REVOKED -> "远程扣费授权已撤销，请重新连接服务器"
+        KnownBillingRefusalCode.REMOTE_SPENDING_REVOKED -> "远程扣费授权已撤销，请前往 Nous 授权页重新连接"
         KnownBillingRefusalCode.SESSION_REVOKED -> "登录已失效，请重新登录 Nous 账号"
         KnownBillingRefusalCode.UPGRADE_CAP_EXCEEDED -> "已超过可升级上限"
         else -> "计费请求未完成，请稍后检查账单状态"

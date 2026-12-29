@@ -577,7 +577,7 @@ class V50AllSubPagesCaptureDeviceTest {
 
                 override suspend fun signOutCurrentServer() = Result.success(Unit)
 
-                override suspend fun reconnectServer() = Result.success(Unit)
+                override suspend fun reconnectNous() = Result.success(Unit)
 
                 override suspend fun previewTierChange(tierId: String) =
                     Result.success(SubscriptionPreviewResult(ok = true, targetTierId = tierId))
@@ -610,7 +610,8 @@ class V50AllSubPagesCaptureDeviceTest {
 
                 override suspend fun updateKeepGoingOnCredits(enabled: Boolean) = Result.success(BillingMutationResult(ok = true))
 
-                override suspend fun requestStepUp() = Result.success(BillingStepUpResult(ok = true))
+                override suspend fun requestStepUp(onVerification: (BillingStepUpVerification) -> Unit) =
+                    Result.success(BillingStepUpResult(ok = true))
 
                 override suspend fun provisionOrClaimFreeTier() =
                     Result.success(

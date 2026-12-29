@@ -38,6 +38,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 internal const val GATEWAY_PROTOCOL = "hermes-gateway-v1"
+internal const val BILLING_STEP_UP_TIMEOUT_MS: Long = 300_000L
 private const val TICKET_PROTOCOL_PREFIX = "hermes-gateway-ticket."
 internal const val WS_PROTOCOL_HEADER = "Sec-WebSocket-Protocol"
 private const val MAX_TICKET_BYTES = 4096L
@@ -959,6 +960,81 @@ internal class NativeGateway private constructor(
             handle.call(method, copy, beforeSend)
         } finally {
             handle.close()
+        }
+    }
+
+    suspend fun callBillingStepUp(
+        profile: String,
+        onVerification: (BillingStepUpVerification) -> Unit,
+        beforeSend: () -> Unit = {},
+        timeoutMillis: Long = BILLING_STEP_UP_TIMEOUT_MS,
+    ): JSONObject {
+        val route = withProfile(profile)
+        val expectedAuth = authenticationGeneration
+        val expectedAccount = family.accountIdentity() ?: throw nativeAuthenticationChanged()
+        val copy = boundRpcInput("billing.step_up", JSONObject(), profile)
+        val access = NativeWorkspaceAccess.ParityTools(profile)
+        if (!access.allows("billing.step_up", copy)) throw NativeGatewayRpcException(4003, "permission_denied")
+
+        fun verifyOwner() {
+            if (authenticationGeneration != expectedAuth || family.accountIdentity() != expectedAccount) {
+                throw nativeAuthenticationChanged()
+            }
+            synchronized(poolLock) { route.requireAuthentication(expectedAuth) }
+        }
+
+        verifyOwner()
+        // Use a dedicated independent-lifecycle socket so cancelling step-up A never reuses or disrupts chat,
+        // and A's late ID-less verification can never hit a retry B opened on a new socket (#1113).
+        val socket =
+            NativeGatewaySocket(
+                rpcTimeoutMillis = rpcTimeoutMillis,
+                reverseRequests = route.reverseRequests,
+                replayEpochs = route.replayEpochs,
+                profile = checkNotNull(route.routeProfile),
+                accountIdentity = expectedAccount,
+                connectionGeneration = synchronized(poolLock) { ++family.connectionGeneration },
+                onDevice = family.phone != null,
+                services = family.services?.invoke(),
+                stoppedPhoneWork = family.stoppedPhoneWork,
+                isProbe = true,
+            )
+        synchronized(poolLock) {
+            route.requireAuthentication(expectedAuth)
+            route.requestLookups.add(socket)
+        }
+        val active =
+            java.util.concurrent.atomic
+                .AtomicBoolean(true)
+        return try {
+            route.dial(socket, isProbe = true)
+            verifyOwner()
+            val handle = socket.acquire(receivePrompts = false, allowBranch = false, workspace = access)
+            try {
+                handle.callBillingStepUp(
+                    params = copy,
+                    timeoutMillis = timeoutMillis,
+                    onVerification = { rawPayload ->
+                        if (active.get() &&
+                            authenticationGeneration == expectedAuth &&
+                            family.accountIdentity() == expectedAccount
+                        ) {
+                            parseBillingStepUpVerification(rawPayload)?.let(onVerification)
+                        }
+                    },
+                    beforeSend = {
+                        verifyOwner()
+                        beforeSend()
+                    },
+                )
+            } finally {
+                active.set(false)
+                handle.close()
+            }
+        } finally {
+            active.set(false)
+            socket.close()
+            synchronized(poolLock) { route.requestLookups.remove(socket) }
         }
     }
 

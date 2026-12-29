@@ -1,12 +1,27 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -16,8 +31,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.Proxy
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class AccountBillingTest {
     private val origin = "https://hermes-account.invalid/".toHttpUrl()
@@ -60,7 +78,7 @@ class AccountBillingTest {
                 "auto_top_up_disabled_failures" to BillingRefusalPolicy(BillingRecovery.PORTAL),
                 "cli_billing_disabled" to BillingRefusalPolicy(BillingRecovery.PORTAL),
                 "consent_required" to BillingRefusalPolicy(BillingRecovery.PORTAL),
-                "endpoint_unavailable" to BillingRefusalPolicy(BillingRecovery.RETRY, reuseIdempotencyKey = true),
+                "endpoint_unavailable" to BillingRefusalPolicy(BillingRecovery.RETRY, ambiguousMidPoll = true, reuseIdempotencyKey = true),
                 "idempotency_conflict" to BillingRefusalPolicy(BillingRecovery.NONE),
                 "idempotency_key_required" to BillingRefusalPolicy(BillingRecovery.NONE),
                 "insufficient_scope" to BillingRefusalPolicy(BillingRecovery.STEP_UP, ambiguousMidPoll = true),
@@ -68,7 +86,7 @@ class AccountBillingTest {
                 "invalid_charge_id" to BillingRefusalPolicy(BillingRecovery.NONE),
                 "invalid_request" to BillingRefusalPolicy(BillingRecovery.NONE),
                 "monthly_cap_exceeded" to BillingRefusalPolicy(BillingRecovery.PORTAL),
-                "network_error" to BillingRefusalPolicy(BillingRecovery.RETRY, reuseIdempotencyKey = true),
+                "network_error" to BillingRefusalPolicy(BillingRecovery.RETRY, ambiguousMidPoll = true, reuseIdempotencyKey = true),
                 "no_payment_method" to BillingRefusalPolicy(BillingRecovery.PORTAL),
                 "org_access_denied" to BillingRefusalPolicy(BillingRecovery.PORTAL),
                 "preview_rejected" to BillingRefusalPolicy(BillingRecovery.NONE),
@@ -319,27 +337,48 @@ class AccountBillingTest {
             assertTrue(refused.error?.policy?.ambiguousMidPoll == true)
             assertEquals("https://portal.nousresearch.com/billing/consent", refused.error?.portalUrl)
 
-            rpcReplies.add(
-                JSONObject()
-                    .put("ok", true)
-                    .put("granted", false)
-                    .put("verification_uri_complete", "https://portal.nousresearch.com/device?code=ABCD-1234")
-                    .put("user_code", "ABCD-1234")
-                    .put("expires_in", 300),
-            )
-            val stepUp = client.requestBillingStepUp(sessionId = "sess-1")
+            var receivedVerification: BillingStepUpVerification? = null
+            var stepUpCallerParams: JSONObject? = null
+            val stepUpCaller =
+                BillingStepUpCaller { params, onVerification, beforeSend ->
+                    beforeSend()
+                    stepUpCallerParams = params
+                    onVerification(
+                        BillingStepUpVerification(
+                            verificationUrl = "https://portal.nousresearch.com/device?code=ABCD-1234",
+                            userCode = "ABCD-1234",
+                        ),
+                    )
+                    JSONObject().put("ok", true).put("granted", true)
+                }
+            val stepUpClient = AccountBillingClient(origin, httpClient, rpcCaller, profile = "work", stepUpCaller = stepUpCaller)
+            val stepUp =
+                stepUpClient.requestBillingStepUp(
+                    onVerification = { receivedVerification = it },
+                )
             assertTrue(stepUp.ok)
-            assertEquals("ABCD-1234", stepUp.userCode)
-            assertEquals("billing.step_up", rpcCalls.last().first)
+            assertTrue(stepUp.granted)
+            assertNotNull(stepUpCallerParams)
+            assertEquals("work", stepUpCallerParams!!.getString("profile"))
+            assertFalse(stepUpCallerParams!!.has("session_id"))
+            assertEquals("ABCD-1234", receivedVerification?.userCode)
+            assertEquals("https://portal.nousresearch.com/device?code=ABCD-1234", receivedVerification?.verificationUrl)
+            assertFalse(receivedVerification.toString().contains("ABCD-1234"))
+            assertFalse(receivedVerification.toString().contains("portal.nousresearch.com"))
+            assertFalse(stepUp.toString().contains("ABCD-1234"))
 
-            rpcReplies.add(
-                JSONObject()
-                    .put("ok", false)
-                    .put("granted", false)
-                    .put("error", "session_revoked")
-                    .put("message", "Login expired"),
-            )
-            val stepUpError = client.requestBillingStepUp(sessionId = "sess-1")
+            val stepUpErrorCaller =
+                BillingStepUpCaller { params, _, beforeSend ->
+                    beforeSend()
+                    assertFalse(params.has("session_id"))
+                    JSONObject()
+                        .put("ok", false)
+                        .put("granted", false)
+                        .put("error", "session_revoked")
+                        .put("message", "Login expired")
+                }
+            val stepUpErrorClient = AccountBillingClient(origin, httpClient, rpcCaller, stepUpCaller = stepUpErrorCaller)
+            val stepUpError = stepUpErrorClient.requestBillingStepUp()
             assertFalse(stepUpError.ok)
             assertFalse(stepUpError.granted)
             assertEquals(BillingRecovery.LOGIN, stepUpError.error?.policy?.recovery)
@@ -366,7 +405,7 @@ class AccountBillingTest {
     @Test
     fun idempotencyCoordinatorReusesKeyOnlyForRetryableSameTargetAndRotatesOtherwise() {
         var seq = 0
-        val coord = BillingIdempotencyCoordinator { "key-${++seq}" }
+        val coord = BillingIdempotencyCoordinator(keyGenerator = { "key-${++seq}" })
 
         val first = coord.keyFor("charge", "25.00")
         assertEquals("key-1", first)
@@ -516,7 +555,7 @@ class AccountBillingTest {
     @Test
     fun idempotencyCoordinatorPreservesKeyOnAmbiguousOutcomesAndTracksVerification() {
         var seq = 0
-        val coord = BillingIdempotencyCoordinator { "key-${++seq}" }
+        val coord = BillingIdempotencyCoordinator(keyGenerator = { "key-${++seq}" })
         assertEquals("key-1", coord.keyFor("charge", "25.00"))
 
         for (code in listOf("insufficient_scope", "session_revoked", "remote_spending_revoked")) {
@@ -541,9 +580,685 @@ class AccountBillingTest {
         assertTrue(coord.hasPendingVerification)
         assertEquals("key-1", coord.keyFor("charge", "25.00"))
 
-        coord.markReconciled()
+        coord.recordChargeAccepted("charge", "25.00", "chg_amb", "key-1")
+        assertTrue(coord.hasPendingVerification)
+        assertEquals("chg_amb", coord.pendingChargeIdFor("charge", "25.00"))
+        assertEquals("key-1", coord.keyFor("charge", "25.00"))
+
+        coord.recordChargeTerminal("chg_amb")
         assertFalse(coord.hasPendingVerification)
         assertNull(coord.pendingVerificationKeyFor("charge", "25.00"))
+        assertNull(coord.pendingChargeIdFor("charge", "25.00"))
+        assertEquals("key-2", coord.keyFor("charge", "25.00"))
+    }
+
+    @Test
+    fun parseBillingStepUpVerificationAcceptsSafeHttpsAndRejectsUnsafeUrlsAndControlChars() {
+        val valid =
+            parseBillingStepUpVerification(
+                JSONObject()
+                    .put("verification_url", "https://portal.nousresearch.com/device?code=WXYZ-9876")
+                    .put("user_code", "WXYZ-9876"),
+            )
+        assertNotNull(valid)
+        assertEquals("WXYZ-9876", valid?.userCode)
+        assertEquals("BillingStepUpVerification(redacted)", valid.toString())
+
+        assertNull(parseBillingStepUpVerification(JSONObject().put("verification_url", "http://portal.nousresearch.com/device")))
+        assertNull(parseBillingStepUpVerification(JSONObject().put("verification_url", "javascript:alert(1)")))
+        assertNull(parseBillingStepUpVerification(JSONObject().put("verification_url", "https://user:pass@portal.nousresearch.com/device")))
+
+        val badCode =
+            parseBillingStepUpVerification(
+                JSONObject()
+                    .put("verification_url", "https://portal.nousresearch.com/device")
+                    .put("user_code", "BAD\nCODE"),
+            )
+        assertNotNull(badCode)
+        assertNull(badCode?.userCode)
+
+        val finalReply =
+            parseBillingStepUp(
+                JSONObject()
+                    .put("ok", true)
+                    .put("granted", true)
+                    .put("verification_url", "https://portal.nousresearch.com/should-ignore")
+                    .put("user_code", "IGNORED"),
+            )
+        assertTrue(finalReply.ok && finalReply.granted)
+        assertFalse(finalReply.toString().contains("IGNORED"))
+        assertFalse(finalReply.toString().contains("should-ignore"))
+    }
+
+    @Test
+    fun parseBillingStateHandlesLinkWithoutLast4CardFallbackAndNullWithoutFalseNoPaymentMethod() {
+        val linkWithEmail =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "payment_method",
+                        JSONObject()
+                            .put("kind", "link")
+                            .put("email", "ada@example.com")
+                            .put("resolved_via", "customerDefault"),
+                    ).put("card", JSONObject.NULL),
+            )
+        assertTrue(linkWithEmail.paymentMethod?.hasPaymentMethod == true)
+        assertEquals(BillingPaymentMethodKind.LINK, linkWithEmail.paymentMethod?.kind)
+        assertNull(linkWithEmail.paymentMethod?.last4)
+        assertEquals("ada@example.com", linkWithEmail.paymentMethod?.email)
+        assertEquals("customerDefault", linkWithEmail.paymentMethod?.resolvedVia)
+
+        val linkWithoutEmail =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("payment_method", JSONObject().put("kind", "link").put("email", JSONObject.NULL)),
+            )
+        assertTrue(linkWithoutEmail.paymentMethod?.hasPaymentMethod == true)
+        assertEquals(BillingPaymentMethodKind.LINK, linkWithoutEmail.paymentMethod?.kind)
+        assertNull(linkWithoutEmail.paymentMethod?.email)
+
+        val cardFallbackLink =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "card",
+                        JSONObject()
+                            .put("brand", "Link")
+                            .put("last4", "")
+                            .put("masked", "Link")
+                            .put("display", "Link"),
+                    ),
+            )
+        assertTrue(cardFallbackLink.paymentMethod?.hasPaymentMethod == true)
+        assertEquals(BillingPaymentMethodKind.LINK, cardFallbackLink.paymentMethod?.kind)
+        assertEquals("Link", cardFallbackLink.paymentMethod?.display)
+
+        val cardWithWallet =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "payment_method",
+                        JSONObject()
+                            .put("kind", "card")
+                            .put("brand", "visa")
+                            .put("last4", "4242")
+                            .put("wallet", "apple_pay")
+                            .put("resolved_via", "subPin"),
+                    ),
+            )
+        assertTrue(cardWithWallet.paymentMethod?.hasPaymentMethod == true)
+        assertEquals(BillingPaymentMethodKind.CARD, cardWithWallet.paymentMethod?.kind)
+        assertEquals("apple_pay", cardWithWallet.paymentMethod?.wallet)
+        assertEquals("subPin", cardWithWallet.paymentMethod?.resolvedVia)
+
+        val unknownMethod =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "payment_method",
+                        JSONObject()
+                            .put("kind", "unknown")
+                            .put("raw_kind", "sepa_debit"),
+                    ),
+            )
+        assertTrue(unknownMethod.paymentMethod?.hasPaymentMethod == true)
+        assertEquals(BillingPaymentMethodKind.UNKNOWN, unknownMethod.paymentMethod?.kind)
+        assertEquals("sepa_debit", unknownMethod.paymentMethod?.rawKind)
+
+        val absentMethod =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("payment_method", JSONObject.NULL)
+                    .put("card", JSONObject.NULL),
+            )
+        assertNull(absentMethod.paymentMethod)
+    }
+
+    @Test
+    fun parseBillingStateReadsCanChargeFreeTierMonthlyCapLimitsAndPresets() {
+        val fullPayload =
+            JSONObject()
+                .put("ok", true)
+                .put("logged_in", true)
+                .put("free_tier_account", false)
+                .put("org_name", "Acme Labs")
+                .put("org_slug", "acme")
+                .put("role", "admin")
+                .put("is_admin", true)
+                .put("can_change_plan", true)
+                .put("can_charge", true)
+                .put("cli_billing_enabled", true)
+                .put("balance_usd", "142.5")
+                .put("balance_display", "$142.50")
+                .put("charge_presets", JSONArray().put("100").put("250").put("100"))
+                .put("charge_presets_display", JSONArray().put("$100").put("$250"))
+                .put("min_usd", "10")
+                .put("max_usd", "500")
+                .put(
+                    "monthly_cap",
+                    JSONObject()
+                        .put("limit_usd", "1000")
+                        .put("limit_display", "$1,000")
+                        .put("spent_this_month_usd", "180")
+                        .put("spent_display", "$180")
+                        .put("is_default_ceiling", true),
+                )
+        val parsed = parseBillingState(fullPayload)
+        assertEquals(true, parsed.loggedIn)
+        assertFalse(parsed.freeTierAccount)
+        assertEquals("Acme Labs", parsed.orgName)
+        assertEquals("acme", parsed.orgSlug)
+        assertEquals("admin", parsed.role)
+        assertEquals(true, parsed.isAdmin)
+        assertEquals(true, parsed.canChangePlan)
+        assertEquals(true, parsed.canCharge)
+        assertEquals(true, parsed.cliBillingEnabled)
+        assertTrue(parsed.remoteSpendingEnabled)
+        assertEquals(142.5, parsed.balanceUsd ?: 0.0, 0.001)
+        assertEquals("$142.50", parsed.balanceDisplay)
+        assertEquals(listOf(100.0, 250.0), parsed.chargePresetsUsd)
+        assertEquals(listOf("$100", "$250"), parsed.chargePresetsDisplay)
+        assertEquals(10.0, parsed.minChargeUsd ?: 0.0, 0.001)
+        assertEquals(500.0, parsed.maxChargeUsd ?: 0.0, 0.001)
+        assertEquals(0.18f, parsed.monthlySpend?.capProgressFraction ?: 0f, 0.001f)
+        assertEquals(true, parsed.monthlySpend?.isDefaultCeiling)
+        assertEquals("$1,000", parsed.monthlySpend?.limitDisplay)
+        assertEquals("$180", parsed.monthlySpend?.spentDisplay)
+
+        val freeTierState =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("logged_in", false)
+                    .put("free_tier_account", true)
+                    .put("free_tier_model", "hermes-guest"),
+            )
+        val overview = AccountPlanOverview(billing = freeTierState, isSelfHostedServer = true)
+        assertTrue(overview.isFreeTierAccount)
+        assertFalse(overview.isNousLoggedIn)
+        assertFalse(overview.isSelfHostedWithoutNous)
+        assertEquals("hermes-guest", freeTierState.freeTierModel)
+    }
+
+    @Test
+    fun parseSubscriptionStateReadsTopLevelRoleContextAndAdminFlags() {
+        val sub =
+            parseSubscriptionState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("logged_in", true)
+                    .put("is_admin", false)
+                    .put("can_change_plan", false)
+                    .put("paid_plan", true)
+                    .put("org_name", "Team Org")
+                    .put("org_id", "org_42")
+                    .put("role", "member")
+                    .put("context", "team"),
+            )
+        assertEquals(true, sub.loggedIn)
+        assertEquals(false, sub.isAdmin)
+        assertEquals(false, sub.canChangePlan)
+        assertEquals(true, sub.paidPlan)
+        assertEquals("Team Org", sub.orgName)
+        assertEquals("org_42", sub.orgId)
+        assertEquals("member", sub.role)
+        assertEquals("team", sub.context)
+        assertNull(sub.cancelAtPeriodEnd)
+        assertNull(sub.hasPendingDowngrade)
+
+        val explicitCleared =
+            parseSubscriptionState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("logged_in", true)
+                    .put("org_id", "org_42")
+                    .put(
+                        "current",
+                        JSONObject()
+                            .put("tier_id", "tier_pro")
+                            .put("cancel_at_period_end", false)
+                            .put("pending_downgrade_tier_name", JSONObject.NULL),
+                    ),
+            )
+        assertEquals(false, explicitCleared.cancelAtPeriodEnd)
+        assertEquals(false, explicitCleared.hasPendingDowngrade)
+
+        val bothCancelAndDowngrade =
+            parseSubscriptionState(
+                JSONObject()
+                    .put("ok", true)
+                    .put("logged_in", true)
+                    .put(
+                        "current",
+                        JSONObject()
+                            .put("tier_id", "tier_pro")
+                            .put("cancel_at_period_end", true)
+                            .put("pending_downgrade_tier_name", "Starter"),
+                    ),
+            )
+        assertEquals(true, bothCancelAndDowngrade.cancelAtPeriodEnd)
+        assertEquals(true, bothCancelAndDowngrade.hasPendingDowngrade)
+    }
+
+    @Test
+    fun parseBillingEnvelopeErrorReadsStringAndNumericRetryAfterAndHonestCopy() {
+        val numeric =
+            parseBillingEnvelopeError(
+                JSONObject().put("ok", false).put("error", "rate_limited").put("retry_after", 12.5),
+            )
+        assertEquals(12.5, numeric?.retryAfterSeconds ?: 0.0, 0.001)
+
+        val stringRetry =
+            parseBillingEnvelopeError(
+                JSONObject().put("ok", false).put("error", "temporarily_unavailable").put("retry_after", "30"),
+            )
+        assertEquals(30.0, stringRetry?.retryAfterSeconds ?: 0.0, 0.001)
+
+        val networkMsg = defaultBillingErrorMessage("network_error")
+        assertTrue(networkMsg.contains("无法确认是否扣款"))
+        assertFalse(networkMsg.contains("不会重复扣款"))
+
+        val transientMsg = defaultBillingErrorMessage("stripe_unavailable")
+        assertTrue(transientMsg.contains("原请求重试"))
+
+        val revokedMsg = defaultBillingErrorMessage("remote_spending_revoked")
+        assertTrue(revokedMsg.contains("Nous 授权页"))
+        assertFalse(revokedMsg.contains("重新连接服务器"))
+    }
+
+    @Test
+    fun idempotencyCoordinatorTracksChargeIdBlocksFreshKeyAndIsolatesIndependentTargets() {
+        var seq = 0
+        val coord = BillingIdempotencyCoordinator(keyGenerator = { "key-${++seq}" })
+
         assertEquals("key-1", coord.keyFor("charge", "25.00"))
+        coord.recordChargeAccepted("charge", "25.00", "chg_1", "key-1")
+        assertEquals("chg_1", coord.pendingChargeIdFor("charge", "25.00"))
+        assertTrue(coord.hasPendingVerification)
+        assertEquals("key-1", coord.keyFor("charge", "25.00"))
+        assertFalse(coord.discardUnconfirmedWithoutChargeId("charge", "25.00"))
+        assertEquals("chg_1", coord.pendingChargeIdFor("charge", "25.00"))
+
+        assertEquals("key-2", coord.keyFor("charge", "50.00"))
+        assertEquals("chg_1", coord.pendingChargeIdFor("charge", "25.00"))
+        assertEquals("key-1", coord.pendingVerificationKeyFor("charge", "25.00"))
+
+        coord.recordUpgradeRequiresAction("tier_max", "key-up")
+        assertEquals("key-up", coord.pendingVerificationKeyFor("upgrade", "tier_max"))
+        coord.recordUpgradeVerified("tier_max")
+        assertNull(coord.pendingVerificationKeyFor("upgrade", "tier_max"))
+        assertEquals("chg_1", coord.pendingChargeIdFor("charge", "25.00"))
+
+        coord.recordChargeTerminal("chg_1")
+        assertNull(coord.pendingChargeIdFor("charge", "25.00"))
+        assertEquals("key-3", coord.keyFor("charge", "25.00"))
+        assertEquals("key-2", coord.keyFor("charge", "50.00"))
+    }
+
+    @Test
+    fun parsePaymentMethodHonorsExplicitFalseAndBillingLoggedOutOverridesPortalLoggedIn() {
+        val disabledLink =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "payment_method",
+                        JSONObject()
+                            .put("kind", "link")
+                            .put("has_payment_method", false)
+                            .put("email", "ada@example.com"),
+                    ),
+            )
+        assertEquals(false, disabledLink.paymentMethod?.hasPaymentMethod)
+        assertEquals(BillingPaymentMethodKind.NONE, disabledLink.paymentMethod?.kind)
+        assertNull(disabledLink.paymentMethod?.email)
+
+        val disabledUnknown =
+            parseBillingState(
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "payment_method",
+                        JSONObject()
+                            .put("kind", "unknown")
+                            .put("raw_kind", "sepa_debit")
+                            .put("has_payment_method", false),
+                    ),
+            )
+        assertEquals(false, disabledUnknown.paymentMethod?.hasPaymentMethod)
+        assertEquals(BillingPaymentMethodKind.NONE, disabledUnknown.paymentMethod?.kind)
+
+        val overviewBillingLoggedOut =
+            AccountPlanOverview(
+                portal = PortalAccountStatus(supported = true, loggedIn = true),
+                billing = BillingStateSnapshot(ok = true, loggedIn = false),
+                subscription = SubscriptionStateSnapshot(ok = true, loggedIn = true),
+                isSelfHostedServer = true,
+            )
+        assertFalse(overviewBillingLoggedOut.isNousLoggedIn)
+        assertTrue(overviewBillingLoggedOut.isSelfHostedWithoutNous)
+    }
+
+    @Test
+    fun parityToolsAllowsBillingStepUpWithoutSessionIdAndRejectsSessionId() {
+        val access = NativeWorkspaceAccess.ParityTools("default")
+        assertTrue(access.allows("billing.step_up", JSONObject()))
+        assertFalse(access.allows("billing.step_up", JSONObject().put("session_id", "sess-1")))
+    }
+
+    @Test
+    fun nativeGatewayStepUpDeliversSeparateVerificationFrameDropsUnsafeAndInvalidatesOnCancelTimeoutRevoke() {
+        val loopback = InetAddress.getLoopbackAddress()
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverKeys = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val client =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                .proxy(Proxy.NO_PROXY)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .dns(
+                    object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                    },
+                ).build()
+        val stepUpCalls = Channel<Pair<WebSocket, JSONObject>>(Channel.UNLIMITED)
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        val ticketSeq = AtomicInteger(0)
+        val closedSockets = CopyOnWriteArrayList<WebSocket>()
+        val socketCount = AtomicInteger(0)
+
+        fun newPeer(): WebSocketListener =
+            object : WebSocketListener() {
+                override fun onOpen(
+                    webSocket: WebSocket,
+                    response: Response,
+                ) {
+                    sockets.add(webSocket)
+                    socketCount.incrementAndGet()
+                    webSocket.send(
+                        JSONObject()
+                            .put("jsonrpc", "2.0")
+                            .put("method", "event")
+                            .put(
+                                "params",
+                                JSONObject()
+                                    .put("type", "gateway.ready")
+                                    .put("payload", JSONObject().put("protocol_version", 1)),
+                            ).toString(),
+                    )
+                }
+
+                override fun onMessage(
+                    webSocket: WebSocket,
+                    text: String,
+                ) {
+                    val frame = JSONObject(text)
+                    val id = frame.optLong("id", -1L)
+                    when (frame.optString("method")) {
+                        "client.hello" ->
+                            webSocket.send(
+                                JSONObject()
+                                    .put("jsonrpc", "2.0")
+                                    .put("id", id)
+                                    .put("result", JSONObject().put("ok", true))
+                                    .toString(),
+                            )
+                        "billing.step_up" -> stepUpCalls.trySend(webSocket to frame)
+                    }
+                }
+
+                override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                ) {
+                    closedSockets.add(webSocket)
+                }
+
+                override fun onClosing(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                ) {
+                    webSocket.close(code, reason)
+                }
+            }
+
+        fun sendVerificationEvent(
+            ws: WebSocket,
+            profile: String = "default",
+            sessionId: String? = "",
+            url: String = "https://portal.nousresearch.com/device?code=ABCD-1234",
+            userCode: String = "ABCD-1234",
+        ) {
+            val params =
+                JSONObject()
+                    .put("type", "billing.step_up.verification")
+                    .put("profile", profile)
+                    .put(
+                        "payload",
+                        JSONObject()
+                            .put("verification_url", url)
+                            .put("user_code", userCode),
+                    )
+            if (sessionId != null) params.put("session_id", sessionId)
+            ws.send(
+                JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("method", "event")
+                    .put("params", params)
+                    .toString(),
+            )
+        }
+
+        val server = MockWebServer()
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl?.encodedPath.orEmpty()
+                    return if (path.endsWith("/ws-ticket")) {
+                        val n = ticketSeq.incrementAndGet()
+                        MockResponse().setBody("""{"ticket":"local_stepup_$n","ttl_seconds":30}""")
+                    } else {
+                        MockResponse()
+                            .setHeader("Sec-WebSocket-Protocol", "hermes-gateway-v1")
+                            .withWebSocketUpgrade(newPeer())
+                    }
+                }
+            }
+        server.useHttps(serverKeys.sslSocketFactory(), false)
+        server.protocols = listOf(Protocol.HTTP_1_1)
+        server.start(loopback, 0)
+        val base =
+            server
+                .url("/")
+                .newBuilder()
+                .host("localhost")
+                .build()
+        val root = NativeGateway(base, client, 4_000, 4_000) { "test-account" }
+        try {
+            runBlocking {
+                withTimeout(15_000L) {
+                    // 1. Happy path: separate verification frame arrives BEFORE final reply + redacted toString.
+                    val verifications = CopyOnWriteArrayList<BillingStepUpVerification>()
+                    val firstArrived = CompletableDeferred<Unit>()
+                    val call1 =
+                        async(Dispatchers.IO) {
+                            root.callBillingStepUp(
+                                profile = "default",
+                                onVerification = {
+                                    verifications.add(it)
+                                    firstArrived.complete(Unit)
+                                },
+                                timeoutMillis = 5_000L,
+                            )
+                        }
+                    val (ws1, req1) = stepUpCalls.receive()
+                    assertEquals("billing.step_up", req1.getString("method"))
+                    val params1 = req1.getJSONObject("params")
+                    assertEquals("default", params1.getString("profile"))
+                    assertFalse(params1.has("session_id"))
+
+                    // Cross-profile, non-empty session_id, and unsafe URLs must be dropped silently.
+                    sendVerificationEvent(ws1, profile = "other")
+                    sendVerificationEvent(ws1, sessionId = "sess-9")
+                    sendVerificationEvent(ws1, url = "http://portal.nousresearch.com/device")
+                    sendVerificationEvent(ws1, url = "javascript:alert(1)")
+                    sendVerificationEvent(ws1, url = "https://user:pass@portal.nousresearch.com/device")
+                    // Valid separate frame MUST arrive BEFORE final RPC reply.
+                    sendVerificationEvent(ws1)
+                    firstArrived.await()
+                    assertFalse(call1.isCompleted)
+                    assertEquals(1, verifications.size)
+                    val v = verifications.single()
+                    assertEquals("ABCD-1234", v.userCode)
+                    assertFalse(v.toString().contains("ABCD-1234"))
+                    assertFalse(v.toString().contains("portal.nousresearch.com"))
+
+                    // Complete RPC 1; late verification afterward must be dropped.
+                    ws1.send(
+                        JSONObject()
+                            .put("jsonrpc", "2.0")
+                            .put("id", req1.getLong("id"))
+                            .put("result", JSONObject().put("ok", true).put("granted", true))
+                            .toString(),
+                    )
+                    val reply1 = call1.await()
+                    assertTrue(reply1.getBoolean("granted"))
+                    sendVerificationEvent(ws1, userCode = "LATE-1111")
+                    assertEquals(1, verifications.size)
+
+                    // 2. #1113 isolation: open ordinary chat socket, cancel step-up A before prompt, retry B.
+                    val chatHandle = root.withProfile("default").open(receivePrompts = false)
+                    try {
+                        val chatWs = sockets.last()
+                        val seenA = CopyOnWriteArrayList<BillingStepUpVerification>()
+                        val callA =
+                            async(Dispatchers.IO) {
+                                root.callBillingStepUp(
+                                    profile = "default",
+                                    onVerification = { seenA.add(it) },
+                                    timeoutMillis = 5_000L,
+                                )
+                            }
+                        val (wsA, _) = stepUpCalls.receive()
+                        assertNotEquals(chatWs, wsA)
+                        callA.cancel(CancellationException("cancelled A"))
+                        runCatching { callA.await() }
+
+                        val seenB = CopyOnWriteArrayList<BillingStepUpVerification>()
+                        val bArrived = CompletableDeferred<Unit>()
+                        val callB =
+                            async(Dispatchers.IO) {
+                                root.callBillingStepUp(
+                                    profile = "default",
+                                    onVerification = {
+                                        seenB.add(it)
+                                        bArrived.complete(Unit)
+                                    },
+                                    timeoutMillis = 5_000L,
+                                )
+                            }
+                        val (wsB, reqB) = stepUpCalls.receive()
+                        assertNotEquals(wsA, wsB)
+                        assertNotEquals(chatWs, wsB)
+                        // Late A prompt on closed wsA or unsolicited on chatWs must NOT leak into B.
+                        sendVerificationEvent(wsA, userCode = "A-LATE-0001")
+                        sendVerificationEvent(chatWs, userCode = "CHAT-UNSOL")
+                        sendVerificationEvent(wsB, userCode = "B-OWN-0002")
+                        bArrived.await()
+                        assertTrue(seenA.isEmpty())
+                        assertEquals(listOf("B-OWN-0002"), seenB.map { it.userCode })
+                        wsB.send(
+                            JSONObject()
+                                .put("jsonrpc", "2.0")
+                                .put("id", reqB.getLong("id"))
+                                .put("result", JSONObject().put("ok", true).put("granted", true))
+                                .toString(),
+                        )
+                        assertTrue(callB.await().getBoolean("granted"))
+                        assertFalse(chatHandle.ended.isCompleted)
+                    } finally {
+                        chatHandle.close()
+                    }
+
+                    // 3. Cancel drops late verification on dedicated socket.
+                    val cancelSeen = CopyOnWriteArrayList<BillingStepUpVerification>()
+                    val cancelReady = CompletableDeferred<Unit>()
+                    val call2 =
+                        async(Dispatchers.IO) {
+                            root.callBillingStepUp(
+                                profile = "default",
+                                onVerification = {
+                                    cancelSeen.add(it)
+                                    cancelReady.complete(Unit)
+                                },
+                                timeoutMillis = 5_000L,
+                            )
+                        }
+                    val (wsCancel, _) = stepUpCalls.receive()
+                    sendVerificationEvent(wsCancel, userCode = "CANC-0001")
+                    cancelReady.await()
+                    call2.cancel(CancellationException("cancelled"))
+                    runCatching { call2.await() }
+                    sendVerificationEvent(wsCancel, userCode = "CANC-LATE")
+                    kotlinx.coroutines.delay(50L)
+                    assertEquals(1, cancelSeen.size)
+
+                    // 4. Timeout drops late verification.
+                    val timeoutSeen = CopyOnWriteArrayList<BillingStepUpVerification>()
+                    val timeoutJob =
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                root.callBillingStepUp(
+                                    profile = "default",
+                                    onVerification = { timeoutSeen.add(it) },
+                                    timeoutMillis = 80L,
+                                )
+                            }.exceptionOrNull()
+                        }
+                    val (wsTimeout, _) = stepUpCalls.receive()
+                    assertTrue(timeoutJob.await() is ApiException)
+                    sendVerificationEvent(wsTimeout, userCode = "TIME-LATE")
+                    kotlinx.coroutines.delay(50L)
+                    assertTrue(timeoutSeen.isEmpty())
+
+                    // 5. Account revocation drops late verification.
+                    val revokeSeen = CopyOnWriteArrayList<BillingStepUpVerification>()
+                    val call4 =
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                root.callBillingStepUp(
+                                    profile = "default",
+                                    onVerification = { revokeSeen.add(it) },
+                                    timeoutMillis = 5_000L,
+                                )
+                            }.exceptionOrNull()
+                        }
+                    val (wsRevoke, _) = stepUpCalls.receive()
+                    root.invalidateAuthentication()
+                    val revokeError = call4.await()
+                    assertTrue(revokeError is ApiException)
+                    assertEquals(nativeAuthenticationChanged().message, revokeError?.message)
+                    sendVerificationEvent(wsRevoke, userCode = "REVK-LATE")
+                    kotlinx.coroutines.delay(50L)
+                    assertTrue(revokeSeen.isEmpty())
+                }
+            }
+        } finally {
+            runCatching { root.invalidateAuthentication() }
+            runCatching { server.shutdown() }
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
     }
 }

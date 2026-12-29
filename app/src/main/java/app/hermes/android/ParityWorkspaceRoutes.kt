@@ -1270,6 +1270,22 @@ internal fun buildGatewayRpcCaller(
         )
     }
 
+internal fun buildBillingStepUpCaller(
+    api: Api,
+    profile: String?,
+): BillingStepUpCaller =
+    BillingStepUpCaller { _, onVerification, beforeSend ->
+        val cleanProfile =
+            profile?.trim()?.takeIf { nativeProfileName.matches(it) && it !in setOf("all", "current") }
+                ?: api.nativeGateway.currentProfile
+                ?: "default"
+        api.nativeGateway.callBillingStepUp(
+            profile = cleanProfile,
+            onVerification = onVerification,
+            beforeSend = beforeSend,
+        )
+    }
+
 internal fun resolveEnrolledMobileGrantSubject(
     context: Context,
     api: Api,
@@ -1533,7 +1549,7 @@ internal fun ParityRouteHost(
     uiAuth: Int,
     online: Boolean,
     onDismiss: () -> Unit,
-    onNavigateRoute: (ParityRoute) -> Unit,
+    onNavigateRoute: (ParityRoute, RouteFocus?) -> Unit,
     onSelectBot: (String) -> Unit,
     onInsertDraft: (String) -> Boolean,
     onSendSlashCommand: (String) -> Boolean,
@@ -1551,8 +1567,11 @@ internal fun ParityRouteHost(
     val scope = rememberCoroutineScope()
     val serverLabel = if (api.phone != null) "本机" else api.origin.host
     val authorizedProfileSet = remember(authorizedBots) { authorizedBots.mapTo(mutableSetOf()) { it.first } }
-    val openExternalUrl: (String) -> Unit = { raw ->
+    val openExternalUrlChecked: (String) -> Boolean = { raw ->
         openExternalUrlWithCustomTabs(context, raw)
+    }
+    val openExternalUrl: (String) -> Unit = { raw ->
+        openExternalUrlChecked(raw)
     }
     val copyText: (String) -> Unit = { text ->
         val clip = context.getSystemService(ClipboardManager::class.java)
@@ -1608,8 +1627,8 @@ internal fun ParityRouteHost(
                     wave2 = wave2,
                     uiAuth = uiAuth,
                     onBack = onDismiss,
-                    onOpenBrowser = { url -> openExternalUrl(url.toString()) },
-                    onSwitchServer = onSwitchServer,
+                    onOpenBrowser = { url -> openExternalUrlChecked(url.toString()) },
+                    onOpenNousAuth = { onNavigateRoute(ParityRoute.Providers, RouteFocus.Provider("nous")) },
                     onSignOut = onSignOut,
                     onUnauthorized = onUnauthorized,
                 )
@@ -1804,7 +1823,7 @@ internal fun ParityRouteHost(
                     profile = activeProfile,
                     client = memoryClient,
                     embedded = false,
-                    onOpenStarMap = { onNavigateRoute(ParityRoute.StarMap) },
+                    onOpenStarMap = { onNavigateRoute(ParityRoute.StarMap, null) },
                     onSendSlashCommand = { cmd ->
                         if (onSendSlashCommand(cmd)) onDismiss()
                     },
@@ -2079,7 +2098,7 @@ internal fun ParityRouteHost(
                     serverLabel = serverLabel,
                     profile = activeProfile,
                     onCopyText = copyText,
-                    onOpenLogsViewer = { onNavigateRoute(ParityRoute.LogsViewer) },
+                    onOpenLogsViewer = { onNavigateRoute(ParityRoute.LogsViewer, null) },
                     onBack = onDismiss,
                 )
             ParityRoute.LogsViewer ->
@@ -2095,7 +2114,7 @@ internal fun ParityRouteHost(
                         onDismiss()
                         onOpenSession(prof, sid)
                     },
-                    onOpenRoutinesInbox = { onNavigateRoute(ParityRoute.RoutinesInbox) },
+                    onOpenRoutinesInbox = { onNavigateRoute(ParityRoute.RoutinesInbox, null) },
                     onBack = onDismiss,
                 )
             ParityRoute.ForeignSessionImport ->
@@ -2225,7 +2244,7 @@ internal fun ParityRouteHost(
                         },
                         onOpen = { target ->
                             if (target == ParityRoute.ThemeGallery || stillAuthorized()) {
-                                onNavigateRoute(target)
+                                onNavigateRoute(target, null)
                             }
                         },
                         onSwitchServer = {
@@ -2271,15 +2290,21 @@ private fun ParityAccountPlanRoute(
     wave2: Wave2WorkspaceController,
     uiAuth: Int,
     onBack: () -> Unit,
-    onOpenBrowser: (HttpUrl) -> Unit,
-    onSwitchServer: () -> Unit,
+    onOpenBrowser: (HttpUrl) -> Boolean,
+    onOpenNousAuth: () -> Unit,
     onSignOut: () -> Unit,
     onUnauthorized: (Int) -> Unit,
 ) {
     val client =
         remember(api, profile) {
             runCatching {
-                AccountBillingClient(api.origin, api.authenticatedHttpClient, buildGatewayRpcCaller(api, profile), profile)
+                AccountBillingClient(
+                    api.origin,
+                    api.authenticatedHttpClient,
+                    buildGatewayRpcCaller(api, profile),
+                    profile,
+                    stepUpCaller = buildBillingStepUpCaller(api, profile),
+                )
             }.getOrNull()
         }
     if (client == null) {
@@ -2295,8 +2320,9 @@ private fun ParityAccountPlanRoute(
                         hostedCloudRunningCount = wave2.cloudSnapshot.machines.count { it.status.equals("running", ignoreCase = true) },
                         isSelfHostedServer = api.phone == null,
                     ),
-                accountDisplayName = api.userId,
-                serverLabel = api.origin.toString().removeSuffix("/"),
+                accountDisplayName = null,
+                serverUserId = api.userId,
+                serverLabel = if (api.phone != null) "本机" else api.origin.toString().removeSuffix("/"),
                 loading = true,
                 initialized = false,
             ),
@@ -2304,9 +2330,14 @@ private fun ParityAccountPlanRoute(
     }
 
     fun Throwable.asBillingError(): BillingEnvelopeError {
+        if (this is ApiException && httpCode == 401) {
+            return BillingEnvelopeError(
+                code = "server_unauthorized",
+                message = "当前 Hermes 服务器登录已失效，请重新登录服务器",
+            )
+        }
         val code =
             when {
-                this is ApiException && httpCode == 401 -> KnownBillingRefusalCode.SESSION_REVOKED.wireCode
                 this is ApiException && httpCode == 429 -> KnownBillingRefusalCode.RATE_LIMITED.wireCode
                 this is ApiException && httpCode == 403 -> KnownBillingRefusalCode.ROLE_REQUIRED.wireCode
                 else -> KnownBillingRefusalCode.TEMPORARILY_UNAVAILABLE.wireCode
@@ -2430,6 +2461,7 @@ private fun ParityAccountPlanRoute(
                                 providerQuotas = providerQuotas,
                                 isSelfHostedServer = api.phone == null,
                             ),
+                        accountDisplayName = billing?.orgName ?: subscription?.orgName,
                         loading = false,
                         initialized = true,
                         lastError = effectiveError,
@@ -2457,13 +2489,18 @@ private fun ParityAccountPlanRoute(
             object : AccountPlanActions {
                 override suspend fun refresh() = refreshOverview()
 
-                override suspend fun openPortalInBrowser(url: HttpUrl): Result<Unit> = cancellableRunCatching { onOpenBrowser(url) }
+                override suspend fun openPortalInBrowser(url: HttpUrl): Result<Unit> =
+                    cancellableRunCatching {
+                        if (!onOpenBrowser(url)) {
+                            throw ApiException("无法打开外部浏览器，请检查系统浏览器设置后重试")
+                        }
+                    }
 
-                override suspend fun signInNous(): Result<Unit> = cancellableRunCatching { onSwitchServer() }
+                override suspend fun signInNous(): Result<Unit> = cancellableRunCatching { onOpenNousAuth() }
 
                 override suspend fun signOutCurrentServer(): Result<Unit> = cancellableRunCatching { onSignOut() }
 
-                override suspend fun reconnectServer(): Result<Unit> = refreshOverview()
+                override suspend fun reconnectNous(): Result<Unit> = cancellableRunCatching { onOpenNousAuth() }
 
                 override suspend fun previewTierChange(tierId: String) = cancellableRunCatching { client.previewSubscriptionChange(tierId) }
 
@@ -2487,10 +2524,7 @@ private fun ParityAccountPlanRoute(
                     idempotencyKey: String,
                 ) = cancellableRunCatching { client.startTopUpCharge(amountUsd, idempotencyKey) }
 
-                override suspend fun pollCharge(chargeId: String) =
-                    cancellableRunCatching { client.pollChargeStatus(chargeId) }.onSuccess {
-                        uiState = uiState.copy(activeChargeStatus = it)
-                    }
+                override suspend fun pollCharge(chargeId: String) = cancellableRunCatching { client.pollChargeStatus(chargeId) }
 
                 override suspend fun updateAutoReload(
                     enabled: Boolean,
@@ -2501,8 +2535,8 @@ private fun ParityAccountPlanRoute(
                 override suspend fun updateKeepGoingOnCredits(enabled: Boolean) =
                     cancellableRunCatching { client.updateKeepGoingOnCredits(enabled) }
 
-                override suspend fun requestStepUp() =
-                    cancellableRunCatching { client.requestBillingStepUp() }.onSuccess { uiState = uiState.copy(activeStepUp = it) }
+                override suspend fun requestStepUp(onVerification: (BillingStepUpVerification) -> Unit) =
+                    cancellableRunCatching { client.requestBillingStepUp(onVerification = onVerification) }
 
                 override suspend fun provisionOrClaimFreeTier() =
                     cancellableRunCatching {

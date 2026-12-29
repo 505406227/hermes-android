@@ -57,6 +57,13 @@ internal class NativeGatewayConnection internal constructor(
         return socket.call(this, method, params, beforeSend)
     }
 
+    suspend fun callBillingStepUp(
+        params: JSONObject,
+        timeoutMillis: Long,
+        onVerification: (JSONObject) -> Unit,
+        beforeSend: () -> Unit = {},
+    ): JSONObject = socket.callBillingStepUp(this, params, timeoutMillis, onVerification, beforeSend)
+
     suspend fun sendGroupMessage(
         params: JSONObject,
         beforeSend: () -> Unit,

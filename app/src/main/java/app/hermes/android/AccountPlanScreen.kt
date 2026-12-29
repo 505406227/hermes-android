@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,11 +39,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.HermesShimmerCard
 import app.hermes.android.designsystem.HermesShimmerList
@@ -51,22 +55,26 @@ import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
+import java.math.BigDecimal
 import java.util.Locale
+import kotlin.math.ceil
 
 @Immutable
 internal data class AccountPlanUiState(
     val overview: AccountPlanOverview = AccountPlanOverview(),
     val accountDisplayName: String? = null,
     val accountEmail: String? = null,
+    val serverUserId: String? = null,
     val serverLabel: String? = null,
     val loading: Boolean = false,
     val initialized: Boolean = false,
     val busyAction: String? = null,
     val activeChargeStatus: BillingChargeStatusResult? = null,
-    val activeStepUp: BillingStepUpResult? = null,
     val lastError: BillingEnvelopeError? = null,
     val notice: String? = null,
 )
@@ -80,7 +88,7 @@ internal interface AccountPlanActions {
 
     suspend fun signOutCurrentServer(): Result<Unit>
 
-    suspend fun reconnectServer(): Result<Unit>
+    suspend fun reconnectNous(): Result<Unit>
 
     suspend fun previewTierChange(tierId: String): Result<SubscriptionPreviewResult>
 
@@ -111,7 +119,7 @@ internal interface AccountPlanActions {
 
     suspend fun updateKeepGoingOnCredits(enabled: Boolean): Result<BillingMutationResult>
 
-    suspend fun requestStepUp(): Result<BillingStepUpResult>
+    suspend fun requestStepUp(onVerification: (BillingStepUpVerification) -> Unit = {}): Result<BillingStepUpResult>
 
     suspend fun provisionOrClaimFreeTier(): Result<FreeTierStatusSnapshot>
 }
@@ -151,9 +159,9 @@ internal sealed interface AccountPlanOperation {
         override val targetKey = "portal:${rawUrl.orEmpty()}"
     }
 
-    data object ReconnectServer : AccountPlanOperation {
+    data object ReconnectNous : AccountPlanOperation {
         override val kind = AccountPlanOperationKind.READ
-        override val targetKey = "reconnect"
+        override val targetKey = "reconnect_nous"
     }
 
     data object SignInNous : AccountPlanOperation {
@@ -169,6 +177,7 @@ internal sealed interface AccountPlanOperation {
     data class TopUp(
         val amountUsd: Double,
         val idempotencyKey: String,
+        val subject: BillingSubjectIdentity? = null,
     ) : AccountPlanOperation {
         override val kind = AccountPlanOperationKind.WRITE
         override val targetKey = String.format(Locale.ROOT, "charge:%.2f", amountUsd)
@@ -177,6 +186,7 @@ internal sealed interface AccountPlanOperation {
     data class UpgradeTier(
         val tierId: String,
         val idempotencyKey: String,
+        val subject: BillingSubjectIdentity? = null,
     ) : AccountPlanOperation {
         override val kind = AccountPlanOperationKind.WRITE
         override val targetKey = "upgrade:$tierId"
@@ -256,6 +266,7 @@ internal data class BoundBillingError(
     val operation: AccountPlanOperation,
     val error: BillingEnvelopeError,
     val retryAction: BoundRetryAction,
+    val retryAtElapsedMs: Long? = null,
 ) {
     val isSafeIdempotentWriteRetry: Boolean
         get() = retryAction is BoundRetryAction.SafeRetryIdempotentWrite
@@ -264,13 +275,502 @@ internal data class BoundBillingError(
         get() = retryAction is BoundRetryAction.VerifyReconcile || error.policy.ambiguousMidPoll
 }
 
+private const val MAX_RETRY_AFTER_SECONDS: Double = 86_400.0
+
+internal fun computeRetryAtElapsedMs(
+    error: BillingEnvelopeError,
+    nowMs: Long,
+): Long? {
+    val seconds = error.retryAfterSeconds ?: return null
+    if (!seconds.isFinite() || seconds <= 0.0) return null
+    val clamped = seconds.coerceAtMost(MAX_RETRY_AFTER_SECONDS)
+    return nowMs + ceil(clamped * 1000.0).toLong()
+}
+
+internal fun pendingPortalChargeId(charge: BillingChargeStatusResult?): String? =
+    charge?.takeIf { !isTerminalChargeStatus(it.status) }?.chargeId
+
 internal fun retryButtonLabel(boundError: BoundBillingError): String? =
-    when (boundError.retryAction) {
-        is BoundRetryAction.SafeRetryIdempotentWrite -> "安全重试"
-        is BoundRetryAction.VerifyReconcile -> "刷新确认状态"
+    when (val action = boundError.retryAction) {
+        is BoundRetryAction.SafeRetryIdempotentWrite -> "使用原请求重试"
+        is BoundRetryAction.VerifyReconcile ->
+            if (action.verifyOperation is AccountPlanOperation.PollCharge) "查询充值状态" else "查看账单状态"
         is BoundRetryAction.RetryRead -> "重试"
         BoundRetryAction.None -> null
     }
+
+@Immutable
+internal data class BillingSubjectIdentity(
+    val serverLabel: String?,
+    val serverUserId: String?,
+    val orgId: String?,
+    val orgName: String?,
+) {
+    fun storageKey(): String =
+        listOf(serverLabel, serverUserId, orgId, orgName)
+            .joinToString("\u001f") { it?.trim().orEmpty() }
+            .takeIf { it.any { ch -> ch != '\u001f' } }
+            .orEmpty()
+}
+
+internal fun AccountPlanUiState.billingSubjectIdentity(): BillingSubjectIdentity =
+    BillingSubjectIdentity(
+        serverLabel =
+            serverLabel
+                ?.trim()
+                ?.takeIf(String::isNotEmpty),
+        serverUserId =
+            serverUserId
+                ?.trim()
+                ?.takeIf(String::isNotEmpty),
+        orgId =
+            overview.subscription
+                ?.orgId
+                ?.trim()
+                ?.takeIf(String::isNotEmpty),
+        orgName =
+            overview.billing
+                ?.orgName
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+                ?: overview.subscription
+                    ?.orgName
+                    ?.trim()
+                    ?.takeIf(String::isNotEmpty),
+    )
+
+@Immutable
+internal data class PendingPortalReturnTarget(
+    val subject: BillingSubjectIdentity,
+    val tierId: String? = null,
+    val chargeId: String? = null,
+)
+
+/**
+ * Mirrors PhoneControlReturn: only a browser trip that actually launched and left the app can
+ * trigger ONE merged read-only verification on return to the exact same instance/account/org.
+ */
+internal class BillingPortalReturn {
+    private var pendingTarget: PendingPortalReturnTarget? = null
+    private var paused = false
+
+    val currentTarget: PendingPortalReturnTarget?
+        get() = pendingTarget
+
+    fun clear() {
+        pendingTarget = null
+        paused = false
+    }
+
+    fun begin(target: PendingPortalReturnTarget) {
+        pendingTarget = target
+        paused = false
+    }
+
+    fun onPause() {
+        if (pendingTarget != null) paused = true
+    }
+
+    fun consumeOnResume(currentSubject: BillingSubjectIdentity): PendingPortalReturnTarget? {
+        val target = pendingTarget ?: return null
+        if (target.subject != currentSubject) {
+            clear()
+            return null
+        }
+        if (!paused) return null
+        clear()
+        return target
+    }
+}
+
+@Immutable
+internal data class PendingResumeVerification(
+    val subject: BillingSubjectIdentity,
+    val originalTierId: String,
+    val pendingKind: String,
+    val pendingTargetTierId: String?,
+    val pendingTargetTierName: String?,
+    val confirmed: Boolean = false,
+)
+
+internal enum class ResumeVerificationOutcome {
+    CONFIRMED,
+    STILL_PENDING,
+    SUBJECT_MISMATCH,
+    UNCONFIRMED,
+}
+
+internal fun verifyResumeSubscriptionState(
+    pending: PendingResumeVerification,
+    observedSubject: BillingSubjectIdentity,
+    subscription: SubscriptionStateSnapshot?,
+): ResumeVerificationOutcome {
+    if (pending.subject != observedSubject) {
+        return ResumeVerificationOutcome.SUBJECT_MISMATCH
+    }
+    if (subscription == null || !subscription.ok || subscription.error != null || subscription.loggedIn != true) {
+        return ResumeVerificationOutcome.UNCONFIRMED
+    }
+    val observedOrgId = subscription.orgId?.trim()?.takeIf(String::isNotEmpty)
+    val observedOrgName = subscription.orgName?.trim()?.takeIf(String::isNotEmpty)
+    if (pending.subject.orgId != null && observedOrgId != pending.subject.orgId) {
+        return ResumeVerificationOutcome.SUBJECT_MISMATCH
+    }
+    if (pending.subject.orgId == null && pending.subject.orgName != null && observedOrgName != pending.subject.orgName) {
+        return ResumeVerificationOutcome.SUBJECT_MISMATCH
+    }
+    if (subscription.currentTierId?.trim()?.takeIf(String::isNotEmpty) != pending.originalTierId) {
+        return ResumeVerificationOutcome.UNCONFIRMED
+    }
+    if (subscription.cancelAtPeriodEnd == true) {
+        return ResumeVerificationOutcome.STILL_PENDING
+    }
+    if (subscription.cancelAtPeriodEnd != false) {
+        return ResumeVerificationOutcome.UNCONFIRMED
+    }
+    val kind = pending.pendingKind.trim().lowercase()
+    when (kind) {
+        "downgrade" -> {
+            if (subscription.hasPendingDowngrade == true || subscription.pendingChange != null) {
+                return ResumeVerificationOutcome.STILL_PENDING
+            }
+            if (subscription.hasPendingDowngrade != false) {
+                return ResumeVerificationOutcome.UNCONFIRMED
+            }
+        }
+        "cancellation" -> {
+            if (subscription.hasPendingDowngrade == true || subscription.pendingChange != null) {
+                return ResumeVerificationOutcome.STILL_PENDING
+            }
+        }
+        else -> {
+            if (subscription.hasPendingDowngrade == true || subscription.pendingChange != null) {
+                return ResumeVerificationOutcome.STILL_PENDING
+            }
+            if (subscription.hasPendingDowngrade == null) {
+                return ResumeVerificationOutcome.UNCONFIRMED
+            }
+        }
+    }
+    return ResumeVerificationOutcome.CONFIRMED
+}
+
+@Immutable
+internal data class ResumeSubscriptionConfirmationTarget(
+    val currentTierId: String?,
+    val currentTierName: String,
+    val currentTierPriceDisplay: String?,
+    val pendingKind: String,
+    val pendingTargetTierId: String?,
+    val pendingTargetTierName: String?,
+    val effectiveAt: String?,
+    val subject: BillingSubjectIdentity = BillingSubjectIdentity(null, null, null, null),
+)
+
+internal fun buildResumeSubscriptionTarget(
+    subscription: SubscriptionStateSnapshot?,
+    subject: BillingSubjectIdentity =
+        BillingSubjectIdentity(
+            serverLabel = null,
+            serverUserId = null,
+            orgId = subscription?.orgId?.trim()?.takeIf(String::isNotEmpty),
+            orgName = subscription?.orgName?.trim()?.takeIf(String::isNotEmpty),
+        ),
+): ResumeSubscriptionConfirmationTarget? {
+    if (subscription == null || !subscription.ok) return null
+    val pending = subscription.pendingChange ?: return null
+    if (subscription.canChangePlan == false) return null
+    if (subscription.context.equals("team", ignoreCase = true)) return null
+    val currentTier =
+        subscription.tiers.firstOrNull {
+            it.isCurrent || (subscription.currentTierId != null && it.id == subscription.currentTierId)
+        }
+    val currentTierName =
+        subscription.currentTierName?.takeIf(String::isNotBlank)
+            ?: currentTier?.name?.takeIf(String::isNotBlank)
+            ?: subscription.currentTierId?.takeIf(String::isNotBlank)
+            ?: "当前方案"
+    return ResumeSubscriptionConfirmationTarget(
+        currentTierId = subscription.currentTierId ?: currentTier?.id,
+        currentTierName = currentTierName,
+        currentTierPriceDisplay = currentTier?.priceDisplay?.takeIf(String::isNotBlank),
+        pendingKind = pending.kind,
+        pendingTargetTierId = pending.targetTierId,
+        pendingTargetTierName = pending.targetTierName?.takeIf(String::isNotBlank),
+        effectiveAt = pending.effectiveAt?.takeIf(String::isNotBlank),
+        subject = subject,
+    )
+}
+
+internal fun pendingChangeBannerTitle(pending: PendingSubscriptionChange): String =
+    when {
+        pending.kind.equals("cancellation", ignoreCase = true) -> "已预约周期末取消订阅"
+        !pending.targetTierName.isNullOrBlank() -> "已预约周期末切换至 ${pending.targetTierName}"
+        else -> "已预约周期末方案变更"
+    }
+
+internal fun pendingChangeActionLabel(pending: PendingSubscriptionChange): String =
+    when {
+        pending.kind.equals("cancellation", ignoreCase = true) -> "恢复自动续费"
+        pending.kind.equals("downgrade", ignoreCase = true) -> "取消预约降级"
+        !pending.targetTierName.isNullOrBlank() -> "取消预约切换"
+        else -> "恢复当前方案续费"
+    }
+
+internal fun resumeSubscriptionDialogTitle(target: ResumeSubscriptionConfirmationTarget): String =
+    when {
+        target.pendingKind.equals("cancellation", ignoreCase = true) -> "恢复当前方案自动续费？"
+        target.pendingKind.equals("downgrade", ignoreCase = true) -> "取消预约降级并保留当前方案？"
+        else -> "取消预约变更并恢复自动续费？"
+    }
+
+internal fun resumeSubscriptionImpact(target: ResumeSubscriptionConfirmationTarget): String {
+    val tierDesc =
+        if (target.currentTierPriceDisplay != null) {
+            "${target.currentTierName}（${target.currentTierPriceDisplay}）"
+        } else {
+            target.currentTierName
+        }
+    val effectiveDesc = target.effectiveAt?.let { "（原定生效时间：${taskTimestamp(it)}）" }.orEmpty()
+    return when {
+        target.pendingKind.equals("cancellation", ignoreCase = true) ->
+            "当前方案：$tierDesc。将取消已预约的周期末取消订阅$effectiveDesc。今天不会立即扣费，但会恢复后续账单周期按当前方案自动续费扣款。"
+        target.pendingTargetTierName != null ->
+            "当前方案：$tierDesc。将取消已预约切换至 ${target.pendingTargetTierName}$effectiveDesc。" +
+                "今天不会立即扣费，但后续账单周期将继续按当前方案自动续费扣款，不再按原预约切换。"
+        else ->
+            "当前方案：$tierDesc。将取消已预约的周期末方案变更$effectiveDesc。" +
+                "今天不会立即扣费，但后续账单周期将继续按当前方案自动续费扣款，不再按原预约切换。"
+    }
+}
+
+internal enum class SubscriptionUpgradeOutcomeKind {
+    COMPLETED,
+    ALREADY_ON_TIER,
+    REQUIRES_ACTION,
+    PAYMENT_FAILED,
+    UNCONFIRMED,
+}
+
+@Immutable
+internal data class SubscriptionUpgradeReceipt(
+    val outcome: SubscriptionUpgradeOutcomeKind,
+    val targetTierId: String,
+    val targetTierName: String?,
+    val status: String?,
+    val reason: String?,
+    val recoveryUrl: String?,
+    val message: String,
+    val confirmedBySubscriptionState: Boolean = false,
+    val subject: BillingSubjectIdentity? = null,
+)
+
+internal fun classifySubscriptionUpgradeResult(
+    tierId: String,
+    res: SubscriptionUpgradeResult,
+): SubscriptionUpgradeReceipt {
+    val reason =
+        res.reason
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf(String::isNotEmpty)
+    val status =
+        res.status
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf(String::isNotEmpty)
+    val label = res.targetTierName?.takeIf(String::isNotBlank) ?: tierId
+    val outcome =
+        when (reason) {
+            "authentication_required", "subscription_payment_intent_requires_action" ->
+                SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION
+            "card_declined", "payment_method_expired", "processing_error" ->
+                SubscriptionUpgradeOutcomeKind.PAYMENT_FAILED
+            else ->
+                when (status) {
+                    "already_on_tier" -> SubscriptionUpgradeOutcomeKind.ALREADY_ON_TIER
+                    "upgraded", "completed" -> SubscriptionUpgradeOutcomeKind.COMPLETED
+                    "requires_action" -> SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION
+                    "payment_failed" -> SubscriptionUpgradeOutcomeKind.PAYMENT_FAILED
+                    else -> SubscriptionUpgradeOutcomeKind.UNCONFIRMED
+                }
+        }
+    val message =
+        when (outcome) {
+            SubscriptionUpgradeOutcomeKind.COMPLETED -> "已提交升级至 $label，正在核对最新订阅状态"
+            SubscriptionUpgradeOutcomeKind.ALREADY_ON_TIER -> "当前已处于 $label 方案"
+            SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION -> "升级至 $label 需要完成验证，请前往 Portal 处理"
+            SubscriptionUpgradeOutcomeKind.PAYMENT_FAILED -> localizeChargeFailureReason(reason)
+            SubscriptionUpgradeOutcomeKind.UNCONFIRMED -> "升级结果尚未确认，请先刷新核对当前方案状态"
+        }
+    return SubscriptionUpgradeReceipt(
+        outcome = outcome,
+        targetTierId = tierId,
+        targetTierName = res.targetTierName,
+        status = status,
+        reason = reason,
+        recoveryUrl = res.recoveryUrl,
+        message = message,
+        confirmedBySubscriptionState = outcome == SubscriptionUpgradeOutcomeKind.ALREADY_ON_TIER,
+    )
+}
+
+internal fun isChargeSettledStatus(raw: String?): Boolean =
+    raw?.trim()?.lowercase() in setOf("settled", "succeeded", "paid", "complete", "completed")
+
+internal fun isChargeFailedStatus(raw: String?): Boolean = raw?.trim()?.lowercase() in setOf("failed", "error", "canceled", "cancelled")
+
+internal fun isTerminalChargeStatus(raw: String?): Boolean = isChargeSettledStatus(raw) || isChargeFailedStatus(raw)
+
+internal fun localizeChargeFailureReason(reason: String?): String =
+    when (reason?.trim()?.lowercase()) {
+        "authentication_required", "subscription_payment_intent_requires_action" ->
+            "支付需要进一步身份验证，请前往 Nous Portal 完成验证"
+        "payment_method_expired" -> "支付方式已过期，请前往 Nous Portal 更新"
+        "card_declined" -> "银行卡拒付，请前往 Nous Portal 检查或更换支付方式"
+        "processing_error" -> "支付处理异常，请前往 Nous Portal 核对后重试"
+        else -> "扣款未成功，请前往 Nous Portal 检查账单与支付方式"
+    }
+
+private fun formatPaymentResolutionSuffix(resolvedVia: String?): String =
+    when (resolvedVia?.trim()) {
+        "subPin" -> "（订阅绑定）"
+        "customerDefault" -> "（账户默认）"
+        "autoRefill" -> "（自动充值）"
+        else -> ""
+    }
+
+internal fun formatPaymentMethodLabel(pm: BillingPaymentMethodSummary?): String =
+    when (pm?.kind) {
+        null -> "可在 Nous Portal 查看或管理支付方式"
+        BillingPaymentMethodKind.LINK -> {
+            val base = if (!pm.email.isNullOrBlank()) "支付方式: Link · ${pm.email}" else "支付方式: Link"
+            base + formatPaymentResolutionSuffix(pm.resolvedVia)
+        }
+        BillingPaymentMethodKind.CARD -> {
+            val prov = formatPaymentResolutionSuffix(pm.resolvedVia)
+            if (!pm.last4.isNullOrBlank()) {
+                val walletPrefix =
+                    pm.wallet
+                        ?.takeIf(String::isNotBlank)
+                        ?.let { "$it · " }
+                        .orEmpty()
+                "支付方式: $walletPrefix${pm.brand ?: "银行卡"} •••• ${pm.last4}$prov"
+            } else {
+                "支付方式: ${pm.display ?: pm.brand ?: "银行卡"}$prov"
+            }
+        }
+        BillingPaymentMethodKind.UNKNOWN -> "支付方式: ${pm.rawKind ?: "已绑定支付方式"}"
+        BillingPaymentMethodKind.NONE -> "尚未绑定支付方式（需在 Nous Portal 添加）"
+    }
+
+internal data class BillingChargeCapability(
+    val canChargeInApp: Boolean,
+    val reason: String? = null,
+)
+
+internal fun resolveBillingChargeCapability(billing: BillingStateSnapshot?): BillingChargeCapability {
+    if (billing == null || !billing.ok) {
+        return BillingChargeCapability(false, "账单状态尚未就绪，暂不可发起应用内扣费")
+    }
+    if (billing.freeTierAccount) {
+        return BillingChargeCapability(false, "免费体验账号不支持应用内充值，请先登录正式 Nous 账号")
+    }
+    if (billing.loggedIn == false) {
+        return BillingChargeCapability(false, "尚未登录 Nous 账号，无法发起应用内扣费")
+    }
+    val serverAllows =
+        billing.canCharge
+            ?: when {
+                billing.canChangePlan != null && billing.cliBillingEnabled != null ->
+                    billing.canChangePlan && billing.cliBillingEnabled
+                billing.isAdmin != null && billing.cliBillingEnabled != null ->
+                    billing.isAdmin && billing.cliBillingEnabled
+                else -> false
+            }
+    if (!serverAllows) {
+        val reason =
+            when {
+                billing.canChangePlan == false || billing.isAdmin == false ->
+                    "当前组织角色无权发起应用内扣费，请前往 Nous Portal 处理"
+                billing.cliBillingEnabled == false ->
+                    "尚未开启远程扣费授权，请前往 Nous Portal 开启"
+                else ->
+                    "当前暂不可发起应用内扣费，请前往 Nous Portal 处理"
+            }
+        return BillingChargeCapability(false, reason)
+    }
+    if (billing.paymentMethod?.kind == BillingPaymentMethodKind.NONE) {
+        return BillingChargeCapability(false, "尚未绑定支付方式，请前往 Nous Portal 添加")
+    }
+    return BillingChargeCapability(true, null)
+}
+
+internal data class ChargeAmountPreset(
+    val amountUsd: Double,
+    val display: String,
+)
+
+private fun formatUsdDisplay(value: Double): String =
+    if (value % 1.0 == 0.0) {
+        "$${value.toLong()}"
+    } else {
+        String.format(Locale.ROOT, "$%.2f", value)
+    }
+
+internal fun resolveSelectableChargePresets(billing: BillingStateSnapshot?): List<ChargeAmountPreset> {
+    val minUsd = billing?.minChargeUsd
+    val maxUsd = billing?.maxChargeUsd
+    val serverPresets = billing?.chargePresetsUsd.orEmpty()
+    val serverDisplays = billing?.chargePresetsDisplay.orEmpty()
+    val candidates =
+        if (serverPresets.isNotEmpty()) {
+            serverPresets.mapIndexed { idx, amount ->
+                val display = serverDisplays.getOrNull(idx)?.takeIf(String::isNotBlank) ?: formatUsdDisplay(amount)
+                ChargeAmountPreset(amountUsd = amount, display = display)
+            }
+        } else {
+            listOf(10.0, 25.0, 50.0, 100.0).map { ChargeAmountPreset(it, formatUsdDisplay(it)) }
+        }
+    return candidates.filter { preset ->
+        (minUsd == null || preset.amountUsd >= minUsd) &&
+            (maxUsd == null || preset.amountUsd <= maxUsd)
+    }
+}
+
+private val TOP_UP_AMOUNT_REGEX = Regex("^\\d+(\\.\\d{1,2})?$")
+
+internal data class TopUpAmountValidation(
+    val validAmountUsd: Double? = null,
+    val error: String? = null,
+)
+
+internal fun validateTopUpAmount(
+    raw: String,
+    minUsd: Double?,
+    maxUsd: Double?,
+): TopUpAmountValidation {
+    val cleaned = raw.trim().replace(" ", "").removePrefix("$")
+    if (!TOP_UP_AMOUNT_REGEX.matches(cleaned)) {
+        return TopUpAmountValidation(error = "请输入最多两位小数的有效美元金额")
+    }
+    val decimal = cleaned.toBigDecimalOrNull() ?: return TopUpAmountValidation(error = "请输入有效的美元充值金额")
+    if (decimal.compareTo(BigDecimal.ZERO) <= 0) {
+        return TopUpAmountValidation(error = "充值金额须大于 0")
+    }
+    if (minUsd != null && decimal.compareTo(BigDecimal.valueOf(minUsd)) < 0) {
+        return TopUpAmountValidation(error = "充值金额不得低于 ${formatUsdDisplay(minUsd)}")
+    }
+    val effectiveMax = maxUsd ?: 10_000.0
+    if (decimal.compareTo(BigDecimal.valueOf(effectiveMax)) > 0) {
+        return TopUpAmountValidation(error = "充值金额不得高于 ${formatUsdDisplay(effectiveMax)}")
+    }
+    val asDouble = decimal.toDouble()
+    if (!asDouble.isFinite()) {
+        return TopUpAmountValidation(error = "请输入有效的美元充值金额")
+    }
+    return TopUpAmountValidation(validAmountUsd = asDouble)
+}
 
 internal fun signOutCurrentServerImpact(serverLabel: String?): String {
     val cleanLabel = serverLabel?.trim()?.takeIf(String::isNotEmpty)
@@ -362,8 +862,14 @@ internal fun classifySubscriptionPreviewEffect(effect: String?): SubscriptionPre
 internal class AccountPlanOperationController(
     private val actions: AccountPlanActions,
     internal val idempotency: BillingIdempotencyCoordinator = BillingIdempotencyCoordinator(),
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    internal val portalReturn: BillingPortalReturn = BillingPortalReturn(),
 ) {
     var previewDialog by mutableStateOf<SubscriptionPreviewResult?>(null)
+        private set
+    var previewDialogSubject by mutableStateOf<BillingSubjectIdentity?>(null)
+        private set
+    var resumeConfirmDialog by mutableStateOf<ResumeSubscriptionConfirmationTarget?>(null)
         private set
     var showTopUpDialog by mutableStateOf(false)
         private set
@@ -373,13 +879,73 @@ internal class AccountPlanOperationController(
         private set
     var dialogSubmitting by mutableStateOf(false)
         private set
-    var localStepUp by mutableStateOf<BillingStepUpResult?>(null)
+    var stepUpInProgress by mutableStateOf(false)
+        private set
+    var activeStepUpVerification by mutableStateOf<BillingStepUpVerification?>(null)
+        private set
+    var localChargeStatus by mutableStateOf<BillingChargeStatusResult?>(null)
+        private set
+    var localChargeSubject by mutableStateOf<BillingSubjectIdentity?>(null)
+        private set
+    var activeUpgradeReceipt by mutableStateOf<SubscriptionUpgradeReceipt?>(null)
+        private set
+    var activeResumeVerification by mutableStateOf<PendingResumeVerification?>(null)
+        private set
+    var resumeVerificationOutcome by mutableStateOf<ResumeVerificationOutcome?>(null)
         private set
     var localBoundError by mutableStateOf<BoundBillingError?>(null)
+        private set
+    var localBoundErrorSubject by mutableStateOf<BillingSubjectIdentity?>(null)
         private set
 
     private var operationSeq = 0L
     private var latestBannerOpId = 0L
+    private var activeSubmitOpId = 0L
+    private var activeStepUpOpId = 0L
+    private var subjectEpoch = 0L
+    private var pendingChargesVersion by mutableLongStateOf(0L)
+    private var activeStepUpJob: Job? = null
+    private var returnVerificationInFlight = false
+    private var lastObservedSubject: BillingSubjectIdentity? = null
+
+    fun pendingChargesForSubject(subject: BillingSubjectIdentity?): List<BillingChargeStatusResult> {
+        pendingChargesVersion
+        if (subject == null) return emptyList()
+        return idempotency.pendingChargesFor(subject.storageKey()).map { entry ->
+            BillingChargeStatusResult(
+                ok = true,
+                chargeId = entry.chargeId.orEmpty(),
+                status = "pending",
+                amountUsd = entry.target.toDoubleOrNull(),
+            )
+        }
+    }
+
+    private fun isCurrentVisit(
+        expected: BillingSubjectIdentity?,
+        capturedEpoch: Long,
+    ): Boolean =
+        subjectEpoch == capturedEpoch &&
+            expected != null &&
+            lastObservedSubject != null &&
+            lastObservedSubject == expected
+
+    private fun restorePendingChargeFor(subject: BillingSubjectIdentity) {
+        val restored = idempotency.pendingChargesFor(subject.storageKey()).lastOrNull()
+        if (restored?.chargeId != null) {
+            localChargeStatus =
+                BillingChargeStatusResult(
+                    ok = true,
+                    chargeId = restored.chargeId,
+                    status = "pending",
+                    amountUsd = restored.target.toDoubleOrNull(),
+                )
+            localChargeSubject = subject
+        } else {
+            localChargeStatus = null
+            localChargeSubject = null
+        }
+    }
 
     fun openTopUpDialog() {
         showTopUpDialog = true
@@ -406,15 +972,161 @@ internal class AccountPlanOperationController(
     }
 
     fun dismissPreviewDialog() {
-        if (!dialogSubmitting) previewDialog = null
+        if (!dialogSubmitting) {
+            previewDialog = null
+            previewDialogSubject = null
+        }
     }
 
-    fun clearStepUp() {
-        localStepUp = null
+    fun openResumeDialog(
+        subscription: SubscriptionStateSnapshot?,
+        subject: BillingSubjectIdentity =
+            BillingSubjectIdentity(
+                serverLabel = null,
+                serverUserId = null,
+                orgId = subscription?.orgId?.trim()?.takeIf(String::isNotEmpty),
+                orgName = subscription?.orgName?.trim()?.takeIf(String::isNotEmpty),
+            ),
+    ) {
+        resumeConfirmDialog = buildResumeSubscriptionTarget(subscription, subject)
     }
 
-    fun effectiveBoundError(state: AccountPlanUiState): BoundBillingError? {
-        localBoundError?.let { return it }
+    fun dismissResumeDialog() {
+        if (!dialogSubmitting) resumeConfirmDialog = null
+    }
+
+    fun clearUpgradeReceipt() {
+        activeUpgradeReceipt = null
+    }
+
+    fun clearResumeVerification() {
+        activeResumeVerification = null
+        resumeVerificationOutcome = null
+    }
+
+    fun onLifecyclePause() {
+        portalReturn.onPause()
+    }
+
+    suspend fun verifyOnReturnToSameSubject(currentSubject: BillingSubjectIdentity) {
+        lastObservedSubject = currentSubject
+        val target = portalReturn.consumeOnResume(currentSubject) ?: return
+        if (returnVerificationInFlight) return
+        returnVerificationInFlight = true
+        try {
+            if (target.chargeId != null) {
+                pollCharge(target.chargeId, currentSubject)
+            } else {
+                refresh(fallbackMessage = "返回后核对账单状态失败", clearPriorError = localBoundError == null)
+            }
+        } finally {
+            returnVerificationInFlight = false
+        }
+    }
+
+    fun launchStepUp(scope: CoroutineScope) {
+        if (stepUpInProgress) return
+        activeStepUpJob = scope.launch { requestStepUp() }
+    }
+
+    fun cancelStepUp() {
+        val cancelledOpId = activeStepUpOpId
+        activeStepUpOpId = ++operationSeq
+        if (cancelledOpId != 0L && localBoundError?.operationId == cancelledOpId) {
+            localBoundError = null
+            localBoundErrorSubject = null
+        }
+        val job = activeStepUpJob
+        activeStepUpJob = null
+        stepUpInProgress = false
+        activeStepUpVerification = null
+        job?.cancel()
+    }
+
+    fun reconcileObservedSubscription(
+        subscription: SubscriptionStateSnapshot?,
+        observedSubject: BillingSubjectIdentity? = null,
+    ) {
+        if (observedSubject != null) {
+            val prev = lastObservedSubject
+            if (prev != null && prev != observedSubject) {
+                subjectEpoch++
+                // Invalidate all open confirmation dialogs across account/org switch (#1114).
+                previewDialog = null
+                previewDialogSubject = null
+                resumeConfirmDialog = null
+                showTopUpDialog = false
+                showAutoReloadDialog = false
+                dialogSubmitting = false
+                activeSubmitOpId = 0L
+                restorePendingChargeFor(observedSubject)
+            } else if (localChargeStatus == null || (localChargeSubject != null && localChargeSubject != observedSubject)) {
+                restorePendingChargeFor(observedSubject)
+            }
+            lastObservedSubject = observedSubject
+        }
+        val effectiveSubject =
+            observedSubject
+                ?: BillingSubjectIdentity(
+                    serverLabel = null,
+                    serverUserId = null,
+                    orgId = subscription?.orgId?.trim()?.takeIf(String::isNotEmpty),
+                    orgName = subscription?.orgName?.trim()?.takeIf(String::isNotEmpty),
+                )
+        activeResumeVerification?.let { pending ->
+            if (!pending.confirmed) {
+                val outcome = verifyResumeSubscriptionState(pending, effectiveSubject, subscription)
+                resumeVerificationOutcome = outcome
+                if (outcome == ResumeVerificationOutcome.CONFIRMED) {
+                    activeResumeVerification = pending.copy(confirmed = true)
+                }
+            }
+        }
+        if (subscription?.ok == true && subscription.error == null) {
+            val currentTierId = subscription.currentTierId?.takeIf(String::isNotBlank)
+            val receipt = activeUpgradeReceipt
+            if (currentTierId != null && receipt != null && receipt.targetTierId == currentTierId) {
+                val expectedSubject = receipt.subject
+                val subjectMatches =
+                    if (expectedSubject == null) {
+                        subscription.loggedIn != false
+                    } else {
+                        val observedOrgId = subscription.orgId?.trim()?.takeIf(String::isNotEmpty)
+                        val observedOrgName = subscription.orgName?.trim()?.takeIf(String::isNotEmpty)
+                        subscription.loggedIn == true &&
+                            expectedSubject == effectiveSubject &&
+                            (expectedSubject.orgId == null || observedOrgId == expectedSubject.orgId) &&
+                            (expectedSubject.orgId != null || expectedSubject.orgName == null || observedOrgName == expectedSubject.orgName)
+                    }
+                if (subjectMatches &&
+                    receipt.outcome in
+                    setOf(
+                        SubscriptionUpgradeOutcomeKind.COMPLETED,
+                        SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION,
+                        SubscriptionUpgradeOutcomeKind.UNCONFIRMED,
+                    )
+                ) {
+                    if (!receipt.confirmedBySubscriptionState) {
+                        activeUpgradeReceipt = receipt.copy(confirmedBySubscriptionState = true)
+                    }
+                    idempotency.recordUpgradeVerified(
+                        currentTierId,
+                        subjectKey = expectedSubject?.storageKey().orEmpty(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun effectiveBoundError(
+        state: AccountPlanUiState,
+        subject: BillingSubjectIdentity? = lastObservedSubject,
+    ): BoundBillingError? {
+        localBoundError?.let { bound ->
+            if (subject == null || localBoundErrorSubject == null || localBoundErrorSubject == subject) {
+                return bound
+            }
+        }
         val stateError =
             state.lastError
                 ?: state.overview.billing?.error
@@ -438,7 +1150,10 @@ internal class AccountPlanOperationController(
     private fun beginOperation(clearPriorError: Boolean = true): Long {
         val opId = ++operationSeq
         latestBannerOpId = opId
-        if (clearPriorError) localBoundError = null
+        if (clearPriorError) {
+            localBoundError = null
+            localBoundErrorSubject = null
+        }
         return opId
     }
 
@@ -447,9 +1162,12 @@ internal class AccountPlanOperationController(
         operation: AccountPlanOperation,
         error: BillingEnvelopeError,
         retryAction: BoundRetryAction,
+        retryAtElapsedMs: Long? = null,
+        subject: BillingSubjectIdentity? = lastObservedSubject,
     ) {
         if (opId == latestBannerOpId) {
-            localBoundError = BoundBillingError(opId, operation, error, retryAction)
+            localBoundError = BoundBillingError(opId, operation, error, retryAction, retryAtElapsedMs)
+            localBoundErrorSubject = subject
         }
     }
 
@@ -506,9 +1224,7 @@ internal class AccountPlanOperationController(
         val op = AccountPlanOperation.Refresh
         actions
             .refresh()
-            .onSuccess {
-                idempotency.markReconciled()
-            }.onFailure { err ->
+            .onFailure { err ->
                 if (err is CancellationException) throw err
                 if (!clearPriorError && localBoundError != null) return@onFailure
                 val env = readFailureEnvelope(err, fallbackMessage)
@@ -520,19 +1236,47 @@ internal class AccountPlanOperationController(
             }
     }
 
-    suspend fun openPortal(rawUrl: String?) {
-        val target = safeBillingPortalUrl(rawUrl) ?: safeBillingPortalUrl(DEFAULT_NOUS_PORTAL_BASE_URL) ?: return
+    suspend fun openPortal(
+        rawUrl: String?,
+        subject: BillingSubjectIdentity = lastObservedSubject ?: BillingSubjectIdentity(null, null, null, null),
+        tierId: String? = null,
+        chargeId: String? = null,
+    ): Boolean {
+        val target = safeBillingPortalUrl(rawUrl) ?: safeBillingPortalUrl(DEFAULT_NOUS_PORTAL_BASE_URL) ?: return false
+        lastObservedSubject = subject
         val opId = beginOperation()
         val op = AccountPlanOperation.OpenPortal(rawUrl)
-        actions
-            .openPortalInBrowser(target)
-            .onFailure { err ->
-                if (err is CancellationException) throw err
-                val env = readFailureEnvelope(err, "无法打开 Nous Portal 页面")
-                setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
-            }
-        val preserveError = localBoundError != null
-        refresh(fallbackMessage = "返回后刷新账单状态失败", clearPriorError = !preserveError)
+        val result = actions.openPortalInBrowser(target)
+        if (result.isFailure) {
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+            portalReturn.clear()
+            val env = readFailureEnvelope(err ?: IllegalStateException("open failed"), "无法打开 Nous Portal 页面，请检查浏览器后重试")
+            setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
+            return false
+        }
+        portalReturn.begin(PendingPortalReturnTarget(subject = subject, tierId = tierId, chargeId = chargeId))
+        return true
+    }
+
+    suspend fun openStepUpVerificationUrl(): Result<Unit> {
+        val target =
+            safeBillingPortalUrl(activeStepUpVerification?.verificationUrl)
+                ?: return Result.failure(IllegalArgumentException("验证链接无效"))
+        val result = actions.openPortalInBrowser(target)
+        result.onFailure { err ->
+            if (err is CancellationException) throw err
+            // Preserve activeStepUpOpId and latestBannerOpId so in-flight step-up outcome is never masked.
+            localBoundError =
+                BoundBillingError(
+                    operationId = activeStepUpOpId,
+                    operation = AccountPlanOperation.OpenPortal(target.toString()),
+                    error = readFailureEnvelope(err, "无法打开验证页面，请检查系统默认浏览器"),
+                    retryAction = BoundRetryAction.None,
+                )
+            localBoundErrorSubject = lastObservedSubject
+        }
+        return result
     }
 
     suspend fun signInNous() {
@@ -556,92 +1300,254 @@ internal class AccountPlanOperationController(
         }
     }
 
-    suspend fun reconnectServer() {
+    suspend fun reconnectNous() {
         val opId = beginOperation()
-        val op = AccountPlanOperation.ReconnectServer
-        actions.reconnectServer().onFailure { err ->
+        val op = AccountPlanOperation.ReconnectNous
+        actions.reconnectNous().onFailure { err ->
             if (err is CancellationException) throw err
-            val env = readFailureEnvelope(err, "重新连接服务器失败")
+            val env = readFailureEnvelope(err, "重新连接 Nous 授权失败")
             setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
         }
     }
 
+    // No client-side short timeout here; wait for NativeGateway's 300_000L ms step-up timeout or user cancellation.
     suspend fun requestStepUp() {
+        if (stepUpInProgress) return
         val opId = beginOperation()
         val op = AccountPlanOperation.RequestStepUp
+        activeStepUpOpId = opId
+        stepUpInProgress = true
+        activeStepUpVerification = null
+        try {
+            actions
+                .requestStepUp(
+                    onVerification = { verification ->
+                        if (opId == activeStepUpOpId && stepUpInProgress) {
+                            activeStepUpVerification = verification
+                        }
+                    },
+                ).onSuccess { step ->
+                    if (activeStepUpOpId != opId) return@onSuccess
+                    when {
+                        step.error != null ->
+                            setErrorIfLatest(
+                                opId,
+                                op,
+                                step.error,
+                                readRetryAction(op, step.error),
+                                retryAtElapsedMs = computeRetryAtElapsedMs(step.error, clockMs()),
+                            )
+                        step.ok && step.granted -> {
+                            activeStepUpVerification = null
+                            stepUpInProgress = false
+                            localBoundError = null
+                            localBoundErrorSubject = null
+                            refresh(fallbackMessage = "验证完成后刷新账单状态失败")
+                        }
+                        else -> {
+                            val env =
+                                BillingEnvelopeError(
+                                    code = "insufficient_scope",
+                                    message = "未授予账单操作权限（需由具备账单管理权限的成员批准）",
+                                    portalUrl = step.portalUrl,
+                                    policy = BillingRefusalPolicy(BillingRecovery.RETRY),
+                                )
+                            setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
+                        }
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (activeStepUpOpId != opId) return@onFailure
+                    val env = readFailureEnvelope(err, "账单权限验证超时或连接中断，请重试")
+                    setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
+                }
+        } finally {
+            if (activeStepUpOpId == opId) {
+                stepUpInProgress = false
+                activeStepUpVerification = null
+                activeStepUpJob = null
+            }
+        }
+    }
+
+    suspend fun pollCharge(
+        chargeId: String,
+        subject: BillingSubjectIdentity? = lastObservedSubject,
+    ) {
+        val expectedSubject = subject ?: lastObservedSubject
+        val expectedSubjectKey = expectedSubject?.storageKey()?.takeIf(String::isNotEmpty)
+        val capturedEpoch = subjectEpoch
+        val opId = beginOperation()
+        val op = AccountPlanOperation.PollCharge(chargeId)
+        val tracked = idempotency.trackedChargeById(chargeId, subjectKey = expectedSubjectKey)
+        val originalWrite =
+            tracked?.target?.toDoubleOrNull()?.let {
+                AccountPlanOperation.TopUp(it, tracked.key, expectedSubject)
+            } ?: op
         actions
-            .requestStepUp()
-            .onSuccess { step ->
-                if (step.error != null) {
-                    setErrorIfLatest(opId, op, step.error, readRetryAction(op, step.error))
-                } else {
-                    localStepUp = step
-                    if (!step.verificationUrl.isNullOrBlank()) {
-                        openPortal(step.verificationUrl)
+            .pollCharge(chargeId)
+            .onSuccess { res ->
+                when {
+                    res.error != null -> {
+                        if (res.error.code.equals("invalid_charge_id", ignoreCase = true) && !expectedSubjectKey.isNullOrBlank()) {
+                            idempotency.recordChargeTerminal(chargeId, subjectKey = expectedSubjectKey)
+                            pendingChargesVersion++
+                        }
+                        if (!isCurrentVisit(expectedSubject, capturedEpoch)) return@onSuccess
+                        localChargeStatus = res
+                        localChargeSubject = expectedSubject
+                        val retryAt = computeRetryAtElapsedMs(res.error, clockMs())
+                        val retryAction =
+                            when {
+                                res.error.policy.ambiguousMidPoll -> BoundRetryAction.VerifyReconcile(originalWrite, op)
+                                res.error.policy.recovery == BillingRecovery.RETRY -> BoundRetryAction.RetryRead(op)
+                                else -> BoundRetryAction.None
+                            }
+                        setErrorIfLatest(opId, op, res.error, retryAction, retryAtElapsedMs = retryAt, subject = expectedSubject)
+                    }
+                    isChargeSettledStatus(res.status) -> {
+                        if (!expectedSubjectKey.isNullOrBlank()) {
+                            idempotency.recordChargeTerminal(chargeId, subjectKey = expectedSubjectKey)
+                            pendingChargesVersion++
+                        }
+                        if (!isCurrentVisit(expectedSubject, capturedEpoch)) return@onSuccess
+                        localChargeStatus = res
+                        localChargeSubject = expectedSubject
+                        refresh(fallbackMessage = "充值已入账，刷新余额失败", clearPriorError = false)
+                    }
+                    isChargeFailedStatus(res.status) -> {
+                        if (!expectedSubjectKey.isNullOrBlank()) {
+                            idempotency.recordChargeTerminal(chargeId, subjectKey = expectedSubjectKey)
+                            pendingChargesVersion++
+                        }
+                        if (!isCurrentVisit(expectedSubject, capturedEpoch)) return@onSuccess
+                        localChargeStatus = res
+                        localChargeSubject = expectedSubject
+                        val reason = res.reason?.trim()?.lowercase()
+                        val recovery =
+                            if (reason in
+                                setOf("authentication_required", "payment_method_expired", "card_declined", "processing_error")
+                            ) {
+                                BillingRecovery.PORTAL
+                            } else {
+                                BillingRecovery.NONE
+                            }
+                        val env =
+                            BillingEnvelopeError(
+                                code = reason ?: "charge_failed",
+                                message = localizeChargeFailureReason(res.reason),
+                                policy = BillingRefusalPolicy(recovery),
+                            )
+                        setErrorIfLatest(opId, op, env, BoundRetryAction.None, subject = expectedSubject)
+                    }
+                    else -> {
+                        if (!isCurrentVisit(expectedSubject, capturedEpoch)) return@onSuccess
+                        localChargeStatus = res
+                        localChargeSubject = expectedSubject
                     }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                val env = readFailureEnvelope(err, "无法发起账单权限验证")
-                setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
+                if (!isCurrentVisit(expectedSubject, capturedEpoch)) return@onFailure
+                val env = ambiguousFailureEnvelope(err, "查询充值结算状态失败，请先按原充值单号查询状态")
+                setErrorIfLatest(opId, op, env, BoundRetryAction.VerifyReconcile(originalWrite, op), subject = expectedSubject)
             }
     }
 
-    suspend fun pollCharge(chargeId: String) {
-        val opId = beginOperation()
-        val op = AccountPlanOperation.PollCharge(chargeId)
-        actions
-            .pollCharge(chargeId)
-            .onSuccess { res ->
-                if (res.error != null) {
-                    setErrorIfLatest(opId, op, res.error, readRetryAction(op, res.error))
-                }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                val env = readFailureEnvelope(err, "查询充值结算状态失败")
-                setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
-            }
-    }
-
-    suspend fun previewTier(tierId: String) {
+    suspend fun previewTier(
+        tierId: String,
+        subject: BillingSubjectIdentity? = lastObservedSubject,
+    ) {
         val opId = beginOperation()
         val op = AccountPlanOperation.PreviewTier(tierId)
+        val liveSubject = lastObservedSubject
+        val expectedSubject = subject ?: liveSubject
+        val capturedEpoch = subjectEpoch
+        if (expectedSubject == null || liveSubject == null || expectedSubject != liveSubject) {
+            rejectStaleSubjectWrite(opId, op)
+            return
+        }
         actions
             .previewTierChange(tierId)
             .onSuccess { res ->
+                if (!isCurrentVisit(expectedSubject, capturedEpoch)) return@onSuccess
                 if (res.error != null) {
-                    setErrorIfLatest(opId, op, res.error, readRetryAction(op, res.error))
+                    setErrorIfLatest(
+                        opId,
+                        op,
+                        res.error,
+                        readRetryAction(op, res.error),
+                        retryAtElapsedMs = computeRetryAtElapsedMs(res.error, clockMs()),
+                        subject = expectedSubject,
+                    )
                 } else if (opId == latestBannerOpId) {
                     previewDialog = res
+                    previewDialogSubject = expectedSubject
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
+                if (!isCurrentVisit(expectedSubject, capturedEpoch)) return@onFailure
                 val env = readFailureEnvelope(err, "获取套餐变更报价失败")
-                setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op))
+                setErrorIfLatest(opId, op, env, BoundRetryAction.RetryRead(op), subject = expectedSubject)
             }
+    }
+
+    private val ambiguousBillingErrorCodes = setOf("internal_error", "network_error", "endpoint_unavailable")
+
+    private fun rejectStaleSubjectWrite(
+        opId: Long,
+        op: AccountPlanOperation,
+    ) {
+        val env =
+            BillingEnvelopeError(
+                code = "stale_target",
+                message = "当前账号或组织已变化，未向新主体提交原账单请求，请先刷新核对当前账号。",
+                policy = BillingRefusalPolicy(BillingRecovery.RETRY),
+            )
+        setErrorIfLatest(opId, op, env, BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh))
     }
 
     suspend fun executeUpgrade(
         tierId: String,
         pinnedKey: String? = null,
+        subject: BillingSubjectIdentity? = lastObservedSubject,
     ) {
         if (dialogSubmitting) return
         val opId = beginOperation()
-        val key = pinnedKey ?: idempotency.keyFor("upgrade", tierId)
-        val op = AccountPlanOperation.UpgradeTier(tierId, key)
+        val liveSubject = lastObservedSubject
+        val effectiveSubject = subject ?: liveSubject
+        val capturedEpoch = subjectEpoch
+        val subjectKey = effectiveSubject?.storageKey().orEmpty()
+        val subjectMismatch =
+            effectiveSubject == null ||
+                liveSubject == null ||
+                (subject != null && subject != liveSubject) ||
+                (previewDialogSubject != null && previewDialogSubject != liveSubject)
+        if (subjectMismatch) {
+            previewDialog = null
+            previewDialogSubject = null
+            rejectStaleSubjectWrite(opId, AccountPlanOperation.UpgradeTier(tierId, pinnedKey.orEmpty(), effectiveSubject))
+            return
+        }
+        val key = pinnedKey ?: idempotency.keyFor("upgrade", tierId, subjectKey = subjectKey)
+        val op = AccountPlanOperation.UpgradeTier(tierId, key, effectiveSubject)
+        activeSubmitOpId = opId
         dialogSubmitting = true
         try {
             actions
                 .confirmTierUpgrade(tierId, key)
                 .onSuccess { res ->
-                    dialogSubmitting = false
-                    previewDialog = null
+                    if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        previewDialog = null
+                        previewDialogSubject = null
+                    }
                     if (res.error != null) {
                         val echoedKey = res.idempotencyKey?.takeIf(String::isNotBlank) ?: key
-                        val opWithKey = AccountPlanOperation.UpgradeTier(tierId, echoedKey)
+                        val opWithKey = AccountPlanOperation.UpgradeTier(tierId, echoedKey, effectiveSubject)
                         val isAmbiguous =
                             res.error.policy.ambiguousMidPoll ||
-                                res.error.code.equals("internal_error", ignoreCase = true)
+                                res.error.code.lowercase() in ambiguousBillingErrorCodes
                         val isSafeServerRetry = !isAmbiguous && res.error.policy.reuseIdempotencyKey
                         when {
                             isSafeServerRetry -> {
@@ -652,13 +1558,18 @@ internal class AccountPlanOperationController(
                                     error = res.error,
                                     ambiguous = false,
                                     echoedKey = echoedKey,
+                                    subjectKey = subjectKey,
                                 )
-                                setErrorIfLatest(
-                                    opId,
-                                    opWithKey,
-                                    res.error,
-                                    BoundRetryAction.SafeRetryIdempotentWrite(opWithKey),
-                                )
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    setErrorIfLatest(
+                                        opId,
+                                        opWithKey,
+                                        res.error,
+                                        BoundRetryAction.SafeRetryIdempotentWrite(opWithKey),
+                                        retryAtElapsedMs = computeRetryAtElapsedMs(res.error, clockMs()),
+                                        subject = effectiveSubject,
+                                    )
+                                }
                             }
                             isAmbiguous -> {
                                 idempotency.recordOutcome(
@@ -668,13 +1579,17 @@ internal class AccountPlanOperationController(
                                     error = res.error,
                                     ambiguous = true,
                                     echoedKey = echoedKey,
+                                    subjectKey = subjectKey,
                                 )
-                                setErrorIfLatest(
-                                    opId,
-                                    opWithKey,
-                                    res.error,
-                                    BoundRetryAction.VerifyReconcile(opWithKey, AccountPlanOperation.Refresh),
-                                )
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    setErrorIfLatest(
+                                        opId,
+                                        opWithKey,
+                                        res.error,
+                                        BoundRetryAction.VerifyReconcile(opWithKey, AccountPlanOperation.Refresh),
+                                        subject = effectiveSubject,
+                                    )
+                                }
                             }
                             else -> {
                                 idempotency.recordOutcome(
@@ -683,58 +1598,145 @@ internal class AccountPlanOperationController(
                                     succeeded = false,
                                     error = res.error,
                                     ambiguous = false,
+                                    subjectKey = subjectKey,
                                 )
-                                setErrorIfLatest(opId, opWithKey, res.error, BoundRetryAction.None)
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    setErrorIfLatest(opId, opWithKey, res.error, BoundRetryAction.None, subject = effectiveSubject)
+                                }
                             }
                         }
                     } else {
-                        idempotency.recordOutcome("upgrade", tierId, true, null)
-                        if (!res.recoveryUrl.isNullOrBlank()) {
-                            openPortal(res.recoveryUrl)
-                        } else {
-                            refresh(fallbackMessage = "升级后刷新套餐状态失败")
+                        val receipt = classifySubscriptionUpgradeResult(tierId, res).copy(subject = effectiveSubject)
+                        if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                            activeUpgradeReceipt = receipt
+                        }
+                        when (receipt.outcome) {
+                            SubscriptionUpgradeOutcomeKind.COMPLETED -> {
+                                idempotency.recordOutcome("upgrade", tierId, true, null, subjectKey = subjectKey)
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    refresh(fallbackMessage = "升级后刷新套餐状态失败")
+                                }
+                            }
+                            SubscriptionUpgradeOutcomeKind.ALREADY_ON_TIER -> {
+                                idempotency.recordOutcome("upgrade", tierId, true, null, subjectKey = subjectKey)
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    refresh(fallbackMessage = "刷新套餐状态失败")
+                                }
+                            }
+                            SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION -> {
+                                idempotency.recordUpgradeRequiresAction(tierId, res.idempotencyKey, subjectKey = subjectKey)
+                            }
+                            SubscriptionUpgradeOutcomeKind.PAYMENT_FAILED -> {
+                                idempotency.recordOutcome("upgrade", tierId, false, null, ambiguous = false, subjectKey = subjectKey)
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    val env =
+                                        BillingEnvelopeError(
+                                            code = receipt.reason ?: "payment_failed",
+                                            message = receipt.message,
+                                            portalUrl = receipt.recoveryUrl,
+                                            policy = BillingRefusalPolicy(BillingRecovery.PORTAL),
+                                        )
+                                    setErrorIfLatest(opId, op, env, BoundRetryAction.None, subject = effectiveSubject)
+                                }
+                            }
+                            SubscriptionUpgradeOutcomeKind.UNCONFIRMED -> {
+                                idempotency.recordOutcome(
+                                    action = "upgrade",
+                                    target = tierId,
+                                    succeeded = false,
+                                    error = null,
+                                    ambiguous = true,
+                                    echoedKey = res.idempotencyKey,
+                                    subjectKey = subjectKey,
+                                )
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    val env =
+                                        BillingEnvelopeError(
+                                            code = "upgrade_unconfirmed",
+                                            message = receipt.message,
+                                            portalUrl = receipt.recoveryUrl,
+                                            policy = BillingRefusalPolicy(BillingRecovery.RETRY, ambiguousMidPoll = true),
+                                        )
+                                    setErrorIfLatest(
+                                        opId,
+                                        op,
+                                        env,
+                                        BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh),
+                                        subject = effectiveSubject,
+                                    )
+                                }
+                            }
                         }
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
-                    dialogSubmitting = false
-                    previewDialog = null
+                    if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        previewDialog = null
+                        previewDialogSubject = null
+                    }
                     val env = ambiguousFailureEnvelope(err, "升级请求结果未确认，请先刷新核对套餐状态")
-                    idempotency.recordOutcome("upgrade", tierId, false, env, ambiguous = true)
-                    setErrorIfLatest(
-                        opId,
-                        op,
-                        env,
-                        BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh),
-                    )
+                    idempotency.recordOutcome("upgrade", tierId, false, env, ambiguous = true, subjectKey = subjectKey)
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        setErrorIfLatest(
+                            opId,
+                            op,
+                            env,
+                            BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh),
+                            subject = effectiveSubject,
+                        )
+                    }
                 }
         } finally {
-            dialogSubmitting = false
+            if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
         }
     }
 
     suspend fun executeTopUp(
         amountUsd: Double,
         pinnedKey: String? = null,
+        subject: BillingSubjectIdentity? = lastObservedSubject,
     ) {
         if (dialogSubmitting) return
-        val opId = beginOperation()
         val target = String.format(Locale.ROOT, "%.2f", amountUsd)
-        val key = pinnedKey ?: idempotency.keyFor("charge", target)
-        val op = AccountPlanOperation.TopUp(amountUsd, key)
+        val liveSubject = lastObservedSubject
+        val effectiveSubject = subject ?: liveSubject
+        val capturedEpoch = subjectEpoch
+        val subjectKey = effectiveSubject?.storageKey().orEmpty()
+        val subjectMismatch =
+            effectiveSubject == null ||
+                liveSubject == null ||
+                (subject != null && subject != liveSubject)
+        if (subjectMismatch) {
+            showTopUpDialog = false
+            rejectStaleSubjectWrite(beginOperation(), AccountPlanOperation.TopUp(amountUsd, pinnedKey.orEmpty(), effectiveSubject))
+            return
+        }
+        val existingChargeId = idempotency.pendingChargeIdFor("charge", target, subjectKey = subjectKey)
+        if (existingChargeId != null) {
+            showTopUpDialog = false
+            pollCharge(existingChargeId, effectiveSubject)
+            return
+        }
+        val opId = beginOperation()
+        val key = pinnedKey ?: idempotency.keyFor("charge", target, subjectKey = subjectKey)
+        val op = AccountPlanOperation.TopUp(amountUsd, key, effectiveSubject)
+        activeSubmitOpId = opId
         dialogSubmitting = true
         try {
             actions
                 .startTopUp(amountUsd, key)
                 .onSuccess { res ->
-                    dialogSubmitting = false
-                    showTopUpDialog = false
+                    if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        showTopUpDialog = false
+                    }
                     if (res.error != null) {
                         val echoedKey = res.idempotencyKey?.takeIf(String::isNotBlank) ?: key
-                        val opWithKey = AccountPlanOperation.TopUp(amountUsd, echoedKey)
+                        val opWithKey = AccountPlanOperation.TopUp(amountUsd, echoedKey, effectiveSubject)
                         val isAmbiguous =
                             res.error.policy.ambiguousMidPoll ||
-                                res.error.code.equals("internal_error", ignoreCase = true)
+                                res.error.code.lowercase() in ambiguousBillingErrorCodes
                         val isSafeServerRetry = !isAmbiguous && res.error.policy.reuseIdempotencyKey
                         when {
                             isSafeServerRetry -> {
@@ -745,13 +1747,18 @@ internal class AccountPlanOperationController(
                                     error = res.error,
                                     ambiguous = false,
                                     echoedKey = echoedKey,
+                                    subjectKey = subjectKey,
                                 )
-                                setErrorIfLatest(
-                                    opId,
-                                    opWithKey,
-                                    res.error,
-                                    BoundRetryAction.SafeRetryIdempotentWrite(opWithKey),
-                                )
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    setErrorIfLatest(
+                                        opId,
+                                        opWithKey,
+                                        res.error,
+                                        BoundRetryAction.SafeRetryIdempotentWrite(opWithKey),
+                                        retryAtElapsedMs = computeRetryAtElapsedMs(res.error, clockMs()),
+                                        subject = effectiveSubject,
+                                    )
+                                }
                             }
                             isAmbiguous -> {
                                 idempotency.recordOutcome(
@@ -761,13 +1768,17 @@ internal class AccountPlanOperationController(
                                     error = res.error,
                                     ambiguous = true,
                                     echoedKey = echoedKey,
+                                    subjectKey = subjectKey,
                                 )
-                                setErrorIfLatest(
-                                    opId,
-                                    opWithKey,
-                                    res.error,
-                                    BoundRetryAction.VerifyReconcile(opWithKey, AccountPlanOperation.Refresh),
-                                )
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    setErrorIfLatest(
+                                        opId,
+                                        opWithKey,
+                                        res.error,
+                                        BoundRetryAction.VerifyReconcile(opWithKey, AccountPlanOperation.Refresh),
+                                        subject = effectiveSubject,
+                                    )
+                                }
                             }
                             else -> {
                                 idempotency.recordOutcome(
@@ -776,81 +1787,228 @@ internal class AccountPlanOperationController(
                                     succeeded = false,
                                     error = res.error,
                                     ambiguous = false,
+                                    subjectKey = subjectKey,
                                 )
-                                setErrorIfLatest(opId, opWithKey, res.error, BoundRetryAction.None)
+                                if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                    setErrorIfLatest(opId, opWithKey, res.error, BoundRetryAction.None, subject = effectiveSubject)
+                                }
                             }
                         }
                     } else {
-                        idempotency.recordOutcome("charge", target, true, null)
-                        res.chargeId?.let { id -> pollCharge(id) }
-                        val preserveError = localBoundError != null
-                        refresh(fallbackMessage = "刷新余额失败", clearPriorError = !preserveError)
+                        val chargeId = res.chargeId?.trim()?.takeIf(String::isNotEmpty)
+                        if (chargeId != null) {
+                            idempotency.recordChargeAccepted(
+                                "charge",
+                                target,
+                                chargeId,
+                                res.idempotencyKey,
+                                subjectKey = subjectKey,
+                            )
+                            pendingChargesVersion++
+                            if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                localChargeStatus =
+                                    BillingChargeStatusResult(
+                                        ok = true,
+                                        chargeId = chargeId,
+                                        status = "pending",
+                                        amountUsd = amountUsd,
+                                    )
+                                localChargeSubject = effectiveSubject
+                                pollCharge(chargeId, effectiveSubject)
+                            }
+                        } else {
+                            val echoedKey = res.idempotencyKey?.takeIf(String::isNotBlank) ?: key
+                            val opWithKey = AccountPlanOperation.TopUp(amountUsd, echoedKey, effectiveSubject)
+                            val env =
+                                BillingEnvelopeError(
+                                    code = "network_error",
+                                    message = "未返回充值单号，无法确认是否扣款。请先查看账单。",
+                                    portalUrl = res.portalUrl,
+                                    policy =
+                                        BillingRefusalPolicy(
+                                            recovery = BillingRecovery.RETRY,
+                                            ambiguousMidPoll = true,
+                                            reuseIdempotencyKey = true,
+                                        ),
+                                )
+                            idempotency.recordOutcome(
+                                action = "charge",
+                                target = target,
+                                succeeded = false,
+                                error = env,
+                                ambiguous = true,
+                                echoedKey = echoedKey,
+                                subjectKey = subjectKey,
+                            )
+                            if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                                setErrorIfLatest(
+                                    opId,
+                                    opWithKey,
+                                    env,
+                                    BoundRetryAction.VerifyReconcile(opWithKey, AccountPlanOperation.Refresh),
+                                    subject = effectiveSubject,
+                                )
+                            }
+                        }
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
-                    dialogSubmitting = false
-                    showTopUpDialog = false
-                    val env = ambiguousFailureEnvelope(err, "充值请求结果未确认，请先刷新核对状态，避免重复扣款")
-                    idempotency.recordOutcome("charge", target, false, env, ambiguous = true)
-                    setErrorIfLatest(
-                        opId,
-                        op,
-                        env,
-                        BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh),
-                    )
+                    if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        showTopUpDialog = false
+                    }
+                    val env = ambiguousFailureEnvelope(err, "无法确认是否扣款。请先查看账单状态。")
+                    idempotency.recordOutcome("charge", target, false, env, ambiguous = true, subjectKey = subjectKey)
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        setErrorIfLatest(
+                            opId,
+                            op,
+                            env,
+                            BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh),
+                            subject = effectiveSubject,
+                        )
+                    }
                 }
         } finally {
-            dialogSubmitting = false
+            if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
         }
     }
 
     suspend fun scheduleTierChange(
         tierId: String?,
         cancel: Boolean,
+        subject: BillingSubjectIdentity? = lastObservedSubject,
     ) {
         if (dialogSubmitting) return
         val opId = beginOperation()
         val op = AccountPlanOperation.ScheduleTierChange(tierId, cancel)
+        val liveSubject = lastObservedSubject
+        val effectiveSubject = subject ?: liveSubject
+        val capturedEpoch = subjectEpoch
+        val subjectMismatch =
+            effectiveSubject == null ||
+                liveSubject == null ||
+                effectiveSubject != liveSubject ||
+                (previewDialogSubject != null && previewDialogSubject != liveSubject)
+        if (subjectMismatch) {
+            previewDialog = null
+            previewDialogSubject = null
+            rejectStaleSubjectWrite(opId, op)
+            return
+        }
+        activeSubmitOpId = opId
         dialogSubmitting = true
         try {
             actions
                 .scheduleTierChange(tierId, cancel)
                 .onSuccess { res ->
-                    dialogSubmitting = false
-                    previewDialog = null
+                    if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        previewDialog = null
+                        previewDialogSubject = null
+                    }
+                    if (!isCurrentVisit(effectiveSubject, capturedEpoch)) return@onSuccess
                     if (res.error != null) {
-                        setErrorIfLatest(opId, op, res.error, nonIdempotentWriteEnvelopeErrorRetry(op, res.error))
+                        setErrorIfLatest(
+                            opId,
+                            op,
+                            res.error,
+                            nonIdempotentWriteEnvelopeErrorRetry(op, res.error),
+                            retryAtElapsedMs = computeRetryAtElapsedMs(res.error, clockMs()),
+                            subject = effectiveSubject,
+                        )
                     } else {
                         refresh(fallbackMessage = "刷新订阅状态失败")
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
+                    if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
+                    if (isCurrentVisit(effectiveSubject, capturedEpoch)) {
+                        previewDialog = null
+                        previewDialogSubject = null
+                        val env = ambiguousFailureEnvelope(err, "预约套餐变更结果未确认，请先刷新核对状态")
+                        setErrorIfLatest(
+                            opId,
+                            op,
+                            env,
+                            BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh),
+                            subject = effectiveSubject,
+                        )
+                    }
+                }
+        } finally {
+            if (activeSubmitOpId == opId && subjectEpoch == capturedEpoch) dialogSubmitting = false
+        }
+    }
+
+    suspend fun confirmResumeSubscription(
+        currentSubscription: SubscriptionStateSnapshot?,
+        subject: BillingSubjectIdentity =
+            BillingSubjectIdentity(
+                serverLabel = null,
+                serverUserId = null,
+                orgId = currentSubscription?.orgId?.trim()?.takeIf(String::isNotEmpty),
+                orgName = currentSubscription?.orgName?.trim()?.takeIf(String::isNotEmpty),
+            ),
+    ) {
+        if (dialogSubmitting) return
+        val expected = resumeConfirmDialog ?: return
+        val live = buildResumeSubscriptionTarget(currentSubscription, subject)
+        if (live == null || live != expected) {
+            resumeConfirmDialog = null
+            val opId = beginOperation()
+            val env =
+                BillingEnvelopeError(
+                    code = "stale_target",
+                    message = "订阅预约状态已变化，未提交更改，请刷新核对当前方案",
+                    policy = BillingRefusalPolicy(BillingRecovery.RETRY),
+                )
+            setErrorIfLatest(opId, AccountPlanOperation.Refresh, env, BoundRetryAction.RetryRead(AccountPlanOperation.Refresh))
+            return
+        }
+        val opId = beginOperation()
+        val op = AccountPlanOperation.ResumeSubscription
+        dialogSubmitting = true
+        try {
+            actions
+                .resumeSubscription()
+                .onSuccess { res ->
                     dialogSubmitting = false
-                    previewDialog = null
-                    val env = ambiguousFailureEnvelope(err, "预约套餐变更结果未确认，请先刷新核对状态")
+                    resumeConfirmDialog = null
+                    if (res.error != null) {
+                        setErrorIfLatest(
+                            opId,
+                            op,
+                            res.error,
+                            nonIdempotentWriteEnvelopeErrorRetry(op, res.error),
+                            retryAtElapsedMs = computeRetryAtElapsedMs(res.error, clockMs()),
+                        )
+                    } else {
+                        val originalTierId = expected.currentTierId?.trim()?.takeIf(String::isNotEmpty)
+                        activeResumeVerification =
+                            originalTierId?.let {
+                                PendingResumeVerification(
+                                    subject = expected.subject,
+                                    originalTierId = it,
+                                    pendingKind = expected.pendingKind,
+                                    pendingTargetTierId = expected.pendingTargetTierId,
+                                    pendingTargetTierName = expected.pendingTargetTierName,
+                                    confirmed = false,
+                                )
+                            }
+                        resumeVerificationOutcome = ResumeVerificationOutcome.UNCONFIRMED
+                        refresh(fallbackMessage = "已提交恢复请求，刷新订阅状态失败", clearPriorError = false)
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    dialogSubmitting = false
+                    resumeConfirmDialog = null
+                    val env = ambiguousFailureEnvelope(err, "恢复订阅结果未确认，请先刷新核对当前方案状态")
                     setErrorIfLatest(opId, op, env, BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh))
                 }
         } finally {
             dialogSubmitting = false
         }
-    }
-
-    suspend fun resumeSubscription() {
-        val opId = beginOperation()
-        val op = AccountPlanOperation.ResumeSubscription
-        actions
-            .resumeSubscription()
-            .onSuccess { res ->
-                if (res.error != null) {
-                    setErrorIfLatest(opId, op, res.error, nonIdempotentWriteEnvelopeErrorRetry(op, res.error))
-                } else {
-                    refresh(fallbackMessage = "刷新订阅状态失败")
-                }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                val env = ambiguousFailureEnvelope(err, "撤销预约变更结果未确认，请先刷新核对状态")
-                setErrorIfLatest(opId, op, env, BoundRetryAction.VerifyReconcile(op, AccountPlanOperation.Refresh))
-            }
     }
 
     suspend fun updateAutoReload(
@@ -923,13 +2081,24 @@ internal class AccountPlanOperationController(
 
     suspend fun retry(boundError: BoundBillingError) {
         if (boundError.operationId != 0L && boundError.operationId != localBoundError?.operationId) return
+        if (boundError.retryAtElapsedMs != null && clockMs() < boundError.retryAtElapsedMs) return
         when (val action = boundError.retryAction) {
             BoundRetryAction.None -> Unit
             is BoundRetryAction.RetryRead -> dispatchRead(action.operation)
             is BoundRetryAction.SafeRetryIdempotentWrite ->
                 when (val op = action.operation) {
-                    is AccountPlanOperation.TopUp -> executeTopUp(op.amountUsd, pinnedKey = op.idempotencyKey)
-                    is AccountPlanOperation.UpgradeTier -> executeUpgrade(op.tierId, pinnedKey = op.idempotencyKey)
+                    is AccountPlanOperation.TopUp ->
+                        if (op.subject == null || lastObservedSubject == null || op.subject != lastObservedSubject) {
+                            rejectStaleSubjectWrite(beginOperation(), op)
+                        } else {
+                            executeTopUp(op.amountUsd, pinnedKey = op.idempotencyKey, subject = op.subject)
+                        }
+                    is AccountPlanOperation.UpgradeTier ->
+                        if (op.subject == null || lastObservedSubject == null || op.subject != lastObservedSubject) {
+                            rejectStaleSubjectWrite(beginOperation(), op)
+                        } else {
+                            executeUpgrade(op.tierId, pinnedKey = op.idempotencyKey, subject = op.subject)
+                        }
                     else -> Unit
                 }
             is BoundRetryAction.VerifyReconcile -> dispatchRead(action.verifyOperation)
@@ -942,7 +2111,7 @@ internal class AccountPlanOperationController(
             is AccountPlanOperation.PreviewTier -> previewTier(operation.tierId)
             is AccountPlanOperation.PollCharge -> pollCharge(operation.chargeId)
             is AccountPlanOperation.OpenPortal -> openPortal(operation.rawUrl)
-            AccountPlanOperation.ReconnectServer -> reconnectServer()
+            AccountPlanOperation.ReconnectNous -> reconnectNous()
             AccountPlanOperation.SignInNous -> signInNous()
             AccountPlanOperation.RequestStepUp -> requestStepUp()
             else -> Unit
@@ -960,11 +2129,40 @@ internal fun AccountPlanScreen(
     SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    val controller = remember(actions) { AccountPlanOperationController(actions) }
+    val context = LocalContext.current
+    val pendingStore = remember(context) { BillingPendingVerificationStore(context) }
+    val controller =
+        remember(actions, pendingStore) {
+            val coordinator =
+                BillingIdempotencyCoordinator(
+                    onChanged = { snapshot -> pendingStore.save(snapshot) },
+                ).apply {
+                    restorePendingSnapshot(pendingStore.load())
+                }
+            AccountPlanOperationController(actions, coordinator)
+        }
+
+    val subject = state.billingSubjectIdentity()
+
+    DisposableEffect(controller) {
+        onDispose { controller.cancelStepUp() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        controller.onLifecyclePause()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch { controller.verifyOnReturnToSameSubject(subject) }
+    }
+    LaunchedEffect(state.overview.subscription, subject) {
+        controller.reconcileObservedSubscription(state.overview.subscription, subject)
+    }
 
     BackHandler(enabled = LocalPaneBackEnabled.current, onBack = onBack)
-    val effectiveBoundError = controller.effectiveBoundError(state)
-    val effectiveStepUp = controller.localStepUp ?: state.activeStepUp
+    val effectiveBoundError = controller.effectiveBoundError(state, subject)
+    val subjectPendingCharges = controller.pendingChargesForSubject(subject)
+    val effectiveCharge =
+        controller.localChargeStatus?.takeIf { controller.localChargeSubject == subject }
+            ?: subjectPendingCharges.lastOrNull()
     val showInitialShimmer = state.loading && !state.initialized
 
     Column(
@@ -1002,20 +2200,39 @@ internal fun AccountPlanScreen(
                     )
                 }
 
-                val pendingStepUp =
-                    effectiveStepUp?.takeIf {
-                        !it.granted && (!it.userCode.isNullOrBlank() || !it.verificationUrl.isNullOrBlank())
-                    }
-                pendingStepUp?.let { step ->
+                if (controller.stepUpInProgress) {
                     BillingStepUpCard(
-                        stepUp = step,
+                        verification = controller.activeStepUpVerification,
                         onOpenVerification = {
-                            scope.launch { controller.openPortal(step.verificationUrl ?: step.portalUrl) }
+                            scope.launch { controller.openStepUpVerificationUrl() }
                         },
-                        onRefreshAfterVerify = {
-                            controller.clearStepUp()
-                            scope.launch { controller.refresh(fallbackMessage = "刷新验证状态失败") }
+                        onCancel = { controller.cancelStepUp() },
+                    )
+                }
+
+                controller.activeUpgradeReceipt?.takeIf { it.subject == subject }?.let { receipt ->
+                    SubscriptionUpgradeReceiptCard(
+                        receipt = receipt,
+                        onOpenPortal = {
+                            scope.launch {
+                                controller.openPortal(
+                                    rawUrl = receipt.recoveryUrl ?: state.overview.portal.portalUrl,
+                                    subject = subject,
+                                    tierId = receipt.targetTierId,
+                                )
+                            }
                         },
+                        onRefresh = { scope.launch { controller.refresh() } },
+                        onDismiss = { controller.clearUpgradeReceipt() },
+                    )
+                }
+
+                controller.activeResumeVerification?.takeIf { it.subject == subject }?.let { pending ->
+                    ResumeVerificationCard(
+                        pending = pending,
+                        outcome = controller.resumeVerificationOutcome ?: ResumeVerificationOutcome.UNCONFIRMED,
+                        onRefresh = { scope.launch { controller.refresh() } },
+                        onDismiss = { controller.clearResumeVerification() },
                     )
                 }
 
@@ -1024,11 +2241,17 @@ internal fun AccountPlanScreen(
                         boundError = boundError,
                         onLogin = { scope.launch { controller.signInNous() } },
                         onOpenPortal = {
-                            scope.launch { controller.openPortal(boundError.error.portalUrl ?: state.overview.portal.portalUrl) }
+                            scope.launch {
+                                controller.openPortal(
+                                    rawUrl = boundError.error.portalUrl ?: state.overview.portal.portalUrl,
+                                    subject = subject,
+                                    chargeId = pendingPortalChargeId(effectiveCharge),
+                                )
+                            }
                         },
-                        onReconnect = { scope.launch { controller.reconnectServer() } },
+                        onReconnect = { scope.launch { controller.reconnectNous() } },
                         onRetry = { scope.launch { controller.retry(boundError) } },
-                        onStepUp = { scope.launch { controller.requestStepUp() } },
+                        onStepUp = { controller.launchStepUp(scope) },
                     )
                 }
 
@@ -1043,63 +2266,100 @@ internal fun AccountPlanScreen(
                             overview = state.overview,
                             displayName = state.accountDisplayName,
                             email = state.accountEmail,
+                            serverLabel = state.serverLabel,
                             onSignIn = { scope.launch { controller.signInNous() } },
                             onSignOutCurrentServer = { controller.openSignOutDialog() },
-                            onOpenPortal = { scope.launch { controller.openPortal(state.overview.portal.portalUrl) } },
+                            onOpenPortal = {
+                                scope.launch {
+                                    controller.openPortal(state.overview.portal.portalUrl, subject = subject)
+                                }
+                            },
                         )
 
-                        state.overview.freeTier?.takeIf { it.active || it.welcomeTrial }?.let { freeTier ->
+                        if (state.overview.isFreeTierAccount) {
+                            val freeTier =
+                                state.overview.freeTier
+                                    ?: FreeTierStatusSnapshot(
+                                        supported = true,
+                                        active = true,
+                                        nudgeText =
+                                            state.overview.billing
+                                                ?.freeTierModel
+                                                ?.let { "当前体验模型: $it" },
+                                    )
                             FreeTierStatusCard(
                                 freeTier = freeTier,
                                 onUpgradeOrClaim = {
                                     if (!freeTier.portalUrl.isNullOrBlank()) {
-                                        scope.launch { controller.openPortal(freeTier.portalUrl) }
+                                        scope.launch { controller.openPortal(freeTier.portalUrl, subject = subject) }
                                     } else {
                                         scope.launch { controller.provisionFreeTier() }
                                     }
                                 },
                             )
+                        } else {
+                            state.overview.freeTier?.takeIf { it.active || it.welcomeTrial }?.let { freeTier ->
+                                FreeTierStatusCard(
+                                    freeTier = freeTier,
+                                    onUpgradeOrClaim = {
+                                        if (!freeTier.portalUrl.isNullOrBlank()) {
+                                            scope.launch { controller.openPortal(freeTier.portalUrl, subject = subject) }
+                                        } else {
+                                            scope.launch { controller.provisionFreeTier() }
+                                        }
+                                    },
+                                )
+                            }
+
+                            UsageBarsAndWindowsCard(
+                                usage = state.overview.usage,
+                                keepGoingOnCredits = state.overview.billing?.keepGoingOnCredits,
+                                busy = state.busyAction != null,
+                                onToggleKeepGoing = { enabled ->
+                                    scope.launch { controller.updateKeepGoing(enabled) }
+                                },
+                            )
+
+                            BillingControlsCard(
+                                billing = state.overview.billing,
+                                activeCharge = effectiveCharge,
+                                pendingCharges = subjectPendingCharges,
+                                busy = state.busyAction != null,
+                                onTopUp = { controller.openTopUpDialog() },
+                                onEditAutoReload = { controller.openAutoReloadDialog() },
+                                onOpenPortal = {
+                                    scope.launch {
+                                        controller.openPortal(
+                                            rawUrl = state.overview.billing?.portalUrl ?: state.overview.portal.portalUrl,
+                                            subject = subject,
+                                            chargeId = pendingPortalChargeId(effectiveCharge),
+                                        )
+                                    }
+                                },
+                                onPollCharge = { chargeId ->
+                                    scope.launch { controller.pollCharge(chargeId, subject) }
+                                },
+                            )
+
+                            SubscriptionPlansCard(
+                                subscription = state.overview.subscription,
+                                busy = state.busyAction != null,
+                                onPreviewTier = { tierId ->
+                                    scope.launch { controller.previewTier(tierId, subject) }
+                                },
+                                onRequestResumeSubscription = { subscription ->
+                                    controller.openResumeDialog(subscription, subject)
+                                },
+                                onManageInPortal = {
+                                    scope.launch {
+                                        controller.openPortal(
+                                            rawUrl = state.overview.subscription?.portalUrl ?: state.overview.portal.portalUrl,
+                                            subject = subject,
+                                        )
+                                    }
+                                },
+                            )
                         }
-
-                        UsageBarsAndWindowsCard(
-                            usage = state.overview.usage,
-                            keepGoingOnCredits = state.overview.billing?.keepGoingOnCredits,
-                            busy = state.busyAction != null,
-                            onToggleKeepGoing = { enabled ->
-                                scope.launch { controller.updateKeepGoing(enabled) }
-                            },
-                        )
-
-                        BillingControlsCard(
-                            billing = state.overview.billing,
-                            activeCharge = state.activeChargeStatus,
-                            onTopUp = { controller.openTopUpDialog() },
-                            onEditAutoReload = { controller.openAutoReloadDialog() },
-                            onOpenPortal = {
-                                scope.launch {
-                                    controller.openPortal(state.overview.billing?.portalUrl ?: state.overview.portal.portalUrl)
-                                }
-                            },
-                            onPollCharge = { chargeId ->
-                                scope.launch { controller.pollCharge(chargeId) }
-                            },
-                        )
-
-                        SubscriptionPlansCard(
-                            subscription = state.overview.subscription,
-                            busy = state.busyAction != null,
-                            onPreviewTier = { tierId ->
-                                scope.launch { controller.previewTier(tierId) }
-                            },
-                            onResumeSubscription = {
-                                scope.launch { controller.resumeSubscription() }
-                            },
-                            onManageInPortal = {
-                                scope.launch {
-                                    controller.openPortal(state.overview.subscription?.portalUrl ?: state.overview.portal.portalUrl)
-                                }
-                            },
-                        )
                     }
                 }
 
@@ -1116,16 +2376,42 @@ internal fun AccountPlanScreen(
             preview = preview,
             submitting = controller.dialogSubmitting,
             onDismiss = { controller.dismissPreviewDialog() },
-            onConfirmUpgrade = { targetId -> scope.launch { controller.executeUpgrade(targetId) } },
-            onScheduleDowngrade = { targetId -> scope.launch { controller.scheduleTierChange(targetId, cancel = false) } },
+            onConfirmUpgrade = { targetId ->
+                scope.launch {
+                    controller.executeUpgrade(targetId, subject = controller.previewDialogSubject ?: subject)
+                }
+            },
+            onScheduleDowngrade = { targetId ->
+                scope.launch {
+                    controller.scheduleTierChange(targetId, cancel = false, subject = controller.previewDialogSubject ?: subject)
+                }
+            },
+        )
+    }
+
+    controller.resumeConfirmDialog?.let { target ->
+        HermesConfirmDialog(
+            title = resumeSubscriptionDialogTitle(target),
+            impact = resumeSubscriptionImpact(target),
+            confirmLabel = if (controller.dialogSubmitting) "提交中…" else "确认恢复续费",
+            cancelLabel = "取消",
+            confirmEnabled = !controller.dialogSubmitting,
+            onConfirm = { scope.launch { controller.confirmResumeSubscription(state.overview.subscription, subject) } },
+            onDismiss = { controller.dismissResumeDialog() },
+            properties =
+                DialogProperties(
+                    dismissOnBackPress = !controller.dialogSubmitting,
+                    dismissOnClickOutside = !controller.dialogSubmitting,
+                ),
         )
     }
 
     if (controller.showTopUpDialog) {
         OneTimeTopUpDialog(
+            billing = state.overview.billing,
             submitting = controller.dialogSubmitting,
             onDismiss = { controller.dismissTopUpDialog() },
-            onConfirm = { amount -> scope.launch { controller.executeTopUp(amount) } },
+            onConfirm = { amount -> scope.launch { controller.executeTopUp(amount, subject = subject) } },
         )
     }
 
@@ -1220,17 +2506,29 @@ private fun NousAccountHeaderCard(
     overview: AccountPlanOverview,
     displayName: String?,
     email: String?,
+    serverLabel: String?,
     onSignIn: () -> Unit,
     onSignOutCurrentServer: () -> Unit,
     onOpenPortal: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val portal = overview.portal
+    val isFreeTier = overview.isFreeTierAccount
+    val isNousLoggedIn = overview.isNousLoggedIn
+    val resolvedName =
+        overview.billing?.orgName?.takeIf(String::isNotBlank)
+            ?: overview.subscription?.orgName?.takeIf(String::isNotBlank)
+            ?: displayName?.takeIf { isNousLoggedIn && it.isNotBlank() }
     val statusBadge =
         when {
-            portal.freeTier -> "Free 试用" to HermesBadgeTone.Tertiary
-            portal.loggedIn -> (overview.usage.planName ?: "已登录 Nous") to HermesBadgeTone.Primary
+            isFreeTier -> "Free 试用" to HermesBadgeTone.Tertiary
+            isNousLoggedIn -> (overview.usage.planName ?: "已登录 Nous") to HermesBadgeTone.Primary
             else -> "未登录" to HermesBadgeTone.Neutral
+        }
+    val headingText =
+        when {
+            isFreeTier -> "Nous 免费体验账号"
+            !isNousLoggedIn -> "未连接 Nous 账号"
+            else -> resolvedName ?: "Nous 账号"
         }
     Column(
         modifier =
@@ -1248,15 +2546,24 @@ private fun NousAccountHeaderCard(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = displayName?.takeIf(String::isNotBlank) ?: if (portal.freeTier) "Nous 免费体验账号" else "Nous 账号",
+                    text = headingText,
                     style = MaterialTheme.typography.titleMedium,
                     color = scheme.onSurface,
                 )
-                email?.takeIf(String::isNotBlank)?.let { addr ->
-                    Text(addr, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                if (isFreeTier) {
+                    overview.billing?.freeTierModel?.takeIf(String::isNotBlank)?.let { model ->
+                        Text("体验模型: $model", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
+                } else if (isNousLoggedIn) {
+                    email?.takeIf(String::isNotBlank)?.let { addr ->
+                        Text(addr, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
+                    overview.usage.renewsDisplay?.let { renew ->
+                        Text("续费 / 重置: $renew", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
                 }
-                overview.usage.renewsDisplay?.let { renew ->
-                    Text("续费 / 重置: $renew", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                serverLabel?.takeIf(String::isNotBlank)?.let { label ->
+                    Text("当前服务器: $label", fontSize = 11.sp, color = scheme.onSurfaceVariant)
                 }
             }
             HermesTonalBadge(text = statusBadge.first, tone = statusBadge.second, tabular = false)
@@ -1265,9 +2572,9 @@ private fun NousAccountHeaderCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (!portal.loggedIn || portal.freeTier) {
+            if (!isNousLoggedIn || isFreeTier) {
                 HermesButton(
-                    text = if (portal.freeTier) "登录正式账号" else "登录 Nous",
+                    text = if (isFreeTier) "登录正式账号" else "登录 Nous",
                     onClick = onSignIn,
                     style = HermesButtonStyle.Primary,
                 )
@@ -1462,6 +2769,7 @@ private fun DollarUsageBarRow(
 private fun localizeChargeStatus(raw: String?): String =
     when (raw?.trim()?.lowercase()) {
         null, "", "pending", "processing" -> "处理中"
+        "settled" -> "已入账"
         "succeeded", "paid", "complete", "completed" -> "已完成"
         "failed", "error" -> "失败"
         "canceled", "cancelled" -> "已取消"
@@ -1473,12 +2781,15 @@ private fun localizeChargeStatus(raw: String?): String =
 private fun BillingControlsCard(
     billing: BillingStateSnapshot?,
     activeCharge: BillingChargeStatusResult?,
+    pendingCharges: List<BillingChargeStatusResult> = emptyList(),
+    busy: Boolean,
     onTopUp: () -> Unit,
     onEditAutoReload: () -> Unit,
     onOpenPortal: () -> Unit,
     onPollCharge: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val capability = resolveBillingChargeCapability(billing)
     Column(
         modifier =
             Modifier
@@ -1491,8 +2802,15 @@ private fun BillingControlsCard(
         Text("充值、自动续充与月度上限", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
 
         billing?.monthlySpend?.let { spend ->
-            val spentText = spend.currentMonthSpendUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "暂无"
-            val capText = spend.monthlyCapUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "未设上限"
+            val spentText =
+                spend.spentDisplay?.takeIf(String::isNotBlank)
+                    ?: spend.currentMonthSpendUsd?.let { String.format(Locale.ROOT, "$%.2f", it) }
+                    ?: "暂无"
+            val baseCap =
+                spend.limitDisplay?.takeIf(String::isNotBlank)
+                    ?: spend.monthlyCapUsd?.let { String.format(Locale.ROOT, "$%.2f", it) }
+                    ?: "未设上限"
+            val capText = if (spend.isDefaultCeiling) "$baseCap（默认上限）" else baseCap
             Text("当月消费: $spentText · 月度支出上限: $capText", style = MaterialTheme.typography.bodySmall, color = scheme.onSurface)
             spend.capProgressFraction?.let { frac ->
                 LinearProgressIndicator(
@@ -1503,14 +2821,12 @@ private fun BillingControlsCard(
             }
         }
 
-        billing?.paymentMethod?.let { pm ->
-            val label =
-                if (pm.hasPaymentMethod && pm.last4 != null) {
-                    "支付方式: ${pm.brand ?: "银行卡"} •••• ${pm.last4}"
-                } else {
-                    "尚未绑定支付方式（需在 Nous Portal 添加）"
-                }
-            Text(label, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        if (billing != null) {
+            Text(
+                text = formatPaymentMethodLabel(billing.paymentMethod),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
         }
 
         billing?.autoReload?.let { reload ->
@@ -1525,27 +2841,55 @@ private fun BillingControlsCard(
             Text(desc, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
 
-        activeCharge?.let { charge ->
-            Row(
+        if (!capability.canChargeInApp && capability.reason != null) {
+            Text(
+                text = capability.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+
+        val displayedCharges =
+            buildList {
+                activeCharge?.let(::add)
+                for (pending in pendingCharges) {
+                    if (none { it.chargeId == pending.chargeId }) add(pending)
+                }
+            }
+        displayedCharges.forEach { charge ->
+            val amountLabel = charge.amountUsd?.let { String.format(Locale.ROOT, "$%.2f · ", it) }.orEmpty()
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(scheme.surfaceContainer)
                         .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = "最近充值状态: ${localizeChargeStatus(charge.status)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurface,
-                )
-                if (charge.status == "pending") {
-                    HermesButton(
-                        text = "查询状态",
-                        onClick = { onPollCharge(charge.chargeId) },
-                        style = HermesButtonStyle.Text,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "充值状态: $amountLabel${localizeChargeStatus(charge.status)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurface,
+                    )
+                    if (!isTerminalChargeStatus(charge.status) || charge.error != null) {
+                        HermesButton(
+                            text = "查询状态",
+                            onClick = { onPollCharge(charge.chargeId) },
+                            style = HermesButtonStyle.Text,
+                        )
+                    }
+                }
+                if (isChargeFailedStatus(charge.status)) {
+                    Text(
+                        text = localizeChargeFailureReason(charge.reason),
+                        fontSize = 11.sp,
+                        color = scheme.error,
                     )
                 }
             }
@@ -1558,11 +2902,13 @@ private fun BillingControlsCard(
             HermesButton(
                 text = "一次性充值",
                 onClick = onTopUp,
+                enabled = capability.canChargeInApp && !busy,
                 style = HermesButtonStyle.Primary,
             )
             HermesButton(
                 text = "自动充值设置",
                 onClick = onEditAutoReload,
+                enabled = capability.canChargeInApp && !busy,
                 style = HermesButtonStyle.Tonal,
             )
             HermesButton(
@@ -1579,10 +2925,11 @@ private fun SubscriptionPlansCard(
     subscription: SubscriptionStateSnapshot?,
     busy: Boolean,
     onPreviewTier: (String) -> Unit,
-    onResumeSubscription: () -> Unit,
+    onRequestResumeSubscription: (SubscriptionStateSnapshot?) -> Unit,
     onManageInPortal: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val canResume = buildResumeSubscriptionTarget(subscription) != null
     Column(
         modifier =
             Modifier
@@ -1618,7 +2965,7 @@ private fun SubscriptionPlansCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "已预约变更: ${pending.targetTierName ?: pending.kind}",
+                        text = pendingChangeBannerTitle(pending),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = LocalHermesSemanticColors.current.onWarningContainer,
@@ -1632,10 +2979,10 @@ private fun SubscriptionPlansCard(
                     }
                 }
                 HermesButton(
-                    text = "撤销变更",
-                    onClick = onResumeSubscription,
+                    text = pendingChangeActionLabel(pending),
+                    onClick = { onRequestResumeSubscription(subscription) },
                     style = HermesButtonStyle.Tonal,
-                    enabled = !busy,
+                    enabled = canResume && !busy,
                 )
             }
         }
@@ -1702,11 +3049,187 @@ private fun SubscriptionPlansCard(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+internal fun upgradeReceiptDisplayState(receipt: SubscriptionUpgradeReceipt): Pair<String, Boolean> {
+    val bodyMessage =
+        if (receipt.confirmedBySubscriptionState &&
+            (
+                receipt.outcome == SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION ||
+                    receipt.outcome == SubscriptionUpgradeOutcomeKind.UNCONFIRMED
+            )
+        ) {
+            val label = receipt.targetTierName?.takeIf(String::isNotBlank) ?: receipt.targetTierId
+            "已确认当前方案为 $label。"
+        } else {
+            receipt.message
+        }
+    val showPortalVerify =
+        !receipt.confirmedBySubscriptionState &&
+            receipt.recoveryUrl != null &&
+            (
+                receipt.outcome == SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION ||
+                    receipt.outcome == SubscriptionUpgradeOutcomeKind.PAYMENT_FAILED
+            )
+    return bodyMessage to showPortalVerify
+}
+
+@Composable
+private fun SubscriptionUpgradeReceiptCard(
+    receipt: SubscriptionUpgradeReceipt,
+    onOpenPortal: () -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val needsAttention =
+        !receipt.confirmedBySubscriptionState &&
+            (
+                receipt.outcome == SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION ||
+                    receipt.outcome == SubscriptionUpgradeOutcomeKind.UNCONFIRMED
+            )
+    val containerColor =
+        when {
+            receipt.confirmedBySubscriptionState -> scheme.primaryContainer.copy(alpha = 0.55f)
+            receipt.outcome == SubscriptionUpgradeOutcomeKind.PAYMENT_FAILED -> semantic.dangerContainer
+            receipt.outcome == SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION ||
+                receipt.outcome == SubscriptionUpgradeOutcomeKind.UNCONFIRMED -> semantic.warningContainer
+            else -> scheme.primaryContainer.copy(alpha = 0.55f)
+        }
+    val contentColor =
+        when {
+            receipt.confirmedBySubscriptionState -> scheme.onPrimaryContainer
+            receipt.outcome == SubscriptionUpgradeOutcomeKind.PAYMENT_FAILED -> semantic.onDangerContainer
+            receipt.outcome == SubscriptionUpgradeOutcomeKind.REQUIRES_ACTION ||
+                receipt.outcome == SubscriptionUpgradeOutcomeKind.UNCONFIRMED -> semantic.onWarningContainer
+            else -> scheme.onPrimaryContainer
+        }
+    val (bodyMessage, showPortalVerify) = upgradeReceiptDisplayState(receipt)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(containerColor)
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = receipt.targetTierName?.takeIf(String::isNotBlank)?.let { "订阅升级回执 · $it" } ?: "订阅升级回执",
+                style = MaterialTheme.typography.titleSmall,
+                color = contentColor,
+            )
+            if (receipt.confirmedBySubscriptionState) {
+                HermesTonalBadge(text = "已确认", tone = HermesBadgeTone.Success, tabular = false)
+            } else if (needsAttention) {
+                HermesTonalBadge(text = "待确认", tone = HermesBadgeTone.Warning, tabular = false)
+            }
+        }
+        Text(
+            text = bodyMessage,
+            style = MaterialTheme.typography.bodySmall,
+            color = contentColor,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (showPortalVerify) {
+                HermesButton(
+                    text = "前往 Portal 完成验证",
+                    onClick = onOpenPortal,
+                    style = HermesButtonStyle.Primary,
+                    leadingIcon = AppIconName.Browser,
+                )
+            }
+            if (!receipt.confirmedBySubscriptionState) {
+                HermesButton(
+                    text = "刷新确认状态",
+                    onClick = onRefresh,
+                    style = HermesButtonStyle.Tonal,
+                )
+            }
+            HermesButton(
+                text = "关闭",
+                onClick = onDismiss,
+                style = HermesButtonStyle.Text,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ResumeVerificationCard(
+    pending: PendingResumeVerification,
+    outcome: ResumeVerificationOutcome,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val confirmed = outcome == ResumeVerificationOutcome.CONFIRMED
+    val containerColor = if (confirmed) scheme.primaryContainer.copy(alpha = 0.55f) else semantic.warningContainer
+    val contentColor = if (confirmed) scheme.onPrimaryContainer else semantic.onWarningContainer
+    val badge =
+        when (outcome) {
+            ResumeVerificationOutcome.CONFIRMED -> "已确认" to HermesBadgeTone.Success
+            ResumeVerificationOutcome.SUBJECT_MISMATCH -> "待核对" to HermesBadgeTone.Neutral
+            ResumeVerificationOutcome.STILL_PENDING,
+            ResumeVerificationOutcome.UNCONFIRMED,
+            -> "待确认" to HermesBadgeTone.Warning
+        }
+    val message =
+        when (outcome) {
+            ResumeVerificationOutcome.CONFIRMED ->
+                "已确认 ${pending.originalTierId} 恢复后续自动续费。"
+            ResumeVerificationOutcome.STILL_PENDING ->
+                "订阅预约仍未清除，尚未确认自动续费已恢复。"
+            ResumeVerificationOutcome.SUBJECT_MISMATCH ->
+                "当前实例、账号或组织已变化，未核验原恢复请求。"
+            ResumeVerificationOutcome.UNCONFIRMED ->
+                "已提交恢复请求，暂未在订阅状态中确认自动续费已恢复。"
+        }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(containerColor)
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("恢复续费核验状态", style = MaterialTheme.typography.titleSmall, color = contentColor)
+            HermesTonalBadge(text = badge.first, tone = badge.second, tabular = false)
+        }
+        Text(text = message, style = MaterialTheme.typography.bodySmall, color = contentColor)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (!confirmed && outcome != ResumeVerificationOutcome.SUBJECT_MISMATCH) {
+                HermesButton(text = "刷新确认状态", onClick = onRefresh, style = HermesButtonStyle.Tonal)
+            }
+            HermesButton(text = "关闭", onClick = onDismiss, style = HermesButtonStyle.Text)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BillingStepUpCard(
-    stepUp: BillingStepUpResult,
+    verification: BillingStepUpVerification?,
     onOpenVerification: () -> Unit,
-    onRefreshAfterVerify: () -> Unit,
+    onCancel: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(
@@ -1723,17 +3246,23 @@ private fun BillingStepUpCard(
             style = MaterialTheme.typography.titleSmall,
             color = scheme.onPrimaryContainer,
         )
-        stepUp.userCode?.let { code ->
+        if (verification == null) {
             Text(
-                text = "验证码: $code",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                text = "正在连接 Nous 验证服务，请稍候…",
+                style = MaterialTheme.typography.bodySmall,
                 color = scheme.onPrimaryContainer,
             )
-        }
-        stepUp.expiresInSeconds?.let { sec ->
+        } else {
+            verification.userCode?.let { code ->
+                Text(
+                    text = "验证码: $code",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.onPrimaryContainer,
+                )
+            }
             Text(
-                text = "请在 ${sec / 60} 分钟内于浏览器中确认授权",
+                text = "请在浏览器中核对并完成授权确认，完成后此页将自动更新。",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onPrimaryContainer,
             )
@@ -1742,7 +3271,7 @@ private fun BillingStepUpCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (!stepUp.verificationUrl.isNullOrBlank() || !stepUp.portalUrl.isNullOrBlank()) {
+            if (verification != null) {
                 HermesButton(
                     text = "打开验证页面",
                     onClick = onOpenVerification,
@@ -1751,8 +3280,8 @@ private fun BillingStepUpCard(
                 )
             }
             HermesButton(
-                text = "已完成，刷新状态",
-                onClick = onRefreshAfterVerify,
+                text = "取消验证",
+                onClick = onCancel,
                 style = HermesButtonStyle.Tonal,
             )
         }
@@ -1770,6 +3299,7 @@ private fun BillingRefusalRecoveryCard(
 ) {
     val error = boundError.error
     val semantic = LocalHermesSemanticColors.current
+    val retryWaitHint = rememberServerRetryHint(boundError.retryAtElapsedMs)
     Column(
         modifier =
             Modifier
@@ -1790,6 +3320,12 @@ private fun BillingRefusalRecoveryCard(
                 fontSize = 11.sp,
                 color = semantic.onDangerContainer,
             )
+        } else if (boundError.isSafeIdempotentWriteRetry) {
+            Text(
+                text = "本次请求未完成；等待结束后可使用原请求重试。",
+                fontSize = 11.sp,
+                color = semantic.onDangerContainer,
+            )
         }
         when (error.policy.recovery) {
             BillingRecovery.LOGIN ->
@@ -1802,11 +3338,12 @@ private fun BillingRefusalRecoveryCard(
                     leadingIcon = AppIconName.Browser,
                 )
             BillingRecovery.RECONNECT ->
-                HermesButton(text = "重新连接服务器", onClick = onReconnect, style = HermesButtonStyle.Primary)
+                HermesButton(text = "重新连接 Nous 授权", onClick = onReconnect, style = HermesButtonStyle.Primary)
             BillingRecovery.RETRY ->
                 retryButtonLabel(boundError)?.let { label ->
                     HermesButton(
-                        text = label,
+                        text = retryWaitHint ?: label,
+                        enabled = retryWaitHint == null,
                         onClick = onRetry,
                         style = HermesButtonStyle.Tonal,
                     )
@@ -1938,12 +3475,19 @@ private fun SubscriptionPreviewDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OneTimeTopUpDialog(
+    billing: BillingStateSnapshot?,
     submitting: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (Double) -> Unit,
 ) {
-    val presets = listOf(10.0, 25.0, 50.0, 100.0)
-    var selectedText by remember { mutableStateOf("25") }
+    val presets = remember(billing) { resolveSelectableChargePresets(billing) }
+    var selectedText by remember(billing) {
+        mutableStateOf(
+            presets.firstOrNull()?.amountUsd?.let(::formatUsdInput)
+                ?: billing?.minChargeUsd?.let(::formatUsdInput)
+                ?: "",
+        )
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     HermesConfirmDialog(
@@ -1951,32 +3495,39 @@ private fun OneTimeTopUpDialog(
         confirmLabel = if (submitting) "提交中…" else "确认充值",
         confirmEnabled = !submitting,
         onConfirm = {
-            val value = selectedText.trim().toDoubleOrNull()
-            if (value == null || !value.isFinite() || value <= 0.0 || value > 10_000.0) {
-                error = "请输入有效的美元充值金额"
+            val validation = validateTopUpAmount(selectedText, billing?.minChargeUsd, billing?.maxChargeUsd)
+            val validAmount = validation.validAmountUsd
+            if (validAmount == null) {
+                error = validation.error ?: "请输入有效的美元充值金额"
                 return@HermesConfirmDialog
             }
-            onConfirm(value)
+            onConfirm(validAmount)
         },
         onDismiss = { if (!submitting) onDismiss() },
         properties = DialogProperties(dismissOnBackPress = !submitting, dismissOnClickOutside = !submitting),
         body = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    presets.forEach { preset ->
-                        val label = "$${preset.toInt()}"
-                        HermesFilterChip(
-                            label = label,
-                            selected = selectedText.toDoubleOrNull() == preset,
-                            enabled = !submitting,
-                            onClick = {
-                                selectedText = preset.toInt().toString()
-                                error = null
-                            },
-                        )
+                Text(
+                    text = formatPaymentMethodLabel(billing?.paymentMethod),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (presets.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        presets.forEach { preset ->
+                            HermesFilterChip(
+                                label = preset.display,
+                                selected = selectedText.trim().removePrefix("$").toDoubleOrNull() == preset.amountUsd,
+                                enabled = !submitting,
+                                onClick = {
+                                    selectedText = formatUsdInput(preset.amountUsd)
+                                    error = null
+                                },
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -1992,6 +3543,21 @@ private fun OneTimeTopUpDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                val minUsd = billing?.minChargeUsd
+                val maxUsd = billing?.maxChargeUsd
+                if (minUsd != null || maxUsd != null) {
+                    val rangeText =
+                        when {
+                            minUsd != null && maxUsd != null -> "允许范围: ${formatUsdDisplay(minUsd)} – ${formatUsdDisplay(maxUsd)}"
+                            minUsd != null -> "最低充值: ${formatUsdDisplay(minUsd)}"
+                            else -> "最高充值: ${formatUsdDisplay(maxUsd!!)}"
+                        }
+                    Text(
+                        text = rangeText,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
