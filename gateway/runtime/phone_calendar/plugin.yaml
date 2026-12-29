@@ -1,0 +1,5 @@
+name: phone_calendar
+version: "1.0.0"
+description: Local Android calendar event and reminder lifecycle tool over loopback bridge.
+provides_tools:
+  - phone_calendar
