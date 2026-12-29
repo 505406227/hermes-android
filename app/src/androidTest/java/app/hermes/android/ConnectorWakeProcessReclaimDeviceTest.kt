@@ -45,15 +45,23 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Android 14+ (API 34+) instrumented end-to-end verification for `#1204` process-kill / `dataSync`
- * quota-exhausted wake recovery using strictly isolated loopback sockets (no external network, no
- * real FCM):
+ * Android 14+ (API 34+) instrumented tests covering **in-process binding reload** and **simulated
+ * API 35+ `dataSync` quota exhaustion** wake recovery against strictly isolated loopback sockets
+ * (no external network):
  * - Loopback `ServerSocket` HTTP/1.1 test double emulating `relay/server.py` wake queueing & 300s
  *   TTL (`POST /devices/{id}/wake` -> `{"hermes_wake":"1","device_id":...}`).
  * - Loopback HTTPS `MockWebServer` emulating `hermes-mobile-app-connector` v2 endpoints for
  *   `POST /devices/{id}/pending`, `POST /devices/{id}/results/{reqId}`, and `GET /requests/{reqId}`.
  * - Real persisted `SharedPreferences` (`ConnectorFgsQuotaStore`, `ConnectorBindingMetadataStore`,
  *   `MobileGrantStore`, `MobileRegistration`, `MobileReceiptLog`) and AndroidKeyStore binding.
+ *
+ * Boundary — these tests do **not** verify:
+ * - OS process kill / reclamation (e.g. `am force-stop` or LMK); reload is simulated in-process by
+ *   clearing `MobileConnectorBackgroundRegistry` in-memory references while keeping disk state.
+ * - Real `WorkManager` scheduling or `MobileConnectorWakeWorker` execution (`RecordingWorkScheduler`
+ *   only captures the enqueued `OneTimeWorkRequest` spec and input data).
+ * - Real FCM push delivery or OS-enforced Android 15+ `dataSync` foreground-service timeout
+ *   callbacks (API 35+ behavior is simulated via `sdkIntProvider = { 35 }`).
  */
 @RunWith(AndroidJUnit4::class)
 class ConnectorWakeProcessReclaimDeviceTest {

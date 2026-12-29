@@ -393,7 +393,7 @@ class AutonomousLongTask300sDeviceTest {
             val totalDurationMs = totalSeconds * 1_000L
             val intervalMs = configuredProgressIntervalMs(totalSeconds)
             val progressEmitted = AtomicInteger(0)
-            val userInteractions = AtomicInteger(0)
+            // Transport/stream-level loopback test: there is no interactive UI surface to count taps.
             val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val terminalText = "长任务在 ${totalSeconds}s 持续进展后自主完成"
             val terminalPayload = terminalReceipt(terminalText, outcome = "completed", assistantRowId = 42L)
@@ -468,7 +468,6 @@ class AutonomousLongTask300sDeviceTest {
                 assertEquals("completed", completion.status)
                 assertEquals(42L, completion.assistantRowId)
                 assertEquals(1, fixture.submitCount.get())
-                assertEquals(0, userInteractions.get())
                 assertTrue("Expected >= 2 forward-progress events", progressEmitted.get() >= 2)
                 assertTrue("Expected elapsed >= ${totalDurationMs}ms, got ${elapsedMs}ms", elapsedMs >= totalDurationMs)
                 assertTrue(turn.streamedText.contains(terminalText))
