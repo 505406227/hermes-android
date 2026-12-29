@@ -62,6 +62,7 @@ internal fun MessagingChannelsScreen(
     client: MessagingChannelsClient,
     profile: String? = null,
     onBack: () -> Unit,
+    beforeWrite: () -> Unit = {},
 ) {
     SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
@@ -141,6 +142,7 @@ internal fun MessagingChannelsScreen(
             client = client,
             platform = editingPlatform,
             profile = profile,
+            beforeWrite = beforeWrite,
             onBack = { selectedPlatformId = null },
             onOpenTelegramQuickSetup = { showTelegramQuickSetup = true },
             onOpenWhatsAppQuickSetup = { showWhatsAppQuickSetup = true },
@@ -153,6 +155,7 @@ internal fun MessagingChannelsScreen(
             TelegramQuickSetupSheet(
                 client = client,
                 profile = profile,
+                beforeWrite = beforeWrite,
                 onDismiss = { showTelegramQuickSetup = false },
                 onCompleted = {
                     banner = "Telegram 快速配置已完成"
@@ -164,6 +167,7 @@ internal fun MessagingChannelsScreen(
             WhatsAppQuickSetupSheet(
                 client = client,
                 profile = profile,
+                beforeWrite = beforeWrite,
                 onDismiss = { showWhatsAppQuickSetup = false },
                 onCompleted = {
                     banner = "WhatsApp 扫码绑定已完成"
@@ -388,6 +392,7 @@ internal fun MessagingChannelsScreen(
         TelegramQuickSetupSheet(
             client = client,
             profile = profile,
+            beforeWrite = beforeWrite,
             onDismiss = { showTelegramQuickSetup = false },
             onCompleted = {
                 banner = "Telegram 快速配置已完成"
@@ -399,6 +404,7 @@ internal fun MessagingChannelsScreen(
         WhatsAppQuickSetupSheet(
             client = client,
             profile = profile,
+            beforeWrite = beforeWrite,
             onDismiss = { showWhatsAppQuickSetup = false },
             onCompleted = {
                 banner = "WhatsApp 扫码绑定已完成"
@@ -448,6 +454,80 @@ internal fun formatMessagingLiveOutcome(
     }
 }
 
+internal fun computeMessagingChannelEnvDiff(
+    fields: List<MessagingEnvField>,
+    initialValues: Map<String, String>,
+    draftValues: Map<String, String>,
+    dirtyKeys: Set<String>,
+    clearedKeys: Set<String>,
+): Pair<Map<String, String>, List<String>> {
+    val envUpdates = LinkedHashMap<String, String>()
+    val clearList = ArrayList<String>()
+    val allKeys = (fields.map { it.key } + draftValues.keys + clearedKeys).distinct()
+    for (key in allKeys) {
+        if (key in clearedKeys) {
+            clearList.add(key)
+            continue
+        }
+        if (key !in dirtyKeys) continue
+        val initial = initialValues[key].orEmpty()
+        val current = draftValues[key].orEmpty()
+        if (current == initial || current.isBlank()) continue
+        envUpdates[key] = current
+    }
+    return envUpdates to clearList
+}
+
+internal fun hasMessagingChannelChanges(
+    envUpdates: Map<String, String>,
+    clearList: List<String>,
+    sentEnabled: Boolean?,
+): Boolean = envUpdates.isNotEmpty() || clearList.isNotEmpty() || sentEnabled != null
+
+internal fun resolveMessagingChannelEnabledPatch(
+    enabledDirty: Boolean,
+    enabled: Boolean,
+): Boolean? = if (enabledDirty) enabled else null
+
+internal data class MessagingChannelRefreshMerge(
+    val nextInitialValues: Map<String, String>,
+    val nextDraftValues: Map<String, String>,
+    val conflictKeys: Set<String>,
+)
+
+internal fun mergeRefreshedMessagingChannelValues(
+    fields: List<MessagingEnvField>,
+    previousInitial: Map<String, String>,
+    currentDraft: Map<String, String>,
+    dirtyKeys: Set<String>,
+    clearedKeys: Set<String>,
+): MessagingChannelRefreshMerge {
+    val nextInitial = LinkedHashMap<String, String>()
+    val nextDraft = LinkedHashMap<String, String>()
+    val conflicts = LinkedHashSet<String>()
+    for (field in fields) {
+        val remote = if (field.isList && field.value != null) field.value else ""
+        val prev = previousInitial[field.key].orEmpty()
+        nextInitial[field.key] = remote
+        val touched = field.key in dirtyKeys || field.key in clearedKeys
+        if (touched) {
+            nextDraft[field.key] = currentDraft[field.key].orEmpty()
+            val userDraftDiffersFromRemote =
+                field.key in clearedKeys || currentDraft[field.key].orEmpty() != remote
+            if (remote != prev && userDraftDiffersFromRemote) {
+                conflicts.add(field.key)
+            }
+        } else {
+            nextDraft[field.key] = remote
+        }
+    }
+    return MessagingChannelRefreshMerge(
+        nextInitialValues = nextInitial,
+        nextDraftValues = nextDraft,
+        conflictKeys = conflicts,
+    )
+}
+
 @Composable
 private fun MessagingPlatformDetailScreen(
     client: MessagingChannelsClient,
@@ -457,10 +537,22 @@ private fun MessagingPlatformDetailScreen(
     onOpenTelegramQuickSetup: () -> Unit,
     onOpenWhatsAppQuickSetup: () -> Unit,
     onUpdated: (String) -> Unit,
+    beforeWrite: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var enabled by remember(platform.id, platform.enabled) { mutableStateOf(platform.enabled) }
+    var enabled by remember(platform.id) { mutableStateOf(platform.enabled) }
+    var lastRemoteEnabled by remember(platform.id) { mutableStateOf(platform.enabled) }
+    var enabledDirty by remember(platform.id) { mutableStateOf(false) }
+    var enabledConflict by remember(platform.id) { mutableStateOf(false) }
+    val initialValues =
+        remember(platform.id) {
+            mutableStateMapOf<String, String>().apply {
+                platform.envVars.forEach { field ->
+                    put(field.key, if (field.isList && field.value != null) field.value else "")
+                }
+            }
+        }
     val draftValues =
         remember(platform.id) {
             mutableStateMapOf<String, String>().apply {
@@ -474,12 +566,111 @@ private fun MessagingPlatformDetailScreen(
                 }
             }
         }
+    val dirtyKeys = remember(platform.id) { mutableStateMapOf<String, Boolean>() }
     val clearedKeys = remember(platform.id) { mutableStateMapOf<String, Boolean>() }
+    var conflictKeys by remember(platform.id) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(platform.id, platform.envVars) {
+        val merged =
+            mergeRefreshedMessagingChannelValues(
+                fields = platform.envVars,
+                previousInitial = initialValues.toMap(),
+                currentDraft = draftValues.toMap(),
+                dirtyKeys = dirtyKeys.filterValues { it }.keys,
+                clearedKeys = clearedKeys.filterValues { it }.keys,
+            )
+        initialValues.clear()
+        initialValues.putAll(merged.nextInitialValues)
+        draftValues.clear()
+        draftValues.putAll(merged.nextDraftValues)
+        conflictKeys = conflictKeys + merged.conflictKeys
+    }
+    LaunchedEffect(platform.id, platform.enabled) {
+        if (!enabledDirty) {
+            enabled = platform.enabled
+            enabledConflict = false
+        } else if (platform.enabled != lastRemoteEnabled && platform.enabled != enabled) {
+            enabledConflict = true
+        }
+        lastRemoteEnabled = platform.enabled
+    }
     var showAdvanced by rememberSaveable(platform.id) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var testResult by remember { mutableStateOf<MessagingPlatformTestResult?>(null) }
     var saveFeedback by remember { mutableStateOf<String?>(null) }
+
+    fun saveChannelConfig() {
+        val (envUpdates, clearList) =
+            computeMessagingChannelEnvDiff(
+                fields = platform.envVars,
+                initialValues = initialValues.toMap(),
+                draftValues = draftValues.toMap(),
+                dirtyKeys = dirtyKeys.filterValues { it }.keys,
+                clearedKeys = clearedKeys.filterValues { it }.keys,
+            )
+        // Upstream messaging.py:1161-62 mutates enabled whenever non-null; omit it unless the switch was toggled.
+        val sentEnabled = resolveMessagingChannelEnabledPatch(enabledDirty = enabledDirty, enabled = enabled)
+        // Upstream messaging.py:1175 triggers online apply on any PUT; skip outbound call on no-op edits.
+        if (!hasMessagingChannelChanges(envUpdates, clearList, sentEnabled)) {
+            saveFeedback = "未检测到需要保存的更改。"
+            error = null
+            return
+        }
+        busy = true
+        error = null
+        saveFeedback = null
+        scope.launch {
+            try {
+                beforeWrite()
+                val res =
+                    client.updatePlatform(
+                        platformId = platform.id,
+                        enabled = sentEnabled,
+                        envUpdates = envUpdates,
+                        clearEnvKeys = clearList,
+                        profile = profile,
+                    )
+                if (!res.ok || res.platform != platform.id) {
+                    error = "服务端未返回明确保存确认，当前草稿已保留，请刷新核对。"
+                    return@launch
+                }
+                val msg =
+                    formatMessagingLiveOutcome(
+                        label = platform.displayTitle,
+                        hotServed = res.hotServed,
+                        liveState = res.liveState,
+                        liveDetail = res.liveDetail,
+                    )
+                envUpdates.forEach { (key, value) -> initialValues[key] = value }
+                clearList.forEach { key ->
+                    initialValues[key] = ""
+                    draftValues[key] = ""
+                }
+                dirtyKeys.clear()
+                clearedKeys.clear()
+                conflictKeys = emptySet()
+                if (sentEnabled != null) {
+                    lastRemoteEnabled = sentEnabled
+                    enabledDirty = false
+                    enabledConflict = false
+                }
+                platform.envVars.forEach { field ->
+                    if (field.isPassword) {
+                        draftValues[field.key] = ""
+                        initialValues[field.key] = ""
+                    }
+                }
+                saveFeedback = msg
+                onUpdated(msg)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "保存渠道配置失败"
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     ProfileSettingsLayout(
         title = platform.displayTitle,
@@ -498,6 +689,51 @@ private fun MessagingPlatformDetailScreen(
             }
         }
         platform.errorMessage?.let { SettingsNoticeCard("最近错误：$it", tone = HermesBadgeTone.Danger) }
+        if (conflictKeys.isNotEmpty() || enabledConflict) {
+            val conflictLabels =
+                buildList {
+                    if (enabledConflict) add("启用开关")
+                    platform.envVars
+                        .filter { it.key in conflictKeys }
+                        .forEach { add(it.prompt.ifBlank { it.key }) }
+                }.joinToString("、")
+            SettingsNoticeCard(
+                text = "远端配置已更新（涉及：$conflictLabels）。未编辑项已同步远端值，当前草稿已保留；请采用远端值或确认覆盖后再保存。",
+                tone = HermesBadgeTone.Warning,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (enabledConflict) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            enabled = lastRemoteEnabled
+                            enabledDirty = false
+                            enabledConflict = false
+                        },
+                    ) {
+                        Text("启用开关采用远端")
+                    }
+                }
+                if (conflictKeys.isNotEmpty()) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            conflictKeys.forEach { key ->
+                                draftValues[key] = initialValues[key].orEmpty()
+                                dirtyKeys.remove(key)
+                                clearedKeys.remove(key)
+                            }
+                            conflictKeys = emptySet()
+                        },
+                    ) {
+                        Text("全部采用远端值")
+                    }
+                }
+            }
+        }
         saveFeedback?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
         error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
         testResult?.let { result ->
@@ -547,11 +783,38 @@ private fun MessagingPlatformDetailScreen(
                 )
             },
             enabled = !busy,
-            onClick = { enabled = !enabled },
+            onClick = {
+                enabled = !enabled
+                enabledDirty = enabled != lastRemoteEnabled
+                if (!enabledDirty) enabledConflict = false
+            },
         )
 
         val primaryFields = platform.envVars.filterNot { it.advanced }
         val advancedFields = platform.envVars.filter { it.advanced }
+
+        val onFieldValueChange: (String, String) -> Unit = { key, next ->
+            draftValues[key] = next
+            dirtyKeys[key] = true
+            if (next.isNotBlank()) clearedKeys.remove(key)
+        }
+        val onFieldToggleClear: (String) -> Unit = { key ->
+            if (clearedKeys[key] == true) {
+                clearedKeys.remove(key)
+                draftValues[key] = initialValues[key].orEmpty()
+                dirtyKeys.remove(key)
+                conflictKeys = conflictKeys - key
+            } else {
+                clearedKeys[key] = true
+                draftValues[key] = ""
+            }
+        }
+        val onAdoptRemoteField: (String) -> Unit = { key ->
+            draftValues[key] = initialValues[key].orEmpty()
+            dirtyKeys.remove(key)
+            clearedKeys.remove(key)
+            conflictKeys = conflictKeys - key
+        }
 
         if (primaryFields.isNotEmpty()) {
             SettingsSectionHeader("基础配置")
@@ -560,19 +823,11 @@ private fun MessagingPlatformDetailScreen(
                     field = field,
                     value = draftValues[field.key].orEmpty(),
                     markedClear = clearedKeys[field.key] == true,
+                    hasConflict = field.key in conflictKeys,
                     enabled = !busy,
-                    onValueChange = {
-                        draftValues[field.key] = it
-                        if (it.isNotBlank()) clearedKeys.remove(field.key)
-                    },
-                    onToggleClear = {
-                        if (clearedKeys[field.key] == true) {
-                            clearedKeys.remove(field.key)
-                        } else {
-                            clearedKeys[field.key] = true
-                            draftValues[field.key] = ""
-                        }
-                    },
+                    onValueChange = { onFieldValueChange(field.key, it) },
+                    onToggleClear = { onFieldToggleClear(field.key) },
+                    onAdoptRemote = { onAdoptRemoteField(field.key) },
                 )
             }
         }
@@ -589,19 +844,11 @@ private fun MessagingPlatformDetailScreen(
                         field = field,
                         value = draftValues[field.key].orEmpty(),
                         markedClear = clearedKeys[field.key] == true,
+                        hasConflict = field.key in conflictKeys,
                         enabled = !busy,
-                        onValueChange = {
-                            draftValues[field.key] = it
-                            if (it.isNotBlank()) clearedKeys.remove(field.key)
-                        },
-                        onToggleClear = {
-                            if (clearedKeys[field.key] == true) {
-                                clearedKeys.remove(field.key)
-                            } else {
-                                clearedKeys[field.key] = true
-                                draftValues[field.key] = ""
-                            }
-                        },
+                        onValueChange = { onFieldValueChange(field.key, it) },
+                        onToggleClear = { onFieldToggleClear(field.key) },
+                        onAdoptRemote = { onAdoptRemoteField(field.key) },
                     )
                 }
             }
@@ -611,51 +858,13 @@ private fun MessagingPlatformDetailScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val hasConflict = conflictKeys.isNotEmpty() || enabledConflict
             HermesButton(
-                text = "保存配置",
+                text = if (hasConflict) "确认覆盖远端并保存" else "保存配置",
+                style = if (hasConflict) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
                 enabled = !busy,
                 modifier = Modifier.weight(1f).testTag("channel-save-btn"),
-                onClick = {
-                    busy = true
-                    error = null
-                    saveFeedback = null
-                    scope.launch {
-                        try {
-                            val envUpdates =
-                                draftValues
-                                    .filterValues { it.isNotBlank() }
-                                    .filterKeys { clearedKeys[it] != true }
-                            val clearList = clearedKeys.filterValues { it }.keys.toList()
-                            val res =
-                                client.updatePlatform(
-                                    platformId = platform.id,
-                                    enabled = enabled,
-                                    envUpdates = envUpdates,
-                                    clearEnvKeys = clearList,
-                                    profile = profile,
-                                )
-                            val msg =
-                                formatMessagingLiveOutcome(
-                                    label = platform.displayTitle,
-                                    hotServed = res.hotServed,
-                                    liveState = res.liveState,
-                                    liveDetail = res.liveDetail,
-                                )
-                            clearedKeys.clear()
-                            platform.envVars.forEach { field ->
-                                if (field.isPassword) draftValues[field.key] = ""
-                            }
-                            saveFeedback = msg
-                            onUpdated(msg)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            error = failure.message ?: "保存渠道配置失败"
-                        } finally {
-                            busy = false
-                        }
-                    }
-                },
+                onClick = { saveChannelConfig() },
             )
             HermesButton(
                 text = "测试连接",
@@ -697,9 +906,11 @@ private fun EnvVarFieldRow(
     field: MessagingEnvField,
     value: String,
     markedClear: Boolean,
+    hasConflict: Boolean,
     enabled: Boolean,
     onValueChange: (String) -> Unit,
     onToggleClear: () -> Unit,
+    onAdoptRemote: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -711,6 +922,7 @@ private fun EnvVarFieldRow(
                 if (field.required) append(" *")
                 if (field.isSet && !markedClear) append("（已配置）")
                 if (markedClear) append("（保存时清除）")
+                if (hasConflict) append("（远端已变更）")
             }
         OutlinedTextField(
             value = value,
@@ -741,6 +953,11 @@ private fun EnvVarFieldRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            if (hasConflict) {
+                TextButton(enabled = enabled, onClick = onAdoptRemote) {
+                    Text("采用远端值")
+                }
+            }
             if (field.isSet) {
                 TextButton(enabled = enabled, onClick = onToggleClear) {
                     Text(if (markedClear) "撤销清除" else "清除")

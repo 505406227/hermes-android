@@ -78,6 +78,63 @@ internal fun MemoryEditorScreen(
 
 internal fun Exception.isMemoryAccessDenied() = this is ApiException && (httpCode == 401 || httpCode == 403)
 
+internal data class MemoryResetConfirmation(
+    val token: Int,
+    val profile: String,
+    val target: MemoryResetTarget,
+    val memoryBytes: Long,
+    val userBytes: Long,
+)
+
+internal suspend fun executeSingleUseMemoryReset(
+    profile: String,
+    target: MemoryResetTarget,
+    client: MemoryEditorClient,
+    onReloadAfter: () -> Unit,
+    onAccessDenied: () -> Unit,
+    onSuccess: (String) -> Unit,
+    onFailure: (String) -> Unit,
+    onFinish: () -> Unit,
+) {
+    try {
+        val outcome = client.resetMemory(profile, target)
+        if (!outcome.ok) {
+            onFailure("服务端未确认重置完成（可能已部分删除），正在重新读取当前记忆，请核对剩余项后再决定。")
+        } else {
+            val message =
+                if (outcome.deletedFiles.isEmpty()) {
+                    "重置完成（目标文件原本为空）"
+                } else {
+                    "已重置：${outcome.deletedFiles.joinToString("、")}"
+                }
+            onSuccess(message)
+        }
+        onFinish()
+        onReloadAfter()
+    } catch (cancelled: CancellationException) {
+        onFinish()
+        throw cancelled
+    } catch (err: Exception) {
+        if (err.isMemoryAccessDenied()) {
+            onAccessDenied()
+            return
+        }
+        val apiErr = err as? ApiException
+        val maybePartial =
+            apiErr?.maybeAccepted == true ||
+                (apiErr != null && (apiErr.httpCode == 408 || (apiErr.httpCode in 500..599 && apiErr.httpCode != 501)))
+        val message =
+            if (maybePartial) {
+                "重置未完整完成（可能已部分删除），正在重新读取当前记忆，请核对剩余项后再决定。"
+            } else {
+                err.message ?: "重置记忆失败"
+            }
+        onFailure(message)
+        onFinish()
+        onReloadAfter()
+    }
+}
+
 @Composable
 private fun MemoryEditorContent(
     profile: String,
@@ -100,11 +157,22 @@ private fun MemoryEditorContent(
     var busy by remember(profile) { mutableStateOf(false) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
     var notice by remember(profile) { mutableStateOf<String?>(null) }
+    // Kept separate from refresh `error`/`notice` so post-reset readback never wipes partial-failure messages.
+    var resetFeedback by remember(profile) { mutableStateOf<Pair<String, HermesBadgeTone>?>(null) }
     var fileTab by remember(profile) { mutableStateOf(0) } // 0=MEMORY.md, 1=USER.md, 2=外部提供方
     var editingEntry by remember(profile) { mutableStateOf<MemoryChunkEntry?>(null) }
-    var resetConfirmTarget by remember(profile) { mutableStateOf<MemoryResetTarget?>(null) }
+    var resetConfirm by remember(profile) { mutableStateOf<MemoryResetConfirmation?>(null) }
+    var resetConfirmSeq by remember(profile) { mutableIntStateOf(0) }
     var configProvider by remember(profile) { mutableStateOf<MemoryProviderOption?>(null) }
     var showPendingSheet by remember(profile) { mutableStateOf(false) }
+
+    LaunchedEffect(profile, status?.memoryBytes, status?.userBytes) {
+        val pending = resetConfirm ?: return@LaunchedEffect
+        val snap = status
+        if (snap == null || pending.profile != profile || pending.memoryBytes != snap.memoryBytes || pending.userBytes != snap.userBytes) {
+            resetConfirm = null
+        }
+    }
 
     fun accessDenied() {
         refreshSeq++
@@ -115,12 +183,13 @@ private fun MemoryEditorContent(
         busy = false
         editingEntry = null
         configProvider = null
-        resetConfirmTarget = null
+        resetConfirm = null
         showPendingSheet = false
         status = null
         memoryEntries = emptyList()
         userEntries = emptyList()
         notice = null
+        resetFeedback = null
         error = "当前无法访问这份记忆，请检查登录状态和助手权限。"
     }
 
@@ -129,6 +198,7 @@ private fun MemoryEditorContent(
         reload?.cancel()
         val seq = ++refreshSeq
         loading = true
+        resetConfirm = null
         error = null
         entriesUnavailable = false
         status = null
@@ -168,32 +238,36 @@ private fun MemoryEditorContent(
             }
     }
 
-    fun refreshAfterApplied() {
+    suspend fun refreshAfterAppliedAndReport(): Boolean {
         reload?.cancel()
         val seq = ++refreshSeq
         loading = false
-        reload =
-            scope.launch {
-                try {
-                    val refreshed = client.getMemoryStatus(profile, includeConfig = true)
-                    if (seq != refreshSeq) return@launch
-                    status = refreshed
-                    val (memList, usrList) = client.loadMemoryEntries(profile)
-                    if (seq != refreshSeq) return@launch
-                    memoryEntries = memList
-                    userEntries = usrList
-                    entriesUnavailable = false
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (err: Exception) {
-                    if (seq != refreshSeq) return@launch
-                    if (err.isMemoryAccessDenied()) {
-                        accessDenied()
-                    } else {
-                        entriesUnavailable = true
-                    }
-                }
+        return try {
+            val refreshed = client.getMemoryStatus(profile, includeConfig = true)
+            if (seq != refreshSeq) return false
+            status = refreshed
+            val (memList, usrList) = client.loadMemoryEntries(profile)
+            if (seq != refreshSeq) return false
+            memoryEntries = memList
+            userEntries = usrList
+            entriesUnavailable = false
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            if (seq != refreshSeq) return false
+            if (err.isMemoryAccessDenied()) {
+                accessDenied()
+            } else {
+                entriesUnavailable = true
             }
+            false
+        }
+    }
+
+    fun refreshAfterApplied() {
+        reload?.cancel()
+        reload = scope.launch { refreshAfterAppliedAndReport() }
     }
 
     LaunchedEffect(profile, client) { loadAll() }
@@ -229,6 +303,16 @@ private fun MemoryEditorContent(
                     .testTag(if (loading || status == null) "memory-pending" else "memory-list"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            resetFeedback?.let { (message, tone) ->
+                item {
+                    SettingsNoticeCard(message, tone = tone)
+                    HermesButton(
+                        text = "知道了",
+                        style = HermesButtonStyle.Text,
+                        onClick = { resetFeedback = null },
+                    )
+                }
+            }
             notice?.let { item { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) } }
             error?.let {
                 item {
@@ -440,14 +524,32 @@ private fun MemoryEditorContent(
                                     style = HermesButtonStyle.Danger,
                                     enabled = !busy,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { resetConfirmTarget = MemoryResetTarget.MEMORY },
+                                    onClick = {
+                                        resetConfirm =
+                                            MemoryResetConfirmation(
+                                                token = ++resetConfirmSeq,
+                                                profile = profile,
+                                                target = MemoryResetTarget.MEMORY,
+                                                memoryBytes = snap.memoryBytes,
+                                                userBytes = snap.userBytes,
+                                            )
+                                    },
                                 )
                                 HermesButton(
                                     text = "重置 USER.md",
                                     style = HermesButtonStyle.Danger,
                                     enabled = !busy,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { resetConfirmTarget = MemoryResetTarget.USER },
+                                    onClick = {
+                                        resetConfirm =
+                                            MemoryResetConfirmation(
+                                                token = ++resetConfirmSeq,
+                                                profile = profile,
+                                                target = MemoryResetTarget.USER,
+                                                memoryBytes = snap.memoryBytes,
+                                                userBytes = snap.userBytes,
+                                            )
+                                    },
                                 )
                             }
                             Spacer(Modifier.padding(top = 4.dp))
@@ -457,7 +559,16 @@ private fun MemoryEditorContent(
                                 destructive = true,
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { resetConfirmTarget = MemoryResetTarget.ALL },
+                                onClick = {
+                                    resetConfirm =
+                                        MemoryResetConfirmation(
+                                            token = ++resetConfirmSeq,
+                                            profile = profile,
+                                            target = MemoryResetTarget.ALL,
+                                            memoryBytes = snap.memoryBytes,
+                                            userBytes = snap.userBytes,
+                                        )
+                                },
                             )
                         }
                     }
@@ -611,60 +722,59 @@ private fun MemoryEditorContent(
         }
     }
 
-    resetConfirmTarget?.let { target ->
-        val snap = status ?: MemoryStatusSnapshot()
-        val byteWarning =
-            when (target) {
-                MemoryResetTarget.MEMORY -> "MEMORY.md（当前 ${snap.memoryBytes} B）"
-                MemoryResetTarget.USER -> "USER.md（当前 ${snap.userBytes} B）"
-                MemoryResetTarget.ALL -> "MEMORY.md（${snap.memoryBytes} B）与 USER.md（${snap.userBytes} B）"
-            }
-        SettingsConfirmDialog(
-            title = "确认重置记忆？",
-            confirmLabel = "确认永久删除",
-            destructive = true,
-            confirmEnabled = !busy,
-            onDismiss = { if (!busy) resetConfirmTarget = null },
-            onConfirm = {
-                scope.launch {
+    resetConfirm?.let { confirm ->
+        key(confirm.token) {
+            val byteWarning =
+                when (confirm.target) {
+                    MemoryResetTarget.MEMORY -> "MEMORY.md（当前 ${confirm.memoryBytes} B）"
+                    MemoryResetTarget.USER -> "USER.md（当前 ${confirm.userBytes} B）"
+                    MemoryResetTarget.ALL -> "MEMORY.md（${confirm.memoryBytes} B）与 USER.md（${confirm.userBytes} B）"
+                }
+            SettingsConfirmDialog(
+                title = "确认重置记忆？",
+                confirmLabel = "确认永久删除",
+                destructive = true,
+                confirmEnabled =
+                    !busy &&
+                        !loading &&
+                        status?.memoryBytes == confirm.memoryBytes &&
+                        status?.userBytes == confirm.userBytes,
+                onDismiss = { if (!busy) resetConfirm = null },
+                onConfirm = {
+                    if (resetConfirm?.token != confirm.token || busy) return@SettingsConfirmDialog
+                    // Single-use confirmation: consume immediately before launching the network write.
+                    resetConfirm = null
                     busy = true
+                    resetFeedback = null
                     error = null
-                    try {
-                        val outcome = client.resetMemory(profile, target)
-                        resetConfirmTarget = null
-                        notice =
-                            if (outcome.deletedFiles.isEmpty()) {
-                                "重置完成（目标文件原本为空）"
-                            } else {
-                                "已重置：${outcome.deletedFiles.joinToString("、")}"
-                            }
-                        loadAll()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        if (err.isMemoryAccessDenied()) {
-                            accessDenied()
-                        } else {
-                            error = err.message ?: "重置记忆失败"
-                        }
-                    } finally {
-                        busy = false
+                    notice = null
+                    scope.launch {
+                        executeSingleUseMemoryReset(
+                            profile = confirm.profile,
+                            target = confirm.target,
+                            client = client,
+                            onReloadAfter = ::loadAll,
+                            onAccessDenied = ::accessDenied,
+                            onSuccess = { resetFeedback = it to HermesBadgeTone.Success },
+                            onFailure = { resetFeedback = it to HermesBadgeTone.Danger },
+                            onFinish = { busy = false },
+                        )
                     }
-                }
-            },
-            body = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsNoticeCard(
-                        text = "此操作将永久删除 $byteWarning，且无法撤销！",
-                        tone = HermesBadgeTone.Danger,
-                    )
-                    Text(
-                        text = "目标范围：${target.label}。确认后将立即清除对应记忆。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            },
-        )
+                },
+                body = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingsNoticeCard(
+                            text = "此操作将永久删除 $byteWarning，且无法撤销！",
+                            tone = HermesBadgeTone.Danger,
+                        )
+                        Text(
+                            text = "目标范围：${confirm.target.label}。确认后将立即清除对应记忆。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                },
+            )
+        }
     }
 
     configProvider?.let { provider ->
@@ -683,6 +793,7 @@ private fun MemoryEditorContent(
             profile = profile,
             client = client,
             onApplied = ::refreshAfterApplied,
+            onRefreshMemoryBody = ::refreshAfterAppliedAndReport,
             onRemainingChanged = { remaining ->
                 status = status?.copy(pendingCount = remaining)
             },

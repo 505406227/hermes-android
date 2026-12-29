@@ -11,6 +11,59 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.net.URI
+import java.util.Locale
+
+private const val GIT_STATUS_FILES_CAP = 200
+private val githubPrNumberRegex = Regex("/(?:pull|pulls)/([0-9]+)(?:[/?#]|$)")
+private val githubPrHostRepoRegex = Regex("^(.*?)/(?:pull|pulls)/[0-9]+/?$")
+
+private fun normalizePrUrl(rawUrl: String): String? {
+    val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
+    val port = if (uri.port > 0) ":${uri.port}" else ""
+    val path = uri.rawPath.orEmpty().trimEnd('/')
+    return "$scheme://$host$port$path"
+}
+
+private fun extractPrNumber(rawUrl: String): Int? =
+    githubPrNumberRegex
+        .find(rawUrl.trim())
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toIntOrNull()
+
+private fun extractPrHostAndRepo(rawUrl: String): String? {
+    val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
+    val port = if (uri.port > 0) ":${uri.port}" else ""
+    val path = uri.rawPath.orEmpty()
+    val repoPrefix =
+        githubPrHostRepoRegex
+            .find(path)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trimEnd('/')
+            ?: return null
+    return "$host$port$repoPrefix"
+}
+
+internal fun matchesCreatedPr(
+    expectedPrUrl: String?,
+    actualPr: GitBranchPrSummary?,
+): Boolean {
+    if (expectedPrUrl.isNullOrBlank() || actualPr == null) return false
+    val expected = normalizePrUrl(expectedPrUrl) ?: return false
+    val actual = normalizePrUrl(actualPr.url)
+    if (actual != null && actual == expected) return true
+    val expectedNum = extractPrNumber(expectedPrUrl) ?: return false
+    if (actualPr.number != expectedNum) return false
+    val expectedHostRepo = extractPrHostAndRepo(expectedPrUrl) ?: return false
+    val actualHostRepo = extractPrHostAndRepo(actualPr.url) ?: return false
+    return expectedHostRepo == actualHostRepo
+}
 
 internal enum class GitReviewSection(
     val label: String,
@@ -160,9 +213,29 @@ internal interface GitReviewAccess {
         repoPath: String? = null,
     ): String? = null
 
+    fun prListReadBlockMessage(
+        manual: Boolean,
+        repoPath: String,
+    ): String? = null
+
     fun writeBlockMessage(repoPath: String? = null): String? = null
 
     fun onUnauthorized()
+}
+
+internal fun checkGitRestReadBlockMessage(
+    services: ServiceAvailability,
+    route: String,
+    method: String,
+    manual: Boolean,
+    repoPath: String?,
+): String? {
+    val scope = repoPath?.trim()?.takeIf(String::isNotEmpty)?.let { ServiceScope.of(normalizeGitRepoPath(it)) }
+    val target = services.rest(route, method, null, scope)
+    if (!services.mayRead(target, manual = manual)) {
+        return gitServiceIssueMessage(services.state(target).issue, isWrite = false)
+    }
+    return null
 }
 
 internal class TaskAccessGitReviewAccess(
@@ -196,12 +269,15 @@ internal class TaskAccessGitReviewAccess(
         repoPath: String?,
     ): String? {
         if (!isAuthorized()) return GIT_REVOKED_MESSAGE
-        val scope = repoPath?.trim()?.takeIf(String::isNotEmpty)?.let { ServiceScope.of(normalizeGitRepoPath(it)) }
-        val target = api.services.rest("/api/git/status", "GET", null, scope)
-        if (!api.services.mayRead(target, manual = manual)) {
-            return gitServiceIssueMessage(api.services.state(target).issue, isWrite = false)
-        }
-        return null
+        return checkGitRestReadBlockMessage(api.services, "/api/git/status", "GET", manual, repoPath)
+    }
+
+    override fun prListReadBlockMessage(
+        manual: Boolean,
+        repoPath: String,
+    ): String? {
+        if (!isAuthorized()) return GIT_REVOKED_MESSAGE
+        return checkGitRestReadBlockMessage(api.services, "/api/git/review/pr-list", "POST", manual, repoPath)
     }
 
     override fun writeBlockMessage(repoPath: String?): String? {
@@ -810,7 +886,12 @@ internal class GitReviewController(
             target = target,
             busyLabel = if (push) "正在提交并推送…" else "正在提交…",
             actionName = label,
-            onConfirmedBeforeRefresh = { publishState(state.copy(draftCommitMessage = "")) },
+            verifyAfterRefresh = { _, preHead, after, _, _ ->
+                checkCommitAfterRefresh(preHead = preHead, push = push, after = after)
+            },
+            reconcileOnHttp400 = { error, _, _, preHead, after, _, _ ->
+                reconcileCommitHttp400(error = error, preHead = preHead, push = push, after = after)
+            },
             run = {
                 val ok = gateway.commit(target.repoPath, cleanMessage, push)
                 if (!ok) {
@@ -842,6 +923,16 @@ internal class GitReviewController(
             target = target,
             busyLabel = "正在$verb…",
             actionName = actionName,
+            verifyAfterRefresh = { _, _, after, _, expectedEpoch ->
+                if (stage) {
+                    checkStageAfterRefresh(target.repoPath, file, after, expectedEpoch)
+                } else {
+                    checkUnstageAfterRefresh(target.repoPath, file, after, expectedEpoch)
+                }
+            },
+            reconcileOnHttp400 = { error, _, preStatusSig, _, after, _, _ ->
+                reconcileStatusSignatureHttp400(actionName, error, preStatusSig, after)
+            },
             run = {
                 val ok = if (stage) gateway.stage(target.repoPath, file) else gateway.unstage(target.repoPath, file)
                 if (!ok) {
@@ -1043,6 +1134,12 @@ internal class GitReviewController(
                     target = action.target,
                     busyLabel = "正在撤销 ${action.file}…",
                     actionName = "撤销 ${action.file}",
+                    verifyAfterRefresh = { _, _, after, _, expectedEpoch ->
+                        checkRevertFileAfterRefresh(action.target.repoPath, action.file, after, expectedEpoch)
+                    },
+                    reconcileOnHttp400 = { error, _, preStatusSig, _, after, _, _ ->
+                        reconcileStatusSignatureHttp400("撤销 ${action.file}", error, preStatusSig, after)
+                    },
                     run = {
                         val ok = gateway.revert(action.target.repoPath, action.file)
                         if (!ok) {
@@ -1061,6 +1158,10 @@ internal class GitReviewController(
                     target = action.target,
                     busyLabel = "正在撤销全部修改…",
                     actionName = "撤销全部修改",
+                    verifyAfterRefresh = { _, _, after, _, _ -> checkRevertAllAfterRefresh(after) },
+                    reconcileOnHttp400 = { error, _, preStatusSig, _, after, _, _ ->
+                        reconcileStatusSignatureHttp400("撤销全部修改", error, preStatusSig, after)
+                    },
                     run = {
                         val ok = gateway.revert(action.target.repoPath, null)
                         if (!ok) {
@@ -1076,6 +1177,12 @@ internal class GitReviewController(
                     target = action.target,
                     busyLabel = "正在推送到远端…",
                     actionName = "推送分支 ${action.target.branchDisplay}",
+                    verifyAfterRefresh = { preStatus, _, after, _, _ ->
+                        checkPushAfterRefresh(preStatus, action.target.branchDisplay, after)
+                    },
+                    reconcileOnHttp400 = { error, preStatus, _, _, after, _, _ ->
+                        reconcilePushHttp400(error, preStatus, after)
+                    },
                     run = {
                         val ok = gateway.push(action.target.repoPath)
                         if (!ok) {
@@ -1090,6 +1197,12 @@ internal class GitReviewController(
                     target = action.target,
                     busyLabel = "正在创建 Pull Request…",
                     actionName = "创建 PR",
+                    verifyAfterRefresh = { _, _, _, outcome, expectedEpoch ->
+                        verifyCreatePrShipInfo(action.target.repoPath, outcome.prUrlToOpen, expectedEpoch)
+                    },
+                    reconcileOnHttp400 = { error, preStatus, _, preHead, after, expectedEpoch, preBranches ->
+                        reconcileCreatePrHttp400(action.target.repoPath, error, preStatus, preHead, preBranches, after, expectedEpoch)
+                    },
                     run = {
                         val url = gateway.createPr(action.target.repoPath).url.trim()
                         if (!isAllowedExternalBrowserUrl(url)) {
@@ -1258,13 +1371,432 @@ internal class GitReviewController(
         ) : WriteOutcome
     }
 
+    private sealed interface PostWriteCheck {
+        val clearCommitDraft: Boolean
+
+        data class Verified(
+            val message: String,
+            override val clearCommitDraft: Boolean = false,
+        ) : PostWriteCheck
+
+        data class Mismatch(
+            val message: String,
+            override val clearCommitDraft: Boolean = false,
+        ) : PostWriteCheck
+    }
+
+    private data class Http400ReconcileResult(
+        val receipt: TaskReceipt,
+        val clearCommitDraft: Boolean = false,
+        val errorText: String? = null,
+    )
+
+    private fun isStatusFilesPossiblyTruncated(status: GitRepoStatus): Boolean =
+        status.files.size >= GIT_STATUS_FILES_CAP || status.changed > status.files.size
+
+    private suspend fun resolveUncommittedFilesForCheck(
+        repoPath: String,
+        after: GitReviewUiState,
+        expectedEpoch: Long,
+    ): List<GitReviewFile>? {
+        if (after.scope == GitReviewScope.UNCOMMITTED && GitReviewSection.FILES !in after.sectionErrors) {
+            return after.reviewFiles
+        }
+        val outcome = safeCall { gateway.listReviewFiles(repoPath, GitReviewScope.UNCOMMITTED) }
+        if (handleOutcomeUnauthorized(outcome)) return null
+        if (!recheckAuthorization() || expectedEpoch != loadEpoch) return null
+        return outcome.getOrNull()?.files
+    }
+
+    private fun isUncommittedEvidenceTruncated(
+        status: GitRepoStatus,
+        uncommittedFiles: List<GitReviewFile>,
+    ): Boolean {
+        val distinctPaths = uncommittedFiles.mapTo(HashSet()) { normalizeGitFilePath(it.path) }.size
+        return status.changed > distinctPaths
+    }
+
+    private suspend fun checkRevertFileAfterRefresh(
+        repoPath: String,
+        file: String,
+        after: GitReviewUiState,
+        expectedEpoch: Long,
+    ): PostWriteCheck {
+        val status = after.status ?: return PostWriteCheck.Mismatch("撤销后未能读取最新仓库状态，请核对文件 $file 是否已恢复。")
+        val norm = normalizeGitFilePath(file)
+        val statusEntry = status.files.firstOrNull { normalizeGitFilePath(it.path) == norm }
+        val stillDirtyInStatus =
+            statusEntry != null && (statusEntry.staged || statusEntry.unstaged || statusEntry.untracked || statusEntry.conflicted)
+        if (stillDirtyInStatus) {
+            return PostWriteCheck.Mismatch("服务端返回成功，但文件 $file 仍有未提交更改（可能为新增已暂存文件或撤销失败），请核对当前状态。")
+        }
+        val truncated = isStatusFilesPossiblyTruncated(status)
+        if (statusEntry == null && (status.files.isEmpty() || truncated)) {
+            val uncommitted =
+                resolveUncommittedFilesForCheck(repoPath, after, expectedEpoch)
+                    ?: return PostWriteCheck.Mismatch("撤销后未能读取完整未提交列表，无法确认文件 $file 是否已恢复，请刷新核对。")
+            if (uncommitted.any { normalizeGitFilePath(it.path) == norm }) {
+                return PostWriteCheck.Mismatch("服务端返回成功，但未提交列表中仍包含文件 $file（可能为撤销失败），请核对当前状态。")
+            }
+            if (truncated && isUncommittedEvidenceTruncated(status, uncommitted)) {
+                return PostWriteCheck.Mismatch("变更文件较多，状态列表与未提交列表均不完整，无法确认文件 $file 是否已恢复，请刷新核对。")
+            }
+        }
+        return PostWriteCheck.Verified("已撤销 $file 的未提交修改。")
+    }
+
+    private fun checkRevertAllAfterRefresh(after: GitReviewUiState): PostWriteCheck {
+        val status = after.status ?: return PostWriteCheck.Mismatch("撤销后未能读取最新仓库状态，请刷新核对。")
+        if (isGitWorkspaceDirty(status)) {
+            val remaining = (status.staged + status.unstaged + status.untracked + status.conflicted).coerceAtLeast(status.changed)
+            return PostWriteCheck.Mismatch("服务端返回成功，但工作区仍有 $remaining 处未提交更改（可能为新增已暂存文件或撤销失败），请核对当前状态。")
+        }
+        return PostWriteCheck.Verified("已恢复当前工作树至 HEAD。")
+    }
+
+    private suspend fun checkStageAfterRefresh(
+        repoPath: String,
+        file: String?,
+        after: GitReviewUiState,
+        expectedEpoch: Long,
+    ): PostWriteCheck {
+        val status = after.status ?: return PostWriteCheck.Mismatch("暂存后未能读取最新仓库状态，请刷新核对。")
+        if (file == null) {
+            return if (status.unstaged > 0 || status.untracked > 0) {
+                PostWriteCheck.Mismatch("服务端返回暂存成功，但工作区仍有未暂存（${status.unstaged}）或未跟踪（${status.untracked}）文件，请核对当前状态。")
+            } else {
+                PostWriteCheck.Verified("已暂存全部更改。")
+            }
+        }
+        val norm = normalizeGitFilePath(file)
+        val entry = status.files.firstOrNull { normalizeGitFilePath(it.path) == norm }
+        if (entry != null && (!entry.staged || entry.unstaged || entry.untracked)) {
+            return PostWriteCheck.Mismatch("服务端返回暂存成功，但文件 $file 仍存在未暂存更改，请核对当前状态。")
+        }
+        val truncated = isStatusFilesPossiblyTruncated(status)
+        if (entry == null && (status.files.isEmpty() || truncated)) {
+            val uncommitted =
+                resolveUncommittedFilesForCheck(repoPath, after, expectedEpoch)
+                    ?: return PostWriteCheck.Mismatch("暂存后未能读取完整未提交列表，无法确认文件 $file 是否已暂存，请刷新核对。")
+            if (uncommitted.any { normalizeGitFilePath(it.path) == norm && !it.staged }) {
+                return PostWriteCheck.Mismatch("服务端返回暂存成功，但未提交列表中文件 $file 仍未暂存，请核对当前状态。")
+            }
+            if (truncated && isUncommittedEvidenceTruncated(status, uncommitted)) {
+                return PostWriteCheck.Mismatch("变更文件较多，状态列表与未提交列表均不完整，无法确认文件 $file 是否已暂存，请刷新核对。")
+            }
+        }
+        return PostWriteCheck.Verified("已暂存 $file。")
+    }
+
+    private suspend fun checkUnstageAfterRefresh(
+        repoPath: String,
+        file: String?,
+        after: GitReviewUiState,
+        expectedEpoch: Long,
+    ): PostWriteCheck {
+        val status = after.status ?: return PostWriteCheck.Mismatch("取消暂存后未能读取最新仓库状态，请刷新核对。")
+        if (file == null) {
+            return if (status.staged > 0) {
+                PostWriteCheck.Mismatch("服务端返回取消暂存成功，但仍有 ${status.staged} 个已暂存文件，请核对当前状态。")
+            } else {
+                PostWriteCheck.Verified("已取消暂存全部更改。")
+            }
+        }
+        val norm = normalizeGitFilePath(file)
+        val entry = status.files.firstOrNull { normalizeGitFilePath(it.path) == norm }
+        if (entry != null && entry.staged) {
+            return PostWriteCheck.Mismatch("服务端返回取消暂存成功，但文件 $file 仍处于已暂存状态，请核对当前状态。")
+        }
+        val truncated = isStatusFilesPossiblyTruncated(status)
+        if (entry == null && (status.files.isEmpty() || truncated)) {
+            val uncommitted =
+                resolveUncommittedFilesForCheck(repoPath, after, expectedEpoch)
+                    ?: return PostWriteCheck.Mismatch("取消暂存后未能读取完整未提交列表，无法确认文件 $file 是否已取消暂存，请刷新核对。")
+            if (uncommitted.any { normalizeGitFilePath(it.path) == norm && it.staged }) {
+                return PostWriteCheck.Mismatch("服务端返回取消暂存成功，但未提交列表中文件 $file 仍处于已暂存状态，请核对当前状态。")
+            }
+            if (truncated && isUncommittedEvidenceTruncated(status, uncommitted)) {
+                return PostWriteCheck.Mismatch("变更文件较多，状态列表与未提交列表均不完整，无法确认文件 $file 是否已取消暂存，请刷新核对。")
+            }
+        }
+        return PostWriteCheck.Verified("已取消暂存 $file。")
+    }
+
+    private fun checkCommitAfterRefresh(
+        preHead: String?,
+        push: Boolean,
+        after: GitReviewUiState,
+    ): PostWriteCheck {
+        val committed = after.headSha != null && after.headSha != preHead
+        if (!committed) {
+            val msg =
+                if (push) {
+                    "服务端返回成功，但未检测到新提交（HEAD 未变化），草稿已保留，请核对当前状态。"
+                } else {
+                    "服务端返回提交成功，但未检测到新提交（HEAD 未变化），草稿已保留，请核对当前状态。"
+                }
+            return PostWriteCheck.Mismatch(msg, clearCommitDraft = false)
+        }
+        if (!push) return PostWriteCheck.Verified("提交已完成。", clearCommitDraft = true)
+        val ahead = after.status?.ahead
+        return if (ahead == 0) {
+            PostWriteCheck.Verified("已提交并推送到远端。", clearCommitDraft = true)
+        } else {
+            PostWriteCheck.Mismatch(
+                "已在本地创建新提交，但尚未推送到远端（领先 ${ahead ?: "?"} 个提交），请核对后单独推送。",
+                clearCommitDraft = true,
+            )
+        }
+    }
+
+    private fun checkPushAfterRefresh(
+        preStatus: GitRepoStatus?,
+        branchDisplay: String,
+        after: GitReviewUiState,
+    ): PostWriteCheck {
+        val status = after.status ?: return PostWriteCheck.Mismatch("推送后未能读取最新仓库状态，请核对远端分支状态。")
+        val aheadDecreased = preStatus != null && status.ahead < preStatus.ahead
+        return if (status.ahead == 0 || aheadDecreased) {
+            PostWriteCheck.Verified("已推送分支 $branchDisplay。")
+        } else {
+            PostWriteCheck.Mismatch("服务端返回推送成功，但本地仍领先远端 ${status.ahead} 个提交，请核对远端分支状态。")
+        }
+    }
+
+    private suspend fun verifyCreatePrShipInfo(
+        repoPath: String,
+        expectedPrUrl: String?,
+        expectedEpoch: Long,
+    ): PostWriteCheck {
+        val shipOutcome = safeCall { gateway.getShipInfo(repoPath) }
+        if (handleOutcomeUnauthorized(shipOutcome)) {
+            return PostWriteCheck.Mismatch(GIT_REVOKED_MESSAGE)
+        }
+        if (!recheckAuthorization() ||
+            expectedEpoch != loadEpoch ||
+            normalizeGitRepoPath(state.repoPath) != normalizeGitRepoPath(repoPath)
+        ) {
+            return PostWriteCheck.Mismatch("仓库或登录状态已变化，请刷新核对 PR 状态。")
+        }
+        val ship = shipOutcome.getOrNull()
+        if (ship != null) {
+            publishState(state.copy(shipInfo = ship, sectionErrors = state.sectionErrors - GitReviewSection.SHIP))
+        }
+        val actualPr = ship?.pr
+        return if (actualPr != null && matchesCreatedPr(expectedPrUrl, actualPr)) {
+            PostWriteCheck.Verified("已创建 PR #${actualPr.number}。")
+        } else if (actualPr != null) {
+            PostWriteCheck.Mismatch(
+                "服务端返回了新 PR 地址，但当前分支状态仍指向 PR #${actualPr.number}，请核对远端 PR 列表。",
+            )
+        } else {
+            PostWriteCheck.Mismatch("服务端返回了 PR 地址，但当前分支状态暂未反映该 PR，请核对远端 PR 列表。")
+        }
+    }
+
+    private fun reconcileCommitHttp400(
+        error: ApiException,
+        preHead: String?,
+        push: Boolean,
+        after: GitReviewUiState,
+    ): Http400ReconcileResult {
+        val errorMsg = error.message?.takeIf(String::isNotBlank) ?: if (push) "提交并推送失败。" else "提交失败。"
+        val committed = after.headSha != null && after.headSha != preHead
+        if (committed) {
+            val msg =
+                if (push) {
+                    "本地提交已创建，但推送失败：$errorMsg。无需重复提交，可直接核对后推送。"
+                } else {
+                    "操作返回 400，但检测到本地 HEAD 已前进，提交可能已生效，请核对：$errorMsg"
+                }
+            return Http400ReconcileResult(
+                receipt = TaskReceipt.Unconfirmed(msg),
+                clearCommitDraft = true,
+                errorText = null,
+            )
+        }
+        return Http400ReconcileResult(receipt = TaskReceipt.Refused(errorMsg), errorText = errorMsg)
+    }
+
+    private fun reconcilePushHttp400(
+        error: ApiException,
+        preStatus: GitRepoStatus?,
+        after: GitReviewUiState,
+    ): Http400ReconcileResult {
+        val errorMsg = error.message?.takeIf(String::isNotBlank) ?: "推送失败。"
+        val status = after.status
+        val updated = status != null && (status.ahead == 0 || (preStatus != null && status.ahead < preStatus.ahead))
+        return if (status != null && updated) {
+            Http400ReconcileResult(
+                receipt = TaskReceipt.Unconfirmed("推送请求返回 400，但刷新显示远端状态已更新（领先 ${status.ahead}），请核对：$errorMsg"),
+                errorText = null,
+            )
+        } else {
+            Http400ReconcileResult(receipt = TaskReceipt.Refused(errorMsg), errorText = errorMsg)
+        }
+    }
+
+    private fun findRemoteBranchMatch(
+        branches: List<GitBranchInfo>,
+        branchName: String,
+    ): GitBranchInfo? = branches.firstOrNull { it.isRemote && (it.name == branchName || it.name.endsWith("/$branchName")) }
+
+    private suspend fun reconcileCreatePrHttp400(
+        repoPath: String,
+        error: ApiException,
+        preStatus: GitRepoStatus?,
+        preHead: String?,
+        preBranches: List<GitBranchInfo>?,
+        after: GitReviewUiState,
+        expectedEpoch: Long,
+    ): Http400ReconcileResult {
+        val errorMsg = error.message?.takeIf(String::isNotBlank) ?: "创建 PR 失败。"
+        val shipOutcome = safeCall { gateway.getShipInfo(repoPath) }
+        if (handleOutcomeUnauthorized(shipOutcome)) {
+            return Http400ReconcileResult(receipt = TaskReceipt.Refused(GIT_REVOKED_MESSAGE), errorText = GIT_REVOKED_MESSAGE)
+        }
+        val branchesOutcome = safeCall { gateway.listBranches(repoPath) }
+        if (handleOutcomeUnauthorized(branchesOutcome)) {
+            return Http400ReconcileResult(receipt = TaskReceipt.Refused(GIT_REVOKED_MESSAGE), errorText = GIT_REVOKED_MESSAGE)
+        }
+        if (!recheckAuthorization() ||
+            expectedEpoch != loadEpoch ||
+            normalizeGitRepoPath(state.repoPath) != normalizeGitRepoPath(repoPath)
+        ) {
+            return Http400ReconcileResult(
+                receipt = TaskReceipt.Unconfirmed("仓库或登录状态已变化，未能确认 PR 状态，请刷新核对：$errorMsg"),
+                errorText = null,
+            )
+        }
+        val ship = shipOutcome.getOrNull()
+        val afterBranches = branchesOutcome.getOrNull()
+        val nextErrors = LinkedHashMap(state.sectionErrors)
+        if (ship != null) nextErrors.remove(GitReviewSection.SHIP)
+        if (afterBranches != null) nextErrors.remove(GitReviewSection.BRANCHES)
+        if (ship != null || afterBranches != null) {
+            publishState(
+                state.copy(
+                    shipInfo = ship ?: state.shipInfo,
+                    branches = afterBranches ?: state.branches,
+                    sectionErrors = nextErrors,
+                ),
+            )
+        }
+        val afterStatus = after.status
+        val preAhead = preStatus?.ahead
+        val afterAhead = afterStatus?.ahead
+        val branchName = afterStatus?.branch
+        val existingPr = ship?.pr
+        val preRemoteMatch =
+            if (!branchName.isNullOrBlank() && preBranches != null) {
+                findRemoteBranchMatch(preBranches, branchName)
+            } else {
+                null
+            }
+        val afterRemoteMatch =
+            if (!branchName.isNullOrBlank() && afterBranches != null) {
+                findRemoteBranchMatch(afterBranches, branchName)
+            } else {
+                null
+            }
+        // Upstream web_git.py:255-276,457-463,612-630 may `push -u` before PR creation (leaving ahead 0 -> 0).
+        // Never infer "not pushed" from unchanged ahead or failed ship-info, and never assert "pushed" solely from ahead shrinking.
+        return when {
+            existingPr != null && preAhead != null && afterAhead != null && afterAhead < preAhead -> {
+                val msg =
+                    "创建 PR 返回 400，刷新显示领先数由 $preAhead 变为 $afterAhead（可能已发生推送），" +
+                        "且当前分支已存在 PR #${existingPr.number}（${existingPr.state}），请核对：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            existingPr != null -> {
+                val msg = "创建 PR 返回 400，但当前分支已存在 PR #${existingPr.number}（${existingPr.state}），请直接核对：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            ship == null -> {
+                val msg = "创建 PR 返回 400，且未能读取最新 PR 状态，无法确认是否已推送或创建 PR，请刷新核对：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            branchName.isNullOrBlank() || preStatus == null || afterStatus == null || preStatus.branch != branchName -> {
+                val msg = "创建 PR 返回 400，但分支状态缺失或已变化，无法确认是否已推送，请刷新核对：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            preBranches != null && preRemoteMatch == null && afterRemoteMatch != null -> {
+                val msg =
+                    "创建 PR 返回 400，但远端已出现分支 ${afterRemoteMatch.name}（可能已执行 push -u），" +
+                        "且暂未检测到 PR。请先核对远端状态，避免重复操作：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            preAhead != null && afterAhead != null && afterAhead < preAhead -> {
+                val remoteNote = afterRemoteMatch?.let { "，远端分支 ${it.name} 存在" }.orEmpty()
+                val msg =
+                    "创建 PR 返回 400，刷新显示分支 $branchName 领先数由 $preAhead 变为 $afterAhead（可能已发生推送$remoteNote），" +
+                        "且暂未检测到 PR。请核对远端状态，避免重复操作：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            preAhead == 0 && afterAhead == 0 -> {
+                val msg =
+                    "创建 PR 返回 400；当前状态缺少明确 upstream 跟踪信息，领先数 0 → 0 无法确认是否已推送" +
+                        "（如未跟踪分支已执行 push -u），请刷新并核对远端分支：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            preHead == null ||
+                after.headSha != preHead ||
+                preBranches == null ||
+                afterBranches == null ||
+                preRemoteMatch == null ||
+                afterRemoteMatch == null ||
+                preAhead == null ||
+                afterAhead == null -> {
+                val msg = "创建 PR 返回 400，但当前分支跟踪或提交证据不足，无法确认是否已推送，请刷新核对远端状态：$errorMsg"
+                Http400ReconcileResult(receipt = TaskReceipt.Unconfirmed(msg), errorText = null)
+            }
+            else -> Http400ReconcileResult(receipt = TaskReceipt.Refused(errorMsg), errorText = errorMsg)
+        }
+    }
+
+    private fun reconcileStatusSignatureHttp400(
+        actionName: String,
+        error: ApiException,
+        preStatusSig: String,
+        after: GitReviewUiState,
+    ): Http400ReconcileResult {
+        val errorMsg = error.message?.takeIf(String::isNotBlank) ?: "${actionName}失败。"
+        return if (gitStatusSignature(after.status) != preStatusSig) {
+            Http400ReconcileResult(
+                receipt = TaskReceipt.Unconfirmed("${actionName}返回 400，但刷新显示工作区状态已发生变化，可能已部分生效，请核对：$errorMsg"),
+                errorText = null,
+            )
+        } else {
+            Http400ReconcileResult(receipt = TaskReceipt.Refused(errorMsg), errorText = errorMsg)
+        }
+    }
+
     private fun executeWrite(
         target: GitActionTarget,
         busyLabel: String,
         actionName: String,
         nextRepoPathOnSuccess: () -> String? = { target.repoPath },
         clearContextOnNextPath: Boolean = false,
-        onConfirmedBeforeRefresh: () -> Unit = {},
+        verifyAfterRefresh: (
+            suspend (
+                preStatus: GitRepoStatus?,
+                preHead: String?,
+                after: GitReviewUiState,
+                outcome: WriteOutcome.Confirmed,
+                expectedEpoch: Long,
+            ) -> PostWriteCheck
+        )? = null,
+        reconcileOnHttp400: (
+            suspend (
+                error: ApiException,
+                preStatus: GitRepoStatus?,
+                preStatusSig: String,
+                preHead: String?,
+                after: GitReviewUiState,
+                expectedEpoch: Long,
+                preBranches: List<GitBranchInfo>?,
+            ) -> Http400ReconcileResult
+        )? = null,
         run: suspend () -> WriteOutcome,
     ) {
         if (!recheckAuthorization() || !canStartWriteAction(requireCleanReconciliation = true)) return
@@ -1276,6 +1808,10 @@ internal class GitReviewController(
             emitRefused(it)
             return
         }
+        val preStatus = state.status
+        val preStatusSig = gitStatusSignature(preStatus)
+        val preHead = target.headSha
+        val preBranches = state.branches.takeIf { GitReviewSection.BRANCHES !in state.sectionErrors && it.isNotEmpty() }
         refreshJob?.cancel()
         refreshJob = null
         auxiliaryJob?.cancel()
@@ -1316,10 +1852,6 @@ internal class GitReviewController(
                             ),
                         )
                     is WriteOutcome.Confirmed -> {
-                        onConfirmedBeforeRefresh()
-                        outcome.prUrlToOpen?.let { url ->
-                            if (isAllowedExternalBrowserUrl(url) && access.isAuthorized()) onOpenPrUrl(url)
-                        }
                         postRefreshEpoch = ++loadEpoch
                         val refreshedCleanly =
                             try {
@@ -1337,21 +1869,44 @@ internal class GitReviewController(
                                 false
                             }
                         if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
-                        val receipt =
-                            if (refreshedCleanly) {
-                                TaskReceipt.Completed(outcome.message)
-                            } else {
-                                TaskReceipt.Acknowledged("${actionName}已由服务端受理，但刷新最新状态失败，请手动刷新核对。")
+                        if (!refreshedCleanly) {
+                            publishState(
+                                state.copy(
+                                    busyAction = null,
+                                    needsReconciliation = true,
+                                    receipt = TaskReceipt.Acknowledged("${actionName}已由服务端受理，但刷新最新状态失败，请手动刷新核对。"),
+                                    notice = null,
+                                    error = null,
+                                ),
+                            )
+                        } else {
+                            val check =
+                                verifyAfterRefresh?.invoke(preStatus, preHead, state, outcome, postRefreshEpoch)
+                                    ?: PostWriteCheck.Verified(outcome.message)
+                            if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
+                            val nextDraft = if (check.clearCommitDraft) "" else state.draftCommitMessage
+                            val isVerified = check is PostWriteCheck.Verified
+                            val receipt =
+                                when (check) {
+                                    is PostWriteCheck.Verified -> TaskReceipt.Completed(check.message)
+                                    is PostWriteCheck.Mismatch -> TaskReceipt.Unconfirmed(check.message)
+                                }
+                            publishState(
+                                state.copy(
+                                    busyAction = null,
+                                    needsReconciliation = !isVerified,
+                                    draftCommitMessage = nextDraft,
+                                    receipt = receipt,
+                                    notice = if (isVerified) check.message else null,
+                                    error = null,
+                                ),
+                            )
+                            if (isVerified) {
+                                outcome.prUrlToOpen?.let { url ->
+                                    if (isAllowedExternalBrowserUrl(url) && access.isAuthorized()) onOpenPrUrl(url)
+                                }
                             }
-                        publishState(
-                            state.copy(
-                                busyAction = null,
-                                needsReconciliation = !refreshedCleanly,
-                                receipt = receipt,
-                                notice = if (refreshedCleanly) outcome.message else null,
-                                error = null,
-                            ),
-                        )
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -1370,6 +1925,53 @@ internal class GitReviewController(
                             notice = null,
                         ),
                     )
+                } else if (apiErr?.httpCode == 400 && reconcileOnHttp400 != null) {
+                    postRefreshEpoch = ++loadEpoch
+                    val refreshedCleanly =
+                        try {
+                            performRefresh(
+                                epoch = postRefreshEpoch,
+                                requestedPath = nextRepoPathOnSuccess(),
+                                requestedScope = if (clearContextOnNextPath) null else state.scope,
+                                manual = true,
+                                clearContextFirst = clearContextOnNextPath,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (refreshError: Exception) {
+                            if (handleIfUnauthorized(refreshError)) return@launch
+                            false
+                        }
+                    if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
+                    if (!refreshedCleanly) {
+                        val msg = "${actionName}返回 400 且状态刷新失败，无法确认是否已部分生效，请手动刷新核对。"
+                        publishState(
+                            state.copy(
+                                busyAction = null,
+                                needsReconciliation = true,
+                                receipt = TaskReceipt.Unconfirmed(msg),
+                                error = null,
+                                notice = null,
+                            ),
+                        )
+                    } else {
+                        val reconciled = reconcileOnHttp400(apiErr, preStatus, preStatusSig, preHead, state, postRefreshEpoch, preBranches)
+                        if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
+                        val nextDraft = if (reconciled.clearCommitDraft) "" else state.draftCommitMessage
+                        val stayLocked =
+                            reconciled.receipt is TaskReceipt.Unconfirmed ||
+                                reconciled.receipt is TaskReceipt.Acknowledged
+                        publishState(
+                            state.copy(
+                                busyAction = null,
+                                needsReconciliation = stayLocked,
+                                draftCommitMessage = nextDraft,
+                                receipt = reconciled.receipt,
+                                error = reconciled.errorText,
+                                notice = null,
+                            ),
+                        )
+                    }
                 } else {
                     val msg = error.message?.takeIf(String::isNotBlank) ?: "${actionName}失败。"
                     publishState(state.copy(busyAction = null, receipt = TaskReceipt.Refused(msg), error = msg, notice = null))
@@ -1735,8 +2337,14 @@ internal class GitReviewController(
                                 .filterNot { it.isRemote }
                                 .mapTo(this) { it.name }
                         }.distinct().take(12)
-                    val prOutcome =
+                    val prBlockedMessage =
                         if (ship?.ghReady == true && prBranches.isNotEmpty()) {
+                            access.prListReadBlockMessage(manual = manual, repoPath = repoPath)
+                        } else {
+                            null
+                        }
+                    val prOutcome =
+                        if (ship?.ghReady == true && prBranches.isNotEmpty() && prBlockedMessage == null) {
                             safeCall { gateway.listPrs(repoPath, branches = prBranches) }
                         } else {
                             null
@@ -1782,6 +2390,10 @@ internal class GitReviewController(
                         }
                     val nextPrs =
                         when {
+                            prBlockedMessage != null -> {
+                                nextErrors[GitReviewSection.PRS] = prBlockedMessage
+                                state.prList
+                            }
                             prOutcome == null -> state.prList
                             prOutcome.isSuccess -> prOutcome.getOrNull().also { nextErrors.remove(GitReviewSection.PRS) }
                             else -> {

@@ -4,19 +4,50 @@ import kotlinx.coroutines.CancellationException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private val unavailableIds = setOf("default", "current", "all")
 
-internal fun suggestBotId(title: String): String =
-    title
-        .lowercase()
-        .replace(Regex("[^a-z0-9_-]+"), "-")
-        .trimStart('-', '_')
-        .take(64)
-        .trimEnd('-', '_')
-        .takeUnless { it in unavailableIds }
-        .orEmpty()
+private fun shortBotSlugHash(input: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.encodeToByteArray())
+    return buildString(6) {
+        for (index in 0 until 3) {
+            append(((digest[index].toInt() and 0xFF) or 0x100).toString(16).substring(1))
+        }
+    }
+}
+
+internal fun suggestBotId(
+    title: String,
+    existingIds: Set<String> = emptySet(),
+): String {
+    val trimmed = title.trim()
+    if (trimmed.isEmpty()) return ""
+    val ascii =
+        trimmed
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_-]+"), "-")
+            .trimStart('-', '_')
+            .take(64)
+            .trimEnd('-', '_')
+    val base =
+        if (ascii.isNotEmpty() && ascii !in unavailableIds && nativeProfileName.matches(ascii)) {
+            ascii
+        } else {
+            "bot-${shortBotSlugHash(trimmed)}"
+        }
+    if (base !in existingIds && base !in unavailableIds) return base
+    for (suffix in 2..999) {
+        val suffixText = "-$suffix"
+        val candidate = base.take(64 - suffixText.length).trimEnd('-', '_') + suffixText
+        if (candidate !in existingIds && candidate !in unavailableIds && nativeProfileName.matches(candidate)) {
+            return candidate
+        }
+    }
+    return base
+}
 
 internal data class BotCreation(
     val source: String,
@@ -113,7 +144,25 @@ internal class DashboardBotCreator(
         request: Request,
         id: String,
     ): BotCreationReceipt =
-        http.newCall(request).awaitResponse(onFailure = { uncertain() }) { response ->
+        http.newCall(request).awaitResponse(
+            onFailure = { io ->
+                when {
+                    io is NativeWriteGuardAbortedException -> io.originalCause
+                    io is DeferredServiceReadIOException -> io.deferred
+                    io is AuthRefreshBackoffIOException -> io.toApiException()
+                    io is AuthRefreshBackoffException -> AuthRefreshBackoffApiException(io)
+                    else ->
+                        when (val cause = io.cause) {
+                            is ServiceReadDeferred,
+                            is RpcActionDeferred,
+                            -> cause
+                            is AuthRefreshBackoffIOException -> cause.toApiException()
+                            is AuthRefreshBackoffException -> AuthRefreshBackoffApiException(cause)
+                            else -> uncertain()
+                        }
+                }
+            },
+        ) { response ->
             when (response.code) {
                 401 -> throw ApiException("请重新登录。", 401)
                 403 -> throw ApiException("当前账号不能创建 Bot。", 403)
@@ -155,6 +204,13 @@ internal data class BotCreationResult(
 ) {
     val confirmed: Boolean get() = receipt != null
 }
+
+internal fun isPreSendBotCreationAbort(error: Throwable): Boolean =
+    error is ServiceReadDeferred ||
+        error is RpcActionDeferred ||
+        error is IllegalArgumentException ||
+        error is IllegalStateException ||
+        (error is ApiException && !error.maybeAccepted)
 
 /** Only a matching success receipt permits follow-up changes. Retrying never calls create again. */
 internal class BotProvisioner(
@@ -207,7 +263,11 @@ internal class BotProvisioner(
                         throw error
                     }
                     null
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    if (isPreSendBotCreationAbort(error)) {
+                        prefs.markBotCreation(spec.id, false)
+                        throw error
+                    }
                     null
                 }
             baseline = null

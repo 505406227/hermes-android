@@ -1567,15 +1567,20 @@ internal fun BotCreateScreen(
             HermesShimmerList(count = 4, lines = 2)
             return@ProfileSettingsLayout
         }
+        val existingIds =
+            store.directory
+                ?.profiles
+                .orEmpty()
+                .toSet()
         BotField("显示名称", title, !busy, tag = "bot-title") {
             title = it
-            if (!edited) id = suggestBotId(it)
+            if (!edited) id = suggestBotId(it, existingIds)
         }
         BotField("Bot ID", id, !busy, tag = "bot-id") {
             edited = it.isNotEmpty()
-            id = if (edited) it else suggestBotId(title)
+            id = if (edited) it else suggestBotId(title, existingIds)
         }
-        if (id.isNotEmpty() && problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
+        if ((id.isNotEmpty() || title.isNotBlank()) && problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
         BotField("简介（可选）", description, !busy, tag = "bot-description") { description = it }
         BotField("角色设定（可选）", soul, !busy, multiline = true, tag = "bot-soul") { soul = it }
         BotCreationModel(source?.takeIf { store.directoryVerified }, creationModels, provider, model) { service, selected ->

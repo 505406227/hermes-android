@@ -491,12 +491,21 @@ class MessagingChannelsTest {
             MockWebServer().use { server ->
                 val client = MessagingChannelsClient(server.url("/"), httpClient)
 
-                // Bodyless DELETE sends empty body and succeeds on blank 200.
+                // Bodyless DELETE sends empty body; blank 200 fails closed as uncertain (502, maybeAccepted=true), explicit ok=true succeeds.
                 server.enqueue(MockResponse().setResponseCode(200).setBody(""))
-                assertTrue(client.cancelTelegramOnboarding("tg-empty"))
+                val blankDelErr = runCatching { client.cancelTelegramOnboarding("tg-empty") }.exceptionOrNull() as? ApiException
+                assertEquals(502, blankDelErr?.httpCode)
+                assertFalse(blankDelErr?.retryable ?: true)
+                assertTrue(blankDelErr?.maybeAccepted == true)
                 val delReq = server.takeRequest()
                 assertEquals("DELETE", delReq.method)
                 assertEquals(0L, delReq.bodySize)
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+                assertTrue(client.cancelTelegramOnboarding("tg-ok"))
+                val delOkReq = server.takeRequest()
+                assertEquals("DELETE", delOkReq.method)
+                assertEquals(0L, delOkReq.bodySize)
 
                 // 501 is non-retryable and maybeAccepted=false.
                 server.enqueue(MockResponse().setResponseCode(501).setBody("""{"detail":"unsupported"}"""))

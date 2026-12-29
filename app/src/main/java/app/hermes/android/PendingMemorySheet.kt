@@ -21,7 +21,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,6 +45,172 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+internal enum class PendingMemoryOpKind(
+    val label: String,
+) {
+    APPROVE("批准"),
+    DISCARD("丢弃"),
+}
+
+internal data class PendingMemoryUnverifiedOp(
+    val id: String,
+    val kind: PendingMemoryOpKind,
+    val seq: Int,
+)
+
+internal data class PendingMemoryQueueSnapshot(
+    val items: List<PendingMemoryItem> = emptyList(),
+    val itemErrors: Map<String, String> = emptyMap(),
+    val warnings: List<String> = emptyList(),
+    val unverifiedOps: Map<String, PendingMemoryUnverifiedOp> = emptyMap(),
+    val actionNotice: String? = null,
+    val actionError: String? = null,
+    val resyncSeq: Int = 0,
+    val mutationSeq: Int = 0,
+) {
+    fun blockedIds(attempted: Collection<String>): Set<String> = attempted.filterTo(LinkedHashSet()) { it in unverifiedOps }
+}
+
+internal data class PendingMemoryQueueReconcileResult(
+    val state: PendingMemoryQueueSnapshot,
+    val shouldRefreshMemoryBody: Boolean,
+    val pendingCount: Int,
+)
+
+internal fun recordPendingMemoryUnknownOutcome(
+    state: PendingMemoryQueueSnapshot,
+    opSeq: Int,
+    attempted: Set<String>,
+    kind: PendingMemoryOpKind,
+): PendingMemoryQueueSnapshot? {
+    if (opSeq != state.resyncSeq) return null
+    val nextUnverified = LinkedHashMap(state.unverifiedOps)
+    val nextErrors = LinkedHashMap(state.itemErrors)
+    for (id in attempted) {
+        nextUnverified[id] = PendingMemoryUnverifiedOp(id = id, kind = kind, seq = opSeq)
+        nextErrors[id] = "${kind.label}结果未确认，请先点击刷新核对原记录（核对期间禁止重复提交）。"
+    }
+    return state.copy(
+        unverifiedOps = nextUnverified,
+        itemErrors = nextErrors,
+        actionNotice = null,
+        actionError = "操作结果未确认，请点击「刷新」核对原待审记录与记忆正文（不会自动重试）。",
+    )
+}
+
+internal fun reconcilePendingMemoryQueueFetch(
+    state: PendingMemoryQueueSnapshot,
+    requestSeq: Int,
+    fetchedItems: List<PendingMemoryItem>,
+): PendingMemoryQueueReconcileResult? {
+    if (requestSeq != state.resyncSeq) return null
+    if (state.unverifiedOps.isEmpty()) {
+        return PendingMemoryQueueReconcileResult(
+            state = state.copy(items = fetchedItems),
+            shouldRefreshMemoryBody = false,
+            pendingCount = fetchedItems.size,
+        )
+    }
+    val fetchedIds = fetchedItems.mapTo(HashSet()) { it.id }
+    val stillPresent = state.unverifiedOps.values.filter { it.id in fetchedIds }
+    val missingFromQueue = state.unverifiedOps.values.filter { it.id !in fetchedIds }
+    val nextErrors = LinkedHashMap(state.itemErrors)
+    missingFromQueue.forEach { nextErrors.remove(it.id) }
+    stillPresent.forEach { op ->
+        nextErrors[op.id] = "核对结果：原记录仍在待审队列中，上次${op.kind.label}未确认生效，请确认后再手动重试。"
+    }
+    val errorSummary =
+        buildList {
+            if (missingFromQueue.isNotEmpty()) {
+                val label = missingFromQueue.joinToString("、") { "${it.id}（${it.kind.label}）" }
+                add("原记录 $label 已不在待审队列中，仅凭消失无法确认是否已生效，已同步刷新记忆正文与数量，请人工核对。")
+            }
+            if (stillPresent.isNotEmpty()) {
+                val label = stillPresent.joinToString("、") { it.id }
+                add("原记录 $label 仍在待审队列中（未自动重发），请确认后手动重试。")
+            }
+        }.joinToString("\n")
+    return PendingMemoryQueueReconcileResult(
+        state =
+            state.copy(
+                items = fetchedItems,
+                itemErrors = nextErrors,
+                unverifiedOps = emptyMap(),
+                actionNotice = null,
+                actionError = errorSummary.ifBlank { state.actionError },
+            ),
+        shouldRefreshMemoryBody = true,
+        pendingCount = fetchedItems.size,
+    )
+}
+
+internal fun applyPendingMemoryMutationOutcome(
+    state: PendingMemoryQueueSnapshot,
+    opSeq: Int,
+    attempted: Set<String>,
+    kind: PendingMemoryOpKind,
+    ok: Boolean,
+    count: Int,
+    failed: List<PendingMemoryFailure>,
+    warnings: List<String>,
+    remaining: Int,
+): PendingMemoryQueueSnapshot? {
+    if (opSeq != state.resyncSeq) return null
+    val failedMap = failed.associate { it.id to it.error }
+    val knownSucceeded = attempted - failedMap.keys
+    val alreadyHandledNoOp = ok && failed.isEmpty() && count == 0
+    val exactCountVerified = count > 0 && count >= knownSucceeded.size && knownSucceeded.isNotEmpty()
+    val canDropConfirmed = !alreadyHandledNoOp && exactCountVerified
+    val partialCountShort = count in 1 until knownSucceeded.size
+    val nextItems = if (canDropConfirmed) state.items.filterNot { it.id in knownSucceeded } else state.items
+    val nextErrors =
+        if (canDropConfirmed) {
+            (state.itemErrors - knownSucceeded) + failedMap
+        } else {
+            state.itemErrors + failedMap
+        }
+    val noticeText =
+        if (ok && failed.isEmpty() && count > 0 && !partialCountShort) {
+            "已${kind.label} $count 项待审写入，剩余 $remaining 项。"
+        } else {
+            null
+        }
+    val errorText =
+        when {
+            alreadyHandledNoOp ->
+                "本次未实际${kind.label}任何记录（返回 0 项），可能已由其他客户端处理，已触发刷新核对当前队列与记忆正文。"
+            partialCountShort && failed.isEmpty() ->
+                "服务端仅确认${kind.label} $count / ${knownSucceeded.size} 项，已保留当前列表等待刷新核对，请勿重复提交。"
+            ok && failed.isEmpty() -> null
+            failed.isNotEmpty() ->
+                if (kind == PendingMemoryOpKind.APPROVE) {
+                    "已批准 $count 项，${failed.size} 项失败并保留待审。"
+                } else {
+                    "已丢弃 $count 项，${failed.size} 项未能丢弃。"
+                }
+            else ->
+                if (kind == PendingMemoryOpKind.APPROVE) {
+                    "服务端未确认批准成功（已应用 $count 项），请核对刷新后的待审队列。"
+                } else {
+                    "服务端未确认丢弃成功（已丢弃 $count 项），请核对刷新后的待审队列。"
+                }
+        }
+    return state.copy(
+        items = nextItems,
+        itemErrors = nextErrors,
+        warnings = if (kind == PendingMemoryOpKind.APPROVE) warnings else emptyList(),
+        unverifiedOps = state.unverifiedOps - attempted,
+        actionNotice = noticeText,
+        actionError = errorText,
+    )
+}
+
+internal fun applyPendingMemoryBodyRefreshFailure(state: PendingMemoryQueueSnapshot): PendingMemoryQueueSnapshot {
+    val warning = "记忆正文同步刷新失败，显示内容可能尚未与服务端一致；请手动刷新记忆页核对（不会自动重试）。"
+    val existing = state.warnings
+    return if (warning in existing) state else state.copy(warnings = existing + warning)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PendingMemoryReviewSheet(
@@ -56,6 +221,7 @@ internal fun PendingMemoryReviewSheet(
     onLegacyPendingCommand: () -> Unit,
     onAccessDenied: () -> Unit,
     onDismiss: () -> Unit,
+    onRefreshMemoryBody: (suspend () -> Boolean)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
@@ -67,25 +233,15 @@ internal fun PendingMemoryReviewSheet(
             confirmValueChange = { !busy || it != SheetValue.Hidden },
         )
     var legacyRuntime by remember(profile, client) { mutableStateOf(false) }
-    var items by remember(profile, client) { mutableStateOf<List<PendingMemoryItem>>(emptyList()) }
-    var itemErrors by remember(profile, client) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var warnings by remember(profile, client) { mutableStateOf<List<String>>(emptyList()) }
-    var actionNotice by remember(profile, client) { mutableStateOf<String?>(null) }
-    var actionError by remember(profile, client) { mutableStateOf<String?>(null) }
-    var resyncSeq by remember(profile, client) { mutableIntStateOf(0) }
-    var mutationSeq by remember(profile, client) { mutableIntStateOf(0) }
+    var queueState by remember(profile, client) { mutableStateOf(PendingMemoryQueueSnapshot()) }
     var confirmMixedApprove by remember(profile, client) { mutableStateOf<PendingMemoryItem?>(null) }
     var confirmBatchApproveIds by remember(profile, client) { mutableStateOf<Pair<List<String>, List<String>>?>(null) }
     var confirmBatchDiscardIds by remember(profile, client) { mutableStateOf<List<String>?>(null) }
 
     fun clearOnAccessDenied() {
-        resyncSeq++
-        mutationSeq++
+        queueState = PendingMemoryQueueSnapshot(resyncSeq = queueState.resyncSeq + 1, mutationSeq = queueState.mutationSeq + 1)
         loading = false
         busy = false
-        items = emptyList()
-        itemErrors = emptyMap()
-        warnings = emptyList()
         confirmMixedApprove = null
         confirmBatchApproveIds = null
         confirmBatchDiscardIds = null
@@ -93,36 +249,62 @@ internal fun PendingMemoryReviewSheet(
         onAccessDenied()
     }
 
+    suspend fun syncMemoryBody() {
+        val reporter = onRefreshMemoryBody
+        if (reporter != null) {
+            val synced = reporter()
+            if (!synced) {
+                queueState = applyPendingMemoryBodyRefreshFailure(queueState)
+            }
+        } else {
+            onApplied()
+        }
+    }
+
     fun fetchQueue(preserveMessages: Boolean) {
-        val requestSeq = ++resyncSeq
+        val requestSeq = queueState.resyncSeq + 1
         loading = true
         legacyRuntime = false
-        if (!preserveMessages) {
-            actionError = null
-            actionNotice = null
-            warnings = emptyList()
-            itemErrors = emptyMap()
-        }
+        queueState =
+            if (!preserveMessages) {
+                queueState.copy(
+                    resyncSeq = requestSeq,
+                    actionError = null,
+                    actionNotice = null,
+                    warnings = emptyList(),
+                    itemErrors = if (queueState.unverifiedOps.isEmpty()) emptyMap() else queueState.itemErrors,
+                )
+            } else {
+                queueState.copy(resyncSeq = requestSeq)
+            }
         scope.launch {
             try {
                 val queue = client.getPendingMemoryWrites(profile)
-                if (requestSeq != resyncSeq) return@launch
-                items = queue.items
-                onRemainingChanged(queue.items.size)
+                val reconciled = reconcilePendingMemoryQueueFetch(queueState, requestSeq, queue.items) ?: return@launch
+                queueState = reconciled.state
+                onRemainingChanged(reconciled.pendingCount)
+                if (reconciled.shouldRefreshMemoryBody) syncMemoryBody()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                if (requestSeq != resyncSeq) return@launch
+                if (requestSeq != queueState.resyncSeq) return@launch
                 if (err.isMemoryAccessDenied()) {
                     clearOnAccessDenied()
                 } else if (err is ApiException && (err.httpCode == 404 || err.httpCode == 405)) {
                     legacyRuntime = true
-                    items = emptyList()
+                    queueState = queueState.copy(items = emptyList())
                 } else {
-                    actionError = err.message ?: "读取待审记忆队列失败"
+                    val errText =
+                        if (queueState.unverifiedOps.isNotEmpty()) {
+                            val idsLabel = queueState.unverifiedOps.keys.joinToString("、")
+                            "未能核对原待审记录（$idsLabel），请稍后点击「刷新」重试核对（核对期间禁止重复提交）。"
+                        } else {
+                            err.message ?: "读取待审记忆队列失败"
+                        }
+                    queueState = queueState.copy(actionError = errText)
                 }
             } finally {
-                if (requestSeq == resyncSeq) loading = false
+                if (requestSeq == queueState.resyncSeq) loading = false
             }
         }
     }
@@ -132,53 +314,66 @@ internal fun PendingMemoryReviewSheet(
         scopedIds: List<String>?,
     ) {
         if (busy) return
-        val opSeq = ++resyncSeq
-        val mSeq = ++mutationSeq
-        loading = false
         val attempted = scopedIds?.toSet() ?: setOf(targetId)
+        val blocked = queueState.blockedIds(attempted)
+        if (blocked.isNotEmpty()) {
+            queueState =
+                queueState.copy(
+                    actionError = "记录 ${blocked.joinToString("、")} 上次结果尚未核对，禁止重复提交；请先点击刷新核对队列与记忆正文。",
+                )
+            return
+        }
+        val opSeq = queueState.resyncSeq + 1
+        val mSeq = queueState.mutationSeq + 1
+        loading = false
         busy = true
-        actionError = null
-        actionNotice = null
-        warnings = emptyList()
+        queueState =
+            queueState.copy(
+                resyncSeq = opSeq,
+                mutationSeq = mSeq,
+                actionError = null,
+                actionNotice = null,
+                warnings = emptyList(),
+            )
         scope.launch {
             try {
                 val outcome = client.approvePendingMemory(profile, targetId, ids = scopedIds)
-                if (opSeq != resyncSeq) return@launch
-                val failedMap = outcome.failed.associate { it.id to it.error }
-                val knownSucceeded = attempted - failedMap.keys
-                val canDropConfirmed =
-                    outcome.ok ||
-                        (outcome.applied > 0 && outcome.applied >= knownSucceeded.size && knownSucceeded.isNotEmpty())
-                if (canDropConfirmed) {
-                    items = items.filterNot { it.id in knownSucceeded }
-                    itemErrors = (itemErrors - knownSucceeded) + failedMap
-                } else {
-                    itemErrors = itemErrors + failedMap
-                }
-                warnings = outcome.warnings
+                val updated =
+                    applyPendingMemoryMutationOutcome(
+                        state = queueState,
+                        opSeq = opSeq,
+                        attempted = attempted,
+                        kind = PendingMemoryOpKind.APPROVE,
+                        ok = outcome.ok,
+                        count = outcome.applied,
+                        failed = outcome.failed,
+                        warnings = outcome.warnings,
+                        remaining = outcome.remaining,
+                    ) ?: return@launch
+                queueState = updated
                 onRemainingChanged(outcome.remaining)
-                if (outcome.applied > 0) onApplied()
-                if (outcome.ok && outcome.failed.isEmpty()) {
-                    actionNotice = "已批准 ${outcome.applied} 项待审写入，剩余 ${outcome.remaining} 项。"
-                } else if (outcome.failed.isNotEmpty()) {
-                    actionError = "已批准 ${outcome.applied} 项，${outcome.failed.size} 项失败并保留待审。"
-                } else {
-                    actionError = "服务端未确认批准成功（已应用 ${outcome.applied} 项），请核对刷新后的待审队列。"
-                }
+                if (outcome.applied > 0 || (outcome.ok && outcome.failed.isEmpty())) syncMemoryBody()
                 fetchQueue(preserveMessages = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                if (opSeq != resyncSeq) return@launch
+                if (opSeq != queueState.resyncSeq) return@launch
                 if (err.isMemoryAccessDenied()) {
                     clearOnAccessDenied()
                 } else if (err is ApiException && err.maybeAccepted) {
-                    actionError = "操作结果未确认，请点击「刷新」核对待审队列（不会自动重试）。"
+                    queueState =
+                        recordPendingMemoryUnknownOutcome(
+                            state = queueState,
+                            opSeq = opSeq,
+                            attempted = attempted,
+                            kind = PendingMemoryOpKind.APPROVE,
+                        ) ?: return@launch
+                    fetchQueue(preserveMessages = true)
                 } else {
-                    actionError = err.message ?: "批准待审写入失败"
+                    queueState = queueState.copy(actionError = err.message ?: "批准待审写入失败")
                 }
             } finally {
-                if (mSeq == mutationSeq) busy = false
+                if (mSeq == queueState.mutationSeq) busy = false
             }
         }
     }
@@ -188,51 +383,65 @@ internal fun PendingMemoryReviewSheet(
         scopedIds: List<String>?,
     ) {
         if (busy) return
-        val opSeq = ++resyncSeq
-        val mSeq = ++mutationSeq
-        loading = false
         val attempted = scopedIds?.toSet() ?: setOf(targetId)
+        val blocked = queueState.blockedIds(attempted)
+        if (blocked.isNotEmpty()) {
+            queueState =
+                queueState.copy(
+                    actionError = "记录 ${blocked.joinToString("、")} 上次结果尚未核对，禁止重复提交；请先点击刷新核对队列与记忆正文。",
+                )
+            return
+        }
+        val opSeq = queueState.resyncSeq + 1
+        val mSeq = queueState.mutationSeq + 1
+        loading = false
         busy = true
-        actionError = null
-        actionNotice = null
-        warnings = emptyList()
+        queueState =
+            queueState.copy(
+                resyncSeq = opSeq,
+                mutationSeq = mSeq,
+                actionError = null,
+                actionNotice = null,
+                warnings = emptyList(),
+            )
         scope.launch {
             try {
                 val outcome = client.discardPendingMemory(profile, targetId, ids = scopedIds)
-                if (opSeq != resyncSeq) return@launch
-                val failedMap = outcome.failed.associate { it.id to it.error }
-                val knownSucceeded = attempted - failedMap.keys
-                val canDropConfirmed =
-                    outcome.ok ||
-                        (outcome.discarded > 0 && outcome.discarded >= knownSucceeded.size && knownSucceeded.isNotEmpty())
-                if (canDropConfirmed) {
-                    items = items.filterNot { it.id in knownSucceeded }
-                    itemErrors = (itemErrors - knownSucceeded) + failedMap
-                } else {
-                    itemErrors = itemErrors + failedMap
-                }
+                val updated =
+                    applyPendingMemoryMutationOutcome(
+                        state = queueState,
+                        opSeq = opSeq,
+                        attempted = attempted,
+                        kind = PendingMemoryOpKind.DISCARD,
+                        ok = outcome.ok,
+                        count = outcome.discarded,
+                        failed = outcome.failed,
+                        warnings = emptyList(),
+                        remaining = outcome.remaining,
+                    ) ?: return@launch
+                queueState = updated
                 onRemainingChanged(outcome.remaining)
-                if (outcome.ok && outcome.failed.isEmpty()) {
-                    actionNotice = "已丢弃 ${outcome.discarded} 项待审写入，剩余 ${outcome.remaining} 项。"
-                } else if (outcome.failed.isNotEmpty()) {
-                    actionError = "已丢弃 ${outcome.discarded} 项，${outcome.failed.size} 项未能丢弃。"
-                } else {
-                    actionError = "服务端未确认丢弃成功（已丢弃 ${outcome.discarded} 项），请核对刷新后的待审队列。"
-                }
                 fetchQueue(preserveMessages = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                if (opSeq != resyncSeq) return@launch
+                if (opSeq != queueState.resyncSeq) return@launch
                 if (err.isMemoryAccessDenied()) {
                     clearOnAccessDenied()
                 } else if (err is ApiException && err.maybeAccepted) {
-                    actionError = "操作结果未确认，请点击「刷新」核对待审队列（不会自动重试）。"
+                    queueState =
+                        recordPendingMemoryUnknownOutcome(
+                            state = queueState,
+                            opSeq = opSeq,
+                            attempted = attempted,
+                            kind = PendingMemoryOpKind.DISCARD,
+                        ) ?: return@launch
+                    fetchQueue(preserveMessages = true)
                 } else {
-                    actionError = err.message ?: "丢弃待审写入失败"
+                    queueState = queueState.copy(actionError = err.message ?: "丢弃待审写入失败")
                 }
             } finally {
-                if (mSeq == mutationSeq) busy = false
+                if (mSeq == queueState.mutationSeq) busy = false
             }
         }
     }
@@ -277,21 +486,21 @@ internal fun PendingMemoryReviewSheet(
                 }
             }
 
-            if (warnings.isNotEmpty()) {
+            if (queueState.warnings.isNotEmpty()) {
                 HermesStateBanner(
-                    title = "服务端提示（请核对）：\n${warnings.joinToString("\n")}",
+                    title = "服务端提示（请核对）：\n${queueState.warnings.joinToString("\n")}",
                     tone = HermesStateTone.Warn,
                 )
             }
-            actionError?.let {
+            queueState.actionError?.let {
                 HermesStateBanner(title = it, tone = HermesStateTone.Error)
             }
-            actionNotice?.let {
+            queueState.actionNotice?.let {
                 SettingsNoticeCard(it, tone = HermesBadgeTone.Success)
             }
 
             when {
-                loading && items.isEmpty() -> {
+                loading && queueState.items.isEmpty() -> {
                     HermesShimmerList(count = 2, lines = 2)
                 }
                 legacyRuntime -> {
@@ -306,13 +515,17 @@ internal fun PendingMemoryReviewSheet(
                         onClick = onLegacyPendingCommand,
                     )
                 }
-                items.isEmpty() -> {
+                queueState.items.isEmpty() -> {
                     SettingsNoticeCard("当前没有待审记忆写入。")
                 }
                 else -> {
+                    val items = queueState.items
                     val approvableItems = items.filter(PendingMemoryItem::canApprove)
                     val approvableIds = approvableItems.map(PendingMemoryItem::id)
                     val mixedApprovableIds = approvableItems.filter(PendingMemoryItem::isMixedBatch).map(PendingMemoryItem::id)
+                    val allIds = items.map(PendingMemoryItem::id)
+                    val batchApproveBlocked = queueState.blockedIds(approvableIds).isNotEmpty()
+                    val batchDiscardBlocked = queueState.blockedIds(allIds).isNotEmpty()
                     if (items.size > 1) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -321,7 +534,7 @@ internal fun PendingMemoryReviewSheet(
                             HermesButton(
                                 text = "批准当前可批准项 (${approvableIds.size})",
                                 style = HermesButtonStyle.Primary,
-                                enabled = !busy && approvableIds.isNotEmpty(),
+                                enabled = !busy && approvableIds.isNotEmpty() && !batchApproveBlocked,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     if (mixedApprovableIds.isNotEmpty()) {
@@ -334,18 +547,19 @@ internal fun PendingMemoryReviewSheet(
                             HermesButton(
                                 text = "丢弃当前所列 (${items.size})",
                                 style = HermesButtonStyle.Danger,
-                                enabled = !busy,
+                                enabled = !busy && !batchDiscardBlocked,
                                 modifier = Modifier.weight(1f),
-                                onClick = { confirmBatchDiscardIds = items.map(PendingMemoryItem::id) },
+                                onClick = { confirmBatchDiscardIds = allIds },
                             )
                         }
                     }
 
                     items.forEach { item ->
+                        val itemBlocked = item.id in queueState.unverifiedOps
                         PendingMemoryItemCard(
                             item = item,
-                            errorText = itemErrors[item.id],
-                            enabled = !busy,
+                            errorText = queueState.itemErrors[item.id],
+                            enabled = !busy && !itemBlocked,
                             onApprove = {
                                 if (item.isMixedBatch) {
                                     confirmMixedApprove = item
@@ -375,6 +589,7 @@ internal fun PendingMemoryReviewSheet(
                     "若只想保留其中一项，请先丢弃本条记录，再回到记忆列表手动修改。",
             confirmLabel = "仍整批批准",
             destructive = true,
+            confirmEnabled = !busy && targetItem.id !in queueState.unverifiedOps,
             onDismiss = { confirmMixedApprove = null },
             onConfirm = {
                 confirmMixedApprove = null
@@ -392,6 +607,7 @@ internal fun PendingMemoryReviewSheet(
                     "不会影响当前列表之外新产生的待审写入。",
             confirmLabel = "仍整批批准",
             destructive = true,
+            confirmEnabled = !busy && queueState.blockedIds(targetIds).isEmpty(),
             onDismiss = { confirmBatchApproveIds = null },
             onConfirm = {
                 confirmBatchApproveIds = null
@@ -406,6 +622,7 @@ internal fun PendingMemoryReviewSheet(
             impact = "仅丢弃当前屏幕上显示的 ${targetIds.size} 条记录 ID，不会影响之后新产生的待审写入。",
             confirmLabel = "确认丢弃",
             destructive = true,
+            confirmEnabled = !busy && queueState.blockedIds(targetIds).isEmpty(),
             onDismiss = { confirmBatchDiscardIds = null },
             onConfirm = {
                 confirmBatchDiscardIds = null

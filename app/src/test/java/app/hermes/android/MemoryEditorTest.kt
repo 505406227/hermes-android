@@ -655,6 +655,241 @@ class MemoryEditorTest {
             }
         }
 
+    @Test
+    fun resetMemoryHttp500MarksMaybeAcceptedAndTriggersReadbackBeforeNextConfirm() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+
+                // Simulate partial HTTP 500 on POST /api/memory/reset after deleting MEMORY.md (leaving USER.md = 120 B).
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(500)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"detail":"partial reset error"}"""),
+                )
+                val resetErr = runCatching { client.resetMemory("alpha", MemoryResetTarget.ALL) }.exceptionOrNull() as ApiException
+                assertEquals(500, resetErr.httpCode)
+                assertTrue(resetErr.maybeAccepted)
+                assertEquals("/api/memory/reset?profile=alpha", server.takeRequest().path)
+
+                // Single-use reset helper surfaces partial-delete warning, finishes busy state, and triggers readback.
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(500)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"detail":"failed removing USER.md"}"""),
+                )
+                server.enqueue(
+                    jsonResponse(
+                        """{"active":"","providers":[],"builtin_files":{"memory":0,"user":120}}""",
+                    ),
+                )
+                val events = mutableListOf<String>()
+                var failureMessage = ""
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.ALL,
+                    client = client,
+                    onReloadAfter = { events.add("reload") },
+                    onAccessDenied = { events.add("denied") },
+                    onSuccess = { events.add("success:$it") },
+                    onFailure = {
+                        failureMessage = it
+                        events.add("failure")
+                    },
+                    onFinish = { events.add("finish") },
+                )
+                assertEquals(listOf("failure", "finish", "reload"), events)
+                assertTrue(failureMessage.contains("可能已部分删除"))
+                assertEquals("/api/memory/reset?profile=alpha", server.takeRequest().path)
+                val refreshedStatus = client.getMemoryStatus("alpha", includeConfig = false)
+                assertEquals(0L, refreshedStatus.memoryBytes)
+                assertEquals(120L, refreshedStatus.userBytes)
+                assertEquals("/api/memory?profile=alpha", server.takeRequest().path)
+
+                // 403 must call onAccessDenied and MUST NOT trigger reload.
+                server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":"forbidden"}"""))
+                val deniedEvents = mutableListOf<String>()
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.MEMORY,
+                    client = client,
+                    onReloadAfter = { deniedEvents.add("reload") },
+                    onAccessDenied = { deniedEvents.add("denied") },
+                    onSuccess = { deniedEvents.add("success") },
+                    onFailure = { deniedEvents.add("failure") },
+                    onFinish = { deniedEvents.add("finish") },
+                )
+                assertEquals(listOf("denied"), deniedEvents)
+            }
+        }
+
+    @Test
+    fun resetMemoryEmpty202MissingDeletedOrOkFalseNeverReportsCompletedAndNeverAutoResends() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+
+                // Empty 202, 202 with JSON body, empty 200, missing `deleted`, non-array `deleted`, missing `ok`, and malformed JSON.
+                val uncertainResponses =
+                    listOf(
+                        202 to "",
+                        202 to """{"ok":true,"deleted":["MEMORY.md"]}""",
+                        200 to "",
+                        200 to """{"ok":true}""",
+                        200 to """{"ok":true,"deleted":"MEMORY.md"}""",
+                        200 to """{"deleted":["MEMORY.md"]}""",
+                        200 to """{"ok":true,"deleted":[123]}""",
+                        200 to "{truncated",
+                    )
+                var expectedPostCount = 0
+                for ((code, body) in uncertainResponses) {
+                    server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+                    val events = mutableListOf<String>()
+                    executeSingleUseMemoryReset(
+                        profile = "alpha",
+                        target = MemoryResetTarget.ALL,
+                        client = client,
+                        onReloadAfter = { events.add("reload") },
+                        onAccessDenied = { events.add("denied") },
+                        onSuccess = { events.add("success:$it") },
+                        onFailure = { events.add("failure:$it") },
+                        onFinish = { events.add("finish") },
+                    )
+                    expectedPostCount++
+                    assertEquals(expectedPostCount, server.requestCount)
+                    assertTrue(
+                        "Expected failure (never success) for ($code, '$body'), got $events",
+                        events.size == 3 && events[0].startsWith("failure:") && events[1] == "finish" && events[2] == "reload",
+                    )
+                }
+
+                // Explicit ok=false with valid deleted array MUST also report failure (never completed) and never auto-resend.
+                server.enqueue(jsonResponse("""{"ok":false,"deleted":["MEMORY.md"]}"""))
+                val okFalseEvents = mutableListOf<String>()
+                var okFalseMessage = ""
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.ALL,
+                    client = client,
+                    onReloadAfter = { okFalseEvents.add("reload") },
+                    onAccessDenied = { okFalseEvents.add("denied") },
+                    onSuccess = { okFalseEvents.add("success:$it") },
+                    onFailure = {
+                        okFalseMessage = it
+                        okFalseEvents.add("failure")
+                    },
+                    onFinish = { okFalseEvents.add("finish") },
+                )
+                assertEquals(expectedPostCount + 1, server.requestCount)
+                assertEquals(listOf("failure", "finish", "reload"), okFalseEvents)
+                assertTrue(okFalseMessage.contains("未确认重置完成"))
+
+                // Valid ok=true with empty deleted array reports completed (original files empty).
+                server.enqueue(jsonResponse("""{"ok":true,"deleted":[]}"""))
+                val emptyOkEvents = mutableListOf<String>()
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.MEMORY,
+                    client = client,
+                    onReloadAfter = { emptyOkEvents.add("reload") },
+                    onAccessDenied = { emptyOkEvents.add("denied") },
+                    onSuccess = { emptyOkEvents.add("success:$it") },
+                    onFailure = { emptyOkEvents.add("failure:$it") },
+                    onFinish = { emptyOkEvents.add("finish") },
+                )
+                assertEquals(expectedPostCount + 2, server.requestCount)
+                assertEquals(3, emptyOkEvents.size)
+                assertTrue(emptyOkEvents[0].startsWith("success:"))
+                assertEquals("finish", emptyOkEvents[1])
+                assertEquals("reload", emptyOkEvents[2])
+
+                // Partial 500 followed by failing refresh: reset message remains separate from refresh error, zero auto-resends.
+                val resetPostsBefore = server.requestCount
+                server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"partial"}"""))
+                var preservedResetFeedback: String? = null
+                var refreshError: String? = null
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.ALL,
+                    client = client,
+                    onReloadAfter = {
+                        refreshError = null // simulates loadAll() clearing only refresh error
+                        refreshError = "refresh failed"
+                    },
+                    onAccessDenied = {},
+                    onSuccess = { preservedResetFeedback = it },
+                    onFailure = { preservedResetFeedback = it },
+                    onFinish = {},
+                )
+                assertEquals(resetPostsBefore + 1, server.requestCount)
+                assertTrue(preservedResetFeedback.orEmpty().contains("可能已部分删除"))
+                assertEquals("refresh failed", refreshError)
+            }
+        }
+
+    @Test
+    fun pendingMemoryApproveAndDiscardRejectEmpty202204MissingFieldsAndMalformedJsonWithMaybeAccepted() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+                val badApproveResponses =
+                    listOf(
+                        202 to "",
+                        202 to """{"ok":true,"applied":1,"remaining":0}""",
+                        204 to "",
+                        200 to "",
+                        200 to """{"applied":1,"remaining":0}""",
+                        200 to """{"ok":true,"remaining":0}""",
+                        200 to """{"ok":true,"applied":1}""",
+                        200 to """{"ok":true,"applied":"1","remaining":0}""",
+                        200 to """{"ok":true,"applied":-1,"remaining":0}""",
+                        200 to "{truncated",
+                    )
+                var expectedRequests = 0
+                for ((code, body) in badApproveResponses) {
+                    server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+                    val err = runCatching { client.approvePendingMemory("alpha", "a1b2c3d4") }.exceptionOrNull() as? ApiException
+                    expectedRequests++
+                    assertEquals(expectedRequests, server.requestCount)
+                    assertTrue(
+                        "Expected maybeAccepted ApiException for approve ($code, '$body'), got $err",
+                        err != null && err.maybeAccepted && !err.retryable,
+                    )
+                }
+
+                val badDiscardResponses =
+                    listOf(
+                        202 to "",
+                        204 to "",
+                        200 to "",
+                        200 to """{"discarded":1,"remaining":0}""",
+                        200 to """{"ok":true,"remaining":0}""",
+                        200 to """{"ok":true,"discarded":1}""",
+                        200 to """{"ok":true,"discarded":"1","remaining":0}""",
+                        200 to "{truncated",
+                    )
+                for ((code, body) in badDiscardResponses) {
+                    server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+                    val err = runCatching { client.discardPendingMemory("alpha", "a1b2c3d4") }.exceptionOrNull() as? ApiException
+                    expectedRequests++
+                    assertEquals(expectedRequests, server.requestCount)
+                    assertTrue(
+                        "Expected maybeAccepted ApiException for discard ($code, '$body'), got $err",
+                        err != null && err.maybeAccepted && !err.retryable,
+                    )
+                }
+
+                // Valid ok=true with applied=0 (already handled by another client) parses cleanly without fabricating success.
+                server.enqueue(jsonResponse("""{"ok":true,"applied":0,"failed":[],"warnings":[],"remaining":2}"""))
+                val handledElsewhere = client.approvePendingMemory("alpha", "a1b2c3d4")
+                assertTrue(handledElsewhere.ok)
+                assertEquals(0, handledElsewhere.applied)
+                assertEquals(2, handledElsewhere.remaining)
+            }
+        }
+
     private fun jsonResponse(body: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

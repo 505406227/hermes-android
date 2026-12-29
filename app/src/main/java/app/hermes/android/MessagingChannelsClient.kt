@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit
 private const val MAX_MESSAGING_HTTP_BYTES: Long = 2L * 1024L * 1024L
 
 private val safePlatformSegmentRegex = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
+
+// Upstream messaging.py:649 allows leading '-' or '_' on WhatsApp pairing IDs only.
+private val safeWhatsAppPairingIdRegex = Regex("^[A-Za-z0-9_-]{1,128}$")
 private val telegramNumericUserIdRegex = Regex("^\\d+$")
 private val redactedPreviewRegex = Regex("""^(\*{3,}|•{3,}|[^\s]{1,6}(?:\.{3}|\*{3,}|•{3,})[^\s]{0,6})$""")
 
@@ -312,7 +315,7 @@ internal data class WhatsAppOnboardingState(
     val accountPhone: String?,
     val error: String?,
 ) {
-    val isTerminal: Boolean get() = status in setOf("connected", "error", "expired", "cancelled")
+    val isTerminal: Boolean get() = status in setOf("connected", "error", "expired", "not_found", "cancelled")
 }
 
 @Immutable
@@ -401,6 +404,46 @@ internal data class PairingApproveResult(
  * - Telegram Quick Setup (`/api/messaging/telegram/onboarding/{start,pairing_id,apply}`)
  * - WhatsApp QR Onboarding (`/api/messaging/whatsapp/onboarding/{start,pairing_id,apply}`)
  */
+internal fun mapMessagingChannelsFailure(
+    e: Throwable,
+    write: Boolean,
+    isAuthRefreshBackoff: (Throwable) -> Boolean = {
+        it is AuthRefreshBackoffException || it is AuthRefreshBackoffIOException || it is AuthRefreshBackoffApiException
+    },
+): Throwable {
+    val unwrapped = if (e is NativeWriteGuardAbortedException) e.originalCause else e
+    if (unwrapped is DeferredServiceReadIOException) return unwrapped.deferred
+    if (unwrapped is AuthRefreshBackoffIOException) return unwrapped.toApiException()
+    if (unwrapped is AuthRefreshBackoffException) return AuthRefreshBackoffApiException(unwrapped)
+    if (unwrapped is ServiceReadDeferred || unwrapped is RpcActionDeferred || isAuthRefreshBackoff(unwrapped)) {
+        return unwrapped
+    }
+    val cause = unwrapped.cause
+    if (cause is DeferredServiceReadIOException) return cause.deferred
+    if (cause is AuthRefreshBackoffIOException) return cause.toApiException()
+    if (cause is AuthRefreshBackoffException) return AuthRefreshBackoffApiException(cause)
+    if (cause != null && (cause is ServiceReadDeferred || cause is RpcActionDeferred || isAuthRefreshBackoff(cause))) {
+        return cause
+    }
+    return ApiException("消息渠道服务暂不可用", retryable = true, maybeAccepted = write)
+}
+
+internal class MessagingChannelsHttpException(
+    message: String,
+    httpCode: Int,
+    retryable: Boolean,
+    maybeAccepted: Boolean,
+    retryAfterHeader: String? = null,
+    val dateHeader: String? = null,
+    val retryAfterMs: Long? = retryAfterMillis(retryAfterHeader, dateHeader),
+) : ApiException(
+        message = message,
+        httpCode = httpCode,
+        retryable = retryable,
+        maybeAccepted = maybeAccepted,
+        retryAfterHeader = retryAfterHeader,
+    )
+
 internal class MessagingChannelsClient(
     private val origin: HttpUrl,
     client: OkHttpClient,
@@ -429,6 +472,14 @@ internal class MessagingChannelsClient(
         val clean = value.trim()
         if (!safePlatformSegmentRegex.matches(clean) || ".." in clean) {
             throw ApiException("无效的$label：$clean", 400)
+        }
+        return clean
+    }
+
+    private fun requireSafeWhatsAppPairingId(value: String): String {
+        val clean = value.trim()
+        if (!safeWhatsAppPairingIdRegex.matches(clean)) {
+            throw ApiException("无效的 WhatsApp 配对 ID：$clean", 400)
         }
         return clean
     }
@@ -578,11 +629,18 @@ internal class MessagingChannelsClient(
                 .build()
         val json =
             executeJson(endpoint, method = "PUT", body = body) as? JSONObject
-                ?: throw ApiException("保存渠道配置回执无效", 502)
+                ?: throw ApiException("保存渠道配置回执无效", 502, maybeAccepted = true)
+        if (json.opt("ok") != true) {
+            throw ApiException("保存渠道配置未返回明确确认，请刷新核对当前配置。", 502, maybeAccepted = true)
+        }
+        val returnedPlatform = (json.opt("platform") as? String)?.trim().orEmpty()
+        if (returnedPlatform.isEmpty() || returnedPlatform != cleanId) {
+            throw ApiException("保存渠道配置回执缺少或未匹配平台标识，请刷新核对。", 502, maybeAccepted = true)
+        }
         val live = json.optJSONObject("live")
         return MessagingPlatformUpdateResult(
-            ok = json.optBoolean("ok", false),
-            platform = (json.opt("platform") as? String).orEmpty().ifBlank { cleanId },
+            ok = true,
+            platform = returnedPlatform,
             hotServed = json.optBoolean("hot_served", false),
             liveState = (live?.opt("state") as? String)?.takeIf(String::isNotBlank),
             liveDetail = (live?.opt("detail") as? String)?.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths),
@@ -720,10 +778,17 @@ internal class MessagingChannelsClient(
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) } }
         val json =
             executeJson(endpoint, method = "POST", body = body) as? JSONObject
-                ?: throw ApiException("保存 Telegram 配置回执无效", 502)
+                ?: throw ApiException("保存 Telegram 配置回执无效", 502, maybeAccepted = true)
+        val ok =
+            json.opt("ok") as? Boolean
+                ?: throw ApiException("保存 Telegram 配置未返回明确确认，请刷新渠道列表核对。", 502, maybeAccepted = true)
+        val returnedPlatform = (json.opt("platform") as? String)?.trim().orEmpty()
+        if (ok && (returnedPlatform.isEmpty() || returnedPlatform != "telegram")) {
+            throw ApiException("保存 Telegram 配置回执缺少或未匹配平台标识，请刷新渠道列表核对。", 502, maybeAccepted = true)
+        }
         return OnboardingApplyResult(
-            ok = json.optBoolean("ok", false),
-            platform = (json.opt("platform") as? String).orEmpty().ifBlank { "telegram" },
+            ok = ok,
+            platform = returnedPlatform,
             botUsername = (json.opt("bot_username") as? String)?.takeIf(String::isNotBlank),
             needsRestart = json.optBoolean("needs_restart", false),
             restartStarted = json.optBoolean("restart_started", false),
@@ -739,7 +804,7 @@ internal class MessagingChannelsClient(
                 .addPathSegment(cleanId)
                 .build()
         val json = executeJson(endpoint, method = "DELETE") as? JSONObject
-        return json?.optBoolean("ok", true) ?: true
+        return json?.opt("ok") == true
     }
 
     // ── WhatsApp QR Onboarding ─────────────────────────────────
@@ -767,7 +832,7 @@ internal class MessagingChannelsClient(
     }
 
     suspend fun pollWhatsAppOnboarding(pairingId: String): WhatsAppOnboardingState {
-        val cleanId = requireSafeSegment(pairingId, "配对 ID")
+        val cleanId = requireSafeWhatsAppPairingId(pairingId)
         val endpoint =
             requireNotNull(origin.resolve("/api/messaging/whatsapp/onboarding"))
                 .newBuilder()
@@ -779,21 +844,34 @@ internal class MessagingChannelsClient(
                     ?: throw ApiException("WhatsApp 配对状态无效", 502)
             parseWhatsAppOnboardingState(json)
         } catch (error: ApiException) {
-            if (error.httpCode == 410) {
-                WhatsAppOnboardingState(
-                    pairingId = cleanId,
-                    status = "expired",
-                    qrPayload = null,
-                    expiresAt = "",
-                    mode = "bot",
-                    allowedUsers = "",
-                    accountId = null,
-                    accountName = null,
-                    accountPhone = null,
-                    error = error.message.orEmpty().ifBlank { "WhatsApp 扫码会话已过期" },
-                )
-            } else {
-                throw error
+            when (error.httpCode) {
+                410 ->
+                    WhatsAppOnboardingState(
+                        pairingId = cleanId,
+                        status = "expired",
+                        qrPayload = null,
+                        expiresAt = "",
+                        mode = "bot",
+                        allowedUsers = "",
+                        accountId = null,
+                        accountName = null,
+                        accountPhone = null,
+                        error = error.message.orEmpty().ifBlank { "WhatsApp 扫码会话已过期" },
+                    )
+                404 ->
+                    WhatsAppOnboardingState(
+                        pairingId = cleanId,
+                        status = "not_found",
+                        qrPayload = null,
+                        expiresAt = "",
+                        mode = "bot",
+                        allowedUsers = "",
+                        accountId = null,
+                        accountName = null,
+                        accountPhone = null,
+                        error = error.message.orEmpty().ifBlank { "未找到该 WhatsApp 配对会话，请重新发起" },
+                    )
+                else -> throw error
             }
         }
     }
@@ -804,7 +882,7 @@ internal class MessagingChannelsClient(
         allowedUsers: String? = null,
         profile: String? = null,
     ): OnboardingApplyResult {
-        val cleanId = requireSafeSegment(pairingId, "配对 ID")
+        val cleanId = requireSafeWhatsAppPairingId(pairingId)
         val endpoint =
             requireNotNull(origin.resolve("/api/messaging/whatsapp/onboarding"))
                 .newBuilder()
@@ -820,10 +898,17 @@ internal class MessagingChannelsClient(
             }
         val json =
             executeJson(endpoint, method = "POST", body = body) as? JSONObject
-                ?: throw ApiException("保存 WhatsApp 配置回执无效", 502)
+                ?: throw ApiException("保存 WhatsApp 配置回执无效", 502, maybeAccepted = true)
+        val ok =
+            json.opt("ok") as? Boolean
+                ?: throw ApiException("保存 WhatsApp 配置未返回明确确认，请刷新渠道列表核对。", 502, maybeAccepted = true)
+        val returnedPlatform = (json.opt("platform") as? String)?.trim().orEmpty()
+        if (ok && (returnedPlatform.isEmpty() || returnedPlatform != "whatsapp")) {
+            throw ApiException("保存 WhatsApp 配置回执缺少或未匹配平台标识，请刷新渠道列表核对。", 502, maybeAccepted = true)
+        }
         return OnboardingApplyResult(
-            ok = json.optBoolean("ok", false),
-            platform = (json.opt("platform") as? String).orEmpty().ifBlank { "whatsapp" },
+            ok = ok,
+            platform = returnedPlatform,
             needsRestart = json.optBoolean("needs_restart", false),
             restartStarted = json.optBoolean("restart_started", false),
             restartDetail = (json.opt("restart_message") as? String ?: json.opt("detail") as? String)?.takeIf(String::isNotBlank),
@@ -831,14 +916,14 @@ internal class MessagingChannelsClient(
     }
 
     suspend fun cancelWhatsAppOnboarding(pairingId: String): Boolean {
-        val cleanId = requireSafeSegment(pairingId, "配对 ID")
+        val cleanId = requireSafeWhatsAppPairingId(pairingId)
         val endpoint =
             requireNotNull(origin.resolve("/api/messaging/whatsapp/onboarding"))
                 .newBuilder()
                 .addPathSegment(cleanId)
                 .build()
         val json = executeJson(endpoint, method = "DELETE") as? JSONObject
-        return json?.optBoolean("ok", true) ?: true
+        return json?.opt("ok") == true
     }
 
     // ── Team Gateway Relay Linking ─────────────────────────────
@@ -1080,29 +1165,51 @@ internal class MessagingChannelsClient(
                 .build()
         if (write) beforeWrite()
         return http.newCall(request).awaitResponse(
-            onFailure = { ApiException("消息渠道服务暂不可用", retryable = true, maybeAccepted = write) },
+            onFailure = { e -> mapMessagingChannelsFailure(e, write = write) },
         ) { res ->
             if (!res.isSuccessful) {
                 val detail = extractErrorDetail(res)
-                throw ApiException(
-                    detail ?: httpMessage(res.code),
+                val isRateLimited = res.code == 429 || res.code == 503
+                val retryAfter = if (isRateLimited) res.header("Retry-After") else null
+                val dateHeader = if (isRateLimited) res.header("Date") else null
+                throw MessagingChannelsHttpException(
+                    message = detail ?: httpMessage(res.code),
                     httpCode = res.code,
                     retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
                     maybeAccepted = write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                    retryAfterHeader = retryAfter,
+                    dateHeader = dateHeader,
                 )
             }
             val source = res.body.source()
             if (res.body.contentLength() > MAX_MESSAGING_HTTP_BYTES ||
                 source.request(MAX_MESSAGING_HTTP_BYTES + 1)
             ) {
-                throw ApiException("消息渠道返回超出大小限制", 503, retryable = true)
+                throw ApiException(
+                    "消息渠道返回超出大小限制",
+                    503,
+                    retryable = !write,
+                    maybeAccepted = write,
+                )
             }
             val raw =
                 Charsets.UTF_8
                     .newDecoder()
                     .decode(ByteBuffer.wrap(source.readByteArray()))
                     .toString()
-            if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
+            if (raw.isBlank()) {
+                if (write) {
+                    throw ApiException(
+                        "服务端已返回成功状态但回执为空，请刷新渠道列表核对。",
+                        502,
+                        retryable = false,
+                        maybeAccepted = true,
+                    )
+                }
+                JSONObject()
+            } else {
+                StrictJsonReader(raw).read()
+            }
         }
     }
 

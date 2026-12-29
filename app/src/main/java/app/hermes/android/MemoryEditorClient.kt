@@ -359,7 +359,10 @@ internal class MemoryEditorClient(
                 path = "/api/memory/pending/$target/approve",
                 profile = profile,
                 body = body,
-            ) as? JSONObject ?: throw invalidCapabilityPayload()
+            ) as? JSONObject ?: throw uncertainPendingMemoryMutation()
+        val ok = root.opt("ok") as? Boolean ?: throw uncertainPendingMemoryMutation()
+        val applied = root.optStrictNonNegInt("applied") ?: throw uncertainPendingMemoryMutation()
+        val remaining = root.optStrictNonNegInt("remaining") ?: throw uncertainPendingMemoryMutation()
         val failed = parsePendingMemoryFailures(root.optJSONArray("failed"))
         val warnings =
             root
@@ -372,11 +375,11 @@ internal class MemoryEditorClient(
                     }
                 }.orEmpty()
         return PendingMemoryApproveOutcome(
-            ok = root.opt("ok") == true,
-            applied = root.optNonNegInt("applied"),
+            ok = ok,
+            applied = applied,
             failed = failed,
             warnings = warnings,
-            remaining = root.optNonNegInt("remaining"),
+            remaining = remaining,
         )
     }
 
@@ -392,12 +395,15 @@ internal class MemoryEditorClient(
                 path = "/api/memory/pending/$target/discard",
                 profile = profile,
                 body = body,
-            ) as? JSONObject ?: throw invalidCapabilityPayload()
+            ) as? JSONObject ?: throw uncertainPendingMemoryMutation()
+        val ok = root.opt("ok") as? Boolean ?: throw uncertainPendingMemoryMutation()
+        val discarded = root.optStrictNonNegInt("discarded") ?: throw uncertainPendingMemoryMutation()
+        val remaining = root.optStrictNonNegInt("remaining") ?: throw uncertainPendingMemoryMutation()
         return PendingMemoryDiscardOutcome(
-            ok = root.opt("ok") == true,
-            discarded = root.optNonNegInt("discarded"),
+            ok = ok,
+            discarded = discarded,
             failed = parsePendingMemoryFailures(root.optJSONArray("failed")),
-            remaining = root.optNonNegInt("remaining"),
+            remaining = remaining,
         )
     }
 
@@ -518,11 +524,37 @@ internal class MemoryEditorClient(
         val body = JSONObject().put("target", target.wireValue)
         val json =
             executeJson("POST", "/api/memory/reset", profile = profile, body = body) as? JSONObject
-                ?: throw invalidCapabilityPayload()
-        return MemoryResetOutcome(
-            ok = json.opt("ok") as? Boolean ?: true,
-            deletedFiles = json.optJSONArray("deleted").toTrimmedStringList(),
-        )
+                ?: throw uncertainMemoryReset()
+        val ok = json.opt("ok") as? Boolean ?: throw uncertainMemoryReset()
+        val deletedArray = json.opt("deleted") as? JSONArray ?: throw uncertainMemoryReset()
+        val deletedFiles =
+            buildList {
+                for (index in 0 until deletedArray.length()) {
+                    val entry = deletedArray.opt(index) as? String ?: throw uncertainMemoryReset()
+                    val clean = entry.trim()
+                    if (clean.isNotEmpty()) add(clean)
+                }
+            }
+        return MemoryResetOutcome(ok = ok, deletedFiles = deletedFiles)
+    }
+
+    private fun uncertainMemoryReset(): ApiException = ApiException("未能确认重置结果，请刷新核对当前记忆。", 502, retryable = false, maybeAccepted = true)
+
+    private fun uncertainPendingMemoryMutation(): ApiException =
+        ApiException("未能确认待审记忆处理结果，请刷新队列与记忆正文后核对。", 502, retryable = false, maybeAccepted = true)
+
+    private fun JSONObject.optStrictNonNegInt(key: String): Int? {
+        if (!has(key) || isNull(key)) return null
+        val value = opt(key)
+        val number =
+            when (value) {
+                is Int -> value.toLong()
+                is Long -> value
+                is Short -> value.toLong()
+                is Byte -> value.toLong()
+                else -> return null
+            }
+        return if (number in 0L..Int.MAX_VALUE.toLong()) number.toInt() else null
     }
 
     suspend fun getMemoryProviderConfig(
@@ -768,6 +800,8 @@ internal class MemoryEditorClient(
         query.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
         val isWrite = method != "GET"
         val nodeWrite = path == "/api/learning/node" && (method == "PUT" || method == "DELETE")
+        val resetWrite = path == "/api/memory/reset" && method == "POST"
+        val pendingWrite = path.startsWith("/api/memory/pending/") && method == "POST"
         val requestBody =
             if (isWrite && body != null) {
                 OneShotRequestBody(body.toString().encodeToByteArray(), jsonMedia)
@@ -805,11 +839,28 @@ internal class MemoryEditorClient(
                         .toString()
                 if (!res.isSuccessful) {
                     val detail = extractServerErrorDetail(rawText)
-                    throw capabilityManagementHttpError(res.code, detail)
+                    val baseError = capabilityManagementHttpError(res.code, detail)
+                    val uncertainReset =
+                        resetWrite && (res.code == 408 || (res.code in 500..599 && res.code != 501))
+                    if (uncertainReset) {
+                        throw ApiException(
+                            message = baseError.message.orEmpty(),
+                            httpCode = baseError.httpCode,
+                            retryable = baseError.retryable,
+                            maybeAccepted = true,
+                        )
+                    }
+                    throw baseError
                 }
                 if (identity() != owner) throw ApiException("登录状态已更改", 401)
                 if (nodeWrite && (res.code == 202 || res.code != 204 && rawText.isBlank())) {
                     throw ApiException("未能确认操作结果，请刷新后核对。", 502, retryable = false, maybeAccepted = true)
+                }
+                if (resetWrite && (res.code == 202 || rawText.isBlank())) {
+                    throw uncertainMemoryReset()
+                }
+                if (pendingWrite && (res.code == 202 || res.code == 204 || rawText.isBlank())) {
+                    throw uncertainPendingMemoryMutation()
                 }
                 val parsed =
                     if (rawText.isBlank()) {
@@ -842,7 +893,12 @@ internal class MemoryEditorClient(
                     is JSONException,
                     is IllegalArgumentException,
                     is CharacterCodingException,
-                    -> throw invalidCapabilityPayload()
+                    ->
+                        when {
+                            resetWrite -> throw uncertainMemoryReset()
+                            pendingWrite -> throw uncertainPendingMemoryMutation()
+                            else -> throw invalidCapabilityPayload()
+                        }
                     is IOException ->
                         throw ApiException("读取服务器响应失败，请稍后重试", 503, retryable = true, maybeAccepted = isWrite)
                     else -> throw error

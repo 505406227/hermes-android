@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -180,7 +181,12 @@ internal fun GitReviewScreen(
     }
     var showBranchDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
     var showWorktreeDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
-    var showAddWorktreeDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
+    var showAddWorktreeDialog by remember(
+        state.ownerKey,
+        state.repoPath,
+        state.headSha,
+        state.authorizationRevoked,
+    ) { mutableStateOf(false) }
     var showRepoDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
 
     val safeOpenPrUrl: (String) -> Unit = { url ->
@@ -346,7 +352,7 @@ internal fun GitReviewScreen(
                             state = state,
                             onStageAll = { onStageFile(null) },
                             onUnstageAll = { onUnstageFile(null) },
-                            onRevertAll = { onRequestRevertAll?.invoke() ?: onRevertFile(null) },
+                            onRevertAll = { onRequestRevertAll?.invoke() },
                             onOpenCommit = { onOpenCommitDialog?.invoke() },
                             onRequestPush = onPush,
                             onRequestCreatePr = onCreatePr,
@@ -431,7 +437,7 @@ internal fun GitReviewScreen(
                             onUnstage = { onUnstageFile(row.file.path) },
                             onRequestRevert = {
                                 val origin = row.origin.takeIf { showLastTurnOrigin }
-                                onRequestRevertFile?.invoke(row.file, origin) ?: onRevertFile(row.file.path)
+                                onRequestRevertFile?.invoke(row.file, origin)
                             },
                         )
                     }
@@ -450,32 +456,51 @@ internal fun GitReviewScreen(
     }
 
     state.commitDialogTarget?.let { target ->
-        GitCommitDialog(
-            targetSummary = target.targetSummary,
-            branchName = target.branchDisplay,
-            message = state.draftCommitMessage,
-            generating = state.generatingCommitMessage,
-            stagedCount = state.status?.staged ?: 0,
-            changedCount = state.status?.changed ?: 0,
-            onMessageChange = onDraftCommitMessageChange,
-            onGenerateMessage = onGenerateCommitMessage,
-            onDismiss = onDismissCommitDialog,
-            onConfirm = { msg, push ->
-                if (onSubmitCommit != null) onSubmitCommit(target, msg, push) else onCommit(msg, push)
-            },
-        )
+        val commitConfirmEnabled =
+            state.commitDialogTarget == target &&
+                state.busyAction == null &&
+                !state.needsReconciliation &&
+                !state.authorizationRevoked
+        key(target) {
+            GitCommitDialog(
+                target = target,
+                message = state.draftCommitMessage,
+                generating = state.generatingCommitMessage,
+                stagedCount = state.status?.staged ?: 0,
+                changedCount = state.status?.changed ?: 0,
+                confirmEnabled = commitConfirmEnabled,
+                onMessageChange = onDraftCommitMessageChange,
+                onGenerateMessage = onGenerateCommitMessage,
+                onDismiss = onDismissCommitDialog,
+                onConfirm = { msg, push ->
+                    if (state.commitDialogTarget == target) {
+                        onSubmitCommit?.invoke(target, msg, push)
+                    }
+                },
+            )
+        }
     }
 
     state.pendingAction?.let { pending ->
-        GitPendingActionDialog(
-            action = pending,
-            onUpdateRemoveForce = onUpdatePendingRemoveForce,
-            onConfirm = { onConfirmPendingAction(pending) },
-            onDismiss = {
-                onDismissPendingAction()
-                onDismissLowDisk()
-            },
-        )
+        val pendingConfirmEnabled =
+            state.pendingAction == pending &&
+                state.busyAction == null &&
+                !state.needsReconciliation &&
+                !state.authorizationRevoked
+        key(pending.target) {
+            GitPendingActionDialog(
+                action = pending,
+                confirmEnabled = pendingConfirmEnabled,
+                onUpdateRemoveForce = onUpdatePendingRemoveForce,
+                onConfirm = {
+                    if (state.pendingAction == pending) onConfirmPendingAction(pending)
+                },
+                onDismiss = {
+                    onDismissPendingAction()
+                    onDismissLowDisk()
+                },
+            )
+        }
     }
 
     if (showBranchDialog) {
@@ -490,7 +515,7 @@ internal fun GitReviewScreen(
             },
             onSelect = { branch ->
                 showBranchDialog = false
-                if (onRequestSwitchBranch != null) onRequestSwitchBranch(branch) else onSwitchBranch(branch.name)
+                onRequestSwitchBranch?.invoke(branch)
             },
             onDismiss = { showBranchDialog = false },
         )
@@ -513,7 +538,7 @@ internal fun GitReviewScreen(
             },
             onRequestRemove = { wtPath ->
                 showWorktreeDialog = false
-                if (onRequestRemoveWorktree != null) onRequestRemoveWorktree(wtPath) else onRemoveWorktree(wtPath, false)
+                onRequestRemoveWorktree?.invoke(wtPath)
             },
             onDismiss = { showWorktreeDialog = false },
         )
@@ -525,14 +550,16 @@ internal fun GitReviewScreen(
                 ?: state.branches.firstOrNull { it.isDefault }?.name
                 ?: state.status?.defaultBranch
                 ?: ""
-        GitAddWorktreeDialog(
-            defaultBase = defaultBase,
-            onDismiss = { showAddWorktreeDialog = false },
-            onConfirm = { name, branch, base, existingBranch ->
-                showAddWorktreeDialog = false
-                onAddWorktree(name, branch, base, existingBranch, false)
-            },
-        )
+        key(state.ownerKey, state.repoPath, state.headSha, state.diffRevision) {
+            GitAddWorktreeDialog(
+                defaultBase = defaultBase,
+                onDismiss = { showAddWorktreeDialog = false },
+                onConfirm = { name, branch, base, existingBranch ->
+                    showAddWorktreeDialog = false
+                    onAddWorktree(name, branch, base, existingBranch, false)
+                },
+            )
+        }
     }
 
     if (showRepoDialog) {
@@ -1148,6 +1175,7 @@ private fun GitDiffBody(
 @Composable
 private fun GitPendingActionDialog(
     action: GitPendingAction,
+    confirmEnabled: Boolean,
     onUpdateRemoveForce: (Boolean) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -1184,7 +1212,9 @@ private fun GitPendingActionDialog(
                             "将丢弃该文件的全部未提交修改（若为未跟踪文件将被删除），且不可撤回。$scopeWarning$originWarning",
                     )
                 },
-                confirmButton = { HermesButton("确认撤销", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                confirmButton = {
+                    HermesButton("确认撤销", style = HermesButtonStyle.Danger, enabled = confirmEnabled, onClick = onConfirm)
+                },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1202,7 +1232,9 @@ private fun GitPendingActionDialog(
                             "将把当前工作树整体恢复到 HEAD 并清理未跟踪文件，不可撤回，确认继续？",
                     )
                 },
-                confirmButton = { HermesButton("确认撤销全部", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                confirmButton = {
+                    HermesButton("确认撤销全部", style = HermesButtonStyle.Danger, enabled = confirmEnabled, onClick = onConfirm)
+                },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1219,7 +1251,7 @@ private fun GitPendingActionDialog(
                         if (action.ahead > 0) "领先远端 ${action.ahead} 个提交" else "领先 0 个提交（若为新分支将建立远端追踪）"
                     Text("$targetLine\n状态：$aheadHint\n\n推送将更新远端分支，确认继续？")
                 },
-                confirmButton = { HermesButton("确认推送", onClick = onConfirm) },
+                confirmButton = { HermesButton("确认推送", enabled = confirmEnabled, onClick = onConfirm) },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1234,7 +1266,7 @@ private fun GitPendingActionDialog(
                 text = {
                     Text("$targetLine\n待推送提交：${action.ahead}\n\n将推送当前分支并创建 PR，确认继续？")
                 },
-                confirmButton = { HermesButton("创建 PR", onClick = onConfirm) },
+                confirmButton = { HermesButton("创建 PR", enabled = confirmEnabled, onClick = onConfirm) },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1252,7 +1284,7 @@ private fun GitPendingActionDialog(
                             "当前工作区存在 ${action.dirtyCount} 处未提交修改，切换可能因冲突失败或携带未提交改动，确认继续？",
                     )
                 },
-                confirmButton = { HermesButton("继续切换", onClick = onConfirm) },
+                confirmButton = { HermesButton("继续切换", enabled = confirmEnabled, onClick = onConfirm) },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1270,7 +1302,7 @@ private fun GitPendingActionDialog(
                             "将直接切换审查目标到该工作树（不修改当前工作树分支），确认切换？",
                     )
                 },
-                confirmButton = { HermesButton("切换工作树", onClick = onConfirm) },
+                confirmButton = { HermesButton("切换工作树", enabled = confirmEnabled, onClick = onConfirm) },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1293,7 +1325,9 @@ private fun GitPendingActionDialog(
                         }
                     }
                 },
-                confirmButton = { HermesButton("移除", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                confirmButton = {
+                    HermesButton("移除", style = HermesButtonStyle.Danger, enabled = confirmEnabled, onClick = onConfirm)
+                },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1306,7 +1340,9 @@ private fun GitPendingActionDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("磁盘空间不足", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = { Text("$targetLine\n\n${action.lowDisk.message}") },
-                confirmButton = { HermesButton("忽略空间限制并创建", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                confirmButton = {
+                    HermesButton("忽略空间限制并创建", style = HermesButtonStyle.Danger, enabled = confirmEnabled, onClick = onConfirm)
+                },
                 dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
@@ -1342,20 +1378,22 @@ private fun GitPrListCard(
 
 @Composable
 private fun GitCommitDialog(
-    targetSummary: String,
-    branchName: String,
+    target: GitActionTarget,
     message: String,
     generating: Boolean,
     stagedCount: Int,
     changedCount: Int,
+    confirmEnabled: Boolean,
     onMessageChange: ((String) -> Unit)?,
     onGenerateMessage: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (message: String, push: Boolean) -> Unit,
 ) {
-    var localMessage by remember(targetSummary, message) { mutableStateOf(message) }
+    val targetSummary = target.targetSummary
+    val branchName = target.branchDisplay
+    var localMessage by remember(target, message) { mutableStateOf(message) }
     val displayMessage = if (onMessageChange != null) message else localMessage
-    var alsoPush by remember(targetSummary) { mutableStateOf(false) }
+    var alsoPush by remember(target) { mutableStateOf(false) }
 
     val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
@@ -1408,7 +1446,7 @@ private fun GitCommitDialog(
         confirmButton = {
             HermesButton(
                 text = if (alsoPush) "提交并推送" else "确认提交",
-                enabled = displayMessage.isNotBlank() && !generating,
+                enabled = confirmEnabled && displayMessage.isNotBlank() && !generating,
                 onClick = { onConfirm(displayMessage.trim(), alsoPush) },
             )
         },

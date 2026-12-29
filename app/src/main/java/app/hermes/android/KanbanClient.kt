@@ -1,9 +1,6 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -47,7 +44,10 @@ private val allowedKanbanCreateKeys: Set<String> =
         "model_override",
         "provider_override",
         "reasoning_effort",
+        "idempotency_key",
     )
+
+private val kanbanIdempotencyKeyPattern = Regex("[A-Za-z0-9._:-]{1,128}")
 
 private val allowedKanbanPatchKeys: Set<String> =
     setOf(
@@ -111,6 +111,10 @@ internal sealed interface KanbanWriteOutcome<out T> {
     ) : KanbanWriteOutcome<Nothing>
 
     data class Rejected(
+        val reason: String,
+    ) : KanbanWriteOutcome<Nothing>
+
+    data class UnknownOutcome(
         val reason: String,
     ) : KanbanWriteOutcome<Nothing>
 
@@ -345,10 +349,16 @@ internal class KanbanClient(
             val body = fields.opt("body") as? String ?: throw ApiException("任务描述格式无效", 400)
             if (body.codePointCount(0, body.length) > 20_000) throw ApiException("任务描述不能超过 20000 字", 400)
         }
-        validateOptionalAssignee(fields, authorizedProfiles)
+        validateOptionalAssignee(fields, authorizedProfiles, allowEmptyUnassign = false)
         validateOptionalPriorityAndModel(fields)
         if (fields.has("triage") && !fields.isNull("triage") && fields.opt("triage") !is Boolean) {
             throw ApiException("triage 必须为布尔值", 400)
+        }
+        if (fields.has("idempotency_key") && !fields.isNull("idempotency_key")) {
+            val key = (fields.opt("idempotency_key") as? String)?.trim().orEmpty()
+            if (!kanbanIdempotencyKeyPattern.matches(key)) {
+                throw ApiException("幂等键格式无效", 400)
+            }
         }
         return JSONObject(fields.toString())
     }
@@ -390,7 +400,7 @@ internal class KanbanClient(
                 throw ApiException("$boolKey 必须为布尔值", 400)
             }
         }
-        validateOptionalAssignee(fields, authorizedProfiles)
+        validateOptionalAssignee(fields, authorizedProfiles, allowEmptyUnassign = true)
         validateOptionalPriorityAndModel(fields)
         return JSONObject(fields.toString())
     }
@@ -398,9 +408,15 @@ internal class KanbanClient(
     private fun validateOptionalAssignee(
         fields: JSONObject,
         authorizedProfiles: Set<String>?,
+        allowEmptyUnassign: Boolean = false,
     ) {
         if (!fields.has("assignee") || fields.isNull("assignee")) return
-        val assignee = (fields.opt("assignee") as? String)?.trim().orEmpty()
+        val raw = fields.opt("assignee") as? String ?: throw ApiException("指派的 Bot 名称无效", 400)
+        val assignee = raw.trim()
+        if (assignee.isEmpty()) {
+            if (allowEmptyUnassign) return
+            throw ApiException("指派的 Bot 名称无效", 400)
+        }
         if (!nativeProfileName.matches(assignee)) {
             throw ApiException("指派的 Bot 名称无效", 400)
         }
@@ -433,10 +449,12 @@ internal class KanbanClient(
         draft: KanbanTaskWriteDraft,
         authorizedProfiles: Set<String>? = null,
         beforeSend: () -> Unit = {},
+        idempotencyKey: String = draft.idempotencyKey?.trim()?.takeIf(String::isNotEmpty) ?: Api.newIdempotencyKey(),
     ): KanbanWriteOutcome<KanbanTaskCard> {
         val payload =
             JSONObject()
                 .put("title", draft.title.trim())
+                .put("idempotency_key", idempotencyKey)
                 .apply {
                     if (draft.body.isNotBlank()) put("body", draft.body)
                     val assignee = draft.assignee?.trim().orEmpty()
@@ -474,9 +492,9 @@ internal class KanbanClient(
                 .addQueryParameter("board", slug)
                 .build()
         return executeWrite(url, "POST", validated, beforeSend) { parsed ->
-            val obj = parsed as? JSONObject ?: throw ApiException("看板返回格式无效", 502)
+            val obj = parsed as? JSONObject ?: throw uncertainWriteResponse("看板返回格式无效")
             val cardObj = obj.optJSONObject("task") ?: obj
-            projectKanbanTaskCard(cardObj) ?: throw ApiException("看板返回任务无效", 502)
+            projectKanbanTaskCard(cardObj) ?: throw uncertainWriteResponse("看板返回任务无效")
         }
     }
 
@@ -506,9 +524,9 @@ internal class KanbanClient(
                 .addQueryParameter("board", slug)
                 .build()
         return executeWrite(url, "PATCH", validated, beforeSend) { parsed ->
-            val obj = parsed as? JSONObject ?: throw ApiException("看板返回格式无效", 502)
+            val obj = parsed as? JSONObject ?: throw uncertainWriteResponse("看板返回格式无效")
             val cardObj = obj.optJSONObject("task") ?: obj
-            projectKanbanTaskCard(cardObj) ?: throw ApiException("看板返回任务无效", 502)
+            projectKanbanTaskCard(cardObj) ?: throw uncertainWriteResponse("看板返回任务无效")
         }
     }
 
@@ -517,7 +535,7 @@ internal class KanbanClient(
         taskId: String,
         body: String,
         beforeSend: () -> Unit = {},
-    ): KanbanWriteOutcome<KanbanCommentItem> {
+    ): KanbanWriteOutcome<KanbanCommentItem?> {
         if (isNegativeCached()) return KanbanWriteOutcome.Unavailable
         val slug: String
         val cleanId: String
@@ -541,9 +559,18 @@ internal class KanbanClient(
                 .addQueryParameter("board", slug)
                 .build()
         return executeWrite(url, "POST", payload, beforeSend) { parsed ->
-            val obj = parsed as? JSONObject ?: throw ApiException("评论返回格式无效", 502)
-            val commentObj = obj.optJSONObject("comment") ?: obj
-            projectKanbanComment(commentObj)
+            val obj = parsed as? JSONObject ?: throw uncertainWriteResponse("评论返回格式无效")
+            val commentObj = obj.optJSONObject("comment")
+            if (commentObj != null && (commentObj.has("body") || commentObj.has("id"))) {
+                return@executeWrite projectKanbanComment(commentObj)
+            }
+            if (obj.has("body") || obj.has("id")) {
+                return@executeWrite projectKanbanComment(obj)
+            }
+            // Upstream 1.1.2 plugin_api.py:886-893 responds {"ok": true} without a comment row; caller re-reads detail.
+            val ok = obj.opt("ok") as? Boolean ?: throw uncertainWriteResponse("评论返回内容不完整")
+            if (!ok) throw uncertainWriteResponse("服务端未确认评论发布成功")
+            null
         }
     }
 
@@ -552,8 +579,9 @@ internal class KanbanClient(
         taskId: String,
         targetProfile: String,
         authorizedProfiles: Set<String>,
+        reclaimFirst: Boolean = false,
         beforeSend: () -> Unit = {},
-    ): KanbanWriteOutcome<KanbanTaskCard> {
+    ): KanbanWriteOutcome<KanbanReassignReceipt> {
         if (isNegativeCached()) return KanbanWriteOutcome.Unavailable
         val slug: String
         val cleanId: String
@@ -567,7 +595,8 @@ internal class KanbanClient(
         if (!nativeProfileName.matches(cleanProfile) || cleanProfile !in authorizedProfiles) {
             return KanbanWriteOutcome.Rejected("所选改派 Bot 不在当前账号已授权目录中")
         }
-        val payload = JSONObject().put("profile", cleanProfile).put("reclaim_first", true)
+        // Upstream plugin_api.py:1118-35 defaults reclaim_first to false; only reclaim when explicitly confirmed.
+        val payload = JSONObject().put("profile", cleanProfile).put("reclaim_first", reclaimFirst)
         val url =
             baseEndpoint
                 .newBuilder()
@@ -577,24 +606,54 @@ internal class KanbanClient(
                 .addQueryParameter("board", slug)
                 .build()
         return executeWrite(url, "POST", payload, beforeSend) { parsed ->
-            val obj = parsed as? JSONObject ?: throw ApiException("改派返回格式无效", 502)
-            val cardObj = obj.optJSONObject("task") ?: obj
-            projectKanbanTaskCard(cardObj) ?: throw ApiException("改派返回任务无效", 502)
+            val obj = parsed as? JSONObject ?: throw uncertainWriteResponse("改派返回格式无效")
+            val taskObj = obj.optJSONObject("task")
+            if (taskObj != null) {
+                val card = projectKanbanTaskCard(taskObj) ?: throw uncertainWriteResponse("改派返回任务无效")
+                return@executeWrite KanbanReassignReceipt(taskId = card.id, assignee = card.assignee, card = card)
+            }
+            // Upstream 1.1.2 plugin_api.py:1124-1135 responds {"ok": true, "task_id": ..., "assignee": ...}.
+            val ok = obj.opt("ok") as? Boolean ?: throw uncertainWriteResponse("改派返回缺少确认状态")
+            if (!ok) throw uncertainWriteResponse("服务端未确认改派成功")
+            val returnedTaskId = (obj.opt("task_id") as? String)?.trim().orEmpty()
+            if (returnedTaskId.isEmpty() || returnedTaskId != cleanId) {
+                throw uncertainWriteResponse("改派返回任务标识不匹配")
+            }
+            val nextAssignee =
+                when {
+                    !obj.has("assignee") || obj.isNull("assignee") -> null
+                    obj.opt("assignee") is String -> (obj.opt("assignee") as String).trim().ifEmpty { null }
+                    else -> throw uncertainWriteResponse("改派返回指派对象无效")
+                }
+            KanbanReassignReceipt(taskId = returnedTaskId, assignee = nextAssignee, card = null)
         }
     }
 
     suspend fun terminateRun(
         runId: String,
         confirmed: Boolean,
+        boardSlug: String,
+        taskId: String,
+        reason: String? = null,
         beforeSend: () -> Unit = {},
     ): KanbanWriteOutcome<Boolean> {
         if (isNegativeCached()) return KanbanWriteOutcome.Unavailable
         if (!confirmed) return KanbanWriteOutcome.Rejected("终止运行中的 Worker 需要二次确认")
-        val cleanRunId =
-            try {
-                requireSafeSegment(runId, "运行标识")
-            } catch (error: ApiException) {
-                return KanbanWriteOutcome.Rejected(error.message.orEmpty())
+        val cleanBoard: String
+        val cleanRunId: String
+        try {
+            // Keep (board, task, runId) strictly validated locally; wire sends board + run_id (+ optional reason).
+            cleanBoard = requireSafeSegment(boardSlug, "看板标识")
+            requireSafeSegment(taskId, "任务标识")
+            cleanRunId = requireSafeSegment(runId, "运行标识")
+        } catch (error: ApiException) {
+            return KanbanWriteOutcome.Rejected(error.message.orEmpty())
+        }
+        val cleanTaskId = taskId.trim()
+        // Upstream plugin_api.py:1066-1084 accepts board + run_id (+ optional reason), not request-body task_id.
+        val payload =
+            JSONObject().apply {
+                reason?.trim()?.takeIf(String::isNotEmpty)?.let { put("reason", it.take(500)) }
             }
         val url =
             baseEndpoint
@@ -602,10 +661,21 @@ internal class KanbanClient(
                 .addPathSegment("runs")
                 .addPathSegment(cleanRunId)
                 .addPathSegment("terminate")
+                .addQueryParameter("board", cleanBoard)
                 .build()
-        return executeWrite(url, "POST", JSONObject(), beforeSend) { parsed ->
-            val obj = parsed as? JSONObject
-            obj == null || obj.opt("ok") != false
+        return executeWrite(url, "POST", payload, beforeSend) { parsed ->
+            val obj = parsed as? JSONObject ?: throw uncertainWriteResponse("终止返回格式无效")
+            val ok = obj.opt("ok") as? Boolean ?: throw uncertainWriteResponse("终止返回缺少确认状态")
+            if (!ok) throw uncertainWriteResponse("服务端未确认终止运行")
+            if (obj.has("task_id") && !obj.isNull("task_id")) {
+                val returnedTask = (obj.opt("task_id") as? String)?.trim().orEmpty()
+                if (returnedTask != cleanTaskId) throw uncertainWriteResponse("终止返回任务标识不匹配")
+            }
+            val returnedRun = obj.optRunIdString("run_id")
+            if (returnedRun != cleanRunId) {
+                throw uncertainWriteResponse("终止返回缺少或未匹配运行标识，请刷新看板核对运行状态")
+            }
+            true
         }
     }
 
@@ -633,6 +703,14 @@ internal class KanbanClient(
             CachedProbeResult.TransientFailure(error)
         }
 
+    private fun uncertainWriteResponse(message: String): ApiException =
+        ApiException(
+            message = message,
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = true,
+        )
+
     private suspend fun <T> executeWrite(
         url: HttpUrl,
         method: String,
@@ -656,6 +734,10 @@ internal class KanbanClient(
                 error.httpCode == 409 ->
                     KanbanWriteOutcome.Blocked(
                         sanitizeFreeTextHostPaths(error.message.orEmpty()).ifBlank { "前置任务尚未完成，暂无法流转状态" },
+                    )
+                error.maybeAccepted ->
+                    KanbanWriteOutcome.UnknownOutcome(
+                        error.message.orEmpty().ifBlank { "请求已发出但未收到明确回执，请刷新看板核对，系统不会自动重发。" },
                     )
                 else -> KanbanWriteOutcome.Rejected(error.message.orEmpty().ifBlank { "看板操作未能完成" })
             }
@@ -684,77 +766,85 @@ internal class KanbanClient(
                 .apply { if (write) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
                 .build()
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        when (e) {
-                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
-                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
-                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
-                            else ->
-                                continuation.resumeWith(
-                                    Result.failure(ApiException("看板服务暂不可用", retryable = true, maybeAccepted = write)),
-                                )
+        return http.newCall(request).awaitResponse(
+            onFailure = { err ->
+                when {
+                    err is NativeWriteGuardAbortedException -> err.originalCause
+                    err is DeferredServiceReadIOException -> err.deferred
+                    err is AuthRefreshBackoffIOException -> err.toApiException()
+                    err is AuthRefreshBackoffException -> AuthRefreshBackoffApiException(err)
+                    else ->
+                        when (val cause = err.cause) {
+                            is ServiceReadDeferred,
+                            is RpcActionDeferred,
+                            -> cause
+                            is AuthRefreshBackoffIOException -> cause.toApiException()
+                            is AuthRefreshBackoffException -> AuthRefreshBackoffApiException(cause)
+                            else -> ApiException("看板服务暂不可用", retryable = true, maybeAccepted = write)
                         }
+                }
+            },
+        ) { response ->
+            try {
+                if (!response.isSuccessful) {
+                    val conflictDetail =
+                        if (response.code == 409) {
+                            extractSanitizedErrorDetail(response)
+                        } else {
+                            null
+                        }
+                    throw ApiException(
+                        conflictDetail ?: httpMessage(response.code),
+                        httpCode = response.code,
+                        retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                        maybeAccepted = write && (response.code == 408 || (response.code in 500..599 && response.code != 501)),
+                    )
+                }
+                val source = response.body.source()
+                if (response.body.contentLength() > MAX_KANBAN_HTTP_BYTES || source.request(MAX_KANBAN_HTTP_BYTES + 1)) {
+                    throw ApiException(
+                        "看板返回数据超过 1 MiB 上限",
+                        503,
+                        retryable = !write,
+                        maybeAccepted = write,
+                    )
+                }
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                if (raw.isBlank()) {
+                    if (write) {
+                        throw uncertainWriteResponse("看板已返回成功状态但响应内容为空，请刷新看板核对。")
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        val conflictDetail =
-                                            if (it.code == 409) {
-                                                extractSanitizedErrorDetail(it)
-                                            } else {
-                                                null
-                                            }
-                                        throw ApiException(
-                                            conflictDetail ?: httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                            maybeAccepted = write && (it.code == 408 || (it.code in 500..599 && it.code != 501)),
-                                        )
-                                    }
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_KANBAN_HTTP_BYTES || source.request(MAX_KANBAN_HTTP_BYTES + 1)) {
-                                        throw ApiException("看板返回数据超过 1 MiB 上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (raw.isBlank()) {
-                                        JSONObject()
-                                    } else {
-                                        StrictJsonReader(raw, skipKeys = kanbanSkippedResponseKeys).read()
-                                    }
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("看板数据格式无效", 502)
-                                    is IOException -> throw ApiException("读取看板响应失败", 503, retryable = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                    JSONObject()
+                } else {
+                    StrictJsonReader(raw, skipKeys = kanbanSkippedResponseKeys).read()
+                }
+            } catch (error: Exception) {
+                when (error) {
+                    is ApiException -> throw error
+                    is JSONException,
+                    is IllegalArgumentException,
+                    is CharacterCodingException,
+                    ->
+                        throw ApiException(
+                            "看板数据格式无效",
+                            502,
+                            retryable = false,
+                            maybeAccepted = write,
+                        )
+                    is IOException ->
+                        throw ApiException(
+                            "读取看板响应失败",
+                            503,
+                            retryable = !write,
+                            maybeAccepted = write,
+                        )
+                    else -> throw error
+                }
+            }
         }
     }
 
@@ -794,6 +884,8 @@ internal fun projectKanbanBoardSnapshot(
     activeSlug: String,
 ): KanbanBoardSnapshot {
     val rawColumns = json.optJSONArray("columns")
+    val columnTotals = LinkedHashMap<String, Int>()
+    val inlineColumnTasks = ArrayList<Pair<String, JSONArray?>>()
     val columns =
         buildList {
             if (rawColumns != null) {
@@ -805,7 +897,13 @@ internal fun projectKanbanBoardSnapshot(
                                 (entry.opt("id") as? String)?.trim()
                                     ?: (entry.opt("status") as? String)?.trim()
                                     ?: (entry.opt("name") as? String)?.trim()
-                            if (!col.isNullOrEmpty()) add(col)
+                            if (!col.isNullOrEmpty()) {
+                                add(col)
+                                entry.nativeInteger("total")?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt()?.let { total ->
+                                    columnTotals[col] = total
+                                }
+                                inlineColumnTasks.add(col to entry.optJSONArray("tasks"))
+                            }
                         }
                     }
                 }
@@ -829,6 +927,9 @@ internal fun projectKanbanBoardSnapshot(
         }
     }
 
+    inlineColumnTasks.forEach { (col, arr) ->
+        addCards(arr, fallbackStatus = col)
+    }
     val tasksByColObj = json.optJSONObject("tasks_by_column") ?: json.optJSONObject("columns_tasks")
     if (tasksByColObj != null) {
         for (colKey in tasksByColObj.keys()) {
@@ -849,6 +950,7 @@ internal fun projectKanbanBoardSnapshot(
         activeBoardSlug = activeSlug,
         columns = finalColumns,
         tasksByColumn = grouped,
+        columnTotals = columnTotals,
         loading = false,
         error = null,
     )
@@ -873,7 +975,8 @@ internal fun projectKanbanTaskCard(
         row.nativeInteger("comment_count")?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt()
             ?: row.optJSONArray("comments")?.length()
             ?: 0
-    val activeRunId = (row.opt("active_run_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    // Upstream kanban_db.py:623 / plugin_api.py:224,1006-1018 may serialize run IDs as integers or strings.
+    val activeRunId = row.optRunIdString("active_run_id", "current_run_id")
     val runStartedAt = row.optEpochSeconds("current_run_started_at")
     val blockReason = (row.opt("block_reason") as? String)?.let(::sanitizeFreeTextHostPaths)?.takeIf { it.isNotEmpty() }?.take(300)
     val modelOverride = (row.opt("model_override") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
@@ -919,11 +1022,33 @@ internal fun projectKanbanTaskDetail(json: JSONObject): KanbanTaskDetail {
                 }
             }
         }
+    val runsArr = taskObj.optJSONArray("runs") ?: json.optJSONArray("runs")
+    val runs =
+        buildList {
+            if (runsArr != null) {
+                for (index in 0 until runsArr.length()) {
+                    val row = runsArr.optJSONObject(index) ?: continue
+                    val runId = row.optRunIdString("id", "run_id") ?: continue
+                    val profile =
+                        (row.opt("profile") as? String ?: row.opt("assignee") as? String)
+                            ?.trim()
+                            ?.takeIf(String::isNotEmpty)
+                    val endedAt = row.optEpochSeconds("ended_at") ?: row.optEpochSeconds("finished_at")
+                    val outcome =
+                        (row.opt("outcome") as? String ?: row.opt("status") as? String)
+                            ?.trim()
+                            ?.takeIf(String::isNotEmpty)
+                    add(KanbanTaskRunSummary(runId = runId, profile = profile, endedAt = endedAt, outcome = outcome))
+                }
+            }
+        }
     return KanbanTaskDetail(
         card = card.copy(commentCount = maxOf(card.commentCount, comments.size)),
         body = body,
         fullSummary = fullSummary,
         comments = comments,
+        runs = runs,
+        detailLoaded = true,
     )
 }
 
@@ -937,7 +1062,7 @@ private fun projectActiveWorkers(parsed: Any): List<KanbanActiveWorker> {
     return buildList {
         for (index in 0 until rows.length()) {
             val row = rows.optJSONObject(index) ?: continue
-            val runId = (row.opt("run_id") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val runId = row.optRunIdString("run_id", "current_run_id", "active_run_id") ?: continue
             val taskId = (row.opt("task_id") as? String)?.trim().orEmpty()
             val board = (row.opt("board") as? String)?.trim().orEmpty()
             val assignee = (row.opt("assignee") as? String)?.trim()?.takeIf { it.isNotEmpty() && '/' !in it && '\\' !in it }
@@ -953,7 +1078,7 @@ private fun projectKanbanRun(
     fallbackRunId: String,
 ): KanbanRunSnapshot {
     val row = json.optJSONObject("run") ?: json
-    val runId = (row.opt("id") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackRunId
+    val runId = row.optRunIdString("id", "run_id") ?: fallbackRunId
     val taskId = (row.opt("task_id") as? String)?.trim().orEmpty()
     val status = (row.opt("status") as? String)?.trim()?.ifBlank { "unknown" } ?: "unknown"
     val assignee = (row.opt("assignee") as? String)?.trim()?.takeIf { it.isNotEmpty() && '/' !in it && '\\' !in it }
@@ -961,6 +1086,23 @@ private fun projectKanbanRun(
     val finishedAt = row.optEpochSeconds("finished_at")
     val summary = sanitizeFreeTextHostPaths((row.opt("summary") as? String).orEmpty()).take(2_000)
     return KanbanRunSnapshot(runId, taskId, status, assignee, startedAt, finishedAt, summary)
+}
+
+private fun JSONObject.optRunIdString(vararg keys: String): String? {
+    for (key in keys) {
+        if (!has(key) || isNull(key)) continue
+        val parsed =
+            when (val raw = opt(key)) {
+                is String -> raw.trim().takeIf { it.isNotEmpty() }
+                is Long -> raw.takeIf { it > 0L }?.toString()
+                is Int -> raw.takeIf { it > 0 }?.toString()
+                is Short -> raw.takeIf { it > 0 }?.toString()
+                is Byte -> raw.takeIf { it > 0 }?.toString()
+                else -> null
+            }
+        if (parsed != null) return parsed
+    }
+    return null
 }
 
 private fun JSONObject.optEpochSeconds(key: String): Long? =

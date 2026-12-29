@@ -1333,8 +1333,20 @@ internal fun ParityKanbanSplitPane(
         onReassignTask = { taskId, targetProfile ->
             wave2.reassignKanbanTask(taskId, targetProfile, authorizedSet, uiAuth, onUnauthorized)
         },
+        onReassignTaskPinned = { target ->
+            wave2.reassignKanbanTaskPinned(target, authorizedSet, uiAuth, onUnauthorized)
+        },
         onAddComment = { taskId, body -> wave2.addKanbanComment(taskId, body, uiAuth, onUnauthorized) },
         onTerminateRun = { runId -> wave2.terminateKanbanRun(runId, uiAuth, onUnauthorized) },
+        onTerminateTaskRun = { boardSlug, taskId, runId ->
+            wave2.terminateKanbanRun(
+                runId = runId,
+                authGen = uiAuth,
+                onUnauthorized = onUnauthorized,
+                expectedBoardSlug = boardSlug,
+                expectedTaskId = taskId,
+            )
+        },
         onQuoteToChat = onQuoteToChat,
     )
 }

@@ -106,28 +106,241 @@ internal fun computeAvailableSplitPanes(
  * Builds the validated Kanban task PATCH body, emitting `clear_model_override` /
  * `clear_reasoning_effort` whenever an existing override was explicitly cleared in the editor.
  */
+internal fun shouldApplyKanbanBoardLoad(
+    currentSelectionSeq: Long,
+    requestSelectionSeq: Long,
+    isCurrentBoundary: Boolean,
+): Boolean = isCurrentBoundary && currentSelectionSeq == requestSelectionSeq
+
+internal fun resolveKanbanDetailBoardSlug(
+    expectedBoardSlug: String?,
+    activeBoardSlug: String,
+): String? =
+    expectedBoardSlug?.trim()?.takeIf(String::isNotEmpty)
+        ?: activeBoardSlug.trim().takeIf(String::isNotEmpty)
+
+internal fun shouldReloadKanbanBoardAfterMutation(
+    isCurrentBoundary: Boolean,
+    activeBoardSlug: String,
+    targetBoardSlug: String,
+    currentSelectionSeq: Long = 0L,
+    capturedSelectionSeq: Long = currentSelectionSeq,
+): Boolean =
+    isCurrentBoundary &&
+        targetBoardSlug.isNotBlank() &&
+        activeBoardSlug == targetBoardSlug &&
+        currentSelectionSeq == capturedSelectionSeq
+
+internal enum class ReclaimReconcileStatus {
+    TERMINATED_RECLAIMED,
+    STILL_ACTIVE,
+    UNCONFIRMED,
+}
+
+internal fun reconcileReclaimRunTermination(
+    detail: KanbanTaskDetail?,
+    expectedRunId: String,
+    expectedProfile: String? = null,
+): ReclaimReconcileStatus {
+    if (detail == null || !detail.detailLoaded) return ReclaimReconcileStatus.UNCONFIRMED
+    // Never assert termination merely because the run disappeared from the list.
+    val run = detail.runs.firstOrNull { it.runId == expectedRunId } ?: return ReclaimReconcileStatus.UNCONFIRMED
+    val profileMatches = expectedProfile == null || run.profile == expectedProfile
+    if (run.endedAt == null && detail.card.activeRunId == expectedRunId) return ReclaimReconcileStatus.STILL_ACTIVE
+    return if (profileMatches && run.endedAt != null && run.outcome.equals("reclaimed", ignoreCase = true)) {
+        ReclaimReconcileStatus.TERMINATED_RECLAIMED
+    } else {
+        ReclaimReconcileStatus.UNCONFIRMED
+    }
+}
+
+internal suspend fun executePinnedReclaimReassign(
+    target: KanbanReassignConfirmTarget,
+    terminate: suspend (boardSlug: String, taskId: String, expectedRunId: String) -> Result<Unit>,
+    loadDetail: suspend (boardSlug: String, taskId: String) -> Result<KanbanTaskDetail>,
+    reassignWithoutReclaim: suspend (boardSlug: String, taskId: String, targetProfile: String) -> Result<KanbanReassignReceipt>,
+): Result<KanbanReassignReceipt> {
+    if (target.boardSlug.isBlank() || target.taskId.isBlank() || target.expectedRunId.isBlank()) {
+        return Result.failure(ApiException("缺少已确认的看板、任务或运行绑定信息，请刷新后重试", 400))
+    }
+    val terminateResult = terminate(target.boardSlug, target.taskId, target.expectedRunId)
+    terminateResult.onFailure { err ->
+        val apiErr = err as? ApiException
+        if (apiErr?.maybeAccepted == true) {
+            val detail = loadDetail(target.boardSlug, target.taskId).getOrNull()
+            val status = reconcileReclaimRunTermination(detail, target.expectedRunId, target.expectedCurrentProfile)
+            val msg =
+                when (status) {
+                    ReclaimReconcileStatus.TERMINATED_RECLAIMED ->
+                        "原运行 ${target.expectedRunId} 已核对为已结束（reclaimed），但尚未执行改派，请确认后再手动改派。"
+                    ReclaimReconcileStatus.STILL_ACTIVE ->
+                        "原运行 ${target.expectedRunId} 仍在运行中，未执行改派；请稍后核对或重试终止。"
+                    ReclaimReconcileStatus.UNCONFIRMED ->
+                        "停止原运行 ${target.expectedRunId} 的结果未确认，未执行改派；请刷新任务详情核对。"
+                }
+            return Result.failure(ApiException(msg, apiErr.httpCode, retryable = false, maybeAccepted = true))
+        }
+        return Result.failure(err)
+    }
+    // Step 2: only after confirmed termination, call normal reassign without reclaim_first (never claim atomicity).
+    val reassignResult = reassignWithoutReclaim(target.boardSlug, target.taskId, target.targetProfile)
+    return reassignResult.recoverCatching { err ->
+        val apiErr = err as? ApiException
+        val reason = err.message?.takeIf(String::isNotBlank) ?: "改派失败"
+        val partialMsg =
+            "原运行 ${target.expectedRunId} 已终止，但改派给 ${target.targetProfile} 未完成（$reason）。请核对后单独重试改派。"
+        throw ApiException(
+            partialMsg,
+            httpCode = apiErr?.httpCode ?: 502,
+            retryable = false,
+            maybeAccepted = apiErr?.maybeAccepted == true,
+        )
+    }
+}
+
+internal fun resolveKanbanTerminateTaskId(
+    snapshot: KanbanBoardSnapshot,
+    details: Map<Pair<String, String>, KanbanTaskDetail>,
+    boardSlug: String,
+    runId: String,
+    expectedTaskId: String? = null,
+): String? {
+    val cleanBoard = boardSlug.trim()
+    val cleanRunId = runId.trim()
+    if (cleanBoard.isEmpty() || cleanRunId.isEmpty()) return null
+    val matchingIds = LinkedHashSet<String>()
+    details.forEach { (key, detail) ->
+        if (key.first == cleanBoard && detail.card.activeRunId == cleanRunId) {
+            matchingIds.add(detail.card.id)
+        }
+    }
+    if (snapshot.activeBoardSlug == cleanBoard) {
+        snapshot.tasksByColumn.values.forEach { cards ->
+            cards.forEach { card ->
+                if (card.activeRunId == cleanRunId) {
+                    matchingIds.add(card.id)
+                }
+            }
+        }
+    }
+    val explicitTask = expectedTaskId?.trim()?.takeIf(String::isNotEmpty)
+    val uniqueMatch = matchingIds.singleOrNull() ?: return null
+    return if (explicitTask != null && explicitTask != uniqueMatch) null else uniqueMatch
+}
+
+internal suspend fun fetchKanbanTaskDetailSafely(
+    authGen: Int,
+    isCurrent: () -> Boolean,
+    onUnauthorized: (Int) -> Unit,
+    fetch: suspend () -> CachedProbeResult<KanbanTaskDetail>,
+): Result<KanbanTaskDetail> {
+    if (!isCurrent()) return Result.failure(ApiException("登录状态已变化", 401))
+    return try {
+        when (val res = fetch()) {
+            is CachedProbeResult.Available -> Result.success(res.value)
+            is CachedProbeResult.TransientFailure -> {
+                if (res.error is ApiException && res.error.httpCode == 401 && isCurrent()) {
+                    onUnauthorized(authGen)
+                }
+                Result.failure(res.error)
+            }
+            is CachedProbeResult.Denied -> Result.failure(ApiException(res.reason, 403))
+            is CachedProbeResult.ResourceUnavailable -> Result.failure(ApiException(res.reason, 404))
+            is CachedProbeResult.Unsupported -> Result.failure(ApiException("看板暂不可用", 404))
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: ApiException) {
+        if (error.httpCode == 401 && isCurrent()) {
+            onUnauthorized(authGen)
+        }
+        Result.failure(error)
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+}
+
 internal fun buildKanbanTaskPatchFields(
     draft: KanbanTaskWriteDraft,
     existing: KanbanTaskCard? = null,
+    existingDetail: KanbanTaskDetail? = null,
 ): JSONObject =
     JSONObject().apply {
-        if (draft.title.isNotBlank()) put("title", draft.title.trim())
-        put("body", draft.body)
-        draft.status?.takeIf(String::isNotBlank)?.let { put("status", it) }
-        if (draft.assignee != null) put("assignee", draft.assignee)
-        put("priority", draft.priority)
+        val card = existingDetail?.card ?: existing
+        val cleanTitle = draft.title.trim()
+        if (cleanTitle.isNotEmpty() &&
+            (card == null || (cleanTitle != card.title && cleanTitle != sanitizeKanbanText(card.title)))
+        ) {
+            put("title", cleanTitle)
+        }
+        val shouldEmitBody =
+            when {
+                existingDetail != null ->
+                    existingDetail.detailLoaded &&
+                        draft.body != existingDetail.body &&
+                        draft.body != sanitizeKanbanText(existingDetail.body)
+                existing != null -> false
+                else -> draft.body.isNotEmpty()
+            }
+        if (shouldEmitBody) {
+            put("body", draft.body)
+        }
+        draft.status?.takeIf(String::isNotBlank)?.let { nextStatus ->
+            if (card == null || nextStatus != card.status) {
+                put("status", nextStatus)
+            }
+        }
+        val assigneeDraft = draft.assignee
+        if (assigneeDraft != null) {
+            val cleanAssignee = assigneeDraft.trim()
+            if (cleanAssignee.isEmpty()) {
+                if (card == null || !card.assignee.isNullOrEmpty()) put("assignee", "")
+            } else if (card == null || cleanAssignee != card.assignee) {
+                put("assignee", cleanAssignee)
+            }
+        }
+        if (card == null || draft.priority != card.priority) {
+            put("priority", draft.priority)
+        }
         val cleanModel = draft.modelOverride?.trim()?.takeIf(String::isNotEmpty)
-        val cleanProvider = draft.providerOverride?.trim()?.takeIf(String::isNotEmpty)
+        val existingProvider =
+            card
+                ?.providerOverride
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+        val explicitClearProvider = draft.providerOverride != null && draft.providerOverride.trim().isEmpty()
+        val effectiveProvider =
+            when {
+                explicitClearProvider -> null
+                draft.providerOverride != null -> draft.providerOverride.trim()
+                else -> existingProvider
+            }
         if (cleanModel != null) {
-            put("model_override", cleanModel)
-            if (cleanProvider != null) put("provider_override", cleanProvider)
-        } else if (!existing?.modelOverride.isNullOrBlank() || !existing?.providerOverride.isNullOrBlank()) {
+            // Upstream plugin_api.py:705-718,788 writes model_override and provider_override as a pair when model_override is present.
+            val modelChanged = card == null || cleanModel != card.modelOverride
+            val providerChanged =
+                if (draft.providerOverride != null) {
+                    effectiveProvider != existingProvider
+                } else {
+                    false
+                }
+            if (modelChanged || providerChanged) {
+                put("model_override", cleanModel)
+                if (effectiveProvider != null) {
+                    put("provider_override", effectiveProvider)
+                } else if (explicitClearProvider || existingProvider != null) {
+                    put("provider_override", JSONObject.NULL)
+                }
+            }
+        } else if (!card?.modelOverride.isNullOrBlank() || !card?.providerOverride.isNullOrBlank()) {
             put("clear_model_override", true)
         }
         val cleanEffort = draft.reasoningEffort?.trim()?.takeIf(String::isNotEmpty)
         if (cleanEffort != null) {
-            put("reasoning_effort", cleanEffort)
-        } else if (!existing?.reasoningEffort.isNullOrBlank()) {
+            if (card == null || cleanEffort != card.reasoningEffort) {
+                put("reasoning_effort", cleanEffort)
+            }
+        } else if (!card?.reasoningEffort.isNullOrBlank()) {
             put("clear_reasoning_effort", true)
         }
     }
@@ -315,6 +528,20 @@ internal class Wave2WorkspaceController(
 
     private val sessionProfileByKey = mutableMapOf<String, String>()
     private val sessionCanonicalIdByKey = mutableMapOf<String, String>()
+    private val loadedKanbanTaskDetails = LinkedHashMap<Pair<String, String>, KanbanTaskDetail>()
+    private var kanbanPendingCreateState = KanbanPendingCreateState()
+    private var kanbanBoardSelectionSeq: Long = 0L
+
+    private fun isCurrentBoardSelection(
+        authGen: Int,
+        epoch: Long,
+        selectionSeq: Long,
+    ): Boolean =
+        shouldApplyKanbanBoardLoad(
+            currentSelectionSeq = kanbanBoardSelectionSeq,
+            requestSelectionSeq = selectionSeq,
+            isCurrentBoundary = isCurrent(authGen, epoch),
+        )
 
     private fun isCurrentAuth(authGen: Int): Boolean = isLogged() && currentAuthGeneration() == authGen
 
@@ -731,12 +958,13 @@ internal class Wave2WorkspaceController(
     ) {
         val capturedEpoch = boundaryEpoch
         if (!isCurrent(authGen, capturedEpoch)) return
+        val selectionSeq = ++kanbanBoardSelectionSeq
         scope.launch {
             kanbanSnapshot = kanbanSnapshot.copy(loading = true, error = null)
             try {
                 when (val probed = kanban.probeBoards()) {
                     is CachedProbeResult.Available -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
+                        if (!isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) return@launch
                         val boards = probed.value
                         if (boards.isEmpty()) {
                             kanbanAvailable = true
@@ -749,10 +977,10 @@ internal class Wave2WorkspaceController(
                                 ?: kanbanSnapshot.activeBoardSlug.takeIf { s -> boards.any { it.slug == s } }
                                 ?: boards.firstOrNull { it.isCurrent }?.slug
                                 ?: boards.first().slug
-                        loadKanbanBoardInternal(slug, boards, authGen, capturedEpoch, onUnauthorized)
+                        loadKanbanBoardInternal(slug, boards, authGen, capturedEpoch, selectionSeq, onUnauthorized)
                     }
                     is CachedProbeResult.Unsupported -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
+                        if (!isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) return@launch
                         kanbanAvailable = false
                         kanbanSnapshot = KanbanBoardSnapshot(available = false, loading = false)
                         if (splitState.activePane == SplitSecondaryPane.KANBAN) {
@@ -762,12 +990,12 @@ internal class Wave2WorkspaceController(
                     is CachedProbeResult.ResourceUnavailable,
                     is CachedProbeResult.Denied,
                     -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
+                        if (!isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) return@launch
                         kanbanAvailable = false
                         kanbanSnapshot = KanbanBoardSnapshot(available = false, loading = false)
                     }
                     is CachedProbeResult.TransientFailure -> {
-                        if (!isCurrent(authGen, capturedEpoch)) return@launch
+                        if (!isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) return@launch
                         val err = probed.error
                         if (err is ApiException && err.httpCode == 401) {
                             onUnauthorized(authGen)
@@ -779,12 +1007,12 @@ internal class Wave2WorkspaceController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
-                if (error.httpCode == 401) onUnauthorized(authGen)
-                if (isCurrent(authGen, capturedEpoch)) {
+                if (error.httpCode == 401 && isCurrent(authGen, capturedEpoch)) onUnauthorized(authGen)
+                if (isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) {
                     kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "暂时无法打开看板")
                 }
             } catch (_: Exception) {
-                if (isCurrent(authGen, capturedEpoch)) {
+                if (isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) {
                     kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "无法读取看板")
                 }
             }
@@ -796,42 +1024,62 @@ internal class Wave2WorkspaceController(
         boards: List<KanbanBoardSummary>,
         authGen: Int,
         capturedEpoch: Long,
+        selectionSeq: Long,
         onUnauthorized: (Int) -> Unit,
     ) {
+        val (startedState, readStartSeq) = kanbanPendingCreateState.startRead(slug)
+        kanbanPendingCreateState = startedState
         when (val loaded = kanban.loadBoard(slug)) {
             is CachedProbeResult.Available -> {
-                if (!isCurrent(authGen, capturedEpoch)) return
+                if (!isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) return
+                if (kanbanSnapshot.activeBoardSlug != slug) {
+                    loadedKanbanTaskDetails.clear()
+                }
+                kanbanPendingCreateState = kanbanPendingCreateState.markRefreshSucceeded(slug, startedAtSeq = readStartSeq)
                 val mergedBoards = if (loaded.value.boards.isNotEmpty()) loaded.value.boards else boards
                 kanbanSnapshot =
                     loaded.value.copy(
                         available = true,
                         boards = mergedBoards,
                         activeBoardSlug = slug,
+                        pendingCreates = kanbanPendingCreateState.pendingFor(slug),
+                        savedCreateDraft = kanbanPendingCreateState.draftByBoard[slug],
+                        boardReadSeq = kanbanPendingCreateState.refreshSeqFor(slug),
                         loading = false,
                         error = null,
                     )
             }
             is CachedProbeResult.TransientFailure -> {
                 val err = loaded.error
-                if (err is ApiException && err.httpCode == 401) {
+                if (err is ApiException && err.httpCode == 401 && isCurrent(authGen, capturedEpoch)) {
                     onUnauthorized(authGen)
-                } else if (isCurrent(authGen, capturedEpoch)) {
-                    kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "暂时无法打开看板")
+                } else if (isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) {
+                    kanbanPendingCreateState = kanbanPendingCreateState.markRefreshFailed(slug, startedAtSeq = readStartSeq)
+                    kanbanSnapshot =
+                        kanbanSnapshot.copy(
+                            pendingCreates = kanbanPendingCreateState.pendingFor(kanbanSnapshot.activeBoardSlug),
+                            boardReadSeq = kanbanPendingCreateState.refreshSeqFor(kanbanSnapshot.activeBoardSlug),
+                            loading = false,
+                            error = "暂时无法打开看板",
+                        )
                 }
             }
             is CachedProbeResult.Unsupported -> {
-                if (isCurrent(authGen, capturedEpoch)) {
+                kanbanPendingCreateState = kanbanPendingCreateState.markRefreshFailed(slug, startedAtSeq = readStartSeq)
+                if (isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) {
                     kanbanAvailable = false
                     kanbanSnapshot = KanbanBoardSnapshot(available = false, loading = false)
                 }
             }
             is CachedProbeResult.ResourceUnavailable -> {
-                if (isCurrent(authGen, capturedEpoch)) {
+                kanbanPendingCreateState = kanbanPendingCreateState.markRefreshFailed(slug, startedAtSeq = readStartSeq)
+                if (isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) {
                     kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "无法查看此看板")
                 }
             }
             is CachedProbeResult.Denied -> {
-                if (isCurrent(authGen, capturedEpoch)) {
+                kanbanPendingCreateState = kanbanPendingCreateState.markRefreshFailed(slug, startedAtSeq = readStartSeq)
+                if (isCurrentBoardSelection(authGen, capturedEpoch, selectionSeq)) {
                     kanbanSnapshot = kanbanSnapshot.copy(loading = false, error = "无法查看此看板")
                 }
             }
@@ -850,19 +1098,57 @@ internal class Wave2WorkspaceController(
         taskId: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        expectedBoardSlug: String? = null,
     ): Result<KanbanTaskDetail> {
-        val slug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
+        val slug =
+            resolveKanbanDetailBoardSlug(expectedBoardSlug, kanbanSnapshot.activeBoardSlug)
+                ?: return Result.failure(ApiException("未选择看板"))
         val capturedEpoch = boundaryEpoch
-        if (!isCurrent(authGen, capturedEpoch)) return Result.failure(ApiException("登录状态已变化", 401))
-        return when (val res = kanban.loadTaskDetail(slug, taskId)) {
-            is CachedProbeResult.Available -> Result.success(res.value)
-            is CachedProbeResult.TransientFailure -> {
-                if (res.error is ApiException && res.error.httpCode == 401) onUnauthorized(authGen)
-                Result.failure(res.error)
+        return fetchKanbanTaskDetailSafely(
+            authGen = authGen,
+            isCurrent = { isCurrent(authGen, capturedEpoch) },
+            onUnauthorized = onUnauthorized,
+            fetch = { kanban.loadTaskDetail(slug, taskId) },
+        ).also { result ->
+            result.onSuccess { detail ->
+                if (isCurrent(authGen, capturedEpoch) && kanbanSnapshot.activeBoardSlug == slug) {
+                    loadedKanbanTaskDetails[slug to taskId] = detail
+                }
             }
-            is CachedProbeResult.Denied -> Result.failure(ApiException(res.reason, 403))
-            is CachedProbeResult.ResourceUnavailable -> Result.failure(ApiException(res.reason, 404))
-            is CachedProbeResult.Unsupported -> Result.failure(ApiException("看板暂不可用", 404))
+        }
+    }
+
+    fun saveKanbanCreateDraft(
+        boardSlug: String,
+        draft: KanbanTaskWriteDraft,
+    ) {
+        if (boardSlug.isBlank()) return
+        kanbanPendingCreateState = kanbanPendingCreateState.updateDraft(boardSlug, draft)
+        if (kanbanSnapshot.activeBoardSlug == boardSlug) {
+            kanbanSnapshot = kanbanSnapshot.copy(savedCreateDraft = kanbanPendingCreateState.draftByBoard[boardSlug])
+        }
+    }
+
+    fun clearKanbanCreateDraft(boardSlug: String) {
+        if (boardSlug.isBlank()) return
+        kanbanPendingCreateState = kanbanPendingCreateState.copy(draftByBoard = kanbanPendingCreateState.draftByBoard - boardSlug)
+        if (kanbanSnapshot.activeBoardSlug == boardSlug) {
+            kanbanSnapshot = kanbanSnapshot.copy(savedCreateDraft = null)
+        }
+    }
+
+    fun dismissKanbanPendingCreate(
+        boardSlug: String,
+        idempotencyKey: String,
+    ) {
+        kanbanPendingCreateState = kanbanPendingCreateState.dismissPending(boardSlug, idempotencyKey)
+        if (kanbanSnapshot.activeBoardSlug == boardSlug) {
+            kanbanSnapshot =
+                kanbanSnapshot.copy(
+                    pendingCreates = kanbanPendingCreateState.pendingFor(boardSlug),
+                    savedCreateDraft = kanbanPendingCreateState.draftByBoard[boardSlug],
+                    boardReadSeq = kanbanPendingCreateState.refreshSeqFor(boardSlug),
+                )
         }
     }
 
@@ -871,17 +1157,59 @@ internal class Wave2WorkspaceController(
         authorizedProfiles: Set<String>,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        expectedBoardSlug: String? = null,
     ): Result<KanbanTaskCard> {
         val slug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
+        if (expectedBoardSlug != null && expectedBoardSlug != slug) {
+            return Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
+        }
         val capturedEpoch = boundaryEpoch
+        val key = draft.idempotencyKey?.trim()?.takeIf(String::isNotEmpty) ?: Api.newIdempotencyKey()
+        val frozenDraft = draft.copy(idempotencyKey = key)
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
             kanban.createTask(
                 boardSlug = slug,
-                draft = draft,
+                draft = frozenDraft,
                 authorizedProfiles = authorizedProfiles,
-                beforeSend = { if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化") },
+                beforeSend = {
+                    if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
+                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消提交", 409)
+                },
+                idempotencyKey = key,
             )
-        }.also { if (it.isSuccess) probeAndLoadKanban(authGen, slug, onUnauthorized) }
+        }.also { result ->
+            result.onSuccess {
+                kanbanPendingCreateState = kanbanPendingCreateState.onSaveSuccess(slug, frozenDraft, key)
+                if (kanbanSnapshot.activeBoardSlug == slug) {
+                    kanbanSnapshot =
+                        kanbanSnapshot.copy(
+                            pendingCreates = kanbanPendingCreateState.pendingFor(slug),
+                            savedCreateDraft = kanbanPendingCreateState.draftByBoard[slug],
+                            boardReadSeq = kanbanPendingCreateState.refreshSeqFor(slug),
+                        )
+                }
+                probeAndLoadKanban(authGen, slug, onUnauthorized)
+            }
+            result.onFailure { err ->
+                if ((err as? ApiException)?.maybeAccepted == true) {
+                    kanbanPendingCreateState =
+                        kanbanPendingCreateState.recordUnknown(
+                            boardSlug = slug,
+                            draft = frozenDraft,
+                            idempotencyKey = key,
+                            unknownMessage = "请求结果未知，可能已在服务端创建，请先核对创建结果；确认未创建后再重试。",
+                        )
+                    if (kanbanSnapshot.activeBoardSlug == slug) {
+                        kanbanSnapshot =
+                            kanbanSnapshot.copy(
+                                pendingCreates = kanbanPendingCreateState.pendingFor(slug),
+                                savedCreateDraft = kanbanPendingCreateState.draftByBoard[slug],
+                                boardReadSeq = kanbanPendingCreateState.refreshSeqFor(slug),
+                            )
+                    }
+                }
+            }
+        }
     }
 
     suspend fun updateKanbanTask(
@@ -890,24 +1218,51 @@ internal class Wave2WorkspaceController(
         authorizedProfiles: Set<String>,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        expectedBoardSlug: String? = null,
+        existingDetail: KanbanTaskDetail? = null,
     ): Result<KanbanTaskCard> {
         val slug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
+        if (expectedBoardSlug != null && expectedBoardSlug != slug) {
+            return Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
+        }
         val capturedEpoch = boundaryEpoch
         val existingCard =
             kanbanSnapshot.tasksByColumn.values
                 .asSequence()
                 .flatten()
                 .firstOrNull { it.id == taskId }
-        val fields = buildKanbanTaskPatchFields(draft, existingCard)
+        val resolvedDetail = existingDetail ?: loadedKanbanTaskDetails[slug to taskId]
+        val fields = buildKanbanTaskPatchFields(draft, existingCard, resolvedDetail)
+        if (fields.length() == 0) {
+            val unchanged =
+                resolvedDetail?.card
+                    ?: existingCard
+                    ?: return Result.failure(ApiException("未检测到可保存的更改", 400))
+            return Result.success(unchanged)
+        }
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
             kanban.patchTaskRaw(
                 boardSlug = slug,
                 taskId = taskId,
                 fields = fields,
                 authorizedProfiles = authorizedProfiles,
-                beforeSend = { if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化") },
+                beforeSend = {
+                    if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
+                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消提交", 409)
+                },
             )
-        }.also { if (it.isSuccess) probeAndLoadKanban(authGen, slug, onUnauthorized) }
+        }.also { result ->
+            result.onSuccess { updated ->
+                loadedKanbanTaskDetails[slug to taskId]?.let { cached ->
+                    loadedKanbanTaskDetails[slug to taskId] =
+                        cached.copy(
+                            card = updated,
+                            body = if (fields.has("body")) draft.body else cached.body,
+                        )
+                }
+                probeAndLoadKanban(authGen, slug, onUnauthorized)
+            }
+        }
     }
 
     suspend fun moveKanbanTask(
@@ -928,14 +1283,111 @@ internal class Wave2WorkspaceController(
         }.also { if (it.isSuccess) probeAndLoadKanban(authGen, slug, onUnauthorized) }
     }
 
+    suspend fun reassignKanbanTaskPinned(
+        target: KanbanReassignConfirmTarget,
+        authorizedProfiles: Set<String>,
+        authGen: Int,
+        onUnauthorized: (Int) -> Unit,
+    ): Result<KanbanReassignReceipt> {
+        val activeSlug = kanbanSnapshot.activeBoardSlug.trim()
+        if (target.boardSlug.isBlank() || target.boardSlug != activeSlug) {
+            return Result.failure(ApiException("看板已切换，已取消改派，请刷新后再操作", 409))
+        }
+        val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
+        val result =
+            executePinnedReclaimReassign(
+                target = target,
+                terminate = { board, task, expectedRunId ->
+                    terminateKanbanRun(
+                        runId = expectedRunId,
+                        authGen = authGen,
+                        onUnauthorized = onUnauthorized,
+                        expectedBoardSlug = board,
+                        expectedTaskId = task,
+                        reloadOnSuccess = false,
+                    )
+                },
+                loadDetail = { board, task ->
+                    loadKanbanTaskDetail(task, authGen, onUnauthorized, expectedBoardSlug = board)
+                },
+                reassignWithoutReclaim = { board, task, profile ->
+                    runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
+                        kanban.reassignTask(
+                            boardSlug = board,
+                            taskId = task,
+                            targetProfile = profile,
+                            authorizedProfiles = authorizedProfiles,
+                            reclaimFirst = false,
+                            beforeSend = {
+                                if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
+                                if (kanbanSnapshot.activeBoardSlug != board) throw ApiException("看板已切换，已取消改派", 409)
+                            },
+                        )
+                    }
+                },
+            )
+        result.onSuccess { receipt ->
+            val stillOnTargetBoard =
+                shouldReloadKanbanBoardAfterMutation(
+                    isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                    activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                    targetBoardSlug = target.boardSlug,
+                    currentSelectionSeq = kanbanBoardSelectionSeq,
+                    capturedSelectionSeq = capturedSelectionSeq,
+                )
+            if (stillOnTargetBoard) {
+                loadedKanbanTaskDetails[target.boardSlug to target.taskId]?.let { cached ->
+                    val updatedCard = receipt.card ?: cached.card.copy(assignee = receipt.assignee, activeRunId = null)
+                    loadedKanbanTaskDetails[target.boardSlug to target.taskId] = cached.copy(card = updatedCard)
+                }
+                probeAndLoadKanban(authGen, target.boardSlug, onUnauthorized)
+            }
+        }
+        return result
+    }
+
     suspend fun reassignKanbanTask(
         taskId: String,
         targetProfile: String,
         authorizedProfiles: Set<String>,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
-    ): Result<KanbanTaskCard> {
-        val slug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
+        reclaimFirst: Boolean = false,
+        expectedBoardSlug: String? = null,
+        expectedRunId: String? = null,
+    ): Result<KanbanReassignReceipt> {
+        val activeSlug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
+        val slug = expectedBoardSlug?.trim()?.takeIf(String::isNotEmpty) ?: activeSlug
+        if (slug != activeSlug) {
+            return Result.failure(ApiException("看板已切换，已取消改派，请刷新后再操作", 409))
+        }
+        if (reclaimFirst) {
+            val pinnedRun = expectedRunId?.trim().orEmpty()
+            if (pinnedRun.isEmpty()) {
+                return Result.failure(ApiException("改派运行中任务必须绑定已确认的运行标识，请刷新任务详情后重试", 409))
+            }
+            val currentProfile =
+                loadedKanbanTaskDetails[slug to taskId]?.card?.assignee
+                    ?: kanbanSnapshot.tasksByColumn.values
+                        .asSequence()
+                        .flatten()
+                        .firstOrNull { it.id == taskId }
+                        ?.assignee
+            return reassignKanbanTaskPinned(
+                target =
+                    KanbanReassignConfirmTarget(
+                        boardSlug = slug,
+                        taskId = taskId,
+                        expectedRunId = pinnedRun,
+                        targetProfile = targetProfile,
+                        expectedCurrentProfile = currentProfile,
+                    ),
+                authorizedProfiles = authorizedProfiles,
+                authGen = authGen,
+                onUnauthorized = onUnauthorized,
+            )
+        }
         val capturedEpoch = boundaryEpoch
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
             kanban.reassignTask(
@@ -943,9 +1395,21 @@ internal class Wave2WorkspaceController(
                 taskId = taskId,
                 targetProfile = targetProfile,
                 authorizedProfiles = authorizedProfiles,
-                beforeSend = { if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化") },
+                reclaimFirst = false,
+                beforeSend = {
+                    if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
+                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消改派", 409)
+                },
             )
-        }.also { if (it.isSuccess) probeAndLoadKanban(authGen, slug, onUnauthorized) }
+        }.also { result ->
+            result.onSuccess { receipt ->
+                loadedKanbanTaskDetails[slug to taskId]?.let { cached ->
+                    val updatedCard = receipt.card ?: cached.card.copy(assignee = receipt.assignee)
+                    loadedKanbanTaskDetails[slug to taskId] = cached.copy(card = updatedCard)
+                }
+                probeAndLoadKanban(authGen, slug, onUnauthorized)
+            }
+        }
     }
 
     suspend fun addKanbanComment(
@@ -953,7 +1417,7 @@ internal class Wave2WorkspaceController(
         body: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
-    ): Result<KanbanCommentItem> {
+    ): Result<KanbanCommentItem?> {
         val slug = kanbanSnapshot.activeBoardSlug.ifBlank { return Result.failure(ApiException("未选择看板")) }
         val capturedEpoch = boundaryEpoch
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
@@ -970,18 +1434,64 @@ internal class Wave2WorkspaceController(
         runId: String,
         authGen: Int,
         onUnauthorized: (Int) -> Unit,
+        expectedBoardSlug: String? = null,
+        expectedTaskId: String? = null,
+        reason: String? = null,
+        reloadOnSuccess: Boolean = true,
     ): Result<Unit> {
+        val activeSlug = kanbanSnapshot.activeBoardSlug.trim()
+        val slug = expectedBoardSlug?.trim()?.takeIf(String::isNotEmpty) ?: activeSlug
+        if (slug.isEmpty()) {
+            return Result.failure(ApiException("缺少看板绑定信息，请刷新看板后再终止运行", 400))
+        }
+        if (activeSlug.isNotEmpty() && slug != activeSlug) {
+            return Result.failure(ApiException("看板已切换，已取消终止运行", 409))
+        }
+        val boundTaskId =
+            resolveKanbanTerminateTaskId(
+                snapshot = kanbanSnapshot,
+                details = loadedKanbanTaskDetails,
+                boardSlug = slug,
+                runId = runId,
+                expectedTaskId = expectedTaskId,
+            ) ?: return Result.failure(ApiException("未找到该运行对应的唯一任务绑定，请刷新看板后核对", 409))
         val capturedEpoch = boundaryEpoch
+        val capturedSelectionSeq = kanbanBoardSelectionSeq
         return runKanbanWrite(authGen, capturedEpoch, onUnauthorized) {
             kanban.terminateRun(
                 runId = runId,
                 confirmed = true,
-                beforeSend = { if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化") },
+                boardSlug = slug,
+                taskId = boundTaskId,
+                reason = reason,
+                beforeSend = {
+                    if (!isCurrent(authGen, capturedEpoch)) throw CancellationException("登录状态已变化")
+                    if (kanbanSnapshot.activeBoardSlug != slug) throw ApiException("看板已切换，已取消终止运行", 409)
+                    val pinnedTask =
+                        resolveKanbanTerminateTaskId(
+                            snapshot = kanbanSnapshot,
+                            details = loadedKanbanTaskDetails,
+                            boardSlug = slug,
+                            runId = runId,
+                            expectedTaskId = boundTaskId,
+                        )
+                    if (pinnedTask != boundTaskId) throw ApiException("运行绑定状态已变化，已取消终止运行", 409)
+                },
             )
         }.map { Unit }
             .also {
-                if (it.isSuccess) {
-                    probeAndLoadKanban(authGen, kanbanSnapshot.activeBoardSlug, onUnauthorized)
+                val shouldReload =
+                    reloadOnSuccess &&
+                        it.isSuccess &&
+                        shouldReloadKanbanBoardAfterMutation(
+                            isCurrentBoundary = isCurrent(authGen, capturedEpoch),
+                            activeBoardSlug = kanbanSnapshot.activeBoardSlug,
+                            targetBoardSlug = slug,
+                            currentSelectionSeq = kanbanBoardSelectionSeq,
+                            capturedSelectionSeq = capturedSelectionSeq,
+                        )
+                if (shouldReload) {
+                    probeAndLoadKanban(authGen, slug, onUnauthorized)
                 }
             }
     }
@@ -998,6 +1508,8 @@ internal class Wave2WorkspaceController(
                 is KanbanWriteOutcome.Applied -> Result.success(outcome.value)
                 is KanbanWriteOutcome.Blocked -> Result.failure(ApiException(outcome.reason, 409))
                 is KanbanWriteOutcome.Rejected -> Result.failure(ApiException(outcome.reason, 400))
+                is KanbanWriteOutcome.UnknownOutcome ->
+                    Result.failure(ApiException(outcome.reason, retryable = false, maybeAccepted = true))
                 is KanbanWriteOutcome.Unavailable -> Result.failure(ApiException("看板服务暂不可用", 404))
             }
         } catch (cancelled: CancellationException) {
@@ -1755,6 +2267,9 @@ internal class Wave2WorkspaceController(
         splitState = splitState.resetForAccountChange("")
         kanbanAvailable = false
         kanbanSnapshot = KanbanBoardSnapshot()
+        loadedKanbanTaskDetails.clear()
+        kanbanPendingCreateState = KanbanPendingCreateState()
+        kanbanBoardSelectionSeq++
         usage.clear()
         serverReads.clear()
         backgroundCorrelator.clear()

@@ -44,13 +44,23 @@ internal data class KanbanCommentItem(
 )
 
 @Immutable
+internal data class KanbanTaskRunSummary(
+    val runId: String,
+    val profile: String? = null,
+    val endedAt: Long? = null,
+    val outcome: String? = null,
+)
+
+@Immutable
 internal data class KanbanTaskDetail(
     val card: KanbanTaskCard,
     val body: String = "",
     val fullSummary: String = "",
     val comments: List<KanbanCommentItem> = emptyList(),
+    val runs: List<KanbanTaskRunSummary> = emptyList(),
     val runLogTail: String = "",
     val runLogTruncated: Boolean = false,
+    val detailLoaded: Boolean = false,
 )
 
 @Immutable
@@ -63,6 +73,24 @@ internal data class KanbanTaskWriteDraft(
     val modelOverride: String? = null,
     val providerOverride: String? = null,
     val reasoningEffort: String? = null,
+    val idempotencyKey: String? = null,
+)
+
+@Immutable
+internal data class KanbanPendingCreate(
+    val boardSlug: String,
+    val draft: KanbanTaskWriteDraft,
+    val idempotencyKey: String,
+    val unknownMessage: String,
+    val createdAtRefreshSeq: Int = 0,
+    val verifiedAfterUnknown: Boolean = false,
+)
+
+@Immutable
+internal data class KanbanReassignReceipt(
+    val taskId: String,
+    val assignee: String?,
+    val card: KanbanTaskCard? = null,
 )
 
 @Immutable
@@ -72,6 +100,10 @@ internal data class KanbanBoardSnapshot(
     val activeBoardSlug: String = "",
     val columns: List<String> = emptyList(),
     val tasksByColumn: Map<String, List<KanbanTaskCard>> = emptyMap(),
+    val columnTotals: Map<String, Int> = emptyMap(),
+    val pendingCreates: List<KanbanPendingCreate> = emptyList(),
+    val savedCreateDraft: KanbanTaskWriteDraft? = null,
+    val boardReadSeq: Int = 0,
     val loading: Boolean = false,
     val error: String? = null,
 )

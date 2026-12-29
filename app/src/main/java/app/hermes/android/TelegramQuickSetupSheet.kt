@@ -40,6 +40,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -528,6 +530,7 @@ internal fun TelegramQuickSetupSheet(
     profile: String?,
     onDismiss: () -> Unit,
     onCompleted: (OnboardingApplyResult) -> Unit,
+    beforeWrite: () -> Unit = {},
 ) {
     SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
@@ -541,18 +544,21 @@ internal fun TelegramQuickSetupSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var applyResult by remember { mutableStateOf<OnboardingApplyResult?>(null) }
+    var pendingApplyPairingIds by rememberSaveable(stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
     var pollNonce by remember { mutableIntStateOf(0) }
     val pairingGuard = remember { OnboardingPairingCleanupGuard() }
 
+    val telegramPendingApplyIds by rememberUpdatedState(pendingApplyPairingIds)
     DisposableEffect(Unit) {
         onDispose { pairingGuard.dispose() }
     }
 
     // Cancel unapplied pairing session at most once across manual cancel and sheet disposal.
+    // Never fire DELETE for an unconfirmed pairing ID whose apply may already have succeeded.
     DisposableEffect(session?.pairingId) {
         val activeId = session?.pairingId
         onDispose {
-            if (pairingGuard.claimCancel(activeId)) {
+            if (activeId !in telegramPendingApplyIds && pairingGuard.claimCancel(activeId)) {
                 val idToCancel = requireNotNull(activeId)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching { client.cancelTelegramOnboarding(idToCancel) }
@@ -587,7 +593,7 @@ internal fun TelegramQuickSetupSheet(
             } catch (failure: Exception) {
                 if (!pairingGuard.canAcceptPoll(pairingId)) break
                 error = failure.message ?: "轮询 Telegram 配置状态失败"
-                delay(3000L)
+                delay(resolveOnboardingPollRetryDelayMs(failure))
             }
         }
     }
@@ -599,6 +605,7 @@ internal fun TelegramQuickSetupSheet(
         error = null
         scope.launch {
             try {
+                beforeWrite()
                 val started = client.startTelegramOnboarding(botName)
                 if (!pairingGuard.acceptStarted(startGen, started.pairingId)) {
                     if (pairingGuard.claimCancel(started.pairingId)) {
@@ -758,28 +765,45 @@ internal fun TelegramQuickSetupSheet(
                             },
                         )
                     }
+                    val isPendingApply = currentSession.pairingId in pendingApplyPairingIds
+                    if (isPendingApply) {
+                        SettingsNoticeCard(
+                            text = "配置可能已写入服务端并触发重启，未收到明确回执；请刷新渠道列表核对是否已生效，系统不会自动重发。",
+                            tone = HermesBadgeTone.Warning,
+                        )
+                    }
                     HermesButton(
                         text = "保存并应用到网关",
-                        enabled = !busy && allowedUserIds.isNotEmpty(),
+                        enabled = !busy && allowedUserIds.isNotEmpty() && !isPendingApply,
                         modifier = Modifier.fillMaxWidth().testTag("telegram-setup-apply"),
                         onClick = {
+                            if (currentSession.pairingId in pendingApplyPairingIds) return@HermesButton
                             if (!pairingGuard.beginApply(currentSession.pairingId)) return@HermesButton
                             busy = true
                             error = null
                             scope.launch {
                                 var appliedOk = false
                                 try {
-                                    val applied =
+                                    beforeWrite()
+                                    val res =
                                         client.applyTelegramOnboarding(
                                             pairingId = currentSession.pairingId,
                                             allowedUserIds = allowedUserIds.toList(),
                                             profile = profile,
                                         )
-                                    appliedOk = applied.ok
-                                    applyResult = applied
+                                    if (!res.ok) {
+                                        error = "服务端未确认保存 Telegram 配置，请刷新渠道列表核对。"
+                                    } else {
+                                        appliedOk = true
+                                        pendingApplyPairingIds = pendingApplyPairingIds - currentSession.pairingId
+                                        applyResult = res
+                                    }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: Exception) {
+                                    if (shouldRetainPendingOnboardingApply(failure)) {
+                                        pendingApplyPairingIds = pendingApplyPairingIds + currentSession.pairingId
+                                    }
                                     error = failure.message ?: "保存 Telegram 配置失败"
                                 } finally {
                                     pairingGuard.endApply(currentSession.pairingId, appliedOk)
@@ -860,6 +884,7 @@ internal fun WhatsAppQuickSetupSheet(
     profile: String?,
     onDismiss: () -> Unit,
     onCompleted: (OnboardingApplyResult) -> Unit,
+    beforeWrite: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -870,11 +895,13 @@ internal fun WhatsAppQuickSetupSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var applyResult by remember { mutableStateOf<OnboardingApplyResult?>(null) }
+    var pendingApplyPairingIds by rememberSaveable(stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
     var pollNonce by remember { mutableIntStateOf(0) }
     val pairingGuard = remember { OnboardingPairingCleanupGuard() }
 
     val selectedMode = if (modeIndex == 0) "bot" else "self-chat"
 
+    val whatsAppPendingApplyIds by rememberUpdatedState(pendingApplyPairingIds)
     DisposableEffect(Unit) {
         onDispose { pairingGuard.dispose() }
     }
@@ -882,7 +909,7 @@ internal fun WhatsAppQuickSetupSheet(
     DisposableEffect(state?.pairingId) {
         val activeId = state?.pairingId?.takeIf(String::isNotBlank)
         onDispose {
-            if (pairingGuard.claimCancel(activeId)) {
+            if (activeId !in whatsAppPendingApplyIds && pairingGuard.claimCancel(activeId)) {
                 val idToCancel = requireNotNull(activeId)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching { client.cancelWhatsAppOnboarding(idToCancel) }
@@ -909,7 +936,7 @@ internal fun WhatsAppQuickSetupSheet(
             } catch (failure: Exception) {
                 if (!pairingGuard.canAcceptPoll(pairingId)) break
                 error = failure.message ?: "轮询 WhatsApp 绑定状态失败"
-                delay(3000L)
+                delay(resolveOnboardingPollRetryDelayMs(failure))
             }
         }
     }
@@ -921,6 +948,7 @@ internal fun WhatsAppQuickSetupSheet(
         error = null
         scope.launch {
             try {
+                beforeWrite()
                 val started =
                     client.startWhatsAppOnboarding(
                         mode = selectedMode,
@@ -1051,29 +1079,46 @@ internal fun WhatsAppQuickSetupSheet(
                                 .joinToString(" · ")
                                 .ifBlank { "WhatsApp 账号" }
                         SettingsNoticeCard("已成功关联：$linkedLabel", tone = HermesBadgeTone.Success)
+                        val isPendingApply = current.pairingId in pendingApplyPairingIds
+                        if (isPendingApply) {
+                            SettingsNoticeCard(
+                                text = "配置可能已写入服务端并触发重启，未收到明确回执；请刷新渠道列表核对是否已生效，系统不会自动重发。",
+                                tone = HermesBadgeTone.Warning,
+                            )
+                        }
                         HermesButton(
                             text = "保存并重启网关",
-                            enabled = !busy,
+                            enabled = !busy && !isPendingApply,
                             modifier = Modifier.fillMaxWidth().testTag("whatsapp-setup-apply"),
                             onClick = {
+                                if (current.pairingId in pendingApplyPairingIds) return@HermesButton
                                 if (!pairingGuard.beginApply(current.pairingId)) return@HermesButton
                                 busy = true
                                 error = null
                                 scope.launch {
                                     var appliedOk = false
                                     try {
-                                        val applied =
+                                        beforeWrite()
+                                        val res =
                                             client.applyWhatsAppOnboarding(
                                                 pairingId = current.pairingId,
                                                 mode = selectedMode,
                                                 allowedUsers = allowedUsers,
                                                 profile = profile,
                                             )
-                                        appliedOk = applied.ok
-                                        applyResult = applied
+                                        if (!res.ok) {
+                                            error = "服务端未确认保存 WhatsApp 配置，请刷新渠道列表核对。"
+                                        } else {
+                                            appliedOk = true
+                                            pendingApplyPairingIds = pendingApplyPairingIds - current.pairingId
+                                            applyResult = res
+                                        }
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (failure: Exception) {
+                                        if (shouldRetainPendingOnboardingApply(failure)) {
+                                            pendingApplyPairingIds = pendingApplyPairingIds + current.pairingId
+                                        }
                                         error = failure.message ?: "保存 WhatsApp 配置失败"
                                     } finally {
                                         pairingGuard.endApply(current.pairingId, appliedOk)
@@ -1083,7 +1128,7 @@ internal fun WhatsAppQuickSetupSheet(
                             },
                         )
                     }
-                    "error", "expired", "cancelled" -> {
+                    "error", "expired", "not_found", "cancelled" -> {
                         SettingsNoticeCard(current.error ?: "WhatsApp 绑定已中断（${current.status}）", tone = HermesBadgeTone.Warning)
                         HermesButton(
                             text = "重新扫码",
@@ -1207,10 +1252,47 @@ internal class OnboardingPairingCleanupGuard {
         }
 }
 
+internal fun resolveOnboardingPollRetryDelayMs(
+    failure: Throwable,
+    defaultMs: Long = 3_000L,
+    nowMs: Long = System.currentTimeMillis(),
+): Long {
+    val headerMs =
+        when (failure) {
+            is AuthRefreshBackoffApiException -> failure.retryAfterMs
+            is AuthRefreshBackoffException -> failure.retryAfterMs
+            is MessagingChannelsHttpException ->
+                failure.retryAfterMs
+                    ?: retryAfterMillis(failure.retryAfterHeader, failure.dateHeader, nowMs)
+            is ApiException -> retryAfterMillis(failure.retryAfterHeader, null, nowMs)
+            else -> null
+        }
+    return headerMs?.coerceIn(2_000L, 86_400_000L) ?: defaultMs
+}
+
+internal fun shouldRetainPendingOnboardingApply(error: Throwable): Boolean {
+    fun isPreSendBackoff(t: Throwable): Boolean =
+        t is ServiceReadDeferred ||
+            t is RpcActionDeferred ||
+            t is AuthRefreshBackoffException ||
+            t is AuthRefreshBackoffIOException ||
+            t is AuthRefreshBackoffApiException
+    if (error is CancellationException || isPreSendBackoff(error)) return false
+    if (error.cause?.let(::isPreSendBackoff) == true) return false
+    return (error is ApiException && error.maybeAccepted) || error !is ApiException
+}
+
+private val pendingPairingIdsSaver =
+    listSaver<Set<String>, String>(
+        save = { it.toList() },
+        restore = { it.toSet() },
+    )
+
 internal fun shouldCancelPairingOnDispose(
     pairingId: String?,
     appliedOk: Boolean,
-): Boolean = !pairingId.isNullOrBlank() && !appliedOk
+    pendingApply: Boolean = false,
+): Boolean = !pairingId.isNullOrBlank() && !appliedOk && !pendingApply
 
 internal fun isSafeExternalDeepLink(url: String): Boolean {
     val trimmed = url.trim()

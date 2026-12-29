@@ -83,6 +83,9 @@ class GitReviewControllerTest {
         var branchesOverride: (suspend (String) -> List<GitBranchInfo>)? = null
         var baseBranchesOverride: (suspend (String) -> List<GitBaseBranchInfo>)? = null
         var shipOverride: (suspend (String) -> GitShipInfo)? = null
+        var stageOverride: (suspend (String, String?) -> Boolean)? = null
+        var unstageOverride: (suspend (String, String?) -> Boolean)? = null
+        var pushOverride: (suspend (String) -> Boolean)? = null
         var revertOverride: (suspend (String, String?) -> Boolean)? = null
         var commitOverride: (suspend (String, String, Boolean) -> Boolean)? = null
         var switchBranchOverride: (suspend (String, String) -> String)? = null
@@ -165,12 +168,12 @@ class GitReviewControllerTest {
         override suspend fun stage(
             path: String,
             file: String?,
-        ): Boolean = true
+        ): Boolean = stageOverride?.invoke(path, file) ?: true
 
         override suspend fun unstage(
             path: String,
             file: String?,
-        ): Boolean = true
+        ): Boolean = unstageOverride?.invoke(path, file) ?: true
 
         override suspend fun revert(
             path: String,
@@ -189,7 +192,7 @@ class GitReviewControllerTest {
             return commitOverride?.invoke(path, message, push) ?: true
         }
 
-        override suspend fun push(path: String): Boolean = true
+        override suspend fun push(path: String): Boolean = pushOverride?.invoke(path) ?: true
 
         override suspend fun createPr(path: String): GitCreatedPr =
             createPrOverride?.invoke(path) ?: GitCreatedPr("https://github.com/o/r/pull/1")
@@ -978,5 +981,900 @@ class GitReviewControllerTest {
             assertEquals(branchCallsBeforeRepeat, gateway.branchesCalls)
             assertEquals(1, gateway.baseBranchesCalls)
             assertTrue(openedUrls.isEmpty())
+        }
+
+    @Test
+    fun staleCommitConfirmBlockedOnHeadOrStatusDriftWithZeroCommitCalls() =
+        runTest {
+            val file = GitReviewFile("src/App.kt", added = 2, removed = 0, status = "M", staged = true)
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "head-1",
+                                    status = dirtyStatus("main", "src/App.kt").copy(staged = 1, unstaged = 0),
+                                    uncommitted = GitReviewFileList(listOf(file), null),
+                                ),
+                        ),
+                )
+            val controller = GitReviewController(gateway, FakeAccess(), this)
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            val target = controller.beginCommitDialog()
+            assertNotNull(target)
+            // Drift HEAD sha while dialog is open -> stale target rejected with zero commit calls.
+            gateway.repos["/repos/a"] = gateway.repos["/repos/a"]!!.copy(headSha = "head-2")
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            assertNull(controller.state.commitDialogTarget)
+            controller.submitCommit(target, "feat: stale", push = false)
+            advanceUntilIdle()
+            assertTrue(gateway.commitCalls.isEmpty())
+            assertTrue(controller.state.receipt is TaskReceipt.Refused)
+
+            // Drift statusSignature (new unstaged edit) while dialog is open -> rejected with zero commit calls.
+            val target2 = controller.beginCommitDialog()
+            assertNotNull(target2)
+            gateway.repos["/repos/a"] =
+                gateway.repos["/repos/a"]!!.copy(
+                    status = dirtyStatus("main", "src/App.kt").copy(staged = 1, unstaged = 1, changed = 2),
+                )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            controller.submitCommit(target2, "feat: stale2", push = true)
+            advanceUntilIdle()
+            assertTrue(gateway.commitCalls.isEmpty())
+            assertTrue(controller.state.receipt is TaskReceipt.Refused)
+        }
+
+    @Test
+    fun revertOkTrueStillDirtyAfterRefreshEmitsUnconfirmedMismatchNotCompleted() =
+        runTest {
+            val file = GitReviewFile("new-staged.kt", added = 5, removed = 0, status = "A", staged = true)
+            val stillDirty =
+                GitRepoStatus(
+                    branch = "main",
+                    defaultBranch = "main",
+                    detached = false,
+                    ahead = 0,
+                    behind = 0,
+                    staged = 1,
+                    unstaged = 0,
+                    untracked = 0,
+                    conflicted = 0,
+                    changed = 1,
+                    added = 5,
+                    removed = 0,
+                    files = listOf(GitStatusFile("new-staged.kt", staged = true, unstaged = false, untracked = false, conflicted = false)),
+                )
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "sha-1",
+                                    status = stillDirty,
+                                    uncommitted = GitReviewFileList(listOf(file), null),
+                                ),
+                        ),
+                )
+            // Upstream web_git.py ignores exit codes and returns ok=true even when file remains staged/dirty.
+            gateway.revertOverride = { _, _ -> true }
+            val controller = GitReviewController(gateway, FakeAccess(), this)
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            // Single-file revert mismatch
+            controller.requestRevertFile(file)
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertFalse(controller.state.receipt is TaskReceipt.Completed)
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("new-staged.kt"),
+            )
+
+            // Explicit manual refresh clears the reconciliation lock before another write can start.
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            assertFalse(controller.state.needsReconciliation)
+
+            // Revert-all mismatch
+            controller.requestRevertAll()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertFalse(controller.state.receipt is TaskReceipt.Completed)
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("仍有"),
+            )
+        }
+
+    @Test
+    fun commitPushHttp400AfterLocalCommitRefreshesClearsDraftAndReportsPartialSuccess() =
+        runTest {
+            val file = GitReviewFile("src/App.kt", added = 3, removed = 0, status = "M", staged = true)
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "sha-before",
+                                    status = dirtyStatus("main", "src/App.kt").copy(staged = 1, unstaged = 0, ahead = 0),
+                                    uncommitted = GitReviewFileList(listOf(file), null),
+                                ),
+                        ),
+                )
+            gateway.commitOverride = { path, _, _ ->
+                // Simulate server creating local commit and failing push with HTTP 400.
+                gateway.repos[normalizeGitRepoPath(path)] =
+                    gateway.repos[normalizeGitRepoPath(path)]!!.copy(
+                        headSha = "sha-after",
+                        status =
+                            GitRepoStatus(
+                                branch = "main",
+                                defaultBranch = "main",
+                                detached = false,
+                                ahead = 1,
+                                behind = 0,
+                                staged = 0,
+                                unstaged = 0,
+                                untracked = 0,
+                                conflicted = 0,
+                                changed = 0,
+                                added = 0,
+                                removed = 0,
+                                files = emptyList(),
+                            ),
+                        uncommitted = GitReviewFileList(emptyList(), null),
+                    )
+                throw GitOperationException("push rejected: non-fast-forward", 400)
+            }
+            val controller = GitReviewController(gateway, FakeAccess(), this)
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            val target = controller.beginCommitDialog()!!
+            controller.submitCommit(target, "feat: local commit", push = true)
+            advanceUntilIdle()
+
+            assertEquals("sha-after", controller.state.headSha)
+            assertEquals(1, controller.state.status?.ahead)
+            assertEquals("", controller.state.draftCommitMessage)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("本地提交已创建"),
+            )
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("推送失败"),
+            )
+        }
+
+    @Test
+    fun stageUnstageCommitPushAndCreatePrVerifyPostRefreshStateAndReconcileHttp400() =
+        runTest {
+            val file = GitReviewFile("src/App.kt", added = 3, removed = 0, status = "M", staged = false)
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "sha-1",
+                                    status = dirtyStatus("main", "src/App.kt").copy(ahead = 2, staged = 0, unstaged = 1),
+                                    uncommitted = GitReviewFileList(listOf(file), null),
+                                    shipInfo = GitShipInfo(ghReady = true, pr = null),
+                                ),
+                        ),
+                )
+            val openedPrUrls = mutableListOf<String>()
+            val controller = GitReviewController(gateway, FakeAccess(), this, onOpenPrUrl = { openedPrUrls.add(it) })
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            // Silent no-op stage ok=true while file remains unstaged -> Unconfirmed and stays locked.
+            controller.stageFile("src/App.kt")
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            assertFalse(controller.state.needsReconciliation)
+
+            // Silent no-op commit(push=false) ok=true while HEAD unchanged -> keeps draft, emits Unconfirmed and stays locked.
+            val target = controller.beginCommitDialog()!!
+            controller.submitCommit(target, "keep this draft", push = false)
+            advanceUntilIdle()
+            assertEquals("keep this draft", controller.state.draftCommitMessage)
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("HEAD 未变化"),
+            )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+
+            // Commit(push=true) ok=true where HEAD advanced but ahead remains 1 -> clears draft, warns not pushed, stays locked.
+            gateway.commitOverride = { path, _, _ ->
+                val cur = gateway.repos[normalizeGitRepoPath(path)]!!
+                gateway.repos[normalizeGitRepoPath(path)] =
+                    cur.copy(headSha = "sha-2", status = cur.status!!.copy(ahead = 1, unstaged = 0, changed = 0, files = emptyList()))
+                true
+            }
+            val target2 = controller.beginCommitDialog()!!
+            controller.submitCommit(target2, "feat: committed", push = true)
+            advanceUntilIdle()
+            assertEquals("", controller.state.draftCommitMessage)
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("尚未推送到远端"),
+            )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+
+            // Silent no-op push ok=true while ahead stays 1 -> Unconfirmed and stays locked.
+            controller.requestPush()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("仍领先远端"),
+            )
+
+            // Silent no-op unstage ok=true when staged > 0 -> Unconfirmed and stays locked.
+            gateway.repos["/repos/a"] =
+                gateway.repos["/repos/a"]!!.copy(
+                    status =
+                        dirtyStatus("main", "src/App.kt").copy(
+                            staged = 1,
+                            unstaged = 0,
+                            ahead = 1,
+                            files =
+                                listOf(
+                                    GitStatusFile("src/App.kt", staged = true, unstaged = false, untracked = false, conflicted = false),
+                                ),
+                        ),
+                )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            controller.unstageFile("src/App.kt")
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("已暂存"),
+            )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+
+            // Create PR returning valid HTTPS URL when shipInfo does NOT reflect PR yet -> Unconfirmed, locked, browser NOT opened.
+            gateway.createPrOverride = { GitCreatedPr("https://github.com/o/r/pull/7") }
+            gateway.shipOverride = { GitShipInfo(ghReady = true, pr = null) }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(openedPrUrls.isEmpty())
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+
+            // Create PR verified in shipInfo -> Completed, unlocked, and browser opens AFTER verification.
+            gateway.createPrOverride = { GitCreatedPr("https://github.com/o/r/pull/8") }
+            gateway.shipOverride = {
+                GitShipInfo(ghReady = true, pr = GitBranchPrSummary("https://github.com/o/r/pull/8", "open", 8))
+            }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Completed)
+            assertFalse(controller.state.needsReconciliation)
+            assertEquals(listOf("https://github.com/o/r/pull/8"), openedPrUrls)
+
+            // Create PR returning HTTP 400 when PR already exists in shipInfo -> Unconfirmed referencing existing PR, stays locked.
+            gateway.createPrOverride = { throw GitOperationException("a pull request already exists", 400) }
+            gateway.shipOverride = {
+                GitShipInfo(ghReady = true, pr = GitBranchPrSummary("https://github.com/o/r/pull/7", "open", 7))
+            }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("PR #7"),
+            )
+            assertEquals(
+                7,
+                controller.state.shipInfo
+                    ?.pr
+                    ?.number,
+            )
+        }
+
+    @Test
+    fun prListPostRateLimitAnd503BackoffBlocksOnlySameRepoPrRefreshWhileOtherRepoAndStatusStayUnblocked() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val statusCalls = LinkedHashMap<String, AtomicInteger>()
+                val prListCalls = LinkedHashMap<String, AtomicInteger>()
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                            val path = url.encodedPath
+                            val queryRepo = url.queryParameter("path").orEmpty()
+                            val bodyText = if (request.method == "POST") request.body.readUtf8() else ""
+                            val repo =
+                                if (queryRepo.isNotEmpty()) {
+                                    queryRepo
+                                } else {
+                                    runCatching { org.json.JSONObject(bodyText).optString("path") }.getOrDefault("")
+                                }
+                            return when (path) {
+                                "/api/fs/git-root" -> MockResponse().setBody("""{"root":"$repo"}""")
+                                "/api/git/status" -> {
+                                    statusCalls.getOrPut(repo) { AtomicInteger(0) }.incrementAndGet()
+                                    MockResponse().setBody(
+                                        """{"branch":"main","defaultBranch":"main","detached":false,"ahead":0,"behind":0,
+                                        "staged":0,"unstaged":0,"untracked":0,"conflicted":0,"changed":0,"added":0,"removed":0,
+                                        "files":[]}""",
+                                    )
+                                }
+                                "/api/git/review/rev-parse" -> MockResponse().setBody("""{"sha":"sha-$repo"}""")
+                                "/api/git/review/list" -> MockResponse().setBody("""{"files":[],"base":null}""")
+                                "/api/git/worktrees" ->
+                                    MockResponse().setBody(
+                                        """{"worktrees":[{"path":"$repo","branch":"main","isMain":true,""" +
+                                            """"detached":false,"locked":false}]}""",
+                                    )
+                                "/api/git/branches" ->
+                                    MockResponse().setBody(
+                                        """{"branches":[{"name":"main","checkedOut":true,"isDefault":true,"isRemote":false,
+                                        "worktreePath":"$repo"}]}""",
+                                    )
+                                "/api/git/review/ship-info" -> MockResponse().setBody("""{"ghReady":true,"pr":null}""")
+                                "/api/git/review/pr-list" -> {
+                                    prListCalls.getOrPut(repo) { AtomicInteger(0) }.incrementAndGet()
+                                    when (repo) {
+                                        "/repos/a" ->
+                                            MockResponse()
+                                                .setResponseCode(429)
+                                                .setHeader("Retry-After", "30")
+                                                .setBody("""{"detail":"rate limited"}""")
+                                        "/repos/c" ->
+                                            MockResponse()
+                                                .setResponseCode(503)
+                                                .setHeader("Retry-After", "30")
+                                                .setBody("""{"detail":"service unavailable"}""")
+                                        else ->
+                                            MockResponse().setBody(
+                                                """{"ghReady":true,"prs":[{"branch":"main","draft":false,"number":42,
+                                                "state":"open","title":"Repo B PR","url":"https://github.com/o/r/pull/42"}]}""",
+                                            )
+                                    }
+                                }
+                                else -> MockResponse().setResponseCode(404).setBody("""{"detail":"not found"}""")
+                            }
+                        }
+                    }
+                val access =
+                    object : GitReviewAccess {
+                        override val serverLabel = "测试主机"
+                        override val profile = "dev"
+                        override val profileLabel = "开发"
+                        override val ownerKey = "owner-backoff"
+
+                        override fun isAuthorized() = true
+
+                        override fun readBlockMessage(
+                            manual: Boolean,
+                            repoPath: String?,
+                        ) = checkGitRestReadBlockMessage(api.services, "/api/git/status", "GET", manual, repoPath)
+
+                        override fun prListReadBlockMessage(
+                            manual: Boolean,
+                            repoPath: String,
+                        ) = checkGitRestReadBlockMessage(api.services, "/api/git/review/pr-list", "POST", manual, repoPath)
+
+                        override fun onUnauthorized() = Unit
+                    }
+                val gitClient = GitClient(api.origin, api.authenticatedHttpClient)
+                val controller = GitReviewController(GitClientReviewGateway(gitClient), access, this)
+                try {
+                    // 1. Repo A hits 429 Retry-After on POST /api/git/review/pr-list.
+                    controller.initialLoad("/repos/a")
+                    withTimeout(5_000L) {
+                        while (controller.state.loading || GitReviewSection.PRS !in controller.state.sectionErrors) delay(10)
+                    }
+                    assertEquals(1, prListCalls["/repos/a"]?.get())
+                    assertEquals(1, statusCalls["/repos/a"]?.get())
+                    assertTrue(
+                        api.services.mayRead(
+                            api.services.rest("/api/git/status", "GET", null, ServiceScope.of("/repos/a")),
+                            manual = true,
+                        ),
+                    )
+                    assertFalse(
+                        api.services.mayRead(
+                            api.services.rest("/api/git/review/pr-list", "POST", null, ServiceScope.of("/repos/a")),
+                            manual = true,
+                        ),
+                    )
+                    assertTrue(
+                        api.services.mayRead(
+                            api.services.rest("/api/git/review/pr-list", "POST", null, ServiceScope.of("/repos/b")),
+                            manual = true,
+                        ),
+                    )
+
+                    // 2. Refreshing Repo A during Retry-After still calls GET status, but skips repeat POST pr-list.
+                    controller.refresh(manual = true)
+                    withTimeout(5_000L) {
+                        while (
+                            (statusCalls["/repos/a"]?.get() ?: 0) < 2 ||
+                            controller.state.loading ||
+                            GitReviewSection.PRS !in controller.state.sectionErrors
+                        ) {
+                            delay(10)
+                        }
+                    }
+                    assertEquals(2, statusCalls["/repos/a"]?.get())
+                    assertEquals(1, prListCalls["/repos/a"]?.get())
+                    assertTrue(GitReviewSection.PRS in controller.state.sectionErrors)
+
+                    // 3. Repo B POST pr-list stays completely unblocked.
+                    controller.selectRepo("/repos/b")
+                    withTimeout(5_000L) {
+                        while (controller.state.loading || controller.state.prList == null) delay(10)
+                    }
+                    assertEquals(1, prListCalls["/repos/b"]?.get())
+                    assertEquals(
+                        42,
+                        controller.state.prList
+                            ?.prs
+                            ?.single()
+                            ?.number,
+                    )
+
+                    // 4. Repo C hitting 503 Retry-After also blocks repeat PR list POST while keeping status unblocked.
+                    controller.selectRepo("/repos/c")
+                    withTimeout(5_000L) {
+                        while (controller.state.loading || GitReviewSection.PRS !in controller.state.sectionErrors) delay(10)
+                    }
+                    assertEquals(1, prListCalls["/repos/c"]?.get())
+                    controller.refresh(manual = true)
+                    withTimeout(5_000L) {
+                        while (
+                            (statusCalls["/repos/c"]?.get() ?: 0) < 2 ||
+                            controller.state.loading ||
+                            GitReviewSection.PRS !in controller.state.sectionErrors
+                        ) {
+                            delay(10)
+                        }
+                    }
+                    assertEquals(2, statusCalls["/repos/c"]?.get())
+                    assertEquals(1, prListCalls["/repos/c"]?.get())
+                } finally {
+                    controller.dispose()
+                }
+            }
+        }
+
+    @Test
+    fun truncatedStatusFiles200CapChecksUncommittedListAndFailsClosedWhenEvidenceIncomplete() =
+        runTest {
+            val cappedStatusFiles =
+                (1..200).map { idx ->
+                    GitStatusFile(
+                        path = "src/file-$idx.kt",
+                        staged = false,
+                        unstaged = true,
+                        untracked = false,
+                        conflicted = false,
+                    )
+                }
+            val item201 = GitReviewFile("src/item-201.kt", added = 1, removed = 0, status = "M", staged = false)
+            val review201 =
+                (1..200).map { idx ->
+                    GitReviewFile("src/file-$idx.kt", added = 1, removed = 0, status = "M", staged = false)
+                } + item201
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "sha-cap",
+                                    status =
+                                        GitRepoStatus(
+                                            branch = "main",
+                                            defaultBranch = "main",
+                                            detached = false,
+                                            ahead = 0,
+                                            behind = 0,
+                                            staged = 0,
+                                            unstaged = 201,
+                                            untracked = 0,
+                                            conflicted = 0,
+                                            changed = 201,
+                                            added = 201,
+                                            removed = 0,
+                                            files = cappedStatusFiles,
+                                        ),
+                                    uncommitted = GitReviewFileList(review201, null),
+                                ),
+                        ),
+                )
+            gateway.revertOverride = { _, _ -> true }
+            gateway.stageOverride = { _, _ -> true }
+            gateway.unstageOverride = { _, _ -> true }
+
+            val controller = GitReviewController(gateway, FakeAccess(), this)
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            // Item #201 is absent from capped status.files (200), still present in uncommitted -> revert MUST stay Unconfirmed.
+            controller.requestRevertFile(item201)
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("item-201.kt"),
+            )
+
+            // Same item #201 still unstaged in uncommitted -> stage MUST stay Unconfirmed.
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            controller.stageFile("src/item-201.kt")
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+
+            // Unstage item #201 when uncommitted still reports staged=true -> Unconfirmed.
+            val staged201 = item201.copy(staged = true)
+            gateway.repos["/repos/a"] =
+                gateway.repos["/repos/a"]!!.copy(
+                    uncommitted = GitReviewFileList(review201.dropLast(1) + staged201, null),
+                )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            controller.unstageFile("src/item-201.kt")
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+
+            // When both status.files (200) and uncommitted (200) are truncated below changed (201) -> fail closed.
+            gateway.repos["/repos/a"] =
+                gateway.repos["/repos/a"]!!.copy(
+                    uncommitted = GitReviewFileList(review201.dropLast(1), null),
+                )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            controller.requestRevertFile(item201)
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("不完整"),
+            )
+        }
+
+    @Test
+    fun createPrVerifiesMatchingPrUrlOrNumberAndIgnoresStaleShipInfoAfterRepoSwitch() =
+        runTest {
+            assertTrue(
+                matchesCreatedPr(
+                    "https://github.com/o/r/pull/8/?tab=checks",
+                    GitBranchPrSummary("HTTPS://GITHUB.COM/o/r/pull/8", "open", 8),
+                ),
+            )
+            assertFalse(
+                matchesCreatedPr(
+                    "https://github.com/o/r/pull/8",
+                    GitBranchPrSummary("https://github.com/o/r/pull/7", "open", 7),
+                ),
+            )
+            assertFalse(
+                matchesCreatedPr(
+                    "https://github.com/o/r/pull/8",
+                    GitBranchPrSummary("https://github.com/other/r/pull/8", "open", 8),
+                ),
+            )
+
+            var activeRepoAShipGate: CompletableDeferred<GitShipInfo>? = null
+            val openedPrUrls = mutableListOf<String>()
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "sha-a",
+                                    status = dirtyStatus("feat", "src/A.kt").copy(ahead = 1),
+                                    uncommitted = GitReviewFileList(emptyList(), null),
+                                    shipInfo =
+                                        GitShipInfo(
+                                            ghReady = true,
+                                            pr = GitBranchPrSummary("https://github.com/o/r/pull/7", "open", 7),
+                                        ),
+                                ),
+                            "/repos/b" to
+                                RepoFixture(
+                                    path = "/repos/b",
+                                    headSha = "sha-b",
+                                    status = dirtyStatus("main", "src/B.kt"),
+                                    uncommitted = GitReviewFileList(emptyList(), null),
+                                    shipInfo =
+                                        GitShipInfo(
+                                            ghReady = true,
+                                            pr = GitBranchPrSummary("https://github.com/o/b/pull/99", "open", 99),
+                                        ),
+                                ),
+                        ),
+                )
+            gateway.shipOverride = { path ->
+                val gate = activeRepoAShipGate
+                if (gate != null && normalizeGitRepoPath(path) == "/repos/a") {
+                    gate.await()
+                } else {
+                    gateway.repos[normalizeGitRepoPath(path)]!!.shipInfo
+                }
+            }
+            val controller = GitReviewController(gateway, FakeAccess(), this, onOpenPrUrl = { openedPrUrls.add(it) })
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            // Pre-existing PR #7 must NOT verify newly created PR #8.
+            gateway.createPrOverride = { GitCreatedPr("https://github.com/o/r/pull/8") }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(openedPrUrls.isEmpty())
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("PR #7"),
+            )
+
+            // (a) While busyAction != null (CreatePr verification in flight), selectRepo("/repos/b") is rejected and keeps repo A.
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            val busyShipGate = CompletableDeferred<GitShipInfo>()
+            activeRepoAShipGate = busyShipGate
+            gateway.createPrOverride = { GitCreatedPr("https://github.com/o/r/pull/8") }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertNotNull(controller.state.busyAction)
+
+            controller.selectRepo("/repos/b")
+            advanceUntilIdle()
+            assertEquals("/repos/a", normalizeGitRepoPath(controller.state.repoPath))
+            assertEquals(
+                7,
+                controller.state.shipInfo
+                    ?.pr
+                    ?.number,
+            )
+            assertTrue(openedPrUrls.isEmpty())
+
+            busyShipGate.complete(GitShipInfo(ghReady = true, pr = GitBranchPrSummary("https://github.com/o/r/pull/8", "open", 8)))
+            advanceUntilIdle()
+            assertNull(controller.state.busyAction)
+            assertEquals("/repos/a", normalizeGitRepoPath(controller.state.repoPath))
+            assertTrue(controller.state.receipt is TaskReceipt.Completed)
+            assertEquals(
+                8,
+                controller.state.shipInfo
+                    ?.pr
+                    ?.number,
+            )
+            assertEquals(listOf("https://github.com/o/r/pull/8"), openedPrUrls)
+
+            // (b) When non-busy (auxiliary refresh in flight), selectRepo("/repos/b") switches cleanly and discards repo A's late response.
+            val lateShipGate = CompletableDeferred<GitShipInfo>()
+            activeRepoAShipGate = lateShipGate
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            assertNull(controller.state.busyAction)
+
+            controller.selectRepo("/repos/b")
+            advanceUntilIdle()
+            assertEquals("/repos/b", normalizeGitRepoPath(controller.state.repoPath))
+            assertEquals(
+                99,
+                controller.state.shipInfo
+                    ?.pr
+                    ?.number,
+            )
+
+            lateShipGate.complete(GitShipInfo(ghReady = true, pr = GitBranchPrSummary("https://github.com/o/r/pull/88", "open", 88)))
+            advanceUntilIdle()
+            assertEquals("/repos/b", normalizeGitRepoPath(controller.state.repoPath))
+            assertEquals(
+                99,
+                controller.state.shipInfo
+                    ?.pr
+                    ?.number,
+            )
+            assertEquals(listOf("https://github.com/o/r/pull/8"), openedPrUrls)
+        }
+
+    @Test
+    fun createPrHttp400AfterAheadDropPreservesPushedStateAndLocksReconciliation() =
+        runTest {
+            val remoteFeat = GitBranchInfo("origin/feat", checkedOut = false, isDefault = false, isRemote = true, worktreePath = null)
+            val localFeat = GitBranchInfo("feat", checkedOut = true, isDefault = false, isRemote = false, worktreePath = null)
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "sha-a",
+                                    status = dirtyStatus("feat", "src/A.kt").copy(ahead = 1),
+                                    uncommitted = GitReviewFileList(emptyList(), null),
+                                    branches = listOf(localFeat, remoteFeat),
+                                    shipInfo = GitShipInfo(ghReady = true, pr = null),
+                                ),
+                        ),
+                )
+            val controller = GitReviewController(gateway, FakeAccess(), this)
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            // Server ahead drops 1 -> 0 before HTTP 400 with no PR -> Unconfirmed (does NOT assert pushed definitively) & locked.
+            gateway.createPrOverride = { path ->
+                val cur = gateway.repos[normalizeGitRepoPath(path)]!!
+                gateway.repos[normalizeGitRepoPath(path)] = cur.copy(status = cur.status!!.copy(ahead = 0))
+                throw GitOperationException("gh pr create failed", 400)
+            }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertEquals(0, controller.state.status?.ahead)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("可能已发生推送"),
+            )
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("1 变为 0"),
+            )
+
+            // Blind duplicate write is blocked while needsReconciliation stays true.
+            controller.requestCreatePr()
+            assertNull(controller.state.pendingAction)
+
+            // Untracked branch (ahead 0 -> 0) with HTTP 400 MUST stay Unconfirmed & locked (server may have run `push -u`).
+            gateway.repos["/repos/a"] =
+                gateway.repos["/repos/a"]!!.copy(
+                    status = dirtyStatus("feat", "src/A.kt").copy(ahead = 0),
+                    branches = listOf(localFeat),
+                )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            gateway.createPrOverride = { path ->
+                val cur = gateway.repos[normalizeGitRepoPath(path)]!!
+                gateway.repos[normalizeGitRepoPath(path)] = cur.copy(branches = listOf(localFeat, remoteFeat))
+                throw GitOperationException("gh pr create failed after push -u", 400)
+            }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("push -u"),
+            )
+
+            // Untracked branch 0 -> 0 even WITHOUT visible remote branch stays Unconfirmed (no upstream field in status).
+            gateway.repos["/repos/a"] =
+                gateway.repos["/repos/a"]!!.copy(
+                    status = dirtyStatus("feat", "src/A.kt").copy(ahead = 0),
+                    branches = listOf(localFeat),
+                )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            gateway.createPrOverride = { throw GitOperationException("gh pr create failed", 400) }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("0 → 0"),
+            )
+
+            // Failed ship-info on HTTP 400 stays Unconfirmed & locked (never declares "not pushed").
+            gateway.repos["/repos/a"] =
+                gateway.repos["/repos/a"]!!.copy(
+                    status = dirtyStatus("feat", "src/A.kt").copy(ahead = 1),
+                    branches = listOf(localFeat, remoteFeat),
+                )
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            gateway.shipOverride = { throw GitOperationException("ship info timeout", 503) }
+            gateway.createPrOverride = { throw GitOperationException("bad base branch", 400) }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(
+                controller.state.receipt!!
+                    .message
+                    .contains("未能读取最新 PR 状态"),
+            )
+
+            // Tracked branch with same repo/branch/HEAD, valid ship-info (no PR), and ahead unchanged (1 -> 1) returns Refused.
+            gateway.shipOverride = null
+            controller.refresh(manual = true)
+            advanceUntilIdle()
+            gateway.createPrOverride = { throw GitOperationException("bad base branch", 400) }
+            controller.requestCreatePr()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            assertTrue(controller.state.receipt is TaskReceipt.Refused)
+            assertFalse(controller.state.needsReconciliation)
         }
 }

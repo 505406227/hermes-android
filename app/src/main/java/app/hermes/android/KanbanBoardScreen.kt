@@ -55,6 +55,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +96,7 @@ internal val KANBAN_ALLOWED_CREATE_FIELDS: Set<String> =
         "model_override",
         "provider_override",
         "reasoning_effort",
+        "idempotency_key",
     )
 
 internal val KANBAN_ALLOWED_PATCH_FIELDS: Set<String> =
@@ -181,7 +183,7 @@ internal fun validateKanbanTaskDraft(
     if (draft.body.codePointCount(0, draft.body.length) > 10_000) {
         return "任务说明最多 10000 字"
     }
-    if (draft.priority !in 0..3) {
+    if (draft.priority !in 0..10) {
         return "优先级超出有效范围"
     }
     val assignee = draft.assignee?.trim()?.takeIf(String::isNotEmpty)
@@ -225,6 +227,42 @@ internal fun resolveKanbanMoveConflictMessage(
     }
 }
 
+internal enum class KanbanReassignAction {
+    DIRECT_NO_RECLAIM,
+    CONFIRM_STOP_AND_RECLAIM,
+    BLOCKED_RUNNING_NO_RECLAIM,
+}
+
+internal fun resolveKanbanReassignAction(
+    hasActiveRun: Boolean,
+    supportsReclaimReassign: Boolean,
+): KanbanReassignAction =
+    when {
+        !hasActiveRun -> KanbanReassignAction.DIRECT_NO_RECLAIM
+        supportsReclaimReassign -> KanbanReassignAction.CONFIRM_STOP_AND_RECLAIM
+        else -> KanbanReassignAction.BLOCKED_RUNNING_NO_RECLAIM
+    }
+
+internal data class KanbanReassignConfirmTarget(
+    val boardSlug: String,
+    val taskId: String,
+    val expectedRunId: String,
+    val targetProfile: String,
+    val expectedCurrentProfile: String? = null,
+)
+
+internal data class KanbanTerminateTarget(
+    val boardSlug: String,
+    val taskId: String,
+    val runId: String,
+)
+
+internal fun canTerminateKanbanRun(
+    boardSlug: String,
+    taskId: String,
+    runId: String?,
+): Boolean = boardSlug.isNotBlank() && taskId.isNotBlank() && !runId.isNullOrBlank()
+
 internal fun shouldApplyKanbanDetailUpdate(
     activeTaskId: String?,
     requestTaskId: String,
@@ -245,6 +283,342 @@ internal fun buildSafeKanbanQuote(detail: KanbanTaskDetail): String {
     }
 }
 
+internal data class KanbanPendingComment(
+    val boardSlug: String,
+    val taskId: String,
+    val body: String,
+    val unknownMessage: String,
+    val createdAtReadSeq: Int = 0,
+    val verifiedAfterUnknown: Boolean = false,
+    val foundInDetail: Boolean = false,
+)
+
+internal data class KanbanPendingCommentState(
+    val pendingByTask: Map<Pair<String, String>, KanbanPendingComment> = emptyMap(),
+    val draftByTask: Map<Pair<String, String>, String> = emptyMap(),
+    val nextReadStartSeqByTask: Map<Pair<String, String>, Int> = emptyMap(),
+) {
+    fun pendingFor(
+        boardSlug: String,
+        taskId: String,
+    ): KanbanPendingComment? = pendingByTask[boardSlug to taskId]
+
+    fun draftFor(
+        boardSlug: String,
+        taskId: String,
+    ): String = draftByTask[boardSlug to taskId].orEmpty()
+
+    fun updateDraft(
+        boardSlug: String,
+        taskId: String,
+        draft: String,
+    ): KanbanPendingCommentState {
+        val key = boardSlug to taskId
+        val nextDrafts = if (draft.isEmpty()) draftByTask - key else draftByTask + (key to draft)
+        return copy(draftByTask = nextDrafts)
+    }
+
+    fun recordUnknown(
+        boardSlug: String,
+        taskId: String,
+        body: String,
+        unknownMessage: String,
+    ): KanbanPendingCommentState {
+        val key = boardSlug to taskId
+        val startedWatermark = nextReadStartSeqByTask[key] ?: 0
+        val record =
+            KanbanPendingComment(
+                boardSlug = boardSlug,
+                taskId = taskId,
+                body = body.trim(),
+                unknownMessage = unknownMessage,
+                createdAtReadSeq = startedWatermark,
+                verifiedAfterUnknown = false,
+                foundInDetail = false,
+            )
+        return copy(
+            pendingByTask = pendingByTask + (key to record),
+            draftByTask = draftByTask + (key to body),
+        )
+    }
+
+    fun startDetailRead(
+        boardSlug: String,
+        taskId: String,
+    ): Pair<KanbanPendingCommentState, Int> {
+        val key = boardSlug to taskId
+        val startedSeq = (nextReadStartSeqByTask[key] ?: 0) + 1
+        return copy(nextReadStartSeqByTask = nextReadStartSeqByTask + (key to startedSeq)) to startedSeq
+    }
+
+    fun markDetailReadSucceeded(
+        boardSlug: String,
+        taskId: String,
+        startedAtSeq: Int,
+        comments: List<KanbanCommentItem>,
+    ): KanbanPendingCommentState {
+        val key = boardSlug to taskId
+        val pending = pendingByTask[key] ?: return this
+        if (startedAtSeq <= pending.createdAtReadSeq) return this
+        val found = comments.any { it.body.trim() == pending.body.trim() }
+        val updatedMessage =
+            if (found) {
+                "刷新核对：当前任务评论中已存在相同内容，请勿重复发送；确认后可点击「已核对」。"
+            } else {
+                "刷新核对：当前任务评论中暂未找到该内容，确认无误后可点击「已核对」再手动重试。"
+            }
+        val updated =
+            pending.copy(
+                verifiedAfterUnknown = true,
+                foundInDetail = found,
+                unknownMessage = updatedMessage,
+            )
+        return copy(pendingByTask = pendingByTask + (key to updated))
+    }
+
+    fun dismissPending(
+        boardSlug: String,
+        taskId: String,
+    ): KanbanPendingCommentState = copy(pendingByTask = pendingByTask - (boardSlug to taskId))
+
+    fun onCommentConfirmed(
+        boardSlug: String,
+        taskId: String,
+        submittedBody: String,
+    ): KanbanPendingCommentState {
+        val key = boardSlug to taskId
+        val pending = pendingByTask[key]
+        val nextPending =
+            if (pending != null && pending.body.trim() == submittedBody.trim()) {
+                pendingByTask - key
+            } else {
+                pendingByTask
+            }
+        val nextDrafts =
+            if (draftByTask[key]?.trim() == submittedBody.trim()) {
+                draftByTask - key
+            } else {
+                draftByTask
+            }
+        return copy(pendingByTask = nextPending, draftByTask = nextDrafts)
+    }
+}
+
+internal fun shouldBlockKanbanCommentResend(
+    pending: KanbanPendingComment?,
+    draftText: String,
+): Boolean {
+    if (pending == null || draftText.isBlank()) return false
+    if (draftText.trim() != pending.body.trim()) return false
+    return !pending.verifiedAfterUnknown || pending.foundInDetail
+}
+
+internal data class KanbanPendingCreateState(
+    val pendingByBoard: Map<String, List<KanbanPendingCreate>> = emptyMap(),
+    val draftByBoard: Map<String, KanbanTaskWriteDraft> = emptyMap(),
+    val refreshSeqByBoard: Map<String, Int> = emptyMap(),
+    val nextReadStartSeqByBoard: Map<String, Int> = emptyMap(),
+    val inFlightReadStartSeqByBoard: Map<String, Int> = emptyMap(),
+    val refreshingBoards: Set<String> = emptySet(),
+    val retiredKeysByBoard: Map<String, Set<String>> = emptyMap(),
+) {
+    fun pendingFor(boardSlug: String): List<KanbanPendingCreate> = pendingByBoard[boardSlug].orEmpty()
+
+    fun refreshSeqFor(boardSlug: String): Int = refreshSeqByBoard[boardSlug] ?: 0
+
+    fun inFlightReadStartSeqFor(boardSlug: String): Int = inFlightReadStartSeqByBoard[boardSlug] ?: 0
+
+    fun retiredKeysFor(boardSlug: String): Set<String> = retiredKeysByBoard[boardSlug].orEmpty()
+
+    fun recordUnknown(
+        boardSlug: String,
+        draft: KanbanTaskWriteDraft,
+        idempotencyKey: String,
+        unknownMessage: String,
+    ): KanbanPendingCreateState {
+        val existing = pendingByBoard[boardSlug].orEmpty()
+        // Stamp with the latest read-start seq already issued so any read in flight before this write cannot verify it.
+        val startedSeqWatermark = nextReadStartSeqByBoard[boardSlug] ?: 0
+        val record =
+            KanbanPendingCreate(
+                boardSlug = boardSlug,
+                draft = draft.copy(idempotencyKey = idempotencyKey),
+                idempotencyKey = idempotencyKey,
+                unknownMessage = unknownMessage,
+                createdAtRefreshSeq = startedSeqWatermark,
+                verifiedAfterUnknown = false,
+            )
+        val nextList =
+            if (existing.any { it.idempotencyKey == idempotencyKey }) {
+                existing.map { if (it.idempotencyKey == idempotencyKey) record else it }
+            } else {
+                existing + record
+            }
+        val nextRetired = retiredKeysByBoard[boardSlug].orEmpty() + idempotencyKey
+        val existingDraft = draftByBoard[boardSlug]
+        // Never overwrite an ordinary unsent draft B when retrying pending A hits unknown outcome again.
+        val nextDrafts =
+            if (existingDraft == null || existingDraft.matchesContent(draft)) {
+                draftByBoard + (boardSlug to draft.copy(idempotencyKey = idempotencyKey))
+            } else {
+                draftByBoard
+            }
+        return copy(
+            pendingByBoard = pendingByBoard + (boardSlug to nextList),
+            draftByBoard = nextDrafts,
+            retiredKeysByBoard = retiredKeysByBoard + (boardSlug to nextRetired),
+        )
+    }
+
+    fun startRead(boardSlug: String): Pair<KanbanPendingCreateState, Int> {
+        val startedSeq = (nextReadStartSeqByBoard[boardSlug] ?: 0) + 1
+        val nextState =
+            copy(
+                nextReadStartSeqByBoard = nextReadStartSeqByBoard + (boardSlug to startedSeq),
+                inFlightReadStartSeqByBoard = inFlightReadStartSeqByBoard + (boardSlug to startedSeq),
+                refreshingBoards = refreshingBoards + boardSlug,
+            )
+        return nextState to startedSeq
+    }
+
+    fun markRefreshStarted(boardSlug: String): KanbanPendingCreateState = startRead(boardSlug).first
+
+    fun markRefreshSucceeded(
+        boardSlug: String,
+        startedAtSeq: Int = inFlightReadStartSeqByBoard[boardSlug] ?: 0,
+    ): KanbanPendingCreateState {
+        val nextSeq = maxOf(refreshSeqByBoard[boardSlug] ?: 0, startedAtSeq)
+        val nextList =
+            pendingByBoard[boardSlug].orEmpty().map { entry ->
+                if (startedAtSeq > entry.createdAtRefreshSeq) {
+                    entry.copy(verifiedAfterUnknown = true)
+                } else {
+                    entry
+                }
+            }
+        val clearRefreshing = inFlightReadStartSeqByBoard[boardSlug] == null || inFlightReadStartSeqByBoard[boardSlug] == startedAtSeq
+        return copy(
+            pendingByBoard = if (nextList.isEmpty()) pendingByBoard - boardSlug else pendingByBoard + (boardSlug to nextList),
+            refreshSeqByBoard = refreshSeqByBoard + (boardSlug to nextSeq),
+            inFlightReadStartSeqByBoard =
+                if (clearRefreshing) inFlightReadStartSeqByBoard - boardSlug else inFlightReadStartSeqByBoard,
+            refreshingBoards = if (clearRefreshing) refreshingBoards - boardSlug else refreshingBoards,
+        )
+    }
+
+    fun markRefreshFailed(
+        boardSlug: String,
+        startedAtSeq: Int = inFlightReadStartSeqByBoard[boardSlug] ?: 0,
+    ): KanbanPendingCreateState {
+        val clearRefreshing = inFlightReadStartSeqByBoard[boardSlug] == null || inFlightReadStartSeqByBoard[boardSlug] == startedAtSeq
+        return copy(
+            inFlightReadStartSeqByBoard =
+                if (clearRefreshing) inFlightReadStartSeqByBoard - boardSlug else inFlightReadStartSeqByBoard,
+            refreshingBoards = if (clearRefreshing) refreshingBoards - boardSlug else refreshingBoards,
+        )
+    }
+
+    fun dismissPending(
+        boardSlug: String,
+        idempotencyKey: String,
+    ): KanbanPendingCreateState {
+        val remaining = pendingByBoard[boardSlug].orEmpty().filterNot { it.idempotencyKey == idempotencyKey }
+        val nextPending = if (remaining.isEmpty()) pendingByBoard - boardSlug else pendingByBoard + (boardSlug to remaining)
+        val nextRetired = retiredKeysByBoard[boardSlug].orEmpty() + idempotencyKey
+        return copy(
+            pendingByBoard = nextPending,
+            retiredKeysByBoard = retiredKeysByBoard + (boardSlug to nextRetired),
+        )
+    }
+
+    fun onSaveSuccess(
+        boardSlug: String,
+        submittedDraft: KanbanTaskWriteDraft,
+        submittedKey: String,
+    ): KanbanPendingCreateState {
+        val remaining =
+            pendingByBoard[boardSlug].orEmpty().filterNot {
+                it.idempotencyKey == submittedKey && submittedDraft.matchesContent(it.draft)
+            }
+        val nextPending = if (remaining.isEmpty()) pendingByBoard - boardSlug else pendingByBoard + (boardSlug to remaining)
+        val currentDraft = draftByBoard[boardSlug]
+        val nextDrafts =
+            if (currentDraft != null && currentDraft.matchesContent(submittedDraft)) {
+                draftByBoard - boardSlug
+            } else {
+                draftByBoard
+            }
+        return copy(pendingByBoard = nextPending, draftByBoard = nextDrafts)
+    }
+
+    fun updateDraft(
+        boardSlug: String,
+        draft: KanbanTaskWriteDraft,
+    ): KanbanPendingCreateState = copy(draftByBoard = draftByBoard + (boardSlug to draft))
+}
+
+internal fun resolveNextKanbanDraftKey(
+    currentKey: String,
+    currentDraft: KanbanTaskWriteDraft,
+    pendingCreates: List<KanbanPendingCreate>,
+    retiredKeys: Set<String>,
+    mintKey: () -> String = Api::newIdempotencyKey,
+): String {
+    val matchingPending = pendingCreates.firstOrNull { currentDraft.matchesContent(it.draft) }
+    if (matchingPending != null) return matchingPending.idempotencyKey
+    val occupied = retiredKeys + pendingCreates.map { it.idempotencyKey }
+    if (currentKey.isNotBlank() && currentKey !in occupied) return currentKey
+    var candidate = mintKey()
+    while (candidate in occupied) {
+        candidate = mintKey()
+    }
+    return candidate
+}
+
+private fun KanbanTaskWriteDraft.matchesContent(other: KanbanTaskWriteDraft): Boolean =
+    title.trim() == other.title.trim() &&
+        body == other.body &&
+        status == other.status &&
+        assignee == other.assignee &&
+        priority == other.priority &&
+        modelOverride?.trim().orEmpty() == other.modelOverride?.trim().orEmpty() &&
+        providerOverride?.trim().orEmpty() == other.providerOverride?.trim().orEmpty() &&
+        reasoningEffort?.trim().orEmpty() == other.reasoningEffort?.trim().orEmpty()
+
+internal fun resolveKanbanCreateSubmissionKey(
+    pendingCreate: KanbanPendingCreate?,
+    currentDraft: KanbanTaskWriteDraft,
+    draftKey: String,
+): String = resolveNextKanbanDraftKey(draftKey, currentDraft, listOfNotNull(pendingCreate), emptySet())
+
+internal fun shouldClearPendingCreateOnSaveSuccess(
+    pendingCreate: KanbanPendingCreate?,
+    submittedDraft: KanbanTaskWriteDraft,
+): Boolean = pendingCreate != null && submittedDraft.matchesContent(pendingCreate.draft)
+
+internal fun kanbanPendingCreateBannerText(pendingCreate: KanbanPendingCreate): String =
+    "「${sanitizeKanbanText(pendingCreate.draft.title)}」创建结果尚未确认，可能已在服务端创建。请先核对创建结果，系统不会自动重发。"
+
+internal fun mergeBoardPendingCreates(
+    localPending: List<KanbanPendingCreate>,
+    snapshotPending: List<KanbanPendingCreate>,
+    dismissedKeys: Set<String>,
+): List<KanbanPendingCreate> {
+    val merged = LinkedHashMap<String, KanbanPendingCreate>()
+    // Authoritative controller snapshot entries take precedence so a stale local flag cannot override read-start gating.
+    localPending.forEach { entry ->
+        if (entry.idempotencyKey !in dismissedKeys) {
+            merged[entry.idempotencyKey] = entry
+        }
+    }
+    snapshotPending.forEach { entry ->
+        if (entry.idempotencyKey !in dismissedKeys) {
+            merged[entry.idempotencyKey] = entry
+        }
+    }
+    return merged.values.toList()
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun KanbanBoardScreen(
@@ -258,12 +632,31 @@ internal fun KanbanBoardScreen(
     onLoadTaskDetail: (suspend (taskId: String) -> Result<KanbanTaskDetail>)? = null,
     onCreateTask: (suspend (KanbanTaskWriteDraft) -> Result<KanbanTaskCard>)? = null,
     onUpdateTask: (suspend (taskId: String, KanbanTaskWriteDraft) -> Result<KanbanTaskCard>)? = null,
+    onCreateTaskForBoard: (suspend (expectedBoardSlug: String, KanbanTaskWriteDraft) -> Result<KanbanTaskCard>)? = null,
+    onUpdateTaskForBoard: (
+        suspend (
+            expectedBoardSlug: String,
+            taskId: String,
+            draft: KanbanTaskWriteDraft,
+            existingDetail: KanbanTaskDetail?,
+        ) -> Result<KanbanTaskCard>
+    )? = null,
+    onCreateDraftChanged: ((boardSlug: String, KanbanTaskWriteDraft) -> Unit)? = null,
     onMoveTask: (suspend (taskId: String, targetStatus: String) -> Result<KanbanTaskCard>)? = null,
-    onReassignTask: (suspend (taskId: String, targetProfile: String) -> Result<KanbanTaskCard>)? = null,
-    onAddComment: (suspend (taskId: String, body: String) -> Result<KanbanCommentItem>)? = null,
+    onReassignTask: (suspend (taskId: String, targetProfile: String) -> Result<KanbanReassignReceipt>)? = null,
+    onReassignTaskWithReclaim: (
+        suspend (taskId: String, targetProfile: String, reclaimFirst: Boolean) -> Result<KanbanReassignReceipt>
+    )? = null,
+    onReassignTaskPinned: (suspend (KanbanReassignConfirmTarget) -> Result<KanbanReassignReceipt>)? = null,
+    onAddComment: (suspend (taskId: String, body: String) -> Result<KanbanCommentItem?>)? = null,
     onTerminateRun: (suspend (runId: String) -> Result<Unit>)? = null,
+    onTerminateTaskRun: (suspend (boardSlug: String, taskId: String, runId: String) -> Result<Unit>)? = null,
     onQuoteToChat: ((String) -> Unit)? = null,
+    onDismissPendingCreate: ((boardSlug: String, idempotencyKey: String) -> Unit)? = null,
+    accountKey: String = "",
 ) {
+    val canCreateTask = onCreateTaskForBoard != null || onCreateTask != null
+    val canUpdateTask = onUpdateTaskForBoard != null || onUpdateTask != null
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -278,10 +671,90 @@ internal fun KanbanBoardScreen(
     var detailRequestSeq by remember { mutableIntStateOf(0) }
     var detailLoading by remember(snapshot.activeBoardSlug) { mutableStateOf(false) }
     var detailError by remember(snapshot.activeBoardSlug) { mutableStateOf<String?>(null) }
-    var boardNotice by remember { mutableStateOf<String?>(null) }
-    var movingTaskIds by remember { mutableStateOf(emptySet<String>()) }
-    var showCreateSheet by remember { mutableStateOf(false) }
-    var editingDetail by remember { mutableStateOf<KanbanTaskDetail?>(null) }
+    var boardNotice by remember(accountKey) { mutableStateOf<String?>(null) }
+    var movingTaskIds by remember(accountKey) { mutableStateOf(emptySet<String>()) }
+    var showCreateSheet by remember(accountKey, snapshot.activeBoardSlug) { mutableStateOf(false) }
+    var createSheetNonce by remember(accountKey, snapshot.activeBoardSlug) { mutableIntStateOf(0) }
+    // Keyed on accountKey (not activeBoardSlug) so pending creates survive board switches and reset on account switch.
+    var localPendingState by remember(accountKey) { mutableStateOf(KanbanPendingCreateState()) }
+    var pendingCommentState by remember(accountKey) { mutableStateOf(KanbanPendingCommentState()) }
+    var dismissedPendingKeys by remember(accountKey) { mutableStateOf(emptySet<String>()) }
+    var inspectingPendingKey by remember(accountKey, snapshot.activeBoardSlug) { mutableStateOf<String?>(null) }
+    var inspectingDraftByKey by remember(accountKey, snapshot.activeBoardSlug) {
+        mutableStateOf<Map<String, KanbanTaskWriteDraft>>(emptyMap())
+    }
+    var lastBoardLoading by remember(accountKey, snapshot.activeBoardSlug) { mutableStateOf(snapshot.loading) }
+    var lastBoardReadSeq by remember(accountKey, snapshot.activeBoardSlug) { mutableIntStateOf(snapshot.boardReadSeq) }
+    var editingDetail by remember(accountKey, snapshot.activeBoardSlug) { mutableStateOf<KanbanTaskDetail?>(null) }
+
+    LaunchedEffect(
+        accountKey,
+        snapshot.available,
+        snapshot.boards.isEmpty(),
+        snapshot.activeBoardSlug,
+        snapshot.loading,
+        snapshot.error,
+        snapshot.boardReadSeq,
+    ) {
+        val slug = snapshot.activeBoardSlug
+        if (!snapshot.available && snapshot.boards.isEmpty() && slug.isEmpty() && !snapshot.loading) {
+            localPendingState = KanbanPendingCreateState()
+            pendingCommentState = KanbanPendingCommentState()
+            dismissedPendingKeys = emptySet()
+            boardNotice = null
+            lastBoardLoading = false
+            lastBoardReadSeq = 0
+            return@LaunchedEffect
+        }
+        val loadFinished = lastBoardLoading && !snapshot.loading
+        if (slug.isNotBlank() && loadFinished && snapshot.error == null) {
+            val startedAt = localPendingState.inFlightReadStartSeqFor(slug)
+            if (startedAt > 0) {
+                localPendingState = localPendingState.markRefreshSucceeded(slug, startedAtSeq = startedAt)
+            }
+        } else if (slug.isNotBlank() && loadFinished && snapshot.error != null) {
+            val startedAt = localPendingState.inFlightReadStartSeqFor(slug)
+            if (startedAt > 0) {
+                localPendingState = localPendingState.markRefreshFailed(slug, startedAtSeq = startedAt)
+            }
+        } else if (slug.isNotBlank() && snapshot.boardReadSeq > lastBoardReadSeq) {
+            val startedAt = localPendingState.inFlightReadStartSeqFor(slug)
+            if (startedAt > 0) {
+                localPendingState = localPendingState.markRefreshSucceeded(slug, startedAtSeq = startedAt)
+            }
+        }
+        lastBoardLoading = snapshot.loading
+        lastBoardReadSeq = snapshot.boardReadSeq
+    }
+
+    val activePendingCreates =
+        mergeBoardPendingCreates(
+            localPending = localPendingState.pendingFor(snapshot.activeBoardSlug),
+            snapshotPending = snapshot.pendingCreates,
+            dismissedKeys = dismissedPendingKeys,
+        )
+    val activeRetiredKeys =
+        localPendingState.retiredKeysFor(snapshot.activeBoardSlug) +
+            snapshot.pendingCreates.map { it.idempotencyKey } +
+            dismissedPendingKeys
+    val activeDraftCache = localPendingState.draftByBoard[snapshot.activeBoardSlug] ?: snapshot.savedCreateDraft
+
+    fun requestBoardRefreshForVerification(slug: String) {
+        if (onRefresh == null) return
+        localPendingState = localPendingState.markRefreshStarted(slug)
+        onRefresh()
+    }
+
+    fun dismissSinglePending(
+        slug: String,
+        idempotencyKey: String,
+    ) {
+        dismissedPendingKeys = dismissedPendingKeys + idempotencyKey
+        if (inspectingPendingKey == idempotencyKey) inspectingPendingKey = null
+        inspectingDraftByKey = inspectingDraftByKey - idempotencyKey
+        localPendingState = localPendingState.dismissPending(slug, idempotencyKey)
+        onDismissPendingCreate?.invoke(slug, idempotencyKey)
+    }
 
     val botLabels = remember(authorizedBots) { authorizedBots.toMap() }
     val authorizedProfileSet = remember(authorizedBots) { authorizedBots.mapTo(mutableSetOf()) { it.first } }
@@ -297,18 +770,24 @@ internal fun KanbanBoardScreen(
     fun openTask(card: KanbanTaskCard) {
         val reqSeq = ++detailRequestSeq
         activeTaskId = card.id
-        activeDetail = KanbanTaskDetail(card = card)
+        activeDetail = KanbanTaskDetail(card = card, detailLoaded = onLoadTaskDetail == null)
         detailError = null
         boardNotice = null
         if (onLoadTaskDetail != null) {
+            val boardSlug = snapshot.activeBoardSlug
+            val (nextCommentsState, readSeq) = pendingCommentState.startDetailRead(boardSlug, card.id)
+            pendingCommentState = nextCommentsState
             detailLoading = true
             scope.launch {
                 val res = onLoadTaskDetail(card.id)
                 if (!shouldApplyKanbanDetailUpdate(activeTaskId, card.id, detailRequestSeq, reqSeq)) return@launch
                 detailLoading = false
                 res
-                    .onSuccess { loaded -> activeDetail = loaded }
-                    .onFailure { err ->
+                    .onSuccess { loaded ->
+                        activeDetail = loaded
+                        pendingCommentState =
+                            pendingCommentState.markDetailReadSucceeded(boardSlug, card.id, readSeq, loaded.comments)
+                    }.onFailure { err ->
                         detailError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "读取任务详情失败" }
                     }
             }
@@ -376,7 +855,10 @@ internal fun KanbanBoardScreen(
                     HermesIconButton(
                         icon = AppIconName.Add,
                         contentDescription = "新建任务",
-                        onClick = { showCreateSheet = true },
+                        onClick = {
+                            createSheetNonce++
+                            showCreateSheet = true
+                        },
                     )
                 }
             }
@@ -396,10 +878,56 @@ internal fun KanbanBoardScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
+        if (activePendingCreates.isNotEmpty()) {
+            val verifyingNow = snapshot.loading || snapshot.activeBoardSlug in localPendingState.refreshingBoards
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                activePendingCreates.forEach { pending ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SettingsNoticeCard(
+                            text = kanbanPendingCreateBannerText(pending),
+                            tone = HermesBadgeTone.Warning,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HermesButton(
+                                text = if (verifyingNow) "核对中…" else "核对创建结果",
+                                style = HermesButtonStyle.Tonal,
+                                enabled = !verifyingNow && onRefresh != null,
+                                onClick = { requestBoardRefreshForVerification(snapshot.activeBoardSlug) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (onCreateTask != null) {
+                                HermesButton(
+                                    text = if (activeDraftCache != null) "继续编辑草稿" else "查看草稿",
+                                    style = HermesButtonStyle.Text,
+                                    onClick = { showCreateSheet = true },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            HermesButton(
+                                text = "已核对",
+                                style = HermesButtonStyle.Text,
+                                enabled = pending.verifiedAfterUnknown && !verifyingNow,
+                                onClick = { dismissSinglePending(pending.boardSlug, pending.idempotencyKey) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         val currentDetail = activeDetail
         if (activeTaskId != null && currentDetail != null) {
             KanbanTaskDetailView(
+                boardSlug = snapshot.activeBoardSlug,
                 detail = currentDetail,
                 columns = columns,
                 loading = detailLoading,
@@ -407,13 +935,25 @@ internal fun KanbanBoardScreen(
                 moving = currentDetail.card.id in movingTaskIds,
                 isSplitSecondary = isSplitSecondary,
                 authorizedBots = authorizedBots,
+                supportsReclaimReassign = onReassignTaskPinned != null || onReassignTaskWithReclaim != null,
+                pendingComment = pendingCommentState.pendingFor(snapshot.activeBoardSlug, currentDetail.card.id),
+                savedCommentDraft = pendingCommentState.draftFor(snapshot.activeBoardSlug, currentDetail.card.id),
+                onCommentDraftChanged = { draft ->
+                    pendingCommentState = pendingCommentState.updateDraft(snapshot.activeBoardSlug, currentDetail.card.id, draft)
+                },
+                onDismissPendingComment = {
+                    pendingCommentState = pendingCommentState.dismissPending(snapshot.activeBoardSlug, currentDetail.card.id)
+                },
                 onBackToList = { closeTaskDetail() },
                 onMoveStatus = { nextStatus -> moveCardTo(currentDetail.card, nextStatus) },
                 onRefreshDetail =
                     if (onLoadTaskDetail != null) {
                         {
+                            val boardSlug = snapshot.activeBoardSlug
                             val taskId = currentDetail.card.id
                             val reqSeq = ++detailRequestSeq
+                            val (nextCommentsState, readSeq) = pendingCommentState.startDetailRead(boardSlug, taskId)
+                            pendingCommentState = nextCommentsState
                             detailLoading = true
                             detailError = null
                             scope.launch {
@@ -421,8 +961,11 @@ internal fun KanbanBoardScreen(
                                 if (!shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, reqSeq)) return@launch
                                 detailLoading = false
                                 res
-                                    .onSuccess { activeDetail = it }
-                                    .onFailure { err ->
+                                    .onSuccess { loaded ->
+                                        activeDetail = loaded
+                                        pendingCommentState =
+                                            pendingCommentState.markDetailReadSucceeded(boardSlug, taskId, readSeq, loaded.comments)
+                                    }.onFailure { err ->
                                         detailError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "刷新失败" }
                                     }
                             }
@@ -431,24 +974,67 @@ internal fun KanbanBoardScreen(
                         null
                     },
                 onEditTask =
-                    if (onUpdateTask != null) {
-                        { editingDetail = currentDetail }
+                    if (canUpdateTask) {
+                        {
+                            if (!detailLoading && currentDetail.detailLoaded && detailError == null) {
+                                editingDetail = currentDetail
+                            }
+                        }
                     } else {
                         null
                     },
                 onReassign =
-                    if (onReassignTask != null) {
-                        { profile ->
+                    if (onReassignTaskPinned != null || onReassignTaskWithReclaim != null || onReassignTask != null) {
+                        { profile, reclaimTarget ->
                             val taskId = currentDetail.card.id
                             val reqSeq = detailRequestSeq
                             scope.launch {
-                                val res = onReassignTask(taskId, profile)
+                                val res =
+                                    when {
+                                        reclaimTarget != null -> {
+                                            if (reclaimTarget.boardSlug != snapshot.activeBoardSlug ||
+                                                reclaimTarget.taskId != currentDetail.card.id ||
+                                                reclaimTarget.expectedRunId != currentDetail.card.activeRunId
+                                            ) {
+                                                Result.failure(
+                                                    ApiException("任务运行状态已变化，已取消改派，请刷新任务详情后再操作。", 409),
+                                                )
+                                            } else if (onReassignTaskPinned != null) {
+                                                onReassignTaskPinned(reclaimTarget)
+                                            } else if (onReassignTaskWithReclaim != null) {
+                                                onReassignTaskWithReclaim(taskId, profile, true)
+                                            } else {
+                                                Result.failure(ApiException("当前页面暂不支持停止并改派", 400))
+                                            }
+                                        }
+                                        onReassignTaskWithReclaim != null ->
+                                            onReassignTaskWithReclaim(taskId, profile, false)
+                                        onReassignTask != null -> onReassignTask(taskId, profile)
+                                        else -> Result.failure(ApiException("当前页面暂不支持改派", 400))
+                                    }
                                 if (!shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, reqSeq)) return@launch
                                 res
-                                    .onSuccess { updated ->
+                                    .onSuccess { receipt ->
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         if (activeDetail?.card?.id == taskId) {
-                                            activeDetail = activeDetail?.copy(card = updated)
+                                            activeDetail =
+                                                activeDetail?.let { d ->
+                                                    val updatedCard = receipt.card ?: d.card.copy(assignee = receipt.assignee)
+                                                    d.copy(card = updatedCard)
+                                                }
+                                        }
+                                        if (receipt.card == null && onLoadTaskDetail != null) {
+                                            val refreshSeq = ++detailRequestSeq
+                                            detailLoading = true
+                                            val reloaded = onLoadTaskDetail(taskId)
+                                            if (shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, refreshSeq)) {
+                                                detailLoading = false
+                                                reloaded
+                                                    .onSuccess { activeDetail = it }
+                                                    .onFailure { err ->
+                                                        detailError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "刷新任务详情失败" }
+                                                    }
+                                            }
                                         }
                                     }.onFailure { err ->
                                         detailError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "改派失败" }
@@ -461,44 +1047,109 @@ internal fun KanbanBoardScreen(
                 onAddComment =
                     if (onAddComment != null) {
                         { text ->
+                            val boardSlug = snapshot.activeBoardSlug
                             val taskId = currentDetail.card.id
                             val reqSeq = detailRequestSeq
-                            val res = onAddComment(taskId, text)
-                            res.onSuccess { newComment ->
-                                if (shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, reqSeq) &&
-                                    activeDetail?.card?.id == taskId
-                                ) {
-                                    activeDetail =
-                                        activeDetail?.let { d ->
-                                            d.copy(
-                                                card = d.card.copy(commentCount = d.card.commentCount + 1),
-                                                comments = d.comments + newComment,
-                                            )
+                            val pending = pendingCommentState.pendingFor(boardSlug, taskId)
+                            if (shouldBlockKanbanCommentResend(pending, text)) {
+                                Result.failure(
+                                    ApiException("上次相同评论结果尚未核对，请先刷新当前任务详情后再操作，不会自动重发。", 409),
+                                )
+                            } else {
+                                val res = onAddComment(taskId, text)
+                                res
+                                    .onSuccess { newComment ->
+                                        pendingCommentState = pendingCommentState.onCommentConfirmed(boardSlug, taskId, text)
+                                        if (!shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, reqSeq) ||
+                                            activeDetail?.card?.id != taskId
+                                        ) {
+                                            return@onSuccess
                                         }
-                                }
+                                        if (newComment != null) {
+                                            activeDetail =
+                                                activeDetail?.let { d ->
+                                                    d.copy(
+                                                        card = d.card.copy(commentCount = d.card.commentCount + 1),
+                                                        comments = d.comments + newComment,
+                                                    )
+                                                }
+                                        } else if (onLoadTaskDetail != null) {
+                                            // Upstream returned {"ok": true} without a comment row; re-read detail.
+                                            val refreshSeq = ++detailRequestSeq
+                                            val (nextCommentsState, readSeq) = pendingCommentState.startDetailRead(boardSlug, taskId)
+                                            pendingCommentState = nextCommentsState
+                                            detailLoading = true
+                                            scope.launch {
+                                                val reloaded = onLoadTaskDetail(taskId)
+                                                if (!shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, refreshSeq)) {
+                                                    return@launch
+                                                }
+                                                detailLoading = false
+                                                reloaded
+                                                    .onSuccess { loaded ->
+                                                        activeDetail = loaded
+                                                        pendingCommentState =
+                                                            pendingCommentState.markDetailReadSucceeded(
+                                                                boardSlug,
+                                                                taskId,
+                                                                readSeq,
+                                                                loaded.comments,
+                                                            )
+                                                    }.onFailure { err ->
+                                                        detailError =
+                                                            sanitizeKanbanText(err.message.orEmpty()).ifBlank { "评论已提交，但刷新列表失败" }
+                                                    }
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        if ((err as? ApiException)?.maybeAccepted == true) {
+                                            pendingCommentState =
+                                                pendingCommentState.recordUnknown(
+                                                    boardSlug = boardSlug,
+                                                    taskId = taskId,
+                                                    body = text,
+                                                    unknownMessage = "评论发送结果未知（可能已送达服务端），已保留草稿；请先刷新核对当前任务详情，不会自动重发。",
+                                                )
+                                        }
+                                    }
+                                res
                             }
-                            res
                         }
                     } else {
                         null
                     },
                 onTerminateRun =
-                    if (onTerminateRun != null) {
-                        { runId ->
-                            val taskId = currentDetail.card.id
-                            val reqSeq = detailRequestSeq
-                            val res = onTerminateRun(runId)
-                            res.onSuccess {
-                                if (shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, reqSeq) &&
-                                    activeDetail?.card?.id == taskId
-                                ) {
-                                    activeDetail =
-                                        activeDetail?.let { d ->
-                                            d.copy(card = d.card.copy(activeRunId = null))
-                                        }
+                    if (onTerminateTaskRun != null || onTerminateRun != null) {
+                        { target ->
+                            if (!canTerminateKanbanRun(target.boardSlug, target.taskId, target.runId) ||
+                                target.boardSlug != snapshot.activeBoardSlug ||
+                                target.taskId != currentDetail.card.id ||
+                                target.runId != currentDetail.card.activeRunId
+                            ) {
+                                Result.failure(ApiException("运行绑定状态已变化，请刷新任务详情后再操作", 409))
+                            } else {
+                                val taskId = target.taskId
+                                val reqSeq = detailRequestSeq
+                                val res =
+                                    when {
+                                        onTerminateTaskRun != null ->
+                                            onTerminateTaskRun(target.boardSlug, target.taskId, target.runId)
+                                        onTerminateRun != null -> onTerminateRun(target.runId)
+                                        else -> Result.failure(ApiException("当前页面暂不支持终止运行", 400))
+                                    }
+                                res.onSuccess {
+                                    if (shouldApplyKanbanDetailUpdate(activeTaskId, taskId, detailRequestSeq, reqSeq) &&
+                                        activeDetail?.card?.id == taskId &&
+                                        activeDetail?.card?.activeRunId == target.runId
+                                    ) {
+                                        activeDetail =
+                                            activeDetail?.let { d ->
+                                                d.copy(card = d.card.copy(activeRunId = null))
+                                            }
+                                    }
                                 }
+                                res
                             }
-                            res
                         }
                     } else {
                         null
@@ -566,7 +1217,8 @@ internal fun KanbanBoardScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             color = scheme.onSurface,
                                         )
-                                        HermesTonalBadge(text = colTasks.size.toString(), tone = HermesBadgeTone.Neutral, tabular = true)
+                                        val colTotal = snapshot.columnTotals[col] ?: colTasks.size
+                                        HermesTonalBadge(text = colTotal.toString(), tone = HermesBadgeTone.Neutral, tabular = true)
                                     }
                                     LazyColumn(
                                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -615,12 +1267,12 @@ internal fun KanbanBoardScreen(
                                     contentPadding =
                                         PaddingValues(
                                             start = 16.dp,
-                                            end = if (isSplitSecondary && onCreateTask != null) 8.dp else 16.dp,
+                                            end = if (isSplitSecondary && canCreateTask) 8.dp else 16.dp,
                                         ),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     items(columns, key = { it }) { col ->
-                                        val count = snapshot.tasksByColumn[col]?.size ?: 0
+                                        val count = snapshot.columnTotals[col] ?: snapshot.tasksByColumn[col]?.size ?: 0
                                         HermesFilterChip(
                                             label = kanbanColumnDisplayLabel(col),
                                             selected = col == selectedColumn,
@@ -629,10 +1281,13 @@ internal fun KanbanBoardScreen(
                                         )
                                     }
                                 }
-                                if (isSplitSecondary && onCreateTask != null) {
+                                if (isSplitSecondary && canCreateTask) {
                                     HermesButton(
                                         text = "新建",
-                                        onClick = { showCreateSheet = true },
+                                        onClick = {
+                                            createSheetNonce++
+                                            showCreateSheet = true
+                                        },
                                         style = HermesButtonStyle.Tonal,
                                         leadingIcon = AppIconName.Add,
                                         modifier = Modifier.padding(end = 16.dp),
@@ -688,42 +1343,128 @@ internal fun KanbanBoardScreen(
         }
     }
 
-    if (showCreateSheet && onCreateTask != null) {
-        KanbanTaskEditorSheet(
-            initialDetail = null,
-            authorizedBots = authorizedBots,
-            authorizedProfileSet = authorizedProfileSet,
-            onSave = { draft ->
-                val res = onCreateTask(draft)
-                res.onSuccess { showCreateSheet = false }
-                res.map {}
-            },
-            onDismiss = { showCreateSheet = false },
-        )
+    if (showCreateSheet && canCreateTask) {
+        val sheetBoardSlug = snapshot.activeBoardSlug
+        val sheetNonce = createSheetNonce
+        val activeInspectKey = inspectingPendingKey?.takeIf { key -> activePendingCreates.any { it.idempotencyKey == key } }
+        val activeInspectPending = activeInspectKey?.let { key -> activePendingCreates.firstOrNull { it.idempotencyKey == key } }
+        val verifyingNow = snapshot.loading || sheetBoardSlug in localPendingState.refreshingBoards
+        val sheetInitialDraft =
+            if (activeInspectPending != null) {
+                inspectingDraftByKey[activeInspectPending.idempotencyKey] ?: activeInspectPending.draft
+            } else {
+                activeDraftCache
+            }
+        key(sheetBoardSlug, sheetNonce, activeInspectKey) {
+            KanbanTaskEditorSheet(
+                boardSlug = sheetBoardSlug,
+                sheetNonce = sheetNonce,
+                initialDetail = null,
+                initialDraft = sheetInitialDraft,
+                pendingCreates = activePendingCreates,
+                retiredKeys = activeRetiredKeys,
+                inspectingPendingKey = activeInspectKey,
+                verifyingBoard = verifyingNow,
+                canRefreshBoard = onRefresh != null,
+                authorizedBots = authorizedBots,
+                authorizedProfileSet = authorizedProfileSet,
+                onRefreshBoard = { requestBoardRefreshForVerification(sheetBoardSlug) },
+                onInspectPending = { key -> inspectingPendingKey = key },
+                onDraftChanged = { latest ->
+                    if (activeInspectKey != null) {
+                        inspectingDraftByKey = inspectingDraftByKey + (activeInspectKey to latest)
+                    } else {
+                        localPendingState = localPendingState.updateDraft(sheetBoardSlug, latest)
+                        onCreateDraftChanged?.invoke(sheetBoardSlug, latest)
+                    }
+                },
+                onClearPendingCreate = { key -> dismissSinglePending(sheetBoardSlug, key) },
+                onSave = { draft ->
+                    if (snapshot.activeBoardSlug != sheetBoardSlug) {
+                        return@KanbanTaskEditorSheet Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
+                    }
+                    val submittedKey = draft.idempotencyKey?.takeIf(String::isNotBlank) ?: Api.newIdempotencyKey()
+                    val frozenDraft = draft.copy(idempotencyKey = submittedKey)
+                    val priorPending = activePendingCreates
+                    val res =
+                        when {
+                            onCreateTaskForBoard != null -> onCreateTaskForBoard(sheetBoardSlug, frozenDraft)
+                            onCreateTask != null -> onCreateTask(frozenDraft)
+                            else -> Result.failure(ApiException("当前页面暂不支持创建任务", 400))
+                        }
+                    res.onSuccess {
+                        val clearedAny = priorPending.any { it.idempotencyKey == submittedKey && frozenDraft.matchesContent(it.draft) }
+                        if (clearedAny) {
+                            dismissedPendingKeys = dismissedPendingKeys + submittedKey
+                            if (inspectingPendingKey == submittedKey) inspectingPendingKey = null
+                            inspectingDraftByKey = inspectingDraftByKey - submittedKey
+                        }
+                        localPendingState = localPendingState.onSaveSuccess(sheetBoardSlug, frozenDraft, submittedKey)
+                        val remaining =
+                            mergeBoardPendingCreates(
+                                localPending = localPendingState.pendingFor(sheetBoardSlug),
+                                snapshotPending = snapshot.pendingCreates,
+                                dismissedKeys = dismissedPendingKeys,
+                            )
+                        if (!clearedAny && remaining.isNotEmpty()) {
+                            boardNotice = "新任务已创建；另有 ${remaining.size} 项原待核对任务仍需核对创建结果。"
+                        }
+                        showCreateSheet = false
+                    }
+                    res.onFailure { err ->
+                        if ((err as? ApiException)?.maybeAccepted == true) {
+                            dismissedPendingKeys = dismissedPendingKeys - submittedKey
+                            localPendingState =
+                                localPendingState.recordUnknown(
+                                    boardSlug = sheetBoardSlug,
+                                    draft = frozenDraft,
+                                    idempotencyKey = submittedKey,
+                                    unknownMessage = "请求结果未知，可能已在服务端创建，请先核对创建结果；确认未创建后再重试。",
+                                )
+                        }
+                    }
+                    res.map {}
+                },
+                onDismiss = { showCreateSheet = false },
+            )
+        }
     }
 
     val editTarget = editingDetail
-    if (editTarget != null && onUpdateTask != null) {
-        KanbanTaskEditorSheet(
-            initialDetail = editTarget,
-            authorizedBots = authorizedBots,
-            authorizedProfileSet = authorizedProfileSet,
-            onSave = { draft ->
-                val res = onUpdateTask(editTarget.card.id, draft)
-                res.onSuccess { updated ->
-                    if (activeTaskId == updated.id && activeDetail?.card?.id == updated.id) {
-                        activeDetail =
-                            activeDetail?.copy(
-                                card = updated,
-                                body = draft.body,
-                            )
+    if (editTarget != null && canUpdateTask) {
+        val sheetBoardSlug = snapshot.activeBoardSlug
+        key(sheetBoardSlug, editTarget.card.id, editTarget.detailLoaded) {
+            KanbanTaskEditorSheet(
+                boardSlug = sheetBoardSlug,
+                sheetNonce = 0,
+                initialDetail = editTarget,
+                authorizedBots = authorizedBots,
+                authorizedProfileSet = authorizedProfileSet,
+                onSave = { draft ->
+                    if (snapshot.activeBoardSlug != sheetBoardSlug) {
+                        return@KanbanTaskEditorSheet Result.failure(ApiException("看板已切换，请重新核对后再提交", 409))
                     }
-                    editingDetail = null
-                }
-                res.map {}
-            },
-            onDismiss = { editingDetail = null },
-        )
+                    val res =
+                        when {
+                            onUpdateTaskForBoard != null -> onUpdateTaskForBoard(sheetBoardSlug, editTarget.card.id, draft, editTarget)
+                            onUpdateTask != null -> onUpdateTask(editTarget.card.id, draft)
+                            else -> Result.failure(ApiException("当前页面暂不支持编辑任务", 400))
+                        }
+                    res.onSuccess { updated ->
+                        if (activeTaskId == updated.id && activeDetail?.card?.id == updated.id) {
+                            activeDetail =
+                                activeDetail?.copy(
+                                    card = updated,
+                                    body = if (editTarget.detailLoaded) draft.body else activeDetail?.body.orEmpty(),
+                                )
+                        }
+                        editingDetail = null
+                    }
+                    res.map {}
+                },
+                onDismiss = { editingDetail = null },
+            )
+        }
     }
 }
 
@@ -886,6 +1627,7 @@ private fun KanbanTaskCardItem(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KanbanTaskDetailView(
+    boardSlug: String,
     detail: KanbanTaskDetail,
     columns: List<String>,
     loading: Boolean,
@@ -893,13 +1635,18 @@ private fun KanbanTaskDetailView(
     moving: Boolean,
     isSplitSecondary: Boolean,
     authorizedBots: List<Pair<String, String>>,
+    supportsReclaimReassign: Boolean,
+    pendingComment: KanbanPendingComment?,
+    savedCommentDraft: String,
+    onCommentDraftChanged: (String) -> Unit,
+    onDismissPendingComment: () -> Unit,
     onBackToList: () -> Unit,
     onMoveStatus: (String) -> Unit,
     onRefreshDetail: (() -> Unit)?,
     onEditTask: (() -> Unit)?,
-    onReassign: ((String) -> Unit)?,
-    onAddComment: (suspend (String) -> Result<KanbanCommentItem>)?,
-    onTerminateRun: (suspend (String) -> Result<Unit>)?,
+    onReassign: ((profile: String, reclaimTarget: KanbanReassignConfirmTarget?) -> Unit)?,
+    onAddComment: (suspend (String) -> Result<KanbanCommentItem?>)?,
+    onTerminateRun: (suspend (KanbanTerminateTarget) -> Result<Unit>)?,
     onQuoteToChat: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
@@ -912,12 +1659,14 @@ private fun KanbanTaskDetailView(
     val safeLog = remember(detail.runLogTail) { sanitizeKanbanText(detail.runLogTail) }
     val safeBlock = remember(card.blockReason) { card.blockReason?.let(::sanitizeKanbanText)?.takeIf(String::isNotBlank) }
 
-    var commentDraft by remember(card.id) { mutableStateOf("") }
+    var commentDraft by remember(boardSlug, card.id) { mutableStateOf(savedCommentDraft) }
     var postingComment by remember(card.id) { mutableStateOf(false) }
     var commentError by remember(card.id) { mutableStateOf<String?>(null) }
-    var confirmTerminate by remember(card.id) { mutableStateOf(false) }
+    var pendingReassignTarget by remember(boardSlug, card.id, card.activeRunId) { mutableStateOf<KanbanReassignConfirmTarget?>(null) }
+    var confirmTerminateTarget by remember(boardSlug, card.id, card.activeRunId) { mutableStateOf<KanbanTerminateTarget?>(null) }
     var terminating by remember(card.id) { mutableStateOf(false) }
     var terminateError by remember(card.id) { mutableStateOf<String?>(null) }
+    val canTerminate = canTerminateKanbanRun(boardSlug, card.id, card.activeRunId) && onTerminateRun != null
 
     RefreshableContent(
         refreshing = loading,
@@ -1030,7 +1779,29 @@ private fun KanbanTaskDetailView(
                                 label = label.ifBlank { profile },
                                 selected = card.assignee == profile,
                                 leadingContent = { SmallAvatar(botKey = profile, size = 16.dp) },
-                                onClick = { if (card.assignee != profile) onReassign(profile) },
+                                onClick = {
+                                    if (card.assignee != profile) {
+                                        when (
+                                            resolveKanbanReassignAction(
+                                                hasActiveRun = !card.activeRunId.isNullOrBlank(),
+                                                supportsReclaimReassign = supportsReclaimReassign,
+                                            )
+                                        ) {
+                                            KanbanReassignAction.DIRECT_NO_RECLAIM -> onReassign(profile, null)
+                                            KanbanReassignAction.CONFIRM_STOP_AND_RECLAIM ->
+                                                pendingReassignTarget =
+                                                    KanbanReassignConfirmTarget(
+                                                        boardSlug = boardSlug,
+                                                        taskId = card.id,
+                                                        expectedRunId = card.activeRunId.orEmpty(),
+                                                        targetProfile = profile,
+                                                        expectedCurrentProfile = card.assignee,
+                                                    )
+                                            KanbanReassignAction.BLOCKED_RUNNING_NO_RECLAIM ->
+                                                terminateError = "当前任务正在运行中，改派前需先停止运行；请先终止运行后再改派。"
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
@@ -1086,14 +1857,23 @@ private fun KanbanTaskDetailView(
                         )
                     }
                     if (onEditTask != null) {
+                        val canEdit = !loading && detail.detailLoaded && error == null
                         HermesButton(
                             text = "编辑任务",
                             onClick = onEditTask,
+                            enabled = canEdit,
                             style = HermesButtonStyle.Tonal,
                             leadingIcon = AppIconName.Edit,
                             modifier = Modifier.weight(1f),
                         )
                     }
+                }
+                if (onEditTask != null && !loading && (!detail.detailLoaded || error != null)) {
+                    Text(
+                        text = "请先刷新加载完整任务详情后再编辑",
+                        fontSize = 11.5.sp,
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -1148,10 +1928,11 @@ private fun KanbanTaskDetailView(
                     if (!terminateError.isNullOrBlank()) {
                         SettingsNoticeCard(text = terminateError.orEmpty(), tone = HermesBadgeTone.Danger)
                     }
-                    if (!card.activeRunId.isNullOrBlank() && onTerminateRun != null) {
+                    if (canTerminate) {
+                        val boundTarget = KanbanTerminateTarget(boardSlug, card.id, card.activeRunId.orEmpty())
                         HermesButton(
                             text = if (terminating) "终止中…" else "终止运行",
-                            onClick = { confirmTerminate = true },
+                            onClick = { confirmTerminateTarget = boundTarget },
                             style = HermesButtonStyle.Danger,
                             enabled = !terminating,
                             leadingIcon = AppIconName.Stop,
@@ -1224,10 +2005,34 @@ private fun KanbanTaskDetailView(
                         }
                     }
                 }
+                if (pendingComment != null) {
+                    SettingsNoticeCard(text = pendingComment.unknownMessage, tone = HermesBadgeTone.Warning)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (onRefreshDetail != null) {
+                            HermesButton(
+                                text = if (loading) "核对中…" else "刷新核对评论",
+                                style = HermesButtonStyle.Tonal,
+                                enabled = !loading && !postingComment,
+                                onClick = onRefreshDetail,
+                            )
+                        }
+                        HermesButton(
+                            text = "已核对",
+                            style = HermesButtonStyle.Text,
+                            enabled = !loading && !postingComment && pendingComment.verifiedAfterUnknown,
+                            onClick = onDismissPendingComment,
+                        )
+                    }
+                }
                 if (!commentError.isNullOrBlank()) {
                     SettingsNoticeCard(text = commentError.orEmpty(), tone = HermesBadgeTone.Danger)
                 }
                 if (onAddComment != null) {
+                    val resendBlocked = shouldBlockKanbanCommentResend(pendingComment, commentDraft)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1237,6 +2042,7 @@ private fun KanbanTaskDetailView(
                             value = commentDraft,
                             onValueChange = {
                                 commentDraft = it
+                                onCommentDraftChanged(it)
                                 commentError = null
                             },
                             enabled = !postingComment,
@@ -1246,19 +2052,21 @@ private fun KanbanTaskDetailView(
                             shape = RoundedCornerShape(20.dp),
                         )
                         HermesSendFab(
-                            enabled = !postingComment && commentDraft.isNotBlank(),
+                            enabled = !postingComment && commentDraft.isNotBlank() && !resendBlocked,
                             contentDescription = "发表评论",
                             onClick = {
                                 val trimmed = commentDraft.trim()
-                                if (trimmed.isEmpty()) return@HermesSendFab
+                                if (trimmed.isEmpty() || shouldBlockKanbanCommentResend(pendingComment, trimmed)) return@HermesSendFab
                                 postingComment = true
                                 commentError = null
                                 scope.launch {
                                     val res = onAddComment(trimmed)
                                     postingComment = false
                                     res
-                                        .onSuccess { commentDraft = "" }
-                                        .onFailure { err ->
+                                        .onSuccess {
+                                            commentDraft = ""
+                                            onCommentDraftChanged("")
+                                        }.onFailure { err ->
                                             commentError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "发表评论失败" }
                                         }
                                 }
@@ -1271,57 +2079,192 @@ private fun KanbanTaskDetailView(
         }
     }
 
-    if (confirmTerminate && !card.activeRunId.isNullOrBlank() && onTerminateRun != null) {
-        HermesConfirmDialog(
-            title = "终止当前任务运行？",
-            confirmLabel = if (terminating) "终止中…" else "确认终止",
-            cancelLabel = "取消",
-            impact = "将立即请求停止「$safeTitle」正在进行的执行，未完成的步骤不会自动恢复。",
-            destructive = true,
-            confirmEnabled = !terminating,
-            onDismiss = { if (!terminating) confirmTerminate = false },
-            onConfirm = {
-                val runId = card.activeRunId
-                terminating = true
-                terminateError = null
-                scope.launch {
-                    val res = onTerminateRun(runId)
-                    terminating = false
-                    res
-                        .onSuccess { confirmTerminate = false }
-                        .onFailure { err ->
-                            confirmTerminate = false
-                            terminateError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "终止失败" }
-                        }
-                }
-            },
-        )
+    pendingReassignTarget?.let { target ->
+        if (onReassign != null) {
+            val targetStillValid =
+                target.boardSlug == boardSlug &&
+                    target.taskId == card.id &&
+                    target.expectedRunId.isNotBlank() &&
+                    target.expectedRunId == card.activeRunId
+            // Upstream kanban_db.py:2459-2470 rejects reassigning a running task without reclaiming the confirmed run first.
+            HermesConfirmDialog(
+                title = "停止运行并改派？",
+                confirmLabel = "停止并改派",
+                cancelLabel = "取消",
+                impact =
+                    "「$safeTitle」正在运行中（运行：${target.expectedRunId}）。" +
+                        "将先终止该运行，再改派给 ${target.targetProfile}；请确认。",
+                destructive = true,
+                confirmEnabled = targetStillValid,
+                onDismiss = { pendingReassignTarget = null },
+                onConfirm = {
+                    pendingReassignTarget = null
+                    if (targetStillValid) {
+                        onReassign(target.targetProfile, target)
+                    } else {
+                        terminateError = "任务运行状态已变化（原运行 ${target.expectedRunId} 已变更），已取消改派。"
+                    }
+                },
+            )
+        }
+    }
+
+    confirmTerminateTarget?.let { target ->
+        if (onTerminateRun != null) {
+            val bindingValid =
+                canTerminateKanbanRun(target.boardSlug, target.taskId, target.runId) &&
+                    target.boardSlug == boardSlug &&
+                    target.taskId == card.id &&
+                    target.runId == card.activeRunId
+            HermesConfirmDialog(
+                title = "终止当前任务运行？",
+                confirmLabel = if (terminating) "终止中…" else "确认终止",
+                cancelLabel = "取消",
+                impact = "将立即请求停止「$safeTitle」（看板：${target.boardSlug}，运行：${target.runId}）正在进行的执行，未完成的步骤不会自动恢复。",
+                destructive = true,
+                confirmEnabled = !terminating && bindingValid,
+                onDismiss = { if (!terminating) confirmTerminateTarget = null },
+                onConfirm = {
+                    if (!bindingValid) {
+                        confirmTerminateTarget = null
+                        terminateError = "运行绑定已变化，请刷新后再核对"
+                        return@HermesConfirmDialog
+                    }
+                    terminating = true
+                    terminateError = null
+                    scope.launch {
+                        val res = onTerminateRun(target)
+                        terminating = false
+                        res
+                            .onSuccess { confirmTerminateTarget = null }
+                            .onFailure { err ->
+                                confirmTerminateTarget = null
+                                terminateError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "终止失败" }
+                            }
+                    }
+                },
+            )
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun KanbanTaskEditorSheet(
+    boardSlug: String,
+    sheetNonce: Int,
     initialDetail: KanbanTaskDetail?,
     authorizedBots: List<Pair<String, String>>,
     authorizedProfileSet: Set<String>,
     onSave: suspend (KanbanTaskWriteDraft) -> Result<Unit>,
     onDismiss: () -> Unit,
+    initialDraft: KanbanTaskWriteDraft? = null,
+    pendingCreates: List<KanbanPendingCreate> = emptyList(),
+    retiredKeys: Set<String> = emptySet(),
+    inspectingPendingKey: String? = null,
+    verifyingBoard: Boolean = false,
+    canRefreshBoard: Boolean = true,
+    onRefreshBoard: (() -> Unit)? = null,
+    onInspectPending: ((String?) -> Unit)? = null,
+    onDraftChanged: ((KanbanTaskWriteDraft) -> Unit)? = null,
+    onClearPendingCreate: ((String) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var title by remember { mutableStateOf(initialDetail?.card?.title.orEmpty()) }
-    var body by remember { mutableStateOf(initialDetail?.body.orEmpty()) }
-    var priority by remember { mutableIntStateOf(initialDetail?.card?.priority?.coerceIn(0, 3) ?: 0) }
-    var assignee by remember { mutableStateOf(initialDetail?.card?.assignee) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var modelOverride by remember { mutableStateOf(initialDetail?.card?.modelOverride.orEmpty()) }
-    var providerOverride by remember { mutableStateOf(initialDetail?.card?.providerOverride.orEmpty()) }
-    var reasoningEffort by remember { mutableStateOf(initialDetail?.card?.reasoningEffort) }
-    var saving by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val sheetKey = listOf<Any?>(boardSlug, initialDetail?.card?.id, sheetNonce, inspectingPendingKey)
+    val rawInitialPriority = initialDetail?.card?.priority ?: initialDraft?.priority ?: 0
+    var title by remember(sheetKey) { mutableStateOf(initialDetail?.card?.title ?: initialDraft?.title.orEmpty()) }
+    var body by remember(sheetKey) { mutableStateOf(initialDetail?.body ?: initialDraft?.body.orEmpty()) }
+    var priority by remember(sheetKey) { mutableIntStateOf(rawInitialPriority.coerceIn(0, 3)) }
+    var priorityTouched by remember(sheetKey) { mutableStateOf(false) }
+    var assignee by remember(sheetKey) { mutableStateOf(initialDetail?.card?.assignee ?: initialDraft?.assignee) }
+    var showAdvanced by remember(sheetKey) { mutableStateOf(false) }
+    var modelOverride by remember(sheetKey) {
+        mutableStateOf(initialDetail?.card?.modelOverride ?: initialDraft?.modelOverride.orEmpty())
+    }
+    var providerOverride by remember(sheetKey) {
+        mutableStateOf(initialDetail?.card?.providerOverride ?: initialDraft?.providerOverride.orEmpty())
+    }
+    var reasoningEffort by remember(sheetKey) { mutableStateOf(initialDetail?.card?.reasoningEffort ?: initialDraft?.reasoningEffort) }
+    var ownDraftKey by remember(sheetKey) {
+        mutableStateOf(
+            if (initialDetail == null) {
+                initialDraft?.idempotencyKey?.takeIf { it.isNotBlank() && it !in retiredKeys } ?: Api.newIdempotencyKey()
+            } else {
+                ""
+            },
+        )
+    }
+    var saving by remember(sheetKey) { mutableStateOf(false) }
+    var errorText by remember(sheetKey) { mutableStateOf<String?>(null) }
+
+    val effectiveBody =
+        if (initialDetail != null && body == initialDetail.body) {
+            initialDetail.body
+        } else {
+            body.trim()
+        }
+    val effectivePriority =
+        if (initialDetail != null && !priorityTouched) {
+            rawInitialPriority
+        } else {
+            priority
+        }
+    val effectiveProvider =
+        when {
+            providerOverride.trim().isNotEmpty() -> providerOverride.trim()
+            initialDetail != null && !initialDetail.card.providerOverride.isNullOrBlank() -> ""
+            else -> null
+        }
+    val previewDraft =
+        KanbanTaskWriteDraft(
+            title = title.trim(),
+            body = effectiveBody,
+            status = initialDetail?.card?.status,
+            assignee = assignee,
+            priority = effectivePriority,
+            modelOverride = modelOverride.trim().takeIf(String::isNotEmpty),
+            providerOverride = effectiveProvider,
+            reasoningEffort = reasoningEffort,
+        )
+    val matchingPending =
+        if (initialDetail == null) pendingCreates.firstOrNull { previewDraft.matchesContent(it.draft) } else null
+    val otherPendings =
+        if (initialDetail == null) pendingCreates.filterNot { it.idempotencyKey == matchingPending?.idempotencyKey } else emptyList()
+    val resolvedKey =
+        if (initialDetail == null) {
+            resolveNextKanbanDraftKey(
+                currentKey = ownDraftKey,
+                currentDraft = previewDraft,
+                pendingCreates = pendingCreates,
+                retiredKeys = retiredKeys,
+            )
+        } else {
+            null
+        }
+    // Pin B's fresh key into state so dismissing A later NEVER reverts B back to A's retired key.
+    LaunchedEffect(resolvedKey, matchingPending, retiredKeys) {
+        if (initialDetail == null && matchingPending == null && resolvedKey != null && resolvedKey != ownDraftKey) {
+            ownDraftKey = resolvedKey
+        }
+    }
+    LaunchedEffect(
+        sheetKey,
+        title,
+        body,
+        priority,
+        assignee,
+        modelOverride,
+        providerOverride,
+        reasoningEffort,
+        resolvedKey,
+    ) {
+        if (initialDetail == null && onDraftChanged != null) {
+            onDraftChanged(previewDraft.copy(body = body, idempotencyKey = resolvedKey))
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -1367,12 +2310,24 @@ private fun KanbanTaskEditorSheet(
                 shape = RoundedCornerShape(16.dp),
             )
 
-            Text("优先级", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+            Text(
+                text =
+                    if (initialDetail != null && rawInitialPriority > 3 && !priorityTouched) {
+                        "优先级（当前：$rawInitialPriority，未修改将保持原值）"
+                    } else {
+                        "优先级"
+                    },
+                fontSize = 12.sp,
+                color = scheme.onSurfaceVariant,
+            )
             HermesSegmentedControl(
                 options = listOf("普通", "中", "高", "紧急"),
                 selectedIndex = priority,
                 enabled = !saving,
-                onSelect = { priority = it },
+                onSelect = {
+                    priority = it
+                    priorityTouched = true
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -1384,9 +2339,11 @@ private fun KanbanTaskEditorSheet(
                 ) {
                     HermesFilterChip(
                         label = "未指派",
-                        selected = assignee == null,
+                        selected = assignee.isNullOrEmpty(),
                         enabled = !saving,
-                        onClick = { assignee = null },
+                        onClick = {
+                            assignee = if (initialDetail != null && !initialDetail.card.assignee.isNullOrEmpty()) "" else null
+                        },
                     )
                     authorizedBots.forEach { (profile, label) ->
                         HermesFilterChip(
@@ -1462,6 +2419,53 @@ private fun KanbanTaskEditorSheet(
             if (!errorText.isNullOrBlank()) {
                 SettingsNoticeCard(text = errorText.orEmpty(), tone = HermesBadgeTone.Danger)
             }
+            if (initialDetail == null && pendingCreates.isNotEmpty()) {
+                val displayPendings = listOfNotNull(matchingPending) + otherPendings
+                displayPendings.forEach { entry ->
+                    val isCurrentMatch = entry.idempotencyKey == matchingPending?.idempotencyKey
+                    val isInspecting = entry.idempotencyKey == inspectingPendingKey
+                    SettingsNoticeCard(
+                        text =
+                            if (isCurrentMatch) {
+                                entry.unknownMessage
+                            } else {
+                                "原待核对创建「${sanitizeKanbanText(entry.draft.title)}」已保留；当前修改将作为新任务草稿，不会覆盖原记录。"
+                            },
+                        tone = HermesBadgeTone.Warning,
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        HermesButton(
+                            text = if (verifyingBoard) "核对中…" else "核对创建结果",
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !saving && !verifyingBoard && canRefreshBoard,
+                            onClick = {
+                                onRefreshBoard?.invoke()
+                                errorText = "正在读取最新看板状态，请等待刷新完成后再核对。"
+                            },
+                        )
+                        if (onInspectPending != null) {
+                            HermesButton(
+                                text = if (isInspecting) "返回新草稿" else "查看并重试",
+                                style = HermesButtonStyle.Text,
+                                enabled = !saving,
+                                onClick = { onInspectPending(if (isInspecting) null else entry.idempotencyKey) },
+                            )
+                        }
+                        if (onClearPendingCreate != null) {
+                            HermesButton(
+                                text = "已核对",
+                                style = HermesButtonStyle.Text,
+                                enabled = !saving && !verifyingBoard && entry.verifiedAfterUnknown,
+                                onClick = { onClearPendingCreate(entry.idempotencyKey) },
+                            )
+                        }
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1474,26 +2478,20 @@ private fun KanbanTaskEditorSheet(
                     enabled = !saving,
                     modifier = Modifier.weight(1f),
                 )
+                val retryBlocked = matchingPending != null && (!matchingPending.verifiedAfterUnknown || verifyingBoard)
                 val saveLabel =
                     when {
                         saving -> "保存中…"
+                        matchingPending != null -> "重新提交"
+                        otherPendings.isNotEmpty() -> "创建新任务"
                         initialDetail == null -> "创建任务"
                         else -> "保存修改"
                     }
                 HermesButton(
                     text = saveLabel,
                     onClick = {
-                        val draft =
-                            KanbanTaskWriteDraft(
-                                title = title.trim(),
-                                body = body.trim(),
-                                status = initialDetail?.card?.status,
-                                assignee = assignee,
-                                priority = priority,
-                                modelOverride = modelOverride.trim().takeIf(String::isNotEmpty),
-                                providerOverride = providerOverride.trim().takeIf(String::isNotEmpty),
-                                reasoningEffort = reasoningEffort,
-                            )
+                        if (retryBlocked) return@HermesButton
+                        val draft = previewDraft.copy(idempotencyKey = resolvedKey)
                         val validationErr = validateKanbanTaskDraft(draft, authorizedProfileSet)
                         if (validationErr != null) {
                             errorText = validationErr
@@ -1505,12 +2503,16 @@ private fun KanbanTaskEditorSheet(
                             val res = onSave(draft)
                             saving = false
                             res.onFailure { err ->
-                                errorText = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "保存失败" }
+                                if ((err as? ApiException)?.maybeAccepted == true && initialDetail == null) {
+                                    errorText = "请求结果未知，可能已在服务端创建，请先核对创建结果；等待看板刷新完成后再决定是否重试。"
+                                } else {
+                                    errorText = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "保存失败" }
+                                }
                             }
                         }
                     },
                     style = HermesButtonStyle.Primary,
-                    enabled = !saving && title.isNotBlank(),
+                    enabled = !saving && title.isNotBlank() && !retryBlocked,
                     modifier = Modifier.weight(1f),
                 )
             }
