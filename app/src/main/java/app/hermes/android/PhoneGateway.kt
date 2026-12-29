@@ -31,6 +31,7 @@ import java.io.IOException
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A stable storage/URL namespace. Never discovered, saved as a remote host or resolved by DNS. */
 internal val phoneOrigin = "https://on-device.hermes.invalid/".toHttpUrl()
@@ -346,6 +347,24 @@ internal fun localTarget(
         .build()
 }
 
+internal class PhoneWriteAttempt {
+    val sent = AtomicBoolean()
+}
+
+internal fun tagPhoneWriteAttempt(request: Request): Request =
+    if (request.method !in setOf("GET", "HEAD")) {
+        request.newBuilder().tag(PhoneWriteAttempt::class.java, PhoneWriteAttempt()).build()
+    } else {
+        request
+    }
+
+internal fun verifyPhoneWriteAttempt(request: Request) {
+    val attempt = request.tag(PhoneWriteAttempt::class.java)
+    if (attempt != null && !attempt.sent.compareAndSet(false, true)) {
+        throw IOException("写入请求已发送，请核对结果")
+    }
+}
+
 internal class PhoneAccess(
     home: String,
     private val port: Int,
@@ -389,12 +408,14 @@ internal class PhoneAccess(
                 }
                 val token = binding.grant(false)
                 val next =
-                    request
-                        .newBuilder()
-                        .url(url)
-                        .header("Connection", "close")
-                        .header("X-Hermes-Gateway-Ticket", token)
-                        .build()
+                    tagPhoneWriteAttempt(
+                        request
+                            .newBuilder()
+                            .url(url)
+                            .header("Connection", "close")
+                            .header("X-Hermes-Gateway-Ticket", token)
+                            .build(),
+                    )
                 if (!active) throw IOException("gateway closed")
                 val response = chain.proceed(next)
                 if (!active || response.code == 401) {
@@ -405,6 +426,7 @@ internal class PhoneAccess(
             }.addNetworkInterceptor { chain ->
                 if (!active) throw IOException("gateway closed")
                 verifyNativeWriteGuard(chain.request())
+                verifyPhoneWriteAttempt(chain.request())
                 chain.proceed(chain.request())
             }.build()
 

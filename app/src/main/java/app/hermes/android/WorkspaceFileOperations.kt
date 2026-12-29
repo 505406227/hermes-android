@@ -387,7 +387,7 @@ internal class WorkspaceFileOperations(
         asText: Boolean = false,
     ): WorkspaceDocument {
         val entry = file.entry
-        val limit = if (file.area == FileArea.Workspace) 64L * 1024 * 1024 else MAX_WORKSPACE_TEXT_EDIT_BYTES.toLong()
+        val limit = MAX_WORKSPACE_TEXT_EDIT_BYTES.toLong()
         val fromPreview = library != null && file.artifact?.latest?.sourceKind == ArtifactSourceKind.TOOL_OUTPUT
         if ((!asText && !fromPreview && !entry.isLikelyText && !entry.isRuleFile) || file.size > limit) {
             if (fromPreview) changed()

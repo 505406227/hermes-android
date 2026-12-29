@@ -395,6 +395,7 @@ internal const val RFB_ENCODING_DESKTOP_SIZE = -223
 
 private const val MAX_RFB_DIMENSION = 4096
 private const val MAX_RFB_PIXELS = 8 * 1024 * 1024
+internal const val MAX_RFB_BUFFER_BYTES = MAX_RFB_PIXELS * 4 + 64 * 1024
 private const val MAX_RFB_SKIP_BYTES = 4 * 1024 * 1024
 
 internal data class RfbFramebufferSnapshot(
@@ -525,8 +526,11 @@ internal class RfbClientProtocol {
         sendOutbound: (ByteString) -> Unit,
     ): List<RfbProtocolOutput> {
         if (stage == Stage.FAILED || chunk.isEmpty()) return emptyList()
-        append(chunk)
         val events = mutableListOf<RfbProtocolOutput>()
+        if (!append(chunk)) {
+            fail("RFB 接收缓冲区超出上限", events)
+            return events
+        }
         while (stage != Stage.FAILED) {
             val progressed =
                 when (stage) {
@@ -811,27 +815,29 @@ internal class RfbClientProtocol {
         return false
     }
 
-    private fun append(chunk: ByteArray) {
-        val needed = writePos + chunk.size
-        if (needed > buf.size) {
-            compact()
-            val afterCompact = writePos + chunk.size
-            if (afterCompact > buf.size) {
-                val nextSize = maxOf(afterCompact, buf.size * 2, 4096)
+    private fun append(chunk: ByteArray): Boolean {
+        val needed = writePos.toLong() + chunk.size.toLong()
+        if (needed > buf.size.toLong()) {
+            compact(force = true)
+            val afterCompact = writePos.toLong() + chunk.size.toLong()
+            if (afterCompact > MAX_RFB_BUFFER_BYTES.toLong()) return false
+            if (afterCompact > buf.size.toLong()) {
+                val nextSize = min(MAX_RFB_BUFFER_BYTES.toLong(), maxOf(afterCompact, buf.size.toLong() * 2L, 4096L)).toInt()
                 buf = buf.copyOf(nextSize)
             }
         }
         System.arraycopy(chunk, 0, buf, writePos, chunk.size)
         writePos += chunk.size
+        return true
     }
 
-    private fun compact() {
+    private fun compact(force: Boolean = false) {
         if (readPos == 0) return
         val rem = writePos - readPos
         if (rem == 0) {
             readPos = 0
             writePos = 0
-        } else if (readPos >= 4096) {
+        } else if (force || readPos >= 4096) {
             System.arraycopy(buf, readPos, buf, 0, rem)
             readPos = 0
             writePos = rem
@@ -1207,6 +1213,7 @@ internal class BotScreenClient(
                         response: Response?,
                     ) {
                         session.markClosed()
+                        if (!closeNotified.compareAndSet(false, true)) return
                         val code = response?.code
                         val message =
                             if (code != null) {

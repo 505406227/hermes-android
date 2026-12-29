@@ -37,11 +37,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +62,67 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesEmptyStateArt
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
+
+internal data class TerminalTabDraftState(
+    val inputText: String = "",
+    val sentConsoleDraft: String? = null,
+    val historyCursor: Int = -1,
+    val selectionStartLine: Int? = null,
+    val selectionEndLine: Int? = null,
+)
+
+internal fun encodeTerminalTabDrafts(drafts: Map<String, TerminalTabDraftState>): String {
+    val array = JSONArray()
+    drafts.forEach { (tabId, draft) ->
+        array.put(
+            JSONObject()
+                .put("tabId", tabId)
+                .put("inputText", draft.inputText)
+                .put("sentConsoleDraft", draft.sentConsoleDraft ?: JSONObject.NULL)
+                .put("historyCursor", draft.historyCursor)
+                .put("selectionStartLine", draft.selectionStartLine ?: JSONObject.NULL)
+                .put("selectionEndLine", draft.selectionEndLine ?: JSONObject.NULL),
+        )
+    }
+    return array.toString()
+}
+
+internal fun decodeTerminalTabDrafts(raw: String): Map<String, TerminalTabDraftState> =
+    runCatching {
+        val array = StrictJsonReader(raw).read() as? JSONArray ?: return emptyMap()
+        buildMap {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val tabId = (obj.opt("tabId") as? String)?.takeIf(String::isNotEmpty) ?: continue
+                val sent = obj.opt("sentConsoleDraft") as? String
+                val selStart = (obj.opt("selectionStartLine") as? Number)?.toInt()
+                val selEnd = (obj.opt("selectionEndLine") as? Number)?.toInt()
+                put(
+                    tabId,
+                    TerminalTabDraftState(
+                        inputText = (obj.opt("inputText") as? String).orEmpty(),
+                        sentConsoleDraft = sent,
+                        historyCursor = (obj.opt("historyCursor") as? Number)?.toInt() ?: -1,
+                        selectionStartLine = selStart,
+                        selectionEndLine = selEnd,
+                    ),
+                )
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+private val terminalTabDraftsSaver =
+    listSaver<SnapshotStateMap<String, TerminalTabDraftState>, String>(
+        save = { listOf(encodeTerminalTabDrafts(it)) },
+        restore = { saved ->
+            mutableStateMapOf<String, TerminalTabDraftState>().apply {
+                saved.firstOrNull()?.let { putAll(decodeTerminalTabDrafts(it)) }
+            }
+        },
+    )
 
 internal fun stepTerminalHistory(
     history: List<String>,
@@ -97,6 +159,7 @@ internal fun TerminalScreen(
     onReconnectTab: (String) -> Unit = {},
     onSendInput: (tabId: String, payload: String, recordCommand: Boolean) -> Boolean = { _, _, _ -> false },
     onConfirmConsole: (tabId: String) -> Unit = {},
+    onConfirmConsoleVerified: ((tabId: String, expectedConfirmId: String?, expectedCommand: String?) -> Unit)? = null,
     onCancelConsole: (tabId: String) -> Unit = {},
     onClearBuffer: (tabId: String) -> Unit = {},
     onCopyText: (String) -> Unit = {},
@@ -112,11 +175,26 @@ internal fun TerminalScreen(
     var themePreset by rememberSaveable { mutableStateOf(TerminalThemePreset.DARK) }
     var fontSizeSp by rememberSaveable { mutableFloatStateOf(12.5f) }
     var ctrlSticky by rememberSaveable { mutableStateOf(false) }
-    var inputText by rememberSaveable(activeTab?.tabId) { mutableStateOf("") }
-    var sentConsoleDraft by rememberSaveable(activeTab?.tabId) { mutableStateOf<String?>(null) }
-    var historyCursor by rememberSaveable(activeTab?.tabId) { mutableIntStateOf(-1) }
-    var selectionStartLine by rememberSaveable(activeTab?.tabId) { mutableStateOf<Int?>(null) }
-    var selectionEndLine by rememberSaveable(activeTab?.tabId) { mutableStateOf<Int?>(null) }
+    val tabDrafts = rememberSaveable(saver = terminalTabDraftsSaver) { mutableStateMapOf() }
+    val seenTabIds = remember { mutableSetOf<String>() }
+    val tabIds = tabs.map { it.tabId }
+    LaunchedEffect(tabIds) {
+        seenTabIds.addAll(tabIds)
+        val liveIds = tabIds.toSet()
+        tabDrafts.keys.removeAll { it in seenTabIds && it !in liveIds }
+    }
+    val currentDraft = activeTab?.tabId?.let { tabDrafts[it] } ?: TerminalTabDraftState()
+    val inputText = currentDraft.inputText
+    val sentConsoleDraft = currentDraft.sentConsoleDraft
+    val historyCursor = currentDraft.historyCursor
+    val selectionStartLine = currentDraft.selectionStartLine
+    val selectionEndLine = currentDraft.selectionEndLine
+
+    fun updateActiveDraft(transform: (TerminalTabDraftState) -> TerminalTabDraftState) {
+        val tabId = activeTab?.tabId ?: return
+        tabDrafts[tabId] = transform(tabDrafts[tabId] ?: TerminalTabDraftState())
+    }
+
     var showNewTabDialog by rememberSaveable { mutableStateOf(false) }
     var showAppearanceDialog by rememberSaveable { mutableStateOf(false) }
     var pendingCloseHostTab by remember { mutableStateOf<TerminalTabSnapshot?>(null) }
@@ -152,16 +230,20 @@ internal fun TerminalScreen(
     }
     LaunchedEffect(activeTab?.tabId, activeTab?.pendingDraft, activeTab?.pendingDraftInFlight) {
         val tab = activeTab ?: return@LaunchedEffect
-        val tracked = sentConsoleDraft ?: return@LaunchedEffect
+        val draft = tabDrafts[tab.tabId] ?: return@LaunchedEffect
+        val tracked = draft.sentConsoleDraft ?: return@LaunchedEffect
         if (tab.mode == TerminalChannelMode.CONSOLE_EXEC &&
             tab.pendingDraft == null &&
             !tab.pendingDraftInFlight &&
-            inputText.trim() == tracked
+            draft.inputText.trim() == tracked
         ) {
-            inputText = ""
+            tabDrafts[tab.tabId] =
+                draft.copy(
+                    inputText = "",
+                    historyCursor = -1,
+                    sentConsoleDraft = null,
+                )
             ctrlSticky = false
-            historyCursor = -1
-            sentConsoleDraft = null
         }
     }
 
@@ -253,6 +335,7 @@ internal fun TerminalScreen(
                                     if (tab.mode == TerminalChannelMode.HOST_TERMINAL && !tab.terminalId.isNullOrBlank()) {
                                         pendingCloseHostTab = tab
                                     } else {
+                                        tabDrafts.remove(tab.tabId)
                                         onCloseTab(tab.tabId)
                                     }
                                 }.padding(4.dp),
@@ -386,7 +469,16 @@ internal fun TerminalScreen(
                     HermesButton(
                         text = "允许",
                         style = HermesButtonStyle.Primary,
-                        onClick = { onConfirmConsole(activeTab.tabId) },
+                        enabled =
+                            activeTab.connectionState == TerminalConnectionState.CONNECTED &&
+                                !activeTab.consoleConfirmSent &&
+                                !activeTab.consoleCancelInFlight,
+                        onClick = {
+                            val confirmId = activeTab.pendingConfirmId
+                            val confirmCommand = activeTab.pendingConfirmCommand
+                            onConfirmConsoleVerified?.invoke(activeTab.tabId, confirmId, confirmCommand)
+                                ?: onConfirmConsole(activeTab.tabId)
+                        },
                     )
                     HermesButton(
                         text = "取消",
@@ -425,8 +517,7 @@ internal fun TerminalScreen(
                         style = HermesButtonStyle.Tonal,
                         onClick = {
                             onCopyText(selectedText)
-                            selectionStartLine = null
-                            selectionEndLine = null
+                            updateActiveDraft { it.copy(selectionStartLine = null, selectionEndLine = null) }
                         },
                     )
                     HermesButton(
@@ -443,8 +534,7 @@ internal fun TerminalScreen(
                                     lastCommand = activeTab.lastCommand,
                                 )
                             onSendSelectionToAgent(draft)
-                            selectionStartLine = null
-                            selectionEndLine = null
+                            updateActiveDraft { it.copy(selectionStartLine = null, selectionEndLine = null) }
                         },
                     )
                     HermesIconButton(
@@ -452,8 +542,7 @@ internal fun TerminalScreen(
                         contentDescription = "取消选择",
                         compact = true,
                         onClick = {
-                            selectionStartLine = null
-                            selectionEndLine = null
+                            updateActiveDraft { it.copy(selectionStartLine = null, selectionEndLine = null) }
                         },
                     )
                 }
@@ -496,10 +585,11 @@ internal fun TerminalScreen(
                                         .background(if (isLineSelected) scheme.primary.copy(alpha = 0.28f) else Color.Transparent)
                                         .clickable {
                                             if (selectionStartLine == null) {
-                                                selectionStartLine = line.lineIndex
-                                                selectionEndLine = line.lineIndex
+                                                updateActiveDraft {
+                                                    it.copy(selectionStartLine = line.lineIndex, selectionEndLine = line.lineIndex)
+                                                }
                                             } else {
-                                                selectionEndLine = line.lineIndex
+                                                updateActiveDraft { it.copy(selectionEndLine = line.lineIndex) }
                                             }
                                         }.padding(vertical = 0.5.dp),
                             )
@@ -552,8 +642,9 @@ internal fun TerminalScreen(
                                     else -> null
                                 }
                             if (historyStep != null) {
-                                historyCursor = historyStep.first
-                                inputText = historyStep.second
+                                updateActiveDraft {
+                                    it.copy(historyCursor = historyStep.first, inputText = historyStep.second)
+                                }
                             } else if (activeTab.connectionState == TerminalConnectionState.CONNECTED &&
                                 onSendInput(activeTab.tabId, key.wireSequence, false)
                             ) {
@@ -581,9 +672,8 @@ internal fun TerminalScreen(
             ) {
                 OutlinedTextField(
                     value = inputText,
-                    onValueChange = {
-                        inputText = it
-                        historyCursor = -1
+                    onValueChange = { next ->
+                        updateActiveDraft { it.copy(inputText = next, historyCursor = -1) }
                     },
                     placeholder = {
                         Text(
@@ -621,12 +711,11 @@ internal fun TerminalScreen(
                                         if (payload == "\u0003") {
                                             ctrlSticky = false
                                         } else if (payload.trim().isNotEmpty()) {
-                                            sentConsoleDraft = payload.trim()
+                                            updateActiveDraft { it.copy(sentConsoleDraft = payload.trim()) }
                                         }
                                     } else {
-                                        inputText = ""
+                                        updateActiveDraft { it.copy(inputText = "", historyCursor = -1) }
                                         ctrlSticky = false
-                                        historyCursor = -1
                                     }
                                 }
                             },
@@ -658,12 +747,11 @@ internal fun TerminalScreen(
                                 if (payload == "\u0003") {
                                     ctrlSticky = false
                                 } else if (payload.trim().isNotEmpty()) {
-                                    sentConsoleDraft = payload.trim()
+                                    updateActiveDraft { it.copy(sentConsoleDraft = payload.trim()) }
                                 }
                             } else {
-                                inputText = ""
+                                updateActiveDraft { it.copy(inputText = "", historyCursor = -1) }
                                 ctrlSticky = false
-                                historyCursor = -1
                             }
                         }
                     },
@@ -698,6 +786,7 @@ internal fun TerminalScreen(
                         style = HermesButtonStyle.Tonal,
                         onClick = {
                             pendingCloseHostTab = null
+                            tabDrafts.remove(closingTab.tabId)
                             onCloseTab(closingTab.tabId)
                         },
                         modifier = Modifier.fillMaxWidth(),

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -28,10 +29,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,16 +44,21 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesStateBanner
 import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 internal enum class VaultConfigTab(
@@ -129,6 +138,59 @@ internal fun VaultAndConfigScreen(
     onBack: () -> Unit = {},
 ) {
     SelfAppControlGuard.ProtectScreen()
+    val hasVisibleEnvSecrets = state.activeTab == VaultConfigTab.ENV && state.revealedEnvValues.isNotEmpty()
+    ProtectSetupSecrets(active = hasVisibleEnvSecrets)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val latestRevealedEnv by rememberUpdatedState(state.revealedEnvValues)
+    val latestHideEnvVar by rememberUpdatedState(onHideEnvVar)
+    var isBackgrounded by remember { mutableStateOf(false) }
+
+    fun hideAllRevealedEnv() {
+        latestRevealedEnv.keys.toList().forEach { key -> latestHideEnvVar(key) }
+    }
+
+    DisposableEffect(lifecycle) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_STOP -> {
+                        isBackgrounded = true
+                        hideAllRevealedEnv()
+                    }
+                    Lifecycle.Event.ON_START -> isBackgrounded = false
+                    else -> Unit
+                }
+            }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            hideAllRevealedEnv()
+        }
+    }
+
+    LaunchedEffect(state.activeTab, state.revealedEnvValues, isBackgrounded) {
+        if ((isBackgrounded || state.activeTab != VaultConfigTab.ENV) && state.revealedEnvValues.isNotEmpty()) {
+            state.revealedEnvValues.keys
+                .toList()
+                .forEach { key -> onHideEnvVar(key) }
+        }
+    }
+
+    var localWebhookSavingLatch by remember(state.profile) { mutableStateOf(false) }
+    var sawWebhookSaving by remember(state.profile) { mutableStateOf(state.saving) }
+    LaunchedEffect(state.saving, state.webhooks, state.error, state.notice, state.webhooksError, localWebhookSavingLatch) {
+        if (state.saving) {
+            sawWebhookSaving = true
+        } else if (sawWebhookSaving) {
+            sawWebhookSaving = false
+            localWebhookSavingLatch = false
+        } else if (localWebhookSavingLatch) {
+            delay(300L)
+            localWebhookSavingLatch = false
+        }
+    }
+    val effectiveWebhookSaving = state.saving || localWebhookSavingLatch
+
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
 
@@ -211,7 +273,10 @@ internal fun VaultAndConfigScreen(
                 HermesFilterChip(
                     label = tab.label,
                     selected = state.activeTab == tab,
-                    onClick = { onSelectTab(tab) },
+                    onClick = {
+                        if (tab != VaultConfigTab.ENV) hideAllRevealedEnv()
+                        onSelectTab(tab)
+                    },
                 )
             }
         }
@@ -377,12 +442,34 @@ internal fun VaultAndConfigScreen(
                         loadError = state.webhooksError,
                         runtime = state.webhookRuntime,
                         runtimeError = state.webhookRuntimeError,
-                        saving = state.saving,
-                        onToggleGlobal = onToggleWebhooksGlobal,
-                        onAdd = { showAddWebhookDialog = true },
-                        onEdit = { editingWebhook = it },
-                        onToggleRoute = onToggleWebhookRoute,
-                        onRequestDelete = { deleteWebhookConfirm = it },
+                        saving = effectiveWebhookSaving,
+                        onToggleGlobal = { enabled ->
+                            if (!effectiveWebhookSaving && state.webhooksLoaded && state.webhooksError.isNullOrBlank()) {
+                                localWebhookSavingLatch = true
+                                onToggleWebhooksGlobal(enabled)
+                            }
+                        },
+                        onAdd = {
+                            if (!effectiveWebhookSaving && state.webhooksLoaded && state.webhooksError.isNullOrBlank()) {
+                                showAddWebhookDialog = true
+                            }
+                        },
+                        onEdit = { route ->
+                            if (!effectiveWebhookSaving && state.webhooksLoaded && state.webhooksError.isNullOrBlank()) {
+                                editingWebhook = route
+                            }
+                        },
+                        onToggleRoute = { name, enabled ->
+                            if (!effectiveWebhookSaving && state.webhooksLoaded && state.webhooksError.isNullOrBlank()) {
+                                localWebhookSavingLatch = true
+                                onToggleWebhookRoute(name, enabled)
+                            }
+                        },
+                        onRequestDelete = { name ->
+                            if (!effectiveWebhookSaving && state.webhooksLoaded && state.webhooksError.isNullOrBlank()) {
+                                deleteWebhookConfirm = name
+                            }
+                        },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
@@ -415,6 +502,7 @@ internal fun VaultAndConfigScreen(
                     onValueChange = { passphrase = it },
                     label = { Text("主口令") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -469,6 +557,7 @@ internal fun VaultAndConfigScreen(
         EnvVarEditorDialog(
             initialKey = editingEnvKey,
             onSave = { key, value ->
+                onHideEnvVar(key)
                 showEditEnvDialog = false
                 onSaveEnvVar(key, value)
             },
@@ -484,6 +573,7 @@ internal fun VaultAndConfigScreen(
             destructive = true,
             onDismiss = { deleteEnvConfirmKey = null },
             onConfirm = {
+                onHideEnvVar(key)
                 deleteEnvConfirmKey = null
                 onDeleteEnvVar(key)
             },
@@ -640,9 +730,11 @@ internal fun VaultAndConfigScreen(
             existing = editingWebhook,
             existingRouteNames = existingRouteNames,
             onSave = { route ->
+                if (effectiveWebhookSaving || !state.webhooksLoaded || !state.webhooksError.isNullOrBlank()) return@WebhookRouteEditorDialog
                 val isCreate = editingWebhook == null
                 showAddWebhookDialog = false
                 editingWebhook = null
+                localWebhookSavingLatch = true
                 if (isCreate) {
                     (onCreateWebhookRoute ?: onUpsertWebhookRoute)(route)
                 } else {
@@ -695,7 +787,9 @@ internal fun VaultAndConfigScreen(
             destructive = true,
             onDismiss = { deleteWebhookConfirm = null },
             onConfirm = {
+                if (effectiveWebhookSaving || !state.webhooksLoaded || !state.webhooksError.isNullOrBlank()) return@SettingsConfirmDialog
                 deleteWebhookConfirm = null
+                localWebhookSavingLatch = true
                 onDeleteWebhookRoute(name)
             },
         )
@@ -804,6 +898,7 @@ private fun EnvTabContent(
     onRequestDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (revealed.isNotEmpty()) SecureDialogWindowEffect()
     var filter by rememberSaveable { mutableStateOf("") }
     val filtered =
         remember(envVars, filter) {
@@ -1045,6 +1140,7 @@ private fun WebhooksTabContent(
     onRequestDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val canMutate = !saving && loaded && loadError.isNullOrBlank()
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -1086,14 +1182,14 @@ private fun WebhooksTabContent(
                     }
                     Switch(
                         checked = snapshot.enabled,
-                        enabled = !saving && loaded,
-                        onCheckedChange = onToggleGlobal,
+                        enabled = canMutate,
+                        onCheckedChange = { if (canMutate) onToggleGlobal(it) },
                         colors = hermesSwitchColors(LocalPalette.current),
                     )
                     HermesButton(
                         text = "新建路由",
                         style = HermesButtonStyle.Tonal,
-                        enabled = !saving && loaded,
+                        enabled = canMutate,
                         onClick = onAdd,
                     )
                 }
@@ -1146,9 +1242,9 @@ private fun WebhooksTabContent(
                     }
                     Switch(
                         checked = route.enabled,
-                        enabled = !saving,
+                        enabled = canMutate,
                         colors = hermesSwitchColors(LocalPalette.current),
-                        onCheckedChange = { onToggleRoute(route.name, it) },
+                        onCheckedChange = { if (canMutate) onToggleRoute(route.name, it) },
                     )
                 }
                 val secretStatus = if (route.secretSet) "已设密钥" else "未设密钥"
@@ -1166,8 +1262,8 @@ private fun WebhooksTabContent(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(enabled = !saving, onClick = { onEdit(route) }) { Text("重建/替换路由") }
-                    TextButton(enabled = !saving, onClick = { onRequestDelete(route.name) }) { Text("删除") }
+                    TextButton(enabled = canMutate, onClick = { onEdit(route) }) { Text("重建/替换路由") }
+                    TextButton(enabled = canMutate, onClick = { onRequestDelete(route.name) }) { Text("删除") }
                 }
             }
         }
@@ -1225,6 +1321,7 @@ private fun VaultEntryEditorDialog(
                     onValueChange = { secret = it },
                     label = { Text(if (existing == null) "密钥 / 密码" else "新密钥（留空保持不变）") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1274,6 +1371,7 @@ private fun EnvVarEditorDialog(
                     onValueChange = { value = it },
                     label = { Text("变量值") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1434,6 +1532,7 @@ private fun WebhookRouteEditorDialog(
                     onValueChange = { newSecret = it },
                     label = { Text(if (existing == null) "HMAC 密钥（留空自动生成）" else "新密钥（留空将自动轮换）") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

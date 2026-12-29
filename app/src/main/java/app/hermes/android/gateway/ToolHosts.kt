@@ -3,6 +3,9 @@ package app.hermes.android.gateway
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * PRoot has no Android DNS resolver. Resolve only saved HTTPS tools and the selected
@@ -31,35 +34,46 @@ internal class ToolHosts(
         beforeWrite: () -> Unit = {},
     ) {
         require(name.matches(Regex("[a-z0-9][a-z0-9_-]{0,63}")))
-        val current = stored()
-        if (host == null) {
-            current.remove(name)
-        } else {
-            require(host.matches(Regex("[a-z0-9.-]{1,253}")) && PublicLinks.url("https://$host/")?.host == host)
-            current.put(name, host)
-        }
-        val guest = root
-        // Tool changes run in the UI process. Preserve active account hosts across those updates.
-        val target = hostFile(guest)
-        val providers =
-            target.useLines { lines ->
-                lines
+        synchronized(lock) {
+            val current = stored()
+            if (host == null) {
+                current.remove(name)
+            } else {
+                require(host.matches(Regex("[a-z0-9.-]{1,253}")) && PublicLinks.url("https://$host/")?.host == host)
+                current.put(name, host)
+            }
+            val guest = root
+            // Tool changes run in the UI process. Preserve active account hosts across those updates.
+            val target = hostFile(guest)
+            val previousHosts = target.readText()
+            val providers =
+                previousHosts
+                    .lineSequence()
                     .filter { it.startsWith("# account ") }
                     .mapNotNull { AccountProvider.forId(it.removePrefix("# account ")) }
                     .toSet()
+            val entries = buildEntries(current, host, providers)
+            beforeWrite()
+            val currentTarget = hostFile(guest)
+            replace(currentTarget, entries)
+            try {
+                beforeWrite()
+                replace(names, current.toString())
+            } catch (failure: Throwable) {
+                runCatching { replace(currentTarget, previousHosts) }
+                throw failure
             }
-        val entries = buildEntries(current, host, providers)
-        beforeWrite()
-        replace(hostFile(guest), entries)
-        replace(names, current.toString())
+        }
     }
 
     fun refresh(
         guest: File,
         providers: Collection<AccountProvider>,
     ) {
-        val entries = buildEntries(runCatching { stored() }.getOrDefault(JSONObject()), null, providers.toSet())
-        replace(hostFile(guest), entries)
+        synchronized(lock) {
+            val entries = buildEntries(runCatching { stored() }.getOrDefault(JSONObject()), null, providers.toSet())
+            replace(hostFile(guest), entries)
+        }
     }
 
     private fun hostFile(guest: File) =
@@ -97,10 +111,26 @@ internal class ToolHosts(
     ) {
         val temp = File.createTempFile("hosts-", ".tmp", path.parentFile)
         try {
-            temp.writeText(text)
-            check(temp.renameTo(path))
+            temp.outputStream().use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            try {
+                Files.move(
+                    temp.toPath(),
+                    path.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), path.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         } finally {
-            temp.delete()
+            runCatching { if (temp.exists()) temp.delete() }
         }
+    }
+
+    private companion object {
+        val lock = Any()
     }
 }

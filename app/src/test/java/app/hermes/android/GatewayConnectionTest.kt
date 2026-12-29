@@ -15,6 +15,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -686,5 +687,102 @@ class GatewayConnectionTest {
 
             replies.add(200 to "   ")
             assertTrue(gw.deleteSshConfig("gw-empty-200"))
+        }
+
+    @Test
+    fun writeErrorsMarkMaybeAcceptedAndPreserveDateAdjustedRetryAfter() =
+        runBlocking {
+            val responses = ConcurrentLinkedQueue<() -> Response>()
+            val testClient =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        val producer = responses.remove()
+                        producer().newBuilder().request(req).build()
+                    }.build()
+            val gw = GatewayConnectionClient(origin, testClient)
+
+            fun buildResp(
+                code: Int,
+                bytes: ByteArray,
+                headers: Map<String, String> = emptyMap(),
+            ): Response =
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(origin).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("")
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .body(bytes.toResponseBody())
+                    .build()
+
+            // Transport IOException on write -> maybeAccepted=true, retryable=false.
+            responses.add { throw IOException("reset") }
+            val transportErr = runCatching { gw.deleteConnection("gw-1") }.exceptionOrNull() as ApiException
+            assertTrue(transportErr.maybeAccepted)
+            assertFalse(transportErr.retryable)
+
+            // Oversized 200 on write -> maybeAccepted=true, retryable=false.
+            responses.add { buildResp(200, ByteArray(1_100_000) { 'a'.code.toByte() }) }
+            val oversizedErr = runCatching { gw.deleteConnection("gw-1") }.exceptionOrNull() as ApiException
+            assertEquals(503, oversizedErr.httpCode)
+            assertTrue(oversizedErr.maybeAccepted)
+            assertFalse(oversizedErr.retryable)
+
+            // Invalid UTF-8 on write -> maybeAccepted=true, retryable=false.
+            responses.add { buildResp(200, byteArrayOf(0xC3.toByte(), 0x28.toByte())) }
+            val utf8Err = runCatching { gw.deleteConnection("gw-1") }.exceptionOrNull() as ApiException
+            assertEquals(502, utf8Err.httpCode)
+            assertTrue(utf8Err.maybeAccepted)
+            assertFalse(utf8Err.retryable)
+
+            // Malformed JSON on write -> maybeAccepted=true, retryable=false.
+            responses.add { buildResp(200, "{broken".encodeToByteArray()) }
+            val jsonErr = runCatching { gw.deleteConnection("gw-1") }.exceptionOrNull() as ApiException
+            assertEquals(502, jsonErr.httpCode)
+            assertTrue(jsonErr.maybeAccepted)
+            assertFalse(jsonErr.retryable)
+
+            // 503 with Date-adjusted Retry-After on write -> maybeAccepted=true, retryable=false, retryAfterHeader preserved.
+            responses.add {
+                buildResp(
+                    503,
+                    "{}".encodeToByteArray(),
+                    mapOf(
+                        "Date" to "Wed, 21 Oct 2015 07:28:00 GMT",
+                        "Retry-After" to "Wed, 21 Oct 2015 07:28:40 GMT",
+                    ),
+                )
+            }
+            val err503 = runCatching { gw.deleteConnection("gw-1") }.exceptionOrNull() as ApiException
+            assertEquals(503, err503.httpCode)
+            assertTrue(err503.maybeAccepted)
+            assertFalse(err503.retryable)
+            assertEquals("40", err503.retryAfterHeader)
+
+            // 429 on write -> maybeAccepted=false, retryable=true, retryAfterHeader preserved.
+            responses.add {
+                buildResp(
+                    429,
+                    "{}".encodeToByteArray(),
+                    mapOf(
+                        "Date" to "Wed, 21 Oct 2015 07:28:00 GMT",
+                        "Retry-After" to "Wed, 21 Oct 2015 07:28:12 GMT",
+                    ),
+                )
+            }
+            val err429 = runCatching { gw.deleteConnection("gw-1") }.exceptionOrNull() as ApiException
+            assertEquals(429, err429.httpCode)
+            assertFalse(err429.maybeAccepted)
+            assertTrue(err429.retryable)
+            assertEquals("12", err429.retryAfterHeader)
+
+            // Transport IOException on GET -> maybeAccepted=false, retryable=true.
+            responses.add { throw IOException("reset") }
+            val getErr = runCatching { gw.listConnections() }.exceptionOrNull() as ApiException
+            assertFalse(getErr.maybeAccepted)
+            assertTrue(getErr.retryable)
         }
 }

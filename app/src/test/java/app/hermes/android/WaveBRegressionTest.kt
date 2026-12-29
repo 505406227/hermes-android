@@ -99,6 +99,16 @@ class WaveBRegressionTest {
                 )
             }
             assertTrue(isQuickReplyPreservableRpc(NativeGatewayRpcException(4001, "session_busy")))
+            // #1246: runtime_draining, overloaded, and admission_conflict must agree with NativeTurn and fail closed.
+            for (uncertainReason in listOf("runtime_draining", "overloaded", "admission_conflict")) {
+                val rpc = NativeGatewayRpcException(4001, uncertainReason)
+                assertFalse("Reason $uncertainReason must stay unconfirmed", rpc.isDefinitePreAdmissionRejection())
+                assertFalse("Reason $uncertainReason must not preserve editable draft", isQuickReplyPreservableRpc(rpc))
+            }
+            for (authCode in listOf(401, 403, 4401, 4403)) {
+                val rpc = NativeGatewayRpcException(authCode, "")
+                assertFalse("Auth code $authCode must not preserve editable draft", isQuickReplyPreservableRpc(rpc))
+            }
 
             for (postSendCode in listOf(-32000, 4009, 5000, 5002, 5003)) {
                 val nonceStore = QuickReplyNonceStore()

@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -52,6 +53,71 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val CHAINED_SPEECH_RMS_THRESHOLD: Double = 450.0
 private const val CHAINED_SILENCE_COMMIT_MS: Long = 900L
+internal const val MAX_DIRECT_AUDIO_FRAME_BYTES: Int = 256 * 1024
+internal const val MAX_DIRECT_AUDIO_QUEUE_FRAMES: Int = 64
+internal const val MAX_DIRECT_AUDIO_QUEUE_BYTES: Long = 2L * 1024L * 1024L
+
+private val voiceFocusTeardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+internal class BoundedDirectAudioQueue(
+    private val maxFrameBytes: Int = MAX_DIRECT_AUDIO_FRAME_BYTES,
+    private val maxFrames: Int = MAX_DIRECT_AUDIO_QUEUE_FRAMES,
+    private val maxTotalBytes: Long = MAX_DIRECT_AUDIO_QUEUE_BYTES,
+) {
+    private data class QueuedAudio(
+        val bytes: ByteArray,
+        val bargeInGen: Long,
+    )
+
+    private val channel = Channel<QueuedAudio>(capacity = maxFrames)
+    private val queuedBytes = AtomicLong(0L)
+
+    val bufferedBytes: Long
+        get() = queuedBytes.get()
+
+    fun enqueue(
+        bytes: ByteArray,
+        bargeInGen: Long,
+    ): Boolean {
+        if (bytes.isEmpty()) return true
+        if (bytes.size > maxFrameBytes) return false
+        while (true) {
+            val current = queuedBytes.get()
+            val next = current + bytes.size.toLong()
+            if (next > maxTotalBytes) return false
+            if (queuedBytes.compareAndSet(current, next)) break
+        }
+        val sent = channel.trySend(QueuedAudio(bytes, bargeInGen)).isSuccess
+        if (!sent) {
+            queuedBytes.addAndGet(-bytes.size.toLong())
+        }
+        return sent
+    }
+
+    fun drainStale() {
+        while (true) {
+            val dropped = channel.tryReceive().getOrNull() ?: break
+            queuedBytes.addAndGet(-dropped.bytes.size.toLong())
+        }
+    }
+
+    suspend fun consume(
+        currentBargeInGen: () -> Long,
+        onChunk: (ByteArray) -> Unit,
+    ) {
+        for (item in channel) {
+            queuedBytes.addAndGet(-item.bytes.size.toLong())
+            if (item.bargeInGen == currentBargeInGen()) {
+                onChunk(item.bytes)
+            }
+        }
+    }
+
+    fun close() {
+        channel.close()
+        drainStale()
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Real Android 14+ Full-Duplex Media Transport (`LiveVoiceMediaSession`)
@@ -170,14 +236,16 @@ internal class AndroidLiveVoiceAudioCapture(
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return "麦克风录音权限已收回"
         }
-        val paused = synchronized(captureLock) { capturePaused }
-        if (!paused && recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-            return "麦克风通道已中断"
+        return synchronized(captureLock) {
+            if (closed.get()) return@synchronized null
+            if (!capturePaused && recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                "麦克风通道已中断"
+            } else if (recorder.activeRecordingConfiguration?.isClientSilenced == true) {
+                "麦克风已被系统静音"
+            } else {
+                null
+            }
         }
-        if (recorder.activeRecordingConfiguration?.isClientSilenced == true) {
-            return "麦克风已被系统静音"
-        }
-        return null
     }
 
     override fun close() {
@@ -277,6 +345,7 @@ internal class AndroidLiveVoiceAudioPlayback(
 
 internal class AndroidLiveVoiceAudioRouter(
     private val context: Context,
+    private val onAudioFocusChange: (Int) -> Unit = {},
 ) : LiveVoiceAudioRouter {
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
     private val routerLock = Any()
@@ -285,6 +354,13 @@ internal class AndroidLiveVoiceAudioRouter(
     private var acquired = false
     private var deviceTouched = false
     private var closed = false
+    private val focusListener =
+        AudioManager.OnAudioFocusChangeListener { change ->
+            val active = synchronized(routerLock) { !closed && acquired }
+            if (active) {
+                onAudioFocusChange(change)
+            }
+        }
 
     override fun acquire(speakerphone: Boolean) {
         val manager = audioManager ?: return
@@ -307,6 +383,7 @@ internal class AndroidLiveVoiceAudioRouter(
                     .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                     .setAudioAttributes(attrs)
                     .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(focusListener)
                     .build()
             focusRequest = req
             runCatching { manager.requestAudioFocus(req) }
@@ -445,9 +522,7 @@ internal class LiveVoiceMediaSession(
     private val playbackFactory: (sampleRate: Int) -> LiveVoiceAudioPlayback = { rate ->
         AndroidLiveVoiceAudioPlayback(rate)
     },
-    private val audioRouterFactory: () -> LiveVoiceAudioRouter = {
-        AndroidLiveVoiceAudioRouter(requireNotNull(context).applicationContext)
-    },
+    audioRouterFactory: (() -> LiveVoiceAudioRouter)? = null,
     private val webRtcSessionFactory: (listener: GptLiveWebRtcListener) -> GptLiveWebRtcSession = { listener ->
         GptLiveWebRtcTransport(
             context = requireNotNull(context).applicationContext,
@@ -458,6 +533,14 @@ internal class LiveVoiceMediaSession(
     directWebSocketClient: OkHttpClient? = null,
     private val services: ServiceAvailability? = null,
 ) : Closeable {
+    private val audioRouterFactory: () -> LiveVoiceAudioRouter =
+        audioRouterFactory ?: {
+            AndroidLiveVoiceAudioRouter(
+                context = requireNotNull(context).applicationContext,
+                onAudioFocusChange = ::handleAudioFocusChange,
+            )
+        }
+
     // Dedicated unauthenticated WebSocket client: never inherits HermesNativeAuth interceptors or cookies,
     // which would reject Upgrade: websocket or non-origin vendor hosts (xAI, Gemini, ElevenLabs).
     private val ownsDirectWsHttp: Boolean = directWebSocketClient == null
@@ -486,6 +569,10 @@ internal class LiveVoiceMediaSession(
 
     private fun isActiveSession(myGen: Long): Boolean = !closed.get() && sessionGeneration.get() == myGen
 
+    private val playbackBargeInGen = AtomicLong(0L)
+    private val webRtcAudioActivated = AtomicBoolean(false)
+    private val focusMutedCapture = AtomicBoolean(false)
+    private val activeAudioQueue = AtomicReference<BoundedDirectAudioQueue?>(null)
     private val activeJob = AtomicReference<Job?>(null)
     private val activeSpeakJob = AtomicReference<Job?>(null)
     private val activeDirectSocket = AtomicReference<WebSocket?>(null)
@@ -967,6 +1054,7 @@ internal class LiveVoiceMediaSession(
                                 enablePlayback = true,
                             ),
                         )
+                        webRtcAudioActivated.set(true)
                     }
                     synchronized(controllerLock) {
                         if (!isActiveSession(myGen) ||
@@ -1152,8 +1240,19 @@ internal class LiveVoiceMediaSession(
                 }
                 webRtcScopeRef.get()?.launch(Dispatchers.IO) {
                     webRtcMuteMutex.withLock {
-                        if (isActiveSession(myGen) && activeWebRtcRef.get() === rtc) {
-                            runCatching { rtc.setMicrophoneMuted(mutedFlag.get()) }
+                        if (isActiveSession(myGen) &&
+                            activeWebRtcRef.get() === rtc &&
+                            webRtcAudioActivated.get()
+                        ) {
+                            val targetMuted = mutedFlag.get()
+                            if (targetMuted ||
+                                (
+                                    rtc.state == GptLiveTransportState.ANSWER_APPLIED &&
+                                        rtc.dataChannelState == GptLiveDataChannelState.OPEN
+                                )
+                            ) {
+                                rtc.setMicrophoneMuted(targetMuted)
+                            }
                         }
                     }
                 }
@@ -1277,7 +1376,74 @@ internal class LiveVoiceMediaSession(
     }
 
     private fun interruptPlaybackHardware() {
+        playbackBargeInGen.incrementAndGet()
+        activeAudioQueue.get()?.drainStale()
         runCatching { playbackRef.get()?.interruptAndFlush() }
+    }
+
+    private fun handleAudioFocusChange(focusChange: Int) {
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+            -> {
+                if (focusMutedCapture.compareAndSet(false, true)) {
+                    captureRef.get()?.setCaptureMuted(true)
+                    interruptPlaybackHardware()
+                    val rtc = activeWebRtcRef.get()
+                    val gen = sessionGeneration.get()
+                    if (rtc != null && webRtcAudioActivated.get()) {
+                        webRtcScopeRef.get()?.launch(Dispatchers.IO) {
+                            webRtcMuteMutex.withLock {
+                                if (isActiveSession(gen) && activeWebRtcRef.get() === rtc && webRtcAudioActivated.get()) {
+                                    runCatching { rtc.setPlaybackMuted(true) }
+                                    runCatching { rtc.setMicrophoneMuted(true) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (focusMutedCapture.compareAndSet(true, false)) {
+                    if (!mutedFlag.get()) {
+                        captureRef.get()?.setCaptureMuted(false)
+                    }
+                    val rtc = activeWebRtcRef.get()
+                    val gen = sessionGeneration.get()
+                    if (rtc != null && webRtcAudioActivated.get()) {
+                        webRtcScopeRef.get()?.launch(Dispatchers.IO) {
+                            webRtcMuteMutex.withLock {
+                                if (isActiveSession(gen) && activeWebRtcRef.get() === rtc && webRtcAudioActivated.get()) {
+                                    runCatching { rtc.setPlaybackMuted(false) }
+                                    if (!mutedFlag.get() &&
+                                        rtc.state == GptLiveTransportState.ANSWER_APPLIED &&
+                                        rtc.dataChannelState == GptLiveDataChannelState.OPEN
+                                    ) {
+                                        runCatching { rtc.setMicrophoneMuted(false) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                val (stopGen, drained) =
+                    resetLifecycle(markClosed = true) {
+                        callActiveForMute.set(false)
+                        mutedBeforeStart.set(false)
+                        mutedFlag.set(false)
+                    }
+                synchronized(controllerLock) {
+                    if (sessionGeneration.get() == stopGen) {
+                        lastErrorRef.set("音频焦点已被其他应用占用，已结束通话")
+                        controller.endSession("音频焦点已被其他应用占用，已结束通话")
+                        publishLocked()
+                    }
+                }
+                voiceFocusTeardownScope.launch { closeDrainedResources(drained) }
+            }
+        }
     }
 
     private fun sendBargeInOverActiveTransport() {
@@ -1307,19 +1473,50 @@ internal class LiveVoiceMediaSession(
         capture: LiveVoiceAudioCapture,
         playback: LiveVoiceAudioPlayback,
         myGen: Long,
-    ) {
+    ) = coroutineScope {
         val wsRequest = buildDirectLiveWebSocketRequest(grant)
 
         val opened = CompletableDeferred<Unit>()
         val closedSignal = CompletableDeferred<Throwable?>()
+        val audioQueue = BoundedDirectAudioQueue()
+        val installedQueue =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen) && playbackRef.get() === playback) {
+                    activeAudioQueue.set(audioQueue)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!installedQueue) {
+            audioQueue.close()
+            return@coroutineScope
+        }
+        val playbackJob =
+            launch(Dispatchers.IO) {
+                audioQueue.consume(
+                    currentBargeInGen = { playbackBargeInGen.get() },
+                    onChunk = { chunk ->
+                        if (isActiveSession(myGen) && playbackRef.get() === playback) {
+                            playback.write(chunk)
+                        }
+                    },
+                )
+            }
         val listener =
             object : WebSocketListener() {
                 override fun onOpen(
                     webSocket: WebSocket,
                     response: Response,
                 ) {
-                    if (!isActiveSession(myGen) || playbackRef.get() !== playback) {
-                        opened.cancel(CancellationException("live_voice_closed"))
+                    if (response.code != 101 || !isActiveSession(myGen) || playbackRef.get() !== playback) {
+                        if (response.code != 101) {
+                            val err = ApiException("实时语音握手状态异常（HTTP ${response.code}）", 502)
+                            opened.completeExceptionally(err)
+                            closedSignal.complete(err)
+                        } else {
+                            opened.cancel(CancellationException("live_voice_closed"))
+                        }
                         runCatching { webSocket.close(1000, "cancelled") }
                         return
                     }
@@ -1354,7 +1551,22 @@ internal class LiveVoiceMediaSession(
                     bytes: ByteString,
                 ) {
                     if (!isActiveSession(myGen) || bytes.size == 0) return
-                    handleInboundEvent(LiveVoiceInboundEvent.AudioPcm(bytes.toByteArray()), playback, closedSignal, myGen)
+                    if (bytes.size > MAX_DIRECT_AUDIO_FRAME_BYTES) {
+                        val err = ApiException("实时语音音频帧超出上限", 502)
+                        audioQueue.close()
+                        failSession(err.message ?: "实时语音音频帧超出上限", expectedGen = myGen)
+                        closedSignal.complete(err)
+                        runCatching { webSocket.close(1008, "frame_too_large") }
+                        return
+                    }
+                    handleInboundEvent(
+                        LiveVoiceInboundEvent.AudioPcm(bytes.toByteArray()),
+                        playback,
+                        closedSignal,
+                        myGen,
+                        audioQueue,
+                        webSocket,
+                    )
                 }
 
                 override fun onMessage(
@@ -1364,7 +1576,7 @@ internal class LiveVoiceMediaSession(
                     if (!isActiveSession(myGen)) return
                     val events = parseLiveVoiceInboundTextFrame(text)
                     for (ev in events) {
-                        handleInboundEvent(ev, playback, closedSignal, myGen)
+                        handleInboundEvent(ev, playback, closedSignal, myGen, audioQueue, webSocket)
                     }
                 }
 
@@ -1416,8 +1628,11 @@ internal class LiveVoiceMediaSession(
                 }
             }
         if (!wsInstalled) {
+            activeAudioQueue.compareAndSet(audioQueue, null)
+            audioQueue.close()
+            playbackJob.cancel()
             runCatching { ws.close(1000, "cancelled") }
-            return
+            return@coroutineScope
         }
         try {
             withTimeoutOrNull(15_000L) { opened.await() } ?: throw ApiException("实时语音通道连接超时", 504)
@@ -1470,6 +1685,9 @@ internal class LiveVoiceMediaSession(
             }
         } finally {
             activeDirectSocket.compareAndSet(ws, null)
+            activeAudioQueue.compareAndSet(audioQueue, null)
+            audioQueue.close()
+            playbackJob.cancel()
             runCatching { ws.close(1000, "ended") }
         }
     }
@@ -1479,20 +1697,34 @@ internal class LiveVoiceMediaSession(
         playback: LiveVoiceAudioPlayback,
         closedSignal: CompletableDeferred<Throwable?>? = null,
         myGen: Long,
+        audioQueue: BoundedDirectAudioQueue? = null,
+        sourceSocket: WebSocket? = null,
     ) {
         if (!isActiveSession(myGen) || playbackRef.get() !== playback) return
         when (event) {
             is LiveVoiceInboundEvent.AudioPcm -> {
-                synchronized(controllerLock) {
-                    if (!isActiveSession(myGen) ||
-                        playbackRef.get() !== playback ||
-                        !controller.markAssistantSpeaking(event.responseId)
-                    ) {
-                        return
+                val bargeInSnapshot =
+                    synchronized(controllerLock) {
+                        if (!isActiveSession(myGen) ||
+                            playbackRef.get() !== playback ||
+                            !controller.markAssistantSpeaking(event.responseId)
+                        ) {
+                            return
+                        }
+                        publishLocked()
+                        playbackBargeInGen.get()
                     }
-                    publishLocked()
+                if (audioQueue != null) {
+                    if (!audioQueue.enqueue(event.bytes, bargeInSnapshot)) {
+                        val err = ApiException("实时语音播放缓冲溢出", 502)
+                        audioQueue.close()
+                        failSession(err.message ?: "实时语音播放缓冲溢出", expectedGen = myGen)
+                        closedSignal?.complete(err)
+                        runCatching { sourceSocket?.close(1008, "audio_overflow") }
+                    }
+                } else {
+                    playback.write(event.bytes)
                 }
-                playback.write(event.bytes)
             }
             is LiveVoiceInboundEvent.UserTranscript -> {
                 synchronized(controllerLock) {
@@ -1714,6 +1946,18 @@ internal class LiveVoiceMediaSession(
                             webSocket: WebSocket,
                             response: Response,
                         ) {
+                            if (response.code != 101 || !isActiveSession(myGen)) {
+                                if (response.code != 101) {
+                                    val err = ApiException("语音转写握手状态异常（HTTP ${response.code}）", 502)
+                                    opened.completeExceptionally(err)
+                                    frames.close(err)
+                                } else {
+                                    opened.cancel(CancellationException("transcribe_closed"))
+                                    frames.close()
+                                }
+                                runCatching { webSocket.close(1000, "cancelled") }
+                                return
+                            }
                             opened.complete(Unit)
                         }
 
@@ -1721,8 +1965,12 @@ internal class LiveVoiceMediaSession(
                             webSocket: WebSocket,
                             text: String,
                         ) {
-                            runCatching { StrictJsonReader(text).read() as? JSONObject }.getOrNull()?.let {
-                                frames.trySend(it)
+                            val parsed = runCatching { StrictJsonReader(text).read() as? JSONObject }.getOrNull() ?: return
+                            if (!frames.trySend(parsed).isSuccess) {
+                                val err = ApiException("语音转写缓冲溢出", 502)
+                                opened.completeExceptionally(err)
+                                frames.close(err)
+                                runCatching { webSocket.close(1008, "buffer_overflow") }
                             }
                         }
 
@@ -1952,6 +2200,18 @@ internal class LiveVoiceMediaSession(
                         webSocket: WebSocket,
                         response: Response,
                     ) {
+                        if (response.code != 101 || !isActiveSession(myGen)) {
+                            if (response.code != 101) {
+                                val err = ApiException("语音播报握手状态异常（HTTP ${response.code}）", 502)
+                                opened.completeExceptionally(err)
+                                incoming.close(err)
+                            } else {
+                                opened.cancel(CancellationException("speak_closed"))
+                                incoming.close()
+                            }
+                            runCatching { webSocket.close(1000, "cancelled") }
+                            return
+                        }
                         opened.complete(Unit)
                     }
 
@@ -1959,15 +2219,31 @@ internal class LiveVoiceMediaSession(
                         webSocket: WebSocket,
                         bytes: ByteString,
                     ) {
-                        incoming.trySend(VoiceFrame.Audio(bytes))
+                        if (bytes.size > MAX_DIRECT_AUDIO_FRAME_BYTES) {
+                            val err = ApiException("语音播报音频帧超出上限", 502)
+                            opened.completeExceptionally(err)
+                            incoming.close(err)
+                            runCatching { webSocket.close(1008, "frame_too_large") }
+                            return
+                        }
+                        if (!incoming.trySend(VoiceFrame.Audio(bytes)).isSuccess) {
+                            val err = ApiException("语音播报缓冲溢出", 502)
+                            opened.completeExceptionally(err)
+                            incoming.close(err)
+                            runCatching { webSocket.close(1008, "buffer_overflow") }
+                        }
                     }
 
                     override fun onMessage(
                         webSocket: WebSocket,
                         text: String,
                     ) {
-                        runCatching { StrictJsonReader(text).read() as? JSONObject }.getOrNull()?.let {
-                            incoming.trySend(VoiceFrame.Control(it))
+                        val parsed = runCatching { StrictJsonReader(text).read() as? JSONObject }.getOrNull() ?: return
+                        if (!incoming.trySend(VoiceFrame.Control(parsed)).isSuccess) {
+                            val err = ApiException("语音播报缓冲溢出", 502)
+                            opened.completeExceptionally(err)
+                            incoming.close(err)
+                            runCatching { webSocket.close(1008, "buffer_overflow") }
                         }
                     }
 
@@ -2088,7 +2364,10 @@ internal class LiveVoiceMediaSession(
             val gen = sessionGeneration.incrementAndGet()
             closed.set(markClosed)
             transportConnectedFlag.set(false)
+            webRtcAudioActivated.set(false)
+            focusMutedCapture.set(false)
             webRtcScopeRef.set(null)
+            activeAudioQueue.getAndSet(null)?.close()
             val drained =
                 DrainedResources(
                     rtc = activeWebRtcRef.getAndSet(null),

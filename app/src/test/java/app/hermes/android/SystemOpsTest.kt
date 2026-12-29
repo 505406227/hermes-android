@@ -8,8 +8,12 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -900,5 +904,139 @@ class SystemOpsTest {
                     http.connectionPool.evictAll()
                 }
             }
+        }
+
+    @Test
+    fun writeErrorsAndBackoffAndDownloadBackupPreserveUncertaintyAndRetryAfter() =
+        runTest {
+            val origin = "https://ops.invalid/".toHttpUrl()
+            val queue = java.util.concurrent.ConcurrentLinkedQueue<() -> Response>()
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        queue
+                            .remove()()
+                            .newBuilder()
+                            .request(chain.request())
+                            .build()
+                    }.build()
+            val client = SystemOpsClient(origin, http)
+
+            fun resp(
+                code: Int,
+                bytes: ByteArray,
+                headers: Map<String, String> = emptyMap(),
+            ): Response =
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(origin).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("")
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .body(bytes.toResponseBody())
+                    .build()
+
+            // Malformed JSON on 200 write -> maybeAccepted=true, retryable=false.
+            queue.add { resp(200, "{bad".encodeToByteArray()) }
+            val badJson = runCatching { client.restartGateway("default") }.exceptionOrNull() as ApiException
+            assertTrue(badJson.maybeAccepted)
+            assertFalse(badJson.retryable)
+
+            // Oversized 200 write -> maybeAccepted=true, retryable=false.
+            queue.add { resp(200, ByteArray(4 * 1024 * 1024 + 8) { 'a'.code.toByte() }) }
+            val largeWrite = runCatching { client.restartGateway("default") }.exceptionOrNull() as ApiException
+            assertTrue(largeWrite.maybeAccepted)
+            assertFalse(largeWrite.retryable)
+
+            // Invalid UTF-8 on 200 write -> maybeAccepted=true, retryable=false.
+            queue.add { resp(200, byteArrayOf(0xC3.toByte(), 0x28.toByte())) }
+            val badUtf8 = runCatching { client.restartGateway("default") }.exceptionOrNull() as ApiException
+            assertTrue(badUtf8.maybeAccepted)
+            assertFalse(badUtf8.retryable)
+
+            // 503 with Date-adjusted Retry-After on write -> maybeAccepted=true, retryable=false.
+            queue.add {
+                resp(
+                    503,
+                    """{"detail":"restarting"}""".encodeToByteArray(),
+                    mapOf(
+                        "Date" to "Wed, 21 Oct 2015 07:28:00 GMT",
+                        "Retry-After" to "Wed, 21 Oct 2015 07:28:25 GMT",
+                    ),
+                )
+            }
+            val err503 = runCatching { client.restartGateway("default") }.exceptionOrNull() as ApiException
+            assertTrue(err503.maybeAccepted)
+            assertFalse(err503.retryable)
+            assertEquals("25", err503.retryAfterHeader)
+
+            // AuthRefreshBackoffIOException unwraps to raw AuthRefreshBackoffException in executeString.
+            queue.add { throw AuthRefreshBackoffIOException(AuthRefreshBackoffException(429, 30_000L)) }
+            val backoffStr = runCatching { client.getHealth() }.exceptionOrNull()
+            assertTrue(backoffStr is AuthRefreshBackoffException)
+
+            // downloadBackup unwraps AuthRefreshBackoffIOException -> raw AuthRefreshBackoffException.
+            queue.add { throw AuthRefreshBackoffIOException(AuthRefreshBackoffException(503, 15_000L)) }
+            val backoffDl =
+                runCatching { client.downloadBackup("/backups/a.zip", ByteArrayOutputStream()) }.exceptionOrNull()
+            assertTrue(backoffDl is AuthRefreshBackoffException)
+
+            // downloadBackup preserves Date-adjusted Retry-After on 429/503.
+            queue.add {
+                resp(
+                    429,
+                    ByteArray(0),
+                    mapOf(
+                        "Date" to "Wed, 21 Oct 2015 07:28:00 GMT",
+                        "Retry-After" to "Wed, 21 Oct 2015 07:28:50 GMT",
+                    ),
+                )
+            }
+            val dl429 =
+                runCatching { client.downloadBackup("/backups/a.zip", ByteArrayOutputStream()) }.exceptionOrNull() as ApiException
+            assertEquals(429, dl429.httpCode)
+            assertEquals("50", dl429.retryAfterHeader)
+
+            // awaitGatewayRecovery aborts cleanly on AuthRefreshBackoffApiException.
+            queue.add { throw AuthRefreshBackoffIOException(AuthRefreshBackoffException(429, 10_000L)) }
+            val recovery = client.awaitGatewayRecovery(profile = "default", maxAttempts = 5, pollIntervalMs = 0L)
+            assertTrue(recovery is GatewayRecoveryState.Failed)
+            assertTrue(queue.isEmpty())
+
+            // Excessive Retry-After (300s) fails fast without suspending.
+            val nowMs = AtomicLong(1_000L)
+            val delayServices = ServiceAvailability(loopback = true, elapsed = nowMs::get)
+            val delayQueue = java.util.concurrent.ConcurrentLinkedQueue<Response>()
+            val delayHttp =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain -> delayServices.observeHermes(chain, origin) }
+                    .addInterceptor { chain ->
+                        val raw = delayQueue.remove()
+                        val net =
+                            Response
+                                .Builder()
+                                .request(chain.request())
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(raw.code)
+                                .message(raw.message)
+                                .build()
+                        raw
+                            .newBuilder()
+                            .request(chain.request())
+                            .networkResponse(net)
+                            .build()
+                    }.build()
+            val delayClient = SystemOpsClient(origin, delayHttp, services = delayServices)
+            delayQueue.add(resp(503, ByteArray(0), mapOf("Retry-After" to "300")))
+            val startVirtual = testScheduler.currentTime
+            val fastFail = delayClient.awaitGatewayRecovery(profile = "default", maxAttempts = 5, pollIntervalMs = 0L)
+            assertTrue(fastFail is GatewayRecoveryState.Failed)
+            assertTrue((fastFail as GatewayRecoveryState.Failed).message.contains("300"))
+            assertEquals(startVirtual, testScheduler.currentTime)
+            assertTrue(delayQueue.isEmpty())
+            delayServices.retire()
         }
 }

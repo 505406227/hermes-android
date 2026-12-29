@@ -59,8 +59,10 @@ internal data class LiveVoiceCallUiState(
     val selectedSttProvider: String = VoiceSttProvider.LOCAL.wireValue,
     val selectedTtsProvider: String = VoiceTtsProvider.EDGE.wireValue,
     val selectedGeminiModel: String = "",
+    val selectedGeminiVoice: String = "",
     val selectedElevenLabsVoiceId: String = "",
     val geminiModels: List<GeminiLiveModelInfo> = emptyList(),
+    val geminiVoices: List<String> = emptyList(),
     val elevenLabsVoices: List<ElevenLabsVoiceOption> = emptyList(),
     val captions: List<LiveVoiceCaption> = emptyList(),
     val muted: Boolean = false,
@@ -99,6 +101,7 @@ internal fun LiveVoiceCallScreen(
     onSelectSttProvider: (String) -> Unit = {},
     onSelectTtsProvider: (String) -> Unit = {},
     onSelectGeminiModel: (String) -> Unit = {},
+    onSelectGeminiVoice: (String) -> Unit = {},
     onSelectElevenLabsVoice: (String) -> Unit = {},
     onRefreshConfig: () -> Unit = {},
     onOpenSystemTtsSettings: (() -> Unit)? = null,
@@ -107,6 +110,7 @@ internal fun LiveVoiceCallScreen(
     onOpenMicSettings: (() -> Unit)? = null,
     onBack: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
@@ -176,7 +180,16 @@ internal fun LiveVoiceCallScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "模式: ${state.selectedMode.label} · 引擎: ${state.status.resolvedEngine.label}",
+                    text =
+                        buildString {
+                            append("模式: ${state.selectedMode.label} · 引擎: ${state.status.resolvedEngine.label}")
+                            val usingGemini =
+                                state.selectedMode == LiveVoiceChatMode.GEMINI_LIVE ||
+                                    state.status.resolvedEngine == LiveVoiceChatMode.GEMINI_LIVE
+                            if (usingGemini && state.selectedGeminiVoice.isNotBlank()) {
+                                append(" · Gemini 音色: ${state.selectedGeminiVoice}")
+                            }
+                        },
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
@@ -436,6 +449,7 @@ internal fun LiveVoiceCallScreen(
             onSelectStt = onSelectSttProvider,
             onSelectTts = onSelectTtsProvider,
             onSelectGeminiModel = onSelectGeminiModel,
+            onSelectGeminiVoice = onSelectGeminiVoice,
             onSelectElevenLabsVoice = onSelectElevenLabsVoice,
             onOpenSystemTts = {
                 if (onOpenSystemTtsSettings != null) {
@@ -496,6 +510,7 @@ private fun LiveVoiceProviderConfigDialog(
     onSelectStt: (String) -> Unit,
     onSelectTts: (String) -> Unit,
     onSelectGeminiModel: (String) -> Unit,
+    onSelectGeminiVoice: (String) -> Unit,
     onSelectElevenLabsVoice: (String) -> Unit,
     onOpenSystemTts: () -> Unit,
     onDismiss: () -> Unit,
@@ -546,6 +561,29 @@ private fun LiveVoiceProviderConfigDialog(
                                 onClick = { onSelectGeminiModel(model.id) },
                             )
                         }
+                    }
+                }
+                if (state.geminiVoices.isNotEmpty() || state.selectedGeminiVoice.isNotBlank()) {
+                    Text("Gemini Live 音色", style = MaterialTheme.typography.labelLarge)
+                    if (state.geminiVoices.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            state.geminiVoices.forEach { voice ->
+                                HermesFilterChip(
+                                    label = voice,
+                                    selected = state.selectedGeminiVoice == voice,
+                                    onClick = { onSelectGeminiVoice(voice) },
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "当前音色：${state.selectedGeminiVoice}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 if (state.elevenLabsVoices.isNotEmpty()) {

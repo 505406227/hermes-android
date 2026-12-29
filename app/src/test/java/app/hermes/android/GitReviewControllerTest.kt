@@ -1877,4 +1877,60 @@ class GitReviewControllerTest {
             assertTrue(controller.state.receipt is TaskReceipt.Refused)
             assertFalse(controller.state.needsReconciliation)
         }
+
+    @Test
+    fun diffCacheEnforcesLruAndByteCapsAndDisposeCancelsWriteWithUnconfirmedNotice() =
+        runTest {
+            var cache: Map<String, String> = emptyMap()
+            for (i in 1..10) {
+                cache = putBoundedDiffCache(cache, "k$i", "v$i", maxEntries = 8, maxBytes = 64)
+            }
+            assertEquals(8, cache.size)
+            assertFalse("k1" in cache)
+            assertFalse("k2" in cache)
+            assertTrue("k10" in cache)
+
+            // Oversized single entry is not stored and evicts nothing else.
+            val unchanged = putBoundedDiffCache(cache, "huge", "x".repeat(65), maxEntries = 8, maxBytes = 64)
+            assertEquals(cache.keys, unchanged.keys)
+
+            // Refresh k3 then insert k11 -> k4 evicted instead of k3.
+            val touched = putBoundedDiffCache(cache, "k3", "new", maxEntries = 8, maxBytes = 64)
+            val after = putBoundedDiffCache(touched, "k11", "v11", maxEntries = 8, maxBytes = 64)
+            assertTrue("k3" in after)
+            assertFalse("k4" in after)
+
+            val writeStarted = CompletableDeferred<Unit>()
+            val writeGate = CompletableDeferred<Boolean>()
+            val gateway =
+                FakeGateway(
+                    defaultCwd = "/repos/a",
+                    repos =
+                        linkedMapOf(
+                            "/repos/a" to
+                                RepoFixture(
+                                    path = "/repos/a",
+                                    headSha = "sha-a",
+                                    status = dirtyStatus("feat", "src/A.kt"),
+                                    uncommitted = GitReviewFileList(emptyList(), null),
+                                ),
+                        ),
+                )
+            gateway.pushOverride = {
+                writeStarted.complete(Unit)
+                writeGate.await()
+            }
+            val controller = GitReviewController(gateway, FakeAccess(), this)
+            controller.initialLoad()
+            advanceUntilIdle()
+
+            controller.requestPush()
+            controller.confirmPendingAction(controller.state.pendingAction!!)
+            advanceUntilIdle()
+            writeStarted.await()
+
+            controller.dispose()
+            assertTrue(controller.state.needsReconciliation)
+            assertTrue(controller.state.receipt is TaskReceipt.Unconfirmed)
+        }
 }

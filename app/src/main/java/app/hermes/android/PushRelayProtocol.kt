@@ -282,17 +282,23 @@ internal class PushRelay(
             http.observing(services, target).newCall(outbound).awaitResponse { res ->
                 permission.verify()
                 require(res.request.url == url)
-                val result = res.readCapabilityJson() as JSONObject
+                val result =
+                    if (res.code == 429 || res.code == 503) {
+                        services.begin(serverTarget).httpFailure(res)
+                        val retryMs = retryAfterMillis(res.header("Retry-After"), res.header("Date"))
+                        val reason =
+                            runCatching {
+                                val errorBody = res.readCapabilityJson() as JSONObject
+                                require(errorBody.length() == 1)
+                                errorBody.nativeText("error").takeIf(String::isNotBlank)
+                            }.getOrNull() ?: if (res.code == 429) "rate_limited" else "service_unavailable"
+                        throw RelayProblem(res.code, reason, retryMs)
+                    } else {
+                        res.readCapabilityJson() as JSONObject
+                    }
                 if (res.code != 200) {
                     require(result.length() == 1)
-                    val retryMs =
-                        if (res.code == 429 || res.code == 503) {
-                            services.begin(serverTarget).httpFailure(res)
-                            retryAfterMillis(res.header("Retry-After"), res.header("Date"))
-                        } else {
-                            null
-                        }
-                    throw RelayProblem(res.code, result.nativeText("error"), retryMs)
+                    throw RelayProblem(res.code, result.nativeText("error"))
                 }
                 result
             }
@@ -476,8 +482,10 @@ internal class PushRelay(
                     try {
                         require(request.url.isHttps && request.header("Cookie") == null && request.method == "POST")
                         requireNotNull(request.tag(NativeWriteGuard::class.java)).verify()
-                    } catch (_: Exception) {
-                        throw IOException("Notification authorization changed")
+                    } catch (aborted: NativeWriteGuardAbortedException) {
+                        throw aborted
+                    } catch (error: Exception) {
+                        throw NativeWriteGuardAbortedException(error)
                     }
                     chain.proceed(request)
                 }.build()

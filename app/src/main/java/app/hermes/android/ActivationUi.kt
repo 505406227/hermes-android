@@ -22,9 +22,8 @@ private class SecureUsers(
 private val windows = WeakHashMap<Window, SecureUsers>()
 
 @Composable
-internal fun ProtectSetupSecrets(active: Boolean) {
-    val window = LocalActivity.current?.window
-    if (!active || window == null) return
+internal fun SecureWindowEffect(window: Window?) {
+    if (window == null) return
     DisposableEffect(window) {
         val flag = WindowManager.LayoutParams.FLAG_SECURE
         val users = windows.getOrPut(window) { SecureUsers(window.attributes.flags and flag == 0) }
@@ -36,6 +35,12 @@ internal fun ProtectSetupSecrets(active: Boolean) {
             }
         }
     }
+}
+
+@Composable
+internal fun ProtectSetupSecrets(active: Boolean) {
+    if (!active) return
+    SecureWindowEffect(LocalActivity.current?.window)
 }
 
 @Composable

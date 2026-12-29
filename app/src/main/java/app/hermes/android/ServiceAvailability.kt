@@ -217,7 +217,15 @@ internal class ServiceAvailability(
         return ServiceObservation(
             publish = { status, issue, retryAfterMs ->
                 synchronized(lock) {
-                    if (entries[target] !== slot || (target.path != ServicePath.LOOPBACK && routeEpoch != epoch)) {
+                    val serverDelay =
+                        (issue == ServiceIssue.SERVER || issue == ServiceIssue.RATE_LIMITED) &&
+                            retryAfterMs != null &&
+                            retryAfterMs > 0L
+                    val survivesRouteChange =
+                        target.path == ServicePath.LOOPBACK ||
+                            serverDelay ||
+                            issue in routeIndependentIssues
+                    if (entries[target] !== slot || (routeEpoch != epoch && !survivesRouteChange)) {
                         return@synchronized
                     }
                     val ttl = remainingMs?.invoke()?.coerceIn(0L, TTL_MS) ?: TTL_MS
@@ -243,10 +251,6 @@ internal class ServiceAvailability(
                         }
                     val expires = now + maxOf(ttl, waitMs)
                     val state = ServiceState(status, issue, (now + waitMs).takeIf { waitMs > 0 })
-                    val serverDelay =
-                        (issue == ServiceIssue.SERVER || issue == ServiceIssue.RATE_LIMITED) &&
-                            retryAfterMs != null &&
-                            retryAfterMs > 0L
                     slot.latest = Sample(state, epoch, expires, failures, serverDelay)
                     revision.value++
                 }

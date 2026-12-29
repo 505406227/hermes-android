@@ -1798,4 +1798,48 @@ class AppUpdatesTest {
             assertNull(persistedPending)
             assertEquals(listOf(77 to pkgA.fileId), restartedAbandoned)
         }
+
+    @Test
+    fun shouldResetPreparingInstallOnResumeResetsOnlyAfterPauseWhenNotBusyAndMatchingRelease() {
+        assertTrue(
+            shouldResetPreparingInstallOnResume(
+                preparingInstall = true,
+                localBusy = false,
+                activeReleaseMatches = true,
+                pausedAfterPreparing = true,
+            ),
+        )
+        assertFalse(
+            shouldResetPreparingInstallOnResume(
+                preparingInstall = true,
+                localBusy = true,
+                activeReleaseMatches = true,
+                pausedAfterPreparing = true,
+            ),
+        )
+        assertFalse(
+            shouldResetPreparingInstallOnResume(
+                preparingInstall = true,
+                localBusy = false,
+                activeReleaseMatches = true,
+                pausedAfterPreparing = false,
+            ),
+        )
+        assertFalse(
+            shouldResetPreparingInstallOnResume(
+                preparingInstall = true,
+                localBusy = false,
+                activeReleaseMatches = false,
+                pausedAfterPreparing = true,
+            ),
+        )
+        assertFalse(
+            shouldResetPreparingInstallOnResume(
+                preparingInstall = false,
+                localBusy = false,
+                activeReleaseMatches = true,
+                pausedAfterPreparing = true,
+            ),
+        )
+    }
 }

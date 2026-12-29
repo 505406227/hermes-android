@@ -244,18 +244,16 @@ class BotScreenTest {
                                     if (msgType == 3 && !frameDecoded.isCompleted) {
                                         // Send FramebufferUpdate with 2 rects: Raw 2x1 at (0,0) [red, blue] + CopyRect 2x1 from (0,0) to (2,1).
                                         val update =
-                                            byteArrayOf(
-                                                0, 0, 0, 2, // FramebufferUpdate, numRects = 2
+                                            byteArrayOf(0, 0, 0, 2) + // FramebufferUpdate, numRects = 2
                                                 // Rect 1: Raw x=0,y=0,w=2,h=1,enc=0
-                                                0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0,
+                                                byteArrayOf(0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0) +
                                                 // Pixel (0,0): BGRA red -> B=0, G=0, R=255, X=0
-                                                0, 0, 255.toByte(), 0,
+                                                byteArrayOf(0, 0, 255.toByte(), 0) +
                                                 // Pixel (1,0): BGRA blue -> B=255, G=0, R=0, X=0
-                                                255.toByte(), 0, 0, 0,
+                                                byteArrayOf(255.toByte(), 0, 0, 0) +
                                                 // Rect 2: CopyRect x=2,y=1,w=2,h=1,enc=1, srcX=0, srcY=0
-                                                0, 2, 0, 1, 0, 2, 0, 1, 0, 0, 0, 1,
-                                                0, 0, 0, 0,
-                                            )
+                                                byteArrayOf(0, 2, 0, 1, 0, 2, 0, 1, 0, 0, 0, 1) +
+                                                byteArrayOf(0, 0, 0, 0)
                                         webSocket.send(ByteString.of(*update))
                                     } else if (msgType == 5) {
                                         pointerReceived.complete(bytes)
@@ -362,11 +360,9 @@ class BotScreenTest {
         // DesktopSize pseudo-encoding (-223) resizes to 8x6 and requests a full non-incremental repaint.
         val sentBeforeResize = sent.size
         val resize =
-            byteArrayOf(
-                0, 0, 0, 1,
-                0, 0, 0, 0, 0, 8, 0, 6,
-                0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x21,
-            )
+            byteArrayOf(0, 0, 0, 1) +
+                byteArrayOf(0, 0, 0, 0, 0, 8, 0, 6) +
+                byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x21)
         val resized = protocol.feed(resize) { sent += it }
         val snap = (resized.single() as RfbProtocolOutput.FrameUpdated).snapshot
         assertEquals(8, snap.width)
@@ -379,10 +375,8 @@ class BotScreenTest {
 
         // ServerCutText with 0x80000000 (Int.MIN_VALUE) must fail safely instead of overflowing abs().
         val cutTextMinInt =
-            byteArrayOf(
-                3, 0, 0, 0,
-                0x80.toByte(), 0, 0, 0,
-            )
+            byteArrayOf(3, 0, 0, 0) +
+                byteArrayOf(0x80.toByte(), 0, 0, 0)
         val cutError = protocol.feed(cutTextMinInt) { sent += it }
         assertTrue(cutError.single() is RfbProtocolOutput.ProtocolError)
     }
@@ -425,5 +419,52 @@ class BotScreenTest {
                 BotScreenClient(server.url("/"), OkHttpClient(), { _, _, _ -> JSONObject() }).acquireLease("   ")
             }
         }
+    }
+
+    @Test
+    fun rfbBufferFailsClosedAboveCapAndStreamFailureIsMutuallyExclusiveWithClose() {
+        val protocol = RfbClientProtocol()
+        val oversize = ByteArray(MAX_RFB_BUFFER_BYTES + 1)
+        val events = protocol.feed(oversize) {}
+        assertTrue(events.any { it is RfbProtocolOutput.ProtocolError })
+        assertTrue(protocol.feed(byteArrayOf(1, 2, 3)) {}.isEmpty())
+
+        val failureCount = AtomicBoolean(false)
+        val closedCount = AtomicBoolean(false)
+        val done = CompletableDeferred<Unit>()
+        val client = BotScreenClient(server.url("/"), OkHttpClient(), { _, _, _ -> JSONObject() })
+        server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
+        val grant =
+            BotScreenObserveGrant(
+                ticket = "tk-1",
+                path = "/api/display/ws",
+                viewerId = "vw-1",
+                status = BotDesktopStatus(supported = true, installed = true, running = true),
+            )
+        val session =
+            client.openStream(
+                grant = grant,
+                canSendInput = { false },
+                callbacks =
+                    object : BotScreenStreamCallbacks {
+                        override fun onClosed(
+                            code: Int,
+                            reason: BotScreenCloseReason,
+                            detail: String,
+                        ) {
+                            closedCount.set(true)
+                            done.complete(Unit)
+                        }
+
+                        override fun onFailure(message: String) {
+                            assertTrue(failureCount.compareAndSet(false, true))
+                            done.complete(Unit)
+                        }
+                    },
+            )
+        runBlocking { withTimeout(5_000L) { done.await() } }
+        session.close()
+        assertTrue(failureCount.get())
+        assertFalse(closedCount.get())
     }
 }

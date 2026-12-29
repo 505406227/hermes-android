@@ -455,4 +455,30 @@ class WorkspaceFileOperationsTest {
             assertEquals(text, blocks.joinToString(""))
         }
     }
+
+    @Test
+    fun previewSkipsWorkspaceFilesLargerThanMaxTextEditBytes() =
+        runBlocking {
+            WorkspaceFixture().use { f ->
+                val oversizedBytes = MAX_WORKSPACE_TEXT_EDIT_BYTES.toLong() + 1L
+                val entry =
+                    WorkspaceFileEntry(
+                        name = "big.log",
+                        path = "/work/big.log",
+                        isDirectory = false,
+                        sizeBytes = oversizedBytes,
+                        mimeType = "text/plain",
+                        provenance = WorkspaceFileProvenance(f.owner.server, "lab", f.owner.profile, null, "/work/big.log"),
+                        sizeKnown = true,
+                    )
+                val ref =
+                    WorkspaceFileReference(
+                        entry = entry,
+                        stat = WorkspaceFileStat("/work/big.log", oversizedBytes, null, "1", false),
+                    )
+                val doc = f.files.preview(ref, verify = {})
+                assertTrue(doc.source == null)
+                assertEquals(0, f.server.requestCount)
+            }
+        }
 }

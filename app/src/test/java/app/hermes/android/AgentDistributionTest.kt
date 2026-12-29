@@ -1,10 +1,16 @@
 package app.hermes.android
 
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
+import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -708,5 +714,124 @@ class AgentDistributionTest {
                 assertEquals(403, err?.httpCode)
                 assertEquals(0, server.requestCount)
             }
+        }
+
+    @Test
+    fun executeJsonAndBinaryPreserveWriteUncertaintyRetryAfterAndBackoffApiException() =
+        runTest {
+            val origin = "https://dist.invalid/".toHttpUrl()
+            val queue = java.util.concurrent.ConcurrentLinkedQueue<() -> Response>()
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        queue
+                            .remove()()
+                            .newBuilder()
+                            .request(chain.request())
+                            .build()
+                    }.build()
+            val client = AgentDistributionClient(origin, http)
+
+            fun resp(
+                code: Int,
+                bytes: ByteArray,
+                headers: Map<String, String> = emptyMap(),
+            ): Response =
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(origin).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("")
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .body(bytes.toResponseBody())
+                    .build()
+
+            // Oversized 200 on POST write -> maybeAccepted=true, retryable=false.
+            queue.add { resp(200, ByteArray(2 * 1024 * 1024 + 8) { 'a'.code.toByte() }) }
+            val largeErr = runCatching { client.setActiveProfile("work") }.exceptionOrNull() as ApiException
+            assertTrue(largeErr.maybeAccepted)
+            assertFalse(largeErr.retryable)
+
+            // Invalid UTF-8 on POST write -> maybeAccepted=true, retryable=false.
+            queue.add { resp(200, byteArrayOf(0xC3.toByte(), 0x28.toByte())) }
+            val utf8Err = runCatching { client.setActiveProfile("work") }.exceptionOrNull() as ApiException
+            assertTrue(utf8Err.maybeAccepted)
+            assertFalse(utf8Err.retryable)
+
+            // Malformed JSON on POST write -> maybeAccepted=true, retryable=false.
+            queue.add { resp(200, "{broken".encodeToByteArray()) }
+            val jsonErr = runCatching { client.setActiveProfile("work") }.exceptionOrNull() as ApiException
+            assertTrue(jsonErr.maybeAccepted)
+            assertFalse(jsonErr.retryable)
+
+            // Body IOException on POST write -> maybeAccepted=true, retryable=false.
+            queue.add { throw java.io.IOException("connection reset") }
+            val ioErr = runCatching { client.setActiveProfile("work") }.exceptionOrNull() as ApiException
+            assertTrue(ioErr.maybeAccepted)
+            assertFalse(ioErr.retryable)
+
+            // 503 with Date-adjusted Retry-After on POST write.
+            queue.add {
+                resp(
+                    503,
+                    "{}".encodeToByteArray(),
+                    mapOf(
+                        "Date" to "Wed, 21 Oct 2015 07:28:00 GMT",
+                        "Retry-After" to "Wed, 21 Oct 2015 07:28:18 GMT",
+                    ),
+                )
+            }
+            val err503 = runCatching { client.setActiveProfile("work") }.exceptionOrNull() as ApiException
+            assertEquals(503, err503.httpCode)
+            assertTrue(err503.maybeAccepted)
+            assertFalse(err503.retryable)
+            assertEquals("18", err503.retryAfterHeader)
+
+            // AuthRefreshBackoffIOException unwraps to raw AuthRefreshBackoffException in executeJson.
+            queue.add { throw AuthRefreshBackoffIOException(AuthRefreshBackoffException(429, 10_000L)) }
+            assertTrue(runCatching { client.getActiveProfile() }.exceptionOrNull() is AuthRefreshBackoffException)
+
+            // AuthRefreshBackoffIOException unwraps to raw AuthRefreshBackoffException in executeBinary.
+            queue.add { throw AuthRefreshBackoffIOException(AuthRefreshBackoffException(503, 20_000L)) }
+            assertTrue(runCatching { client.downloadProfileArchive("work") }.exceptionOrNull() is AuthRefreshBackoffException)
+
+            // Body IOException during executeBinary preserves write uncertainty.
+            val failingBody =
+                object : okhttp3.ResponseBody() {
+                    override fun contentType() = null
+
+                    override fun contentLength() = -1L
+
+                    override fun source(): okio.BufferedSource {
+                        val raw =
+                            object : okio.Source {
+                                override fun read(
+                                    sink: okio.Buffer,
+                                    byteCount: Long,
+                                ): Long = throw java.io.IOException("truncated stream")
+
+                                override fun timeout() = okio.Timeout.NONE
+
+                                override fun close() = Unit
+                            }
+                        return raw.buffer()
+                    }
+                }
+            queue.add {
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(origin).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("")
+                    .body(failingBody)
+                    .build()
+            }
+            val binaryIoErr = runCatching { client.downloadProfileArchive("work") }.exceptionOrNull() as ApiException
+            assertEquals(503, binaryIoErr.httpCode)
+            assertTrue(binaryIoErr.maybeAccepted)
+            assertFalse(binaryIoErr.retryable)
         }
 }

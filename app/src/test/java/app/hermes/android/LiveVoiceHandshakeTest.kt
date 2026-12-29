@@ -2254,4 +2254,78 @@ class LiveVoiceHandshakeTest {
                 }
             }
         }
+
+    @Test
+    fun releaseHandleRethrowsCancellationResetsOnlyWhenGuaranteedUnsentAndFlagsUnconfirmed() =
+        runTest {
+            withHandshake { server, client, _, owner ->
+                val handle = LiveVoiceReleaseHandle(owner, LiveVoiceChatMode.GPT_LIVE, "rel-m1", client)
+
+                // Pre-send guard abort resets released=false so release can be retried.
+                val aborted =
+                    handle.releaseOnce(
+                        currentOwner = { owner },
+                        beforeSend = { throw ApiException("guard blocked", 403) },
+                    )
+                assertEquals(LiveVoiceReleaseOutcome.UNKNOWN, aborted.outcome)
+                assertFalse(handle.alreadyAttempted)
+                assertTrue(handle.retryableAfterAbort)
+                assertEquals(0, server.requestCount)
+
+                // CancellationException propagates cleanly instead of becoming UNCONFIRMED.
+                val cancelled =
+                    runCatching {
+                        handle.releaseOnce(
+                            currentOwner = { owner },
+                            beforeSend = { throw kotlinx.coroutines.CancellationException("cancelled") },
+                        )
+                    }.exceptionOrNull()
+                assertTrue(cancelled is kotlinx.coroutines.CancellationException)
+                assertFalse(handle.alreadyAttempted)
+                assertTrue(handle.retryableAfterAbort)
+                assertEquals(0, server.requestCount)
+
+                // ServiceReadDeferred before send also resets released=false.
+                val deferServices =
+                    ServiceAvailability(
+                        loopback = true,
+                        elapsed = { 0L },
+                    )
+                val deferTarget = deferServices.rest("/api/audio/voice-live/release", "POST", profile = owner.profile)
+                deferServices.begin(deferTarget).failure(ServiceIssue.RATE_LIMITED, retryAfterMs = 60_000L)
+                val deferredClient = LiveVoiceClient(server.url("/"), OkHttpClient(), services = { deferServices })
+                val deferHandle = LiveVoiceReleaseHandle(owner, LiveVoiceChatMode.GPT_LIVE, "rel-m1-defer", deferredClient)
+                val deferReceipt = deferHandle.releaseOnce(currentOwner = { owner })
+                assertEquals(LiveVoiceReleaseOutcome.UNKNOWN, deferReceipt.outcome)
+                assertFalse(deferHandle.alreadyAttempted)
+                assertTrue(deferHandle.retryableAfterAbort)
+                deferServices.retire()
+
+                // AuthRefreshBackoffApiException before send also resets released=false.
+                val backoffHttp =
+                    OkHttpClient
+                        .Builder()
+                        .addInterceptor {
+                            throw AuthRefreshBackoffException(httpCode = 429, retryAfterMs = 10_000L)
+                        }.build()
+                val backoffClient = LiveVoiceClient(server.url("/"), backoffHttp)
+                val backoffHandle = LiveVoiceReleaseHandle(owner, LiveVoiceChatMode.GPT_LIVE, "rel-m1-backoff", backoffClient)
+                val backoffReceipt = backoffHandle.releaseOnce(currentOwner = { owner })
+                assertEquals(LiveVoiceReleaseOutcome.UNKNOWN, backoffReceipt.outcome)
+                assertFalse(backoffHandle.alreadyAttempted)
+                assertTrue(backoffHandle.retryableAfterAbort)
+                backoffHttp.dispatcher.executorService.shutdown()
+                backoffHttp.connectionPool.evictAll()
+
+                // Remote HTTP 503 after send keeps released=true and marks needsManualReleaseCheck.
+                server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"busy"}"""))
+                val unconfirmed = handle.releaseOnce(currentOwner = { owner })
+                assertEquals(LiveVoiceReleaseOutcome.UNCONFIRMED, unconfirmed.outcome)
+                assertTrue(handle.alreadyAttempted)
+                assertFalse(handle.retryableAfterAbort)
+                assertTrue(handle.needsManualReleaseCheck)
+                assertEquals(LiveVoiceReleaseOutcome.UNCONFIRMED, handle.lastOutcome)
+                assertEquals(1, server.requestCount)
+            }
+        }
 }

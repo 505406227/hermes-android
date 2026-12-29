@@ -185,6 +185,7 @@ internal data class TerminalTabSnapshot(
     val pendingConfirmId: String? = null,
     val consoleExecuting: Boolean = false,
     val consoleCancelInFlight: Boolean = false,
+    val consoleConfirmSent: Boolean = false,
     val pendingDraft: String? = null,
     val pendingDraftInFlight: Boolean = false,
     val retentionSeconds: Int,
@@ -336,6 +337,8 @@ internal fun formatTerminalSelectionForAgent(
  * Stateful ANSI/VT100/256-color/24-bit truecolor & OSC 7 CWD terminal scrollback buffer.
  * Preserves partial escape sequences across arbitrarily split WebSocket frames.
  */
+internal const val TERMINAL_MAX_LINE_COLS: Int = 4096
+
 internal class AnsiTerminalBuffer(
     private val maxScrollbackLines: Int = TERMINAL_MAX_SCROLLBACK_LINES,
 ) {
@@ -350,6 +353,8 @@ internal class AnsiTerminalBuffer(
     private var cursorCol = 0
     private var currentStyle = TerminalTextStyle()
     private val pendingEscape = StringBuilder()
+    private var dirty = true
+    private var cachedSnapshot: List<TerminalStyledLine> = emptyList()
 
     @Volatile
     var latestCwd: String? = null
@@ -370,6 +375,7 @@ internal class AnsiTerminalBuffer(
             cursorRow = 0
             cursorCol = 0
             pendingEscape.setLength(0)
+            dirty = true
         }
     }
 
@@ -415,29 +421,34 @@ internal class AnsiTerminalBuffer(
 
     fun snapshotLines(): List<TerminalStyledLine> =
         synchronized(lock) {
-            lines.mapIndexed { idx, chars ->
-                if (chars.isEmpty()) {
-                    TerminalStyledLine(idx, emptyList())
-                } else {
-                    val spans = ArrayList<TerminalStyledSpan>()
-                    var runStyle = chars[0].style
-                    val sb = StringBuilder()
-                    for (cell in chars) {
-                        if (cell.style == runStyle) {
-                            sb.append(cell.ch)
-                        } else {
-                            spans.add(TerminalStyledSpan(sb.toString(), runStyle))
-                            sb.setLength(0)
-                            runStyle = cell.style
-                            sb.append(cell.ch)
+            if (!dirty) return@synchronized cachedSnapshot
+            val snapshot =
+                lines.mapIndexed { idx, chars ->
+                    if (chars.isEmpty()) {
+                        TerminalStyledLine(idx, emptyList())
+                    } else {
+                        val spans = ArrayList<TerminalStyledSpan>()
+                        var runStyle = chars[0].style
+                        val sb = StringBuilder()
+                        for (cell in chars) {
+                            if (cell.style == runStyle) {
+                                sb.append(cell.ch)
+                            } else {
+                                spans.add(TerminalStyledSpan(sb.toString(), runStyle))
+                                sb.setLength(0)
+                                runStyle = cell.style
+                                sb.append(cell.ch)
+                            }
                         }
+                        if (sb.isNotEmpty()) {
+                            spans.add(TerminalStyledSpan(sb.toString(), runStyle))
+                        }
+                        TerminalStyledLine(idx, spans)
                     }
-                    if (sb.isNotEmpty()) {
-                        spans.add(TerminalStyledSpan(sb.toString(), runStyle))
-                    }
-                    TerminalStyledLine(idx, spans)
                 }
-            }
+            cachedSnapshot = snapshot
+            dirty = false
+            snapshot
         }
 
     fun plainTextRange(
@@ -455,33 +466,41 @@ internal class AnsiTerminalBuffer(
         }
 
     private fun writeChar(ch: Char) {
+        if (cursorCol >= TERMINAL_MAX_LINE_COLS) {
+            newLine()
+        }
         ensureRow(cursorRow)
         val row = lines[cursorRow]
-        while (row.size < cursorCol) {
+        val clampedCol = cursorCol.coerceIn(0, TERMINAL_MAX_LINE_COLS - 1)
+        while (row.size < clampedCol) {
             row.add(StyledChar(' ', TerminalTextStyle()))
         }
         val cell = StyledChar(ch, currentStyle)
-        if (cursorCol < row.size) {
-            row[cursorCol] = cell
+        if (clampedCol < row.size) {
+            row[clampedCol] = cell
         } else {
             row.add(cell)
         }
-        cursorCol++
+        cursorCol = clampedCol + 1
+        dirty = true
     }
 
     private fun newLine() {
         cursorRow++
         cursorCol = 0
         ensureRow(cursorRow)
+        dirty = true
     }
 
     private fun ensureRow(targetRow: Int) {
         while (lines.size <= targetRow) {
             lines.addLast(mutableListOf())
+            dirty = true
         }
         while (lines.size > maxScrollbackLines) {
             lines.removeFirst()
             if (cursorRow > 0) cursorRow--
+            dirty = true
         }
     }
 
@@ -571,6 +590,7 @@ internal class AnsiTerminalBuffer(
                     lines.addLast(mutableListOf())
                     cursorRow = 0
                     cursorCol = 0
+                    dirty = true
                 }
             }
             'K' -> {
@@ -578,17 +598,26 @@ internal class AnsiTerminalBuffer(
                 val row = lines[cursorRow]
                 val mode = parts.firstOrNull() ?: 0
                 when (mode) {
-                    0 -> if (cursorCol < row.size) row.subList(cursorCol, row.size).clear()
+                    0 ->
+                        if (cursorCol < row.size) {
+                            row.subList(cursorCol, row.size).clear()
+                            dirty = true
+                        }
                     1 -> {
                         val end = minOf(cursorCol + 1, row.size)
                         for (j in 0 until end) row[j] = StyledChar(' ', TerminalTextStyle())
+                        if (end > 0) dirty = true
                     }
-                    2 -> row.clear()
+                    2 ->
+                        if (row.isNotEmpty()) {
+                            row.clear()
+                            dirty = true
+                        }
                 }
             }
             'H', 'f' -> {
                 val targetRow = ((parts.getOrNull(0) ?: 1) - 1).coerceAtLeast(0)
-                val targetCol = ((parts.getOrNull(1) ?: 1) - 1).coerceAtLeast(0)
+                val targetCol = ((parts.getOrNull(1) ?: 1) - 1).coerceIn(0, TERMINAL_MAX_LINE_COLS - 1)
                 cursorRow = targetRow.coerceAtMost(maxScrollbackLines - 1)
                 cursorCol = targetCol
                 ensureRow(cursorRow)
@@ -598,9 +627,9 @@ internal class AnsiTerminalBuffer(
                 cursorRow += (parts.firstOrNull()?.coerceAtLeast(1) ?: 1)
                 ensureRow(cursorRow)
             }
-            'C' -> cursorCol += (parts.firstOrNull()?.coerceAtLeast(1) ?: 1)
+            'C' -> cursorCol = (cursorCol + (parts.firstOrNull()?.coerceAtLeast(1) ?: 1)).coerceIn(0, TERMINAL_MAX_LINE_COLS - 1)
             'D' -> cursorCol = (cursorCol - (parts.firstOrNull()?.coerceAtLeast(1) ?: 1)).coerceAtLeast(0)
-            'G' -> cursorCol = ((parts.firstOrNull() ?: 1) - 1).coerceAtLeast(0)
+            'G' -> cursorCol = ((parts.firstOrNull() ?: 1) - 1).coerceIn(0, TERMINAL_MAX_LINE_COLS - 1)
         }
     }
 
@@ -1152,6 +1181,8 @@ internal class TerminalClient(
     fun confirmConsoleCommand(
         tabId: String,
         command: String? = null,
+        expectedConfirmId: String? = null,
+        expectedCommand: String? = null,
     ): Boolean {
         val session = synchronized(lock) { sessions[tabId] } ?: return false
         if (session.mode != TerminalChannelMode.CONSOLE_EXEC) return false
@@ -1163,7 +1194,16 @@ internal class TerminalClient(
                 ) {
                     return false
                 }
+                if (expectedConfirmId != null && session.pendingConfirmId != expectedConfirmId) {
+                    return false
+                }
+                if (expectedCommand != null && session.pendingConfirmCommand != expectedCommand) {
+                    return false
+                }
                 val cmd = command ?: session.pendingConfirmCommand ?: return false
+                if (expectedCommand != null && cmd != expectedCommand) {
+                    return false
+                }
                 (session.socket ?: return false) to cmd
             }
         val sent = ws.send(JSONObject().put("type", "confirm").put("command", target).toString())
@@ -1264,6 +1304,8 @@ internal class TerminalClient(
                 } else {
                     live.intentionalClose = true
                     live.connectGeneration++
+                    live.connectJob?.cancel()
+                    live.connectJob = null
                     live.reconnectJob?.cancel()
                     live.socket?.close(1000, "terminating remote")
                     live.socket = null
@@ -1401,6 +1443,7 @@ internal class TerminalClient(
         synchronized(lock) {
             val session = sessions.remove(tabId) ?: return
             session.intentionalClose = true
+            session.connectGeneration++
             session.connectJob?.cancel()
             session.connectJob = null
             session.reconnectJob?.cancel()
@@ -1421,6 +1464,7 @@ internal class TerminalClient(
                 val copy = sessions.values.toList()
                 copy.forEach {
                     it.intentionalClose = true
+                    it.connectGeneration++
                     it.connectJob?.cancel()
                     it.connectJob = null
                     it.reconnectJob?.cancel()
@@ -1919,6 +1963,10 @@ internal class TerminalClient(
                 (evt.id == null && session.pendingConfirmCommand == cmd)
         val hadMessage = !session.pendingConfirmMessage.isNullOrBlank()
         if (!sameConfirm) {
+            if (session.pendingConfirmCommand != null || session.consoleCancelInFlight) {
+                session.buffer.append("\u001b[33m[已忽略重叠的待确认命令，请先处理当前确认]\u001b[0m\r\n")
+                return
+            }
             session.pendingConfirmCommand = cmd
             if (evt.id != null) session.pendingConfirmId = evt.id
             if (!evt.message.isNullOrBlank()) {
@@ -2075,6 +2123,7 @@ internal class TerminalClient(
                         pendingConfirmId = s.pendingConfirmId,
                         consoleExecuting = s.consoleExecuting,
                         consoleCancelInFlight = s.consoleCancelInFlight,
+                        consoleConfirmSent = s.consoleConfirmSent,
                         pendingDraft = s.consolePendingDraft,
                         pendingDraftInFlight = s.consoleInFlightDraft != null,
                         retentionSeconds = s.retentionSeconds,

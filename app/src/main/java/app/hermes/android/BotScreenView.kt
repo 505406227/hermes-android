@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -165,6 +166,7 @@ internal fun BotScreenView(
     beforeSend: () -> Unit = {},
     onRfbFrame: (ByteString) -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<BotDesktopStatus?>(null) }
     var activeViewerId by remember { mutableStateOf<String?>(null) }
@@ -194,9 +196,15 @@ internal fun BotScreenView(
     val latestViewerId by rememberUpdatedState(currentViewerId)
     val latestOnRfbFrame by rememberUpdatedState(onRfbFrame)
     val disposedFlag = remember(client) { AtomicBoolean(false) }
+    val exitReleaseSent = remember(client) { AtomicBoolean(false) }
+    val exitReleaseJob = remember(client) { AtomicReference<Job?>(null) }
+    val closeClientSent = remember(client) { AtomicBoolean(false) }
     val acquireInFlightViewerId = remember(client) { AtomicReference<String?>(null) }
+    val pendingFrameSnapshot = remember(client) { AtomicReference<RfbFramebufferSnapshot?>(null) }
+    val frameWorkerRunning = remember(client) { AtomicBoolean(false) }
 
     fun disconnectStream() {
+        pendingFrameSnapshot.set(null)
         streamSession?.close()
         streamSession = null
         streamConnected = false
@@ -206,19 +214,29 @@ internal fun BotScreenView(
     }
 
     fun releaseLeaseAndDisconnectOnExit(closeClient: Boolean = false) {
-        if (closeClient) disposedFlag.set(true)
-        val inFlightViewer = acquireInFlightViewerId.getAndSet(null)
-        val held = latestHoldingControl
-        val viewer = if (held) latestViewerId else inFlightViewer
-        activeViewerId = null
-        disconnectStream()
-        botScreenTeardownScope.launch {
-            if (!viewer.isNullOrBlank()) {
-                runCatching { client.releaseLease(viewerId = viewer, force = false) }
+        disposedFlag.set(true)
+        val shouldRelease = exitReleaseSent.compareAndSet(false, true)
+        val shouldClose = closeClient && closeClientSent.compareAndSet(false, true)
+        if (!shouldRelease && !shouldClose) return
+        val inFlightViewer = if (shouldRelease) acquireInFlightViewerId.getAndSet(null) else null
+        val viewer = if (shouldRelease) (if (latestHoldingControl) latestViewerId else inFlightViewer) else null
+        if (shouldRelease) {
+            activeViewerId = null
+            disconnectStream()
+        }
+        val priorReleaseJob = if (shouldClose && !shouldRelease) exitReleaseJob.get() else null
+        val job =
+            botScreenTeardownScope.launch {
+                if (shouldRelease && !viewer.isNullOrBlank()) {
+                    runCatching { client.releaseLease(viewerId = viewer, force = false) }
+                }
+                if (shouldClose) {
+                    priorReleaseJob?.join()
+                    runCatching { client.close() }
+                }
             }
-            if (closeClient) {
-                runCatching { client.close() }
-            }
+        if (shouldRelease) {
+            exitReleaseJob.set(job)
         }
     }
 
@@ -318,22 +336,41 @@ internal fun BotScreenView(
                         }
 
                         override fun onFramebuffer(snapshot: RfbFramebufferSnapshot) {
-                            scope.launch {
-                                if (streamSession !== createdSession) return@launch
-                                val bitmap =
-                                    withContext(Dispatchers.Default) {
-                                        Bitmap
-                                            .createBitmap(
-                                                snapshot.argbPixels,
-                                                snapshot.width,
-                                                snapshot.height,
-                                                Bitmap.Config.ARGB_8888,
-                                            ).asImageBitmap()
+                            fun startDrain() {
+                                if (!frameWorkerRunning.compareAndSet(false, true)) return
+                                scope.launch {
+                                    try {
+                                        while (true) {
+                                            val nextSnapshot = pendingFrameSnapshot.getAndSet(null) ?: break
+                                            if (streamSession !== createdSession) break
+                                            val bitmap =
+                                                withContext(Dispatchers.Default) {
+                                                    Bitmap.createBitmap(
+                                                        nextSnapshot.argbPixels,
+                                                        nextSnapshot.width,
+                                                        nextSnapshot.height,
+                                                        Bitmap.Config.ARGB_8888,
+                                                    )
+                                                }
+                                            if (streamSession !== createdSession || pendingFrameSnapshot.get() != null) {
+                                                withContext(Dispatchers.Default) {
+                                                    if (!bitmap.isRecycled) bitmap.recycle()
+                                                }
+                                                continue
+                                            }
+                                            liveDimensions = nextSnapshot.width to nextSnapshot.height
+                                            liveBitmap = bitmap.asImageBitmap()
+                                        }
+                                    } finally {
+                                        frameWorkerRunning.set(false)
+                                        if (pendingFrameSnapshot.get() != null && streamSession === createdSession) {
+                                            startDrain()
+                                        }
                                     }
-                                if (streamSession !== createdSession) return@launch
-                                liveDimensions = snapshot.width to snapshot.height
-                                liveBitmap = bitmap
+                                }
                             }
+                            pendingFrameSnapshot.set(snapshot)
+                            startDrain()
                         }
 
                         override fun onRfbFrame(bytes: ByteString) {
@@ -367,15 +404,16 @@ internal fun BotScreenView(
                             scope.launch {
                                 if (streamSession !== createdSession) return@launch
                                 val heldAtFailure = latestHoldingControl
+                                pendingFrameSnapshot.set(null)
                                 streamConnected = false
                                 rfbReady = false
                                 streamSession = null
-                                error = message
-                                if (heldAtFailure) {
-                                    releaseOwnLeaseOnStreamFailure(client, grant.viewerId, beforeSend)?.let { next ->
-                                        status = next
-                                    } ?: refreshStatus()
-                                }
+                                error =
+                                    if (heldAtFailure) {
+                                        "$message（已保留人工控制租约，请重连画面或主动交还给 Agent）"
+                                    } else {
+                                        message
+                                    }
                             }
                         }
                     },
@@ -649,7 +687,10 @@ internal fun BotScreenView(
                                 error = null
                                 notice = null
                                 scope.launch {
+                                    var freshViewerId: String? = null
                                     var acquiredViewerId: String? = null
+                                    var acquireSucceeded = false
+                                    var acquireDefinitivelyFailed = false
                                     try {
                                         if (client.rpcConnectionGeneration != viewerRpcGen) {
                                             activeViewerId = null
@@ -657,11 +698,13 @@ internal fun BotScreenView(
                                         client.requireStreamReady()
                                         val freshGrant = client.observe(viewerId = activeViewerId, beforeSend = beforeSend)
                                         if (disposedFlag.get()) return@launch
+                                        freshViewerId = freshGrant.viewerId
                                         activeViewerId = freshGrant.viewerId
                                         viewerRpcGen = client.rpcConnectionGeneration
                                         acquireInFlightViewerId.set(freshGrant.viewerId)
                                         val nextLease = client.acquireLease(freshGrant.viewerId, beforeSend = beforeSend)
                                         acquiredViewerId = freshGrant.viewerId
+                                        acquireSucceeded = true
                                         if (disposedFlag.get()) {
                                             withContext(NonCancellable) {
                                                 runCatching { client.releaseLease(viewerId = freshGrant.viewerId, force = false) }
@@ -693,14 +736,44 @@ internal fun BotScreenView(
                                         }
                                         throw cancelled
                                     } catch (e: Exception) {
-                                        if (disposedFlag.get() && acquiredViewerId != null) {
-                                            withContext(NonCancellable) {
-                                                runCatching { client.releaseLease(viewerId = acquiredViewerId, force = false) }
+                                        val apiErr = e as? ApiException
+                                        var reconciledAcquired = false
+                                        val uncertain =
+                                            apiErr == null ||
+                                                apiErr.maybeAccepted ||
+                                                apiErr.httpCode == 0 ||
+                                                apiErr.httpCode in setOf(408, 500, 502, 503, 504)
+                                        if (disposedFlag.get()) {
+                                            val releaseTarget = acquiredViewerId ?: freshViewerId?.takeIf { uncertain }
+                                            if (releaseTarget != null) {
+                                                withContext(NonCancellable) {
+                                                    runCatching { client.releaseLease(viewerId = releaseTarget, force = false) }
+                                                }
                                             }
+                                        } else if (uncertain && freshViewerId != null && acquiredViewerId == null) {
+                                            val reconciled =
+                                                withContext(NonCancellable) {
+                                                    runCatching { client.fetchStatus(beforeSend) }.getOrNull()
+                                                }
+                                            if (reconciled != null) {
+                                                status = reconciled
+                                                if (reconciled.lease.isHeldByViewer(freshViewerId)) {
+                                                    acquireInFlightViewerId.compareAndSet(freshViewerId, null)
+                                                    reconciledAcquired = true
+                                                    error = null
+                                                    notice = "已确认接管桌面控制权（Agent 已暂停操作）"
+                                                }
+                                            }
+                                        } else if (!uncertain) {
+                                            acquireDefinitivelyFailed = true
                                         }
-                                        error = e.message ?: "无法接管桌面控制权"
+                                        if (!reconciledAcquired) {
+                                            error = e.message ?: "无法接管桌面控制权"
+                                        }
                                     } finally {
-                                        acquireInFlightViewerId.set(null)
+                                        if (freshViewerId != null && (acquireSucceeded || acquireDefinitivelyFailed)) {
+                                            acquireInFlightViewerId.compareAndSet(freshViewerId, null)
+                                        }
                                         busy = false
                                     }
                                 }

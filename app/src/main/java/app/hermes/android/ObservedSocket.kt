@@ -1,12 +1,12 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -123,7 +123,7 @@ internal fun OkHttpClient.openObservedSocket(
                 response: Response?,
             ) {
                 if (stopped.compareAndSet(false, true)) {
-                    if (t is NativeWriteGuardAbortedException) {
+                    if (t.isLocalSocketAbort()) {
                         attempt.abandon()
                     } else {
                         attempt.socketFailed(t, response, opened.get())
@@ -134,15 +134,28 @@ internal fun OkHttpClient.openObservedSocket(
         }
     return try {
         tracked(newWebSocket(request, callbacks))
-    } catch (failure: IOException) {
-        if (failure is NativeWriteGuardAbortedException) {
-            attempt.abandon()
-        } else {
-            transportIssue(failure)?.let { attempt.failure(it) }
+    } catch (failure: Throwable) {
+        if (stopped.compareAndSet(false, true)) {
+            if (failure.isLocalSocketAbort()) {
+                attempt.abandon()
+            } else {
+                val issue = transportIssue(failure)
+                if (issue != null) attempt.failure(issue) else attempt.abandon()
+            }
         }
         throw failure
     }
 }
+
+private fun Throwable.isLocalSocketAbort(): Boolean =
+    this is CancellationException ||
+        this is NativeWriteGuardAbortedException ||
+        this is DeferredServiceReadIOException ||
+        this is AuthRefreshBackoffIOException ||
+        this is AuthRefreshBackoffException ||
+        this is AuthRefreshBackoffApiException ||
+        this is ServiceReadDeferred ||
+        this is RpcActionDeferred
 
 internal fun liveVoiceService(engine: LiveVoiceChatMode): ServiceId =
     when (engine) {

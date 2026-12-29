@@ -13,6 +13,61 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+private val uncertainSubmitRpcCodes = setOf(408, 500, 502, 503, 504, 5001, -32603)
+private val uncertainSubmitRpcReasons =
+    setOf(
+        "timeout",
+        "gateway_timeout",
+        "internal_error",
+        "storage_unavailable",
+        "service_unavailable",
+        "runtime_draining",
+        "unknown_execution",
+        "profile_unavailable",
+        "runtime_coordination_required",
+        "overloaded",
+        "admission_conflict",
+        "admission_started",
+    )
+private val definitePreAdmissionRpcCodes =
+    setOf(401, 403, 429, 4401, 4403, 4429, 4003, 4004, -32700, -32600, -32601, -32602)
+private val definitePreAdmissionRpcReasons =
+    setOf(
+        "invalid_params",
+        "not_found",
+        "permission_denied",
+        "unauthorized",
+        "unauthenticated",
+        "auth_required",
+        "token_expired",
+        "session_expired",
+        "profile_mismatch",
+        "profile_not_found",
+        "session_busy",
+        "queue_full",
+        "revision_conflict",
+        "stale_generation",
+        "rate_limited",
+        "rate_limit",
+        "too_many_requests",
+        "unknown_method",
+        "method_not_found",
+        "unsupported_control",
+        "command_unavailable",
+        "steer_unavailable",
+        "execution_not_ready",
+        "session_idle",
+        "compacted",
+    )
+
+internal fun NativeGatewayRpcException.isDefinitePreAdmissionRejection(): Boolean {
+    val normalizedReason = reason.trim().lowercase()
+    if (code in uncertainSubmitRpcCodes || normalizedReason in uncertainSubmitRpcReasons) {
+        return false
+    }
+    return code in definitePreAdmissionRpcCodes || normalizedReason in definitePreAdmissionRpcReasons
+}
+
 /** 丢失进程后从提交前的位置重播，因为流式内容只存在于内存。 */
 internal data class NativeCheckpoint(
     val epoch: String = "",
@@ -663,7 +718,12 @@ internal class NativeTurnStream(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
-                            if (error is ApiException && error.httpCode == 401) throw error
+                            if (error is AuthRefreshBackoffApiException ||
+                                error is ServiceReadDeferred ||
+                                (error is ApiException && error.httpCode == 401)
+                            ) {
+                                throw error
+                            }
                             throw ReferenceUnavailable()
                         }
                     }
@@ -727,7 +787,9 @@ internal class NativeTurnStream(
                         // contradictory authority receipt. The caller may only look it up.
                         throw NativeTurnUnconfirmed()
                     } catch (error: Exception) {
-                        if (error is NativeGatewayRpcException || (error is ApiException && !error.maybeAccepted)) {
+                        if ((error is NativeGatewayRpcException && error.isDefinitePreAdmissionRejection()) ||
+                            (error is ApiException && !error.maybeAccepted)
+                        ) {
                             save(prepared)
                         }
                         throw error
@@ -887,7 +949,9 @@ internal class NativeTurnStream(
                     beforeSend = ::verifyTarget,
                 )
             } catch (error: Exception) {
-                if (error is NativeGatewayRpcException || (error is ApiException && !error.maybeAccepted)) {
+                if ((error is NativeGatewayRpcException && error.isDefinitePreAdmissionRejection()) ||
+                    (error is ApiException && !error.maybeAccepted)
+                ) {
                     save(checkpoint)
                     throw error
                 }

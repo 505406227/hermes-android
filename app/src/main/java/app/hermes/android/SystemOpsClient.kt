@@ -519,7 +519,7 @@ internal class SystemOpsClient(
 
     suspend fun startGateway(profile: String? = null): SpawnedActionReceipt {
         val url = withProfile(endpoint("/api/gateway/start"), profile)
-        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true))
+        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true), isWrite = true)
         return parseActionReceipt(obj, defaultName = "gateway-start")
     }
 
@@ -529,13 +529,14 @@ internal class SystemOpsClient(
     ): SpawnedActionReceipt {
         val builder = endpoint("/api/gateway/stop").newBuilder().addQueryParameter("interrupt", interrupt.toString())
         if (!profile.isNullOrBlank()) builder.addQueryParameter("profile", profile.trim())
-        val obj = parseStrictObject(executeString(Request.Builder().url(builder.build()).post(OneShotRequestBody()), isWrite = true))
+        val raw = executeString(Request.Builder().url(builder.build()).post(OneShotRequestBody()), isWrite = true)
+        val obj = parseStrictObject(raw, isWrite = true)
         return parseActionReceipt(obj, defaultName = "gateway-stop")
     }
 
     suspend fun restartGateway(profile: String? = null): SpawnedActionReceipt {
         val url = withProfile(endpoint("/api/gateway/restart"), profile)
-        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true))
+        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true), isWrite = true)
         return parseActionReceipt(obj, defaultName = "gateway-restart")
     }
 
@@ -543,7 +544,7 @@ internal class SystemOpsClient(
         require(action == "drain" || action == "cancel") { "action must be drain or cancel" }
         val payload = JSONObject().put("action", action)
         val req = Request.Builder().url(endpoint("/api/gateway/drain")).post(oneShotJson(payload))
-        val obj = parseStrictObject(executeString(req, isWrite = true))
+        val obj = parseStrictObject(executeString(req, isWrite = true), isWrite = true)
         return obj.optBoolean("ok", true)
     }
 
@@ -559,12 +560,57 @@ internal class SystemOpsClient(
         val cleanProfile = profile?.trim()?.takeIf(String::isNotEmpty)
         val healthTarget = services?.rest("/api/health", "GET")
         val statusTarget = services?.rest("/api/status", "GET", cleanProfile)
+
+        fun serverDelayMs(): Long {
+            val owner = services ?: return 0L
+            val healthDelay =
+                if (healthTarget != null && owner.isServerDelayed(healthTarget)) {
+                    owner.remainingRetryAfterMs(healthTarget) ?: 0L
+                } else {
+                    0L
+                }
+            val statusDelay =
+                if (statusTarget != null && owner.isServerDelayed(statusTarget)) {
+                    owner.remainingRetryAfterMs(statusTarget) ?: 0L
+                } else {
+                    0L
+                }
+            return maxOf(healthDelay, statusDelay)
+        }
+        val safePollMs = pollIntervalMs.coerceAtLeast(0L)
+        val maxSingleWaitMs = maxOf(60_000L, safePollMs)
+        val maxTotalWaitMs = maxOf(120_000L, maxAttempts.coerceAtLeast(1).toLong().coerceAtMost(3_600L) * safePollMs)
+        var totalWaitMs = 0L
+
+        fun waitExceededFailure(delayMs: Long): GatewayRecoveryState.Failed {
+            val message =
+                if (delayMs > 0L) {
+                    val waitSeconds = ((delayMs + 999L) / 1_000L).coerceAtLeast(1L)
+                    "服务要求约 $waitSeconds 秒后再试，已暂停自动等待恢复"
+                } else {
+                    "等待 Hermes 恢复已超出上限，请稍后手动刷新状态"
+                }
+            return GatewayRecoveryState.Failed(message)
+        }
         onState(GatewayRecoveryState.Restarting)
         for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
             onState(GatewayRecoveryState.WaitingForHealth(attempt))
-            if (services != null && statusTarget != null && services.isServerDelayed(statusTarget)) {
-                if (attempt < maxAttempts && pollIntervalMs > 0L) {
-                    delay(pollIntervalMs)
+            val delayBefore = serverDelayMs()
+            if (delayBefore > maxSingleWaitMs) {
+                val failed = waitExceededFailure(delayBefore)
+                onState(failed)
+                return failed
+            }
+            if (delayBefore > 0L) {
+                if (attempt < maxAttempts) {
+                    val waitMs = maxOf(safePollMs, delayBefore)
+                    if (totalWaitMs + waitMs > maxTotalWaitMs) {
+                        val failed = waitExceededFailure(delayBefore)
+                        onState(failed)
+                        return failed
+                    }
+                    totalWaitMs += waitMs
+                    delay(waitMs)
                 }
                 continue
             }
@@ -576,6 +622,14 @@ internal class SystemOpsClient(
                     getHealth()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (backoff: AuthRefreshBackoffException) {
+                    val failed = GatewayRecoveryState.Failed(backoff.message ?: "Hermes 暂时无法续期登录，请稍后重试")
+                    onState(failed)
+                    return failed
+                } catch (backoff: AuthRefreshBackoffApiException) {
+                    val failed = GatewayRecoveryState.Failed(backoff.message ?: "Hermes 暂时无法续期登录，请稍后重试")
+                    onState(failed)
+                    return failed
                 } catch (err: ApiException) {
                     if (err.httpCode == 401 || err.httpCode == 403) {
                         val failed = GatewayRecoveryState.Failed("登录态已失效或权限不足，请重新认证")
@@ -595,6 +649,14 @@ internal class SystemOpsClient(
                         getStatus(cleanProfile)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (backoff: AuthRefreshBackoffException) {
+                        val failed = GatewayRecoveryState.Failed(backoff.message ?: "Hermes 暂时无法续期登录，请稍后重试")
+                        onState(failed)
+                        return failed
+                    } catch (backoff: AuthRefreshBackoffApiException) {
+                        val failed = GatewayRecoveryState.Failed(backoff.message ?: "Hermes 暂时无法续期登录，请稍后重试")
+                        onState(failed)
+                        return failed
                     } catch (err: ApiException) {
                         if (err.httpCode == 401 || err.httpCode == 403) {
                             val failed = GatewayRecoveryState.Failed("登录态已失效或权限不足，请重新认证")
@@ -611,8 +673,23 @@ internal class SystemOpsClient(
                     return recovered
                 }
             }
-            if (attempt < maxAttempts && pollIntervalMs > 0L) {
-                delay(pollIntervalMs)
+            val delayAfter = serverDelayMs()
+            if (delayAfter > maxSingleWaitMs) {
+                val failed = waitExceededFailure(delayAfter)
+                onState(failed)
+                return failed
+            }
+            if (attempt < maxAttempts) {
+                val nextDelay = maxOf(safePollMs, delayAfter)
+                if (nextDelay > 0L) {
+                    if (totalWaitMs + nextDelay > maxTotalWaitMs) {
+                        val failed = waitExceededFailure(delayAfter)
+                        onState(failed)
+                        return failed
+                    }
+                    totalWaitMs += nextDelay
+                    delay(nextDelay)
+                }
             }
         }
         val timedOut = GatewayRecoveryState.TimedOut("等待 Hermes 重启恢复超时，请手动刷新状态")
@@ -622,13 +699,13 @@ internal class SystemOpsClient(
 
     suspend fun runDoctor(profile: String? = null): SpawnedActionReceipt {
         val url = withProfile(endpoint("/api/ops/doctor"), profile)
-        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true))
+        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true), isWrite = true)
         return parseActionReceipt(obj, defaultName = "doctor")
     }
 
     suspend fun runSecurityAudit(profile: String? = null): SpawnedActionReceipt {
         val url = withProfile(endpoint("/api/ops/security-audit"), profile)
-        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true))
+        val obj = parseStrictObject(executeString(Request.Builder().url(url).post(OneShotRequestBody()), isWrite = true), isWrite = true)
         return parseActionReceipt(obj, defaultName = "security-audit")
     }
 
@@ -675,7 +752,7 @@ internal class SystemOpsClient(
         val payload = JSONObject().put("routines_paused", routinesPaused)
         if (!output.isNullOrBlank()) payload.put("output", output.trim())
         val req = Request.Builder().url(url).post(oneShotJson(payload))
-        val obj = parseStrictObject(executeString(req, isWrite = true))
+        val obj = parseStrictObject(executeString(req, isWrite = true), isWrite = true)
         return parseActionReceipt(obj, defaultName = "backup")
     }
 
@@ -714,9 +791,20 @@ internal class SystemOpsClient(
                 // before returning so destination is never closed concurrently with an active write.
                 runInterruptible(Dispatchers.IO) {
                     ownerJob.ensureActive()
-                    call.execute().use { resp ->
+                    call.executeUnwrappingDeferred().use { resp ->
                         if (!resp.isSuccessful) {
-                            throw ApiException(httpMessage(resp.code), httpCode = resp.code)
+                            val retryAfter =
+                                if (resp.code == 429 || resp.code == 503) {
+                                    dateAdjustedRetryAfterHeader(resp.header("Retry-After"), resp.header("Date"))
+                                } else {
+                                    null
+                                }
+                            throw ApiException(
+                                httpMessage(resp.code),
+                                httpCode = resp.code,
+                                retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                                retryAfterHeader = retryAfter,
+                            )
                         }
                         val expectedLen = resp.body.contentLength()
                         if (expectedLen > MAX_BACKUP_DOWNLOAD_BYTES) {
@@ -823,6 +911,8 @@ internal class SystemOpsClient(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (backoff: AuthRefreshBackoffException) {
+                throw backoff
             } catch (e: IOException) {
                 if (!ownerJob.isActive) throw CancellationException("下载备份已取消", e)
                 throw ApiException("下载备份失败", retryable = true)
@@ -1050,7 +1140,7 @@ internal class SystemOpsClient(
                 .put("keep_host", keepHost)
                 .put("request_key", requestKey)
         val req = Request.Builder().url(url).post(oneShotJson(payload))
-        val obj = parseStrictObject(executeString(req, isWrite = true))
+        val obj = parseStrictObject(executeString(req, isWrite = true), isWrite = true)
         return parseActionReceipt(obj, defaultName = "import")
     }
 
@@ -1077,7 +1167,7 @@ internal class SystemOpsClient(
                 .build()
         val url = withProfile(endpoint("/api/ops/import-upload"), profile)
         val req = Request.Builder().url(url).post(OneShotMultipartBody(multipart))
-        val obj = parseStrictObject(executeString(req, isWrite = true))
+        val obj = parseStrictObject(executeString(req, isWrite = true), isWrite = true)
         return parseActionReceipt(obj, defaultName = "import")
     }
 
@@ -1099,7 +1189,7 @@ internal class SystemOpsClient(
                 .put("nous_consent", true)
                 .put("lines", lines.coerceIn(10, 2000))
         val req = Request.Builder().url(url).post(oneShotJson(payload))
-        val obj = parseStrictObject(executeString(req, isWrite = true))
+        val obj = parseStrictObject(executeString(req, isWrite = true), isWrite = true)
         return parseDebugShareOutcome(obj)
     }
 
@@ -1199,13 +1289,32 @@ internal class SystemOpsClient(
                 }
             },
         ) { resp ->
+            val uncertainWrite =
+                isWrite &&
+                    (
+                        resp.code in 200..299 ||
+                            resp.code == 408 ||
+                            (resp.code in 500..599 && resp.code != 501)
+                    )
+            val retryAfter =
+                if (resp.code == 429 || resp.code == 503) {
+                    dateAdjustedRetryAfterHeader(resp.header("Retry-After"), resp.header("Date"))
+                } else {
+                    null
+                }
             try {
                 val source = resp.body.source()
                 val tooLarge =
                     resp.body.contentLength() > MAX_SYSTEM_OPS_HTTP_BYTES ||
                         source.request(MAX_SYSTEM_OPS_HTTP_BYTES + 1)
                 if (tooLarge) {
-                    throw ApiException("响应数据超过 4 MiB 上限", 503, retryable = true)
+                    throw ApiException(
+                        "响应数据超过 4 MiB 上限",
+                        503,
+                        retryable = !isWrite,
+                        maybeAccepted = uncertainWrite,
+                        retryAfterHeader = retryAfter,
+                    )
                 }
                 val text =
                     Charsets.UTF_8
@@ -1217,7 +1326,9 @@ internal class SystemOpsClient(
                     throw ApiException(
                         detail?.takeIf { it.isNotBlank() } ?: httpMessage(resp.code),
                         httpCode = resp.code,
-                        retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                        retryable = resp.code == 429 || (!isWrite && resp.code in 500..599 && resp.code != 501),
+                        maybeAccepted = isWrite && (resp.code == 408 || (resp.code in 500..599 && resp.code != 501)),
+                        retryAfterHeader = retryAfter,
                     )
                 }
                 text
@@ -1230,13 +1341,19 @@ internal class SystemOpsClient(
                 }
                 when (err) {
                     is ApiException -> throw err
-                    is CharacterCodingException -> throw ApiException("响应编码无效", 502)
+                    is CharacterCodingException ->
+                        throw ApiException(
+                            "响应编码无效",
+                            502,
+                            retryable = !isWrite,
+                            maybeAccepted = uncertainWrite,
+                        )
                     is IOException ->
                         throw ApiException(
                             "读取响应失败",
                             503,
                             retryable = !isWrite,
-                            maybeAccepted = isWrite,
+                            maybeAccepted = uncertainWrite,
                         )
                     else -> throw err
                 }
@@ -1251,16 +1368,34 @@ internal class SystemOpsClient(
             .take(500)
     }
 
-    private fun parseStrictObject(raw: String): JSONObject =
+    private fun parseStrictObject(
+        raw: String,
+        isWrite: Boolean = false,
+    ): JSONObject =
         try {
             StrictJsonReader(raw).read() as? JSONObject
-                ?: throw ApiException("服务器返回的数据格式无效", 502)
+                ?: throw ApiException(
+                    "服务器返回的数据格式无效",
+                    502,
+                    retryable = !isWrite,
+                    maybeAccepted = isWrite,
+                )
         } catch (err: ApiException) {
             throw err
         } catch (_: JSONException) {
-            throw ApiException("服务器返回的数据格式无效", 502)
+            throw ApiException(
+                "服务器返回的数据格式无效",
+                502,
+                retryable = !isWrite,
+                maybeAccepted = isWrite,
+            )
         } catch (_: IllegalArgumentException) {
-            throw ApiException("服务器返回的数据格式无效", 502)
+            throw ApiException(
+                "服务器返回的数据格式无效",
+                502,
+                retryable = !isWrite,
+                maybeAccepted = isWrite,
+            )
         }
 
     private fun extractFastApiDetail(raw: String): String? =

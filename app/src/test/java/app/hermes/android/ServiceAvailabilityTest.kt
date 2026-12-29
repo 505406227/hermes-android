@@ -351,4 +351,30 @@ class ServiceAvailabilityTest {
         assertEquals(ServiceStatus.UNKNOWN, local.state(expiring).status)
         local.retire()
     }
+
+    @Test
+    fun routeEpochChangeStillPublishesServerDelayAndRouteIndependentIssuesOnly() {
+        val transient = services.begin(phone)
+        val delayed = services.begin(directory)
+        val authFail = services.begin(services.rest("/api/config"))
+        routes.value = wifi.transition(wifi.copy(kind = RouteKind.MOBILE), true)
+
+        transient.failure(ServiceIssue.TIMEOUT)
+        assertEquals(ServiceStatus.UNKNOWN, services.state(phone).status)
+
+        delayed.failure(ServiceIssue.SERVER, 90_000L)
+        assertEquals(ServiceIssue.SERVER, services.state(directory).issue)
+        assertEquals(90_000L, services.state(directory).retryAtMs)
+        assertFalse(services.mayRead(directory, manual = true))
+
+        val configTarget = services.rest("/api/config")
+        authFail.failure(ServiceIssue.AUTHENTICATION)
+        assertEquals(ServiceIssue.AUTHENTICATION, services.state(configTarget).issue)
+
+        // Plain SERVER without explicit Retry-After still drops on route change.
+        val plainServer = services.begin(phone)
+        routes.value = routes.value.transition(wifi, true)
+        plainServer.failure(ServiceIssue.SERVER)
+        assertEquals(ServiceStatus.UNKNOWN, services.state(phone).status)
+    }
 }

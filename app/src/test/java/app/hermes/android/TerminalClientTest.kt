@@ -771,19 +771,18 @@ class TerminalClientTest {
                     wsRef.get()?.send(
                         """{"type":"confirm_required","id":"t2","command":"gateway restart","message":"确认重启"}""",
                     )
-                    withTimeout(3_000L) {
-                        while (client.tabs.value
-                                .firstOrNull { it.tabId == consoleTabId }
-                                ?.pendingConfirmId != "t2"
-                        ) {
-                            delay(10L)
-                        }
-                    }
-                    assertEquals(
-                        "echo next",
+                    // Overlapping confirm_required must not overwrite active prompt t1 (D7-H6).
+                    delay(60L)
+                    val afterOverlap =
                         client.tabs.value
                             .firstOrNull { it.tabId == consoleTabId }
-                            ?.pendingDraft,
+                    assertEquals("t1", afterOverlap?.pendingConfirmId)
+                    assertEquals("echo next", afterOverlap?.pendingDraft)
+                    assertTrue(
+                        afterOverlap
+                            ?.lines
+                            .orEmpty()
+                            .any { it.plainText.contains("已忽略重叠的待确认命令") },
                     )
                 } finally {
                     client.closeAll()
@@ -792,6 +791,147 @@ class TerminalClientTest {
                     http.dispatcher.executorService.shutdown()
                     http.connectionPool.evictAll()
                 }
+            }
+        }
+
+    @Test
+    fun ansiBufferCapsColsCachesCleanSnapshotsAndTabDraftsRoundTrip() {
+        val buf = AnsiTerminalBuffer(maxScrollbackLines = 20)
+        buf.append("a".repeat(TERMINAL_MAX_LINE_COLS + 10))
+        val first = buf.snapshotLines()
+        val cached = buf.snapshotLines()
+        assertTrue(first === cached)
+        assertEquals(2, first.size)
+        assertEquals(TERMINAL_MAX_LINE_COLS, first[0].plainText.length)
+        assertEquals(10, first[1].plainText.length)
+
+        // Clamped CSI column move cannot expand row beyond TERMINAL_MAX_LINE_COLS.
+        buf.append("\u001b[999999G!")
+        val after = buf.snapshotLines()
+        assertFalse(first === after)
+        assertTrue(after.all { it.plainText.length <= TERMINAL_MAX_LINE_COLS })
+
+        val drafts =
+            mapOf(
+                "tab-a" to TerminalTabDraftState("ls -la", "ls -la", 2, 1, 4),
+                "tab-b" to TerminalTabDraftState("pwd", null, -1, null, null),
+            )
+        val decoded = decodeTerminalTabDrafts(encodeTerminalTabDrafts(drafts))
+        assertEquals(drafts, decoded)
+    }
+
+    @Test
+    fun confirmConsoleVerifiesExpectedIdAndCommandAndPreservesActiveConfirmation() =
+        runBlocking {
+            val serverSockets = mutableListOf<WebSocket>()
+            val sentFrames = mutableListOf<String>()
+            val server =
+                MockWebServer().apply {
+                    dispatcher =
+                        object : Dispatcher() {
+                            override fun dispatch(request: RecordedRequest): MockResponse =
+                                when (request.path) {
+                                    "/api/auth/ws-ticket" -> MockResponse().setBody("""{"ticket":"tk-confirm"}""")
+                                    else ->
+                                        MockResponse().withWebSocketUpgrade(
+                                            object : WebSocketListener() {
+                                                override fun onOpen(
+                                                    webSocket: WebSocket,
+                                                    response: Response,
+                                                ) {
+                                                    synchronized(serverSockets) { serverSockets += webSocket }
+                                                    webSocket.send("""{"type":"ready","profile":"dev"}""")
+                                                }
+
+                                                override fun onMessage(
+                                                    webSocket: WebSocket,
+                                                    text: String,
+                                                ) {
+                                                    synchronized(sentFrames) { sentFrames += text }
+                                                }
+                                            },
+                                        )
+                                }
+                        }
+                }
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val trust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            server.useHttps(serverKeys.sslSocketFactory(), false)
+            server.start(loopback, 0)
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                        },
+                    ).build()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val origin =
+                server
+                    .url("/")
+                    .newBuilder()
+                    .host("localhost")
+                    .build()
+            val client = TerminalClient(origin, http, scope = scope)
+            try {
+                val tabId = client.openTab(mode = TerminalChannelMode.CONSOLE_EXEC, profile = "dev")
+                withTimeout(5_000L) {
+                    while (client.tabs.value
+                            .single { it.tabId == tabId }
+                            .connectionState != TerminalConnectionState.CONNECTED
+                    ) {
+                        delay(15)
+                    }
+                }
+                val ws = synchronized(serverSockets) { serverSockets.single() }
+                ws.send("""{"type":"confirm_required","id":"c-1","command":"rm -rf /tmp/a","message":"first"}""")
+                withTimeout(5_000L) {
+                    while (client.tabs.value
+                            .single { it.tabId == tabId }
+                            .pendingConfirmId != "c-1"
+                    ) {
+                        delay(15)
+                    }
+                }
+                // Distinct confirm_required must NOT overwrite active unconfirmed prompt.
+                ws.send("""{"type":"confirm_required","id":"c-2","command":"reboot","message":"second"}""")
+                delay(60)
+                val snap = client.tabs.value.single { it.tabId == tabId }
+                assertEquals("c-1", snap.pendingConfirmId)
+                assertEquals("rm -rf /tmp/a", snap.pendingConfirmCommand)
+
+                // Mismatched expectedConfirmId or expectedCommand is rejected without sending.
+                assertFalse(client.confirmConsoleCommand(tabId, expectedConfirmId = "c-2", expectedCommand = "rm -rf /tmp/a"))
+                assertFalse(client.confirmConsoleCommand(tabId, expectedConfirmId = "c-1", expectedCommand = "reboot"))
+                assertTrue(synchronized(sentFrames) { sentFrames.isEmpty() })
+
+                // Exact match sends once and exposes consoleConfirmSent.
+                assertTrue(client.confirmConsoleCommand(tabId, expectedConfirmId = "c-1", expectedCommand = "rm -rf /tmp/a"))
+                assertTrue(
+                    client.tabs.value
+                        .single { it.tabId == tabId }
+                        .consoleConfirmSent,
+                )
+                withTimeout(3_000L) {
+                    while (synchronized(sentFrames) { sentFrames.count { it.contains("\"type\":\"confirm\"") } } < 1) {
+                        delay(15)
+                    }
+                }
+                assertEquals(1, synchronized(sentFrames) { sentFrames.count { it.contains("\"type\":\"confirm\"") } })
+            } finally {
+                client.closeAll()
+                synchronized(serverSockets) {
+                    serverSockets.forEach { it.close(1000, "done") }
+                }
+                scope.cancel()
+                http.dispatcher.executorService.shutdown()
+                http.connectionPool.evictAll()
+                server.shutdown()
             }
         }
 }

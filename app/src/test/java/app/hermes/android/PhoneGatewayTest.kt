@@ -4,6 +4,10 @@ import app.hermes.android.gateway.AccountProvider
 import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.gateway.Provider
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -223,6 +227,37 @@ class PhoneGatewayTest {
             assertEquals(nextAddress, "", customized.active)
             assertEquals(nextAddress, "自定义", customized.label)
             assertEquals(nextAddress, "local-llm", customized.model)
+        }
+    }
+
+    @Test
+    fun bodylessDeleteIsNeverRetriedAfter503WithZeroRetryAfter() {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(503)
+                    .setHeader("Retry-After", "0")
+                    .setBody("unavailable"),
+            )
+            val client =
+                OkHttpClient
+                    .Builder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .retryOnConnectionFailure(false)
+                    .addInterceptor { chain -> chain.proceed(tagPhoneWriteAttempt(chain.request())) }
+                    .addNetworkInterceptor { chain ->
+                        verifyPhoneWriteAttempt(chain.request())
+                        chain.proceed(chain.request())
+                    }.build()
+            val req =
+                Request
+                    .Builder()
+                    .url(server.url("/api/mcp/servers/docs"))
+                    .delete()
+                    .build()
+            assertThrows(IOException::class.java) { client.newCall(req).execute().close() }
+            assertEquals(1, server.requestCount)
         }
     }
 }

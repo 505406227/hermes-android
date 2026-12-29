@@ -754,4 +754,119 @@ class VaultAndConfigTest {
             webhookRuntimeLabel(base, runtimeError = "timeout")?.first,
         )
     }
+
+    @Test
+    fun executeJsonMarksWriteUncertainAndValidatesEnvKeysRedactionAndWebhookReceipts() =
+        runTest {
+            withVaultConfigClient { server, client, _ ->
+                // 1. Write 408 and 500 mark maybeAccepted=true, retryable=false; 501 marks both false.
+                server.enqueue(MockResponse().setResponseCode(408).setBody("""{"detail":"timeout"}"""))
+                val err408 = runCatching { client.setEnvVar("VALID_KEY", "real-value-1") }.exceptionOrNull() as ApiException
+                assertEquals(408, err408.httpCode)
+                assertTrue(err408.maybeAccepted)
+                assertFalse(err408.retryable)
+
+                server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"boom"}"""))
+                val err500 = runCatching { client.setEnvVar("VALID_KEY", "real-value-1") }.exceptionOrNull() as ApiException
+                assertEquals(500, err500.httpCode)
+                assertTrue(err500.maybeAccepted)
+                assertFalse(err500.retryable)
+
+                server.enqueue(MockResponse().setResponseCode(501).setBody("""{"detail":"nope"}"""))
+                val err501 = runCatching { client.setEnvVar("VALID_KEY", "real-value-1") }.exceptionOrNull() as ApiException
+                assertEquals(501, err501.httpCode)
+                assertFalse(err501.maybeAccepted)
+                assertFalse(err501.retryable)
+
+                // 2. Write socket disconnect / IO error marks maybeAccepted=true, retryable=false.
+                server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
+                val ioErr = runCatching { client.setEnvVar("VALID_KEY", "real-value-1") }.exceptionOrNull() as ApiException
+                assertTrue(ioErr.maybeAccepted)
+                assertFalse(ioErr.retryable)
+
+                // 3. Invalid UTF-8 & blank 2xx GET fail closed.
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBody(okio.Buffer().write(byteArrayOf(0xFF.toByte(), 0xFE.toByte()))),
+                )
+                val utf8Err = runCatching { client.listEnvVars() }.exceptionOrNull() as ApiException
+                assertEquals(502, utf8Err.httpCode)
+                assertTrue(utf8Err.retryable)
+                assertFalse(utf8Err.maybeAccepted)
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("   "))
+                val blankGetErr = runCatching { client.listEnvVars() }.exceptionOrNull() as ApiException
+                assertEquals(502, blankGetErr.httpCode)
+                assertTrue(blankGetErr.retryable)
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("   "))
+                val blankWriteErr = runCatching { client.setEnvVar("VALID_KEY", "real-value-1") }.exceptionOrNull() as ApiException
+                assertEquals(502, blankWriteErr.httpCode)
+                assertFalse(blankWriteErr.retryable)
+                assertTrue(blankWriteErr.maybeAccepted)
+
+                // 4. listEnvVars filters invalid env var keys (including padded whitespace) on both map and array shapes.
+                assertFalse(isValidEnvVarKey(" GOOD_KEY "))
+                assertFalse(isValidEnvVarKey("GOOD_KEY\n"))
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{
+                          "GOOD_KEY": {"is_set": true, "redacted_value": "ab••••yz", "is_password": true},
+                          " GOOD_KEY ": {"is_set": true, "redacted_value": "padded"},
+                          "BAD-KEY": {"is_set": true, "redacted_value": "no"},
+                          "1STARTS_DIGIT": {"is_set": true, "redacted_value": "no"}
+                        }""",
+                    ),
+                )
+                assertEquals(listOf("GOOD_KEY"), client.listEnvVars().map { it.key })
+
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"vars":[
+                          {"key":"ARRAY_GOOD","is_set":true,"redacted_value":"x"},
+                          {"key":"bad key!","is_set":true,"redacted_value":"y"}
+                        ]}""",
+                    ),
+                )
+                assertEquals(listOf("ARRAY_GOOD"), client.listEnvVars().map { it.key })
+
+                // 5. setEnvVar rejects redacted previews locally with zero HTTP requests.
+                val countBefore = server.requestCount
+                for (redacted in listOf("sk-••••99", "1234...5678", "1234***abcd", "«redacted:1»", "\${OPENAI_API_KEY}")) {
+                    try {
+                        client.setEnvVar("OPENAI_API_KEY", redacted)
+                        fail("Expected redacted preview rejection for $redacted")
+                    } catch (_: IllegalArgumentException) {
+                        // expected
+                    }
+                }
+                assertEquals(countBefore, server.requestCount)
+
+                // 6. setWebhooksEnabled requires ok == true and platform == "webhook".
+                for (badBody in listOf(
+                    """{"platform":"webhook"}""",
+                    """{"ok":false,"platform":"webhook"}""",
+                    """{"ok":true}""",
+                    """{"ok":true,"platform":"telegram"}""",
+                )) {
+                    server.enqueue(MockResponse().setBody(badBody))
+                    val err = runCatching { client.setWebhooksEnabled(true) }.exceptionOrNull() as ApiException
+                    assertEquals(502, err.httpCode)
+                    assertFalse(err.retryable)
+                    assertTrue("Expected maybeAccepted for $badBody", err.maybeAccepted)
+                }
+
+                // 7. setWebhookRouteEnabled and deleteWebhookRoute mark unconfirmed receipts maybeAccepted=true.
+                server.enqueue(MockResponse().setBody("""{"ok":false,"detail":"locked"}"""))
+                val toggleErr = runCatching { client.setWebhookRouteEnabled("ci-alerts", true) }.exceptionOrNull() as ApiException
+                assertFalse(toggleErr.retryable)
+                assertTrue(toggleErr.maybeAccepted)
+
+                server.enqueue(MockResponse().setBody("""{"ok":false,"detail":"busy"}"""))
+                val delErr = runCatching { client.deleteWebhookRoute("ci-alerts") }.exceptionOrNull() as ApiException
+                assertFalse(delErr.retryable)
+                assertTrue(delErr.maybeAccepted)
+            }
+        }
 }

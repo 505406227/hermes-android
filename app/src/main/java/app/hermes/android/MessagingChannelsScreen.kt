@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -29,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -65,18 +67,24 @@ internal fun MessagingChannelsScreen(
     beforeWrite: () -> Unit = {},
 ) {
     SelfAppControlGuard.ProtectScreen()
+    ProtectSetupSecrets(active = true)
+    SecureDialogWindowEffect()
     val scope = rememberCoroutineScope()
-    var snapshot by remember { mutableStateOf<MessagingPlatformsSnapshot?>(null) }
-    var pairing by remember { mutableStateOf<PairingSnapshot?>(null) }
-    var relay by remember { mutableStateOf<RelayLinksSnapshot?>(null) }
+    var snapshot by remember(profile) { mutableStateOf<MessagingPlatformsSnapshot?>(null) }
+    var pairing by remember(profile) { mutableStateOf<PairingSnapshot?>(null) }
+    var pairingError by remember(profile) { mutableStateOf<String?>(null) }
+    var relay by remember(profile) { mutableStateOf<RelayLinksSnapshot?>(null) }
+    var relayError by remember(profile) { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var banner by remember { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedTabName by rememberSaveable { mutableStateOf(ChannelFilterTab.ALL.name) }
     var selectedPlatformId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showTelegramQuickSetup by rememberSaveable { mutableStateOf(false) }
-    var showWhatsAppQuickSetup by rememberSaveable { mutableStateOf(false) }
+    var showTelegramQuickSetup by rememberSaveable(profile) { mutableStateOf(false) }
+    var showWhatsAppQuickSetup by rememberSaveable(profile) { mutableStateOf(false) }
+    var telegramPendingApplyIds by rememberSaveable(profile, stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
+    var whatsAppPendingApplyIds by rememberSaveable(profile, stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
     var installingCatalogName by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
 
@@ -87,22 +95,22 @@ internal fun MessagingChannelsScreen(
         error = null
         try {
             snapshot = client.getPlatforms(profile)
-            pairing =
-                try {
-                    client.getPairing(profile)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-            relay =
-                try {
-                    client.getRelayLinks()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
+            try {
+                pairing = client.getPairing(profile)
+                pairingError = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                pairingError = failure.message ?: "无法读取配对列表"
+            }
+            try {
+                relay = client.getRelayLinks()
+                relayError = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                relayError = failure.message ?: "无法读取中继绑定状态"
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -119,17 +127,20 @@ internal fun MessagingChannelsScreen(
     // Stat-cheap signature polling matching upstream Desktop/Dashboard behavior.
     LaunchedEffect(client, profile, snapshot?.signature) {
         val currentSig = snapshot?.signature?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+        var nextDelayMs = 8_000L
         while (isActive) {
-            delay(8_000L)
+            delay(nextDelayMs)
             val nextSig =
                 try {
                     client.getPlatformsSignature(profile)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                    null
+                } catch (failure: Exception) {
+                    nextDelayMs = resolveOnboardingPollRetryDelayMs(failure, defaultMs = 8_000L)
+                    continue
                 }
-            if (!nextSig.isNullOrBlank() && nextSig != currentSig) {
+            nextDelayMs = 8_000L
+            if (nextSig.isNotBlank() && nextSig != currentSig) {
                 revision++
                 break
             }
@@ -151,238 +162,216 @@ internal fun MessagingChannelsScreen(
                 revision++
             },
         )
-        if (showTelegramQuickSetup) {
-            TelegramQuickSetupSheet(
-                client = client,
-                profile = profile,
-                beforeWrite = beforeWrite,
-                onDismiss = { showTelegramQuickSetup = false },
-                onCompleted = {
-                    banner = "Telegram 快速配置已完成"
-                    revision++
-                },
-            )
-        }
-        if (showWhatsAppQuickSetup) {
-            WhatsAppQuickSetupSheet(
-                client = client,
-                profile = profile,
-                beforeWrite = beforeWrite,
-                onDismiss = { showWhatsAppQuickSetup = false },
-                onCompleted = {
-                    banner = "WhatsApp 扫码绑定已完成"
-                    revision++
-                },
-            )
-        }
-        return
-    }
+    } else {
+        val pendingPairingCount = pairing?.pending?.size ?: 0
 
-    val pendingPairingCount = pairing?.pending?.size ?: 0
-
-    ProfileSettingsLayout(
-        title = "消息渠道",
-        onBack = onBack,
-        refreshing = refreshing,
-        onRefresh = { revision++ },
-    ) {
-        banner?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
-        error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-
-        // Quick Setup bar
-        SettingsSectionHeader("快速向导")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ProfileSettingsLayout(
+            title = "消息渠道",
+            onBack = onBack,
+            refreshing = refreshing,
+            onRefresh = { revision++ },
         ) {
-            HermesButton(
-                text = "Telegram 快速配置",
-                leadingIcon = AppIconName.Sparkle,
-                style = HermesButtonStyle.Primary,
-                onClick = { showTelegramQuickSetup = true },
-                modifier = Modifier.testTag("channels-telegram-quick-setup"),
-            )
-            HermesButton(
-                text = "WhatsApp 扫码绑定",
-                leadingIcon = AppIconName.Share,
-                style = HermesButtonStyle.Tonal,
-                onClick = { showWhatsAppQuickSetup = true },
-                modifier = Modifier.testTag("channels-whatsapp-quick-setup"),
-            )
-        }
+            banner?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+            error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
-        val searchFocus = LocalFocusManager.current
-        CatalogSearchBar(
-            query = query,
-            onQueryChange = { query = it },
-            placeholder = "搜索 Telegram、飞书、微信、Discord、邮件...",
-            inputModifier = Modifier.testTag("channels-search"),
-            onSearch = { searchFocus.clearFocus() },
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            ChannelFilterTab.entries.forEach { tab ->
-                val count =
-                    when (tab) {
-                        ChannelFilterTab.ALL -> (snapshot?.platforms?.size ?: 0) + (snapshot?.availableCatalog?.size ?: 0)
-                        ChannelFilterTab.ENABLED -> snapshot?.platforms?.count { it.enabled } ?: 0
-                        ChannelFilterTab.BUNDLED -> snapshot?.platforms?.size ?: 0
-                        ChannelFilterTab.CATALOG -> snapshot?.availableCatalog?.size ?: 0
-                        ChannelFilterTab.PAIRING_RELAY -> pendingPairingCount
-                    }.takeIf { it > 0 }
-                HermesFilterChip(
-                    label = tab.label,
-                    selected = tab == selectedTab,
-                    count = count,
-                    onClick = { selectedTabName = tab.name },
+            // Quick Setup bar
+            SettingsSectionHeader("快速向导")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                HermesButton(
+                    text = "Telegram 快速配置",
+                    leadingIcon = AppIconName.Sparkle,
+                    style = HermesButtonStyle.Primary,
+                    onClick = { showTelegramQuickSetup = true },
+                    modifier = Modifier.testTag("channels-telegram-quick-setup"),
+                )
+                HermesButton(
+                    text = "WhatsApp 扫码绑定",
+                    leadingIcon = AppIconName.Share,
+                    style = HermesButtonStyle.Tonal,
+                    onClick = { showWhatsAppQuickSetup = true },
+                    modifier = Modifier.testTag("channels-whatsapp-quick-setup"),
                 )
             }
-        }
 
-        val current = snapshot
-        if (current == null && refreshing) {
-            HermesShimmerList(count = 4, lines = 2)
-            return@ProfileSettingsLayout
-        }
-
-        if (selectedTab == ChannelFilterTab.PAIRING_RELAY) {
-            MessagingPairingAndRelaySection(
-                client = client,
-                profile = profile,
-                pairing = pairing,
-                relay = relay,
-                onChanged = { msg ->
-                    banner = msg
-                    revision++
-                },
-                onError = { error = it },
+            val searchFocus = LocalFocusManager.current
+            CatalogSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = "搜索 Telegram、飞书、微信、Discord、邮件...",
+                inputModifier = Modifier.testTag("channels-search"),
+                onSearch = { searchFocus.clearFocus() },
             )
-            return@ProfileSettingsLayout
-        }
 
-        val q = query.trim()
-        val platforms =
-            current?.platforms.orEmpty().filter { item ->
-                val matchesTab =
-                    when (selectedTab) {
-                        ChannelFilterTab.ENABLED -> item.enabled
-                        ChannelFilterTab.CATALOG -> false
-                        else -> true
-                    }
-                val matchesQuery =
-                    q.isEmpty() ||
-                        item.id.contains(q, true) ||
-                        item.name.contains(q, true) ||
-                        item.displayTitle.contains(q, true) ||
-                        item.description.contains(q, true)
-                matchesTab && matchesQuery
-            }
-
-        if (platforms.isNotEmpty()) {
-            SettingsSectionHeader("已安装与内置渠道 (${platforms.size})")
-            SettingsSegmentedGroup {
-                platforms.forEachIndexed { index, item ->
-                    val (badgeText, badgeTone) = channelStateBadge(item)
-                    HermesListRow(
-                        title = item.displayTitle,
-                        subtitle =
-                            listOfNotNull(
-                                if (item.relayFronted) "团队网关共享 Bot" else null,
-                                item.errorMessage?.takeIf(String::isNotBlank),
-                                item.description.takeIf(String::isNotBlank),
-                            ).joinToString(" · ").ifBlank { null },
-                        modifier = Modifier.hermesSegmentedCard(index, platforms.size).testTag("channel-row-${item.id}"),
-                        icon = if (item.id == "email") AppIconName.Inbox else AppIconName.Cloud,
-                        trailingContent = {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                HermesTonalBadge(text = badgeText, tone = badgeTone, tabular = false)
-                                AppIcon(AppIconName.ChevronRight, size = 16.dp)
-                            }
-                        },
-                        onClick = { selectedPlatformId = item.id },
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ChannelFilterTab.entries.forEach { tab ->
+                    val count =
+                        when (tab) {
+                            ChannelFilterTab.ALL -> (snapshot?.platforms?.size ?: 0) + (snapshot?.availableCatalog?.size ?: 0)
+                            ChannelFilterTab.ENABLED -> snapshot?.platforms?.count { it.enabled } ?: 0
+                            ChannelFilterTab.BUNDLED -> snapshot?.platforms?.size ?: 0
+                            ChannelFilterTab.CATALOG -> snapshot?.availableCatalog?.size ?: 0
+                            ChannelFilterTab.PAIRING_RELAY -> pendingPairingCount
+                        }.takeIf { it > 0 }
+                    HermesFilterChip(
+                        label = tab.label,
+                        selected = tab == selectedTab,
+                        count = count,
+                        onClick = { selectedTabName = tab.name },
                     )
                 }
             }
-        }
 
-        val catalogItems =
-            current?.availableCatalog.orEmpty().filter { item ->
-                val matchesTab = selectedTab in setOf(ChannelFilterTab.ALL, ChannelFilterTab.CATALOG)
-                val matchesQuery =
-                    q.isEmpty() ||
-                        item.name.contains(q, true) ||
-                        item.title.contains(q, true) ||
-                        item.displayTitle.contains(q, true) ||
-                        item.summary.contains(q, true)
-                matchesTab && matchesQuery
+            val current = snapshot
+            if (current == null && refreshing) {
+                HermesShimmerList(count = 4, lines = 2)
+                return@ProfileSettingsLayout
             }
 
-        if (catalogItems.isNotEmpty()) {
-            SettingsSectionHeader("可扩展渠道插件（飞书 / 微信 / 企业微信 / 钉钉等）")
-            SettingsSegmentedGroup {
-                catalogItems.forEachIndexed { index, item ->
-                    val installing = installingCatalogName == item.name
-                    HermesListRow(
-                        title = item.displayTitle,
-                        subtitle =
-                            listOfNotNull(
-                                item.summary.takeIf(String::isNotBlank),
-                                if (!item.canInstall) item.blockedReason.ifBlank { "当前服务端禁用了自动安装：${item.installCommand}" } else null,
-                            ).joinToString("\n").ifBlank { null },
-                        modifier = Modifier.hermesSegmentedCard(index, catalogItems.size).testTag("catalog-row-${item.name}"),
-                        icon = AppIconName.Download,
-                        trailingContent = {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (item.badge.isNotBlank()) {
-                                    HermesTonalBadge(
-                                        text = if (item.badge == "official") "官方" else "已验证",
-                                        tone = HermesBadgeTone.Secondary,
-                                        tabular = false,
+            if (selectedTab == ChannelFilterTab.PAIRING_RELAY) {
+                MessagingPairingAndRelaySection(
+                    client = client,
+                    profile = profile,
+                    pairing = pairing,
+                    pairingError = pairingError,
+                    relay = relay,
+                    relayError = relayError,
+                    onChanged = { msg ->
+                        banner = msg
+                        revision++
+                    },
+                    onError = { error = it },
+                )
+                return@ProfileSettingsLayout
+            }
+
+            val q = query.trim()
+            val platforms =
+                current?.platforms.orEmpty().filter { item ->
+                    val matchesTab =
+                        when (selectedTab) {
+                            ChannelFilterTab.ENABLED -> item.enabled
+                            ChannelFilterTab.CATALOG -> false
+                            else -> true
+                        }
+                    val matchesQuery =
+                        q.isEmpty() ||
+                            item.id.contains(q, true) ||
+                            item.name.contains(q, true) ||
+                            item.displayTitle.contains(q, true) ||
+                            item.description.contains(q, true)
+                    matchesTab && matchesQuery
+                }
+
+            if (platforms.isNotEmpty()) {
+                SettingsSectionHeader("已安装与内置渠道 (${platforms.size})")
+                SettingsSegmentedGroup {
+                    platforms.forEachIndexed { index, item ->
+                        val (badgeText, badgeTone) = channelStateBadge(item)
+                        HermesListRow(
+                            title = item.displayTitle,
+                            subtitle =
+                                listOfNotNull(
+                                    if (item.relayFronted) "团队网关共享 Bot" else null,
+                                    item.errorMessage?.takeIf(String::isNotBlank),
+                                    item.description.takeIf(String::isNotBlank),
+                                ).joinToString(" · ").ifBlank { null },
+                            modifier = Modifier.hermesSegmentedCard(index, platforms.size).testTag("channel-row-${item.id}"),
+                            icon = if (item.id == "email") AppIconName.Inbox else AppIconName.Cloud,
+                            trailingContent = {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    HermesTonalBadge(text = badgeText, tone = badgeTone, tabular = false)
+                                    AppIcon(AppIconName.ChevronRight, size = 16.dp)
+                                }
+                            },
+                            onClick = { selectedPlatformId = item.id },
+                        )
+                    }
+                }
+            }
+
+            val catalogItems =
+                current?.availableCatalog.orEmpty().filter { item ->
+                    val matchesTab = selectedTab in setOf(ChannelFilterTab.ALL, ChannelFilterTab.CATALOG)
+                    val matchesQuery =
+                        q.isEmpty() ||
+                            item.name.contains(q, true) ||
+                            item.title.contains(q, true) ||
+                            item.displayTitle.contains(q, true) ||
+                            item.summary.contains(q, true)
+                    matchesTab && matchesQuery
+                }
+
+            if (catalogItems.isNotEmpty()) {
+                SettingsSectionHeader("可扩展渠道插件（飞书 / 微信 / 企业微信 / 钉钉等）")
+                SettingsSegmentedGroup {
+                    catalogItems.forEachIndexed { index, item ->
+                        val installing = installingCatalogName == item.name
+                        HermesListRow(
+                            title = item.displayTitle,
+                            subtitle =
+                                listOfNotNull(
+                                    item.summary.takeIf(String::isNotBlank),
+                                    if (!item.canInstall) item.blockedReason.ifBlank { "当前服务端禁用了自动安装：${item.installCommand}" } else null,
+                                ).joinToString("\n").ifBlank { null },
+                            modifier = Modifier.hermesSegmentedCard(index, catalogItems.size).testTag("catalog-row-${item.name}"),
+                            icon = AppIconName.Download,
+                            trailingContent = {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (item.badge.isNotBlank()) {
+                                        HermesTonalBadge(
+                                            text = if (item.badge == "official") "官方" else "已验证",
+                                            tone = HermesBadgeTone.Secondary,
+                                            tabular = false,
+                                        )
+                                    }
+                                    HermesButton(
+                                        text = if (installing) "安装中" else "安装",
+                                        style = HermesButtonStyle.Tonal,
+                                        enabled = item.canInstall && installingCatalogName == null,
+                                        onClick = {
+                                            if (!item.canInstall || installingCatalogName != null) return@HermesButton
+                                            installingCatalogName = item.name
+                                            error = null
+                                            scope.launch {
+                                                try {
+                                                    val res = client.installCatalogPlatform(item.name, profile)
+                                                    if (res.ok) {
+                                                        banner =
+                                                            if (res.restartRequired) {
+                                                                "已安装 ${item.displayTitle}，重启 Hermes 后即可配置"
+                                                            } else {
+                                                                "已安装并启用 ${item.displayTitle}"
+                                                            }
+                                                        revision++
+                                                    } else {
+                                                        error = res.detail ?: res.reason ?: "安装失败：${res.installCommand.orEmpty()}"
+                                                    }
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (failure: Exception) {
+                                                    error = failure.message ?: "安装渠道插件失败"
+                                                } finally {
+                                                    installingCatalogName = null
+                                                }
+                                            }
+                                        },
                                     )
                                 }
-                                HermesButton(
-                                    text = if (installing) "安装中" else "安装",
-                                    style = HermesButtonStyle.Tonal,
-                                    enabled = item.canInstall && installingCatalogName == null,
-                                    onClick = {
-                                        installingCatalogName = item.name
-                                        error = null
-                                        scope.launch {
-                                            try {
-                                                val res = client.installCatalogPlatform(item.name, profile)
-                                                if (res.ok) {
-                                                    banner =
-                                                        if (res.restartRequired) {
-                                                            "已安装 ${item.displayTitle}，重启 Hermes 后即可配置"
-                                                        } else {
-                                                            "已安装并启用 ${item.displayTitle}"
-                                                        }
-                                                    revision++
-                                                } else {
-                                                    error = res.detail ?: res.reason ?: "安装失败：${res.installCommand.orEmpty()}"
-                                                }
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (failure: Exception) {
-                                                error = failure.message ?: "安装渠道插件失败"
-                                            } finally {
-                                                installingCatalogName = null
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -393,6 +382,8 @@ internal fun MessagingChannelsScreen(
             client = client,
             profile = profile,
             beforeWrite = beforeWrite,
+            pendingApplyPairingIds = telegramPendingApplyIds,
+            onPendingApplyPairingIdsChange = { telegramPendingApplyIds = it },
             onDismiss = { showTelegramQuickSetup = false },
             onCompleted = {
                 banner = "Telegram 快速配置已完成"
@@ -405,6 +396,8 @@ internal fun MessagingChannelsScreen(
             client = client,
             profile = profile,
             beforeWrite = beforeWrite,
+            pendingApplyPairingIds = whatsAppPendingApplyIds,
+            onPendingApplyPairingIdsChange = { whatsAppPendingApplyIds = it },
             onDismiss = { showWhatsAppQuickSetup = false },
             onCompleted = {
                 banner = "WhatsApp 扫码绑定已完成"
@@ -539,6 +532,8 @@ private fun MessagingPlatformDetailScreen(
     onUpdated: (String) -> Unit,
     beforeWrite: () -> Unit = {},
 ) {
+    ProtectSetupSecrets(active = true)
+    SecureDialogWindowEffect()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var enabled by remember(platform.id) { mutableStateOf(platform.enabled) }
@@ -600,6 +595,7 @@ private fun MessagingPlatformDetailScreen(
     var saveFeedback by remember { mutableStateOf<String?>(null) }
 
     fun saveChannelConfig() {
+        if (busy) return
         val (envUpdates, clearList) =
             computeMessagingChannelEnvDiff(
                 fields = platform.envVars,
@@ -872,6 +868,7 @@ private fun MessagingPlatformDetailScreen(
                 enabled = !busy,
                 modifier = Modifier.weight(1f).testTag("channel-test-btn"),
                 onClick = {
+                    if (busy) return@HermesButton
                     busy = true
                     error = null
                     scope.launch {
@@ -894,7 +891,11 @@ private fun MessagingPlatformDetailScreen(
                 text = "查看官方配置说明",
                 style = HermesButtonStyle.Text,
                 leadingIcon = AppIconName.Browser,
-                onClick = { openExternalDeepLink(context, docsUrl) },
+                onClick = {
+                    if (!openExternalDocsUrl(context, docsUrl)) {
+                        error = "无法打开官方配置说明链接，请检查链接地址或浏览器设置"
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -940,6 +941,12 @@ private fun EnvVarFieldRow(
             },
             singleLine = !field.isList,
             visualTransformation = if (field.isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions =
+                if (field.isPassword) {
+                    KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                } else {
+                    KeyboardOptions.Default
+                },
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
@@ -972,7 +979,9 @@ private fun MessagingPairingAndRelaySection(
     client: MessagingChannelsClient,
     profile: String?,
     pairing: PairingSnapshot?,
+    pairingError: String?,
     relay: RelayLinksSnapshot?,
+    relayError: String?,
     onChanged: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
@@ -980,10 +989,18 @@ private fun MessagingPairingAndRelaySection(
     var manualPlatform by rememberSaveable { mutableStateOf("telegram") }
     var manualCode by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var confirmRevoke by remember { mutableStateOf<PairingApprovedUser?>(null) }
-    var activeRelayCode by remember { mutableStateOf<RelayLinkCodeResult?>(null) }
+    var confirmClearPending by remember(profile) { mutableStateOf(false) }
+    var confirmRevoke by remember(profile) { mutableStateOf<PairingApprovedUser?>(null) }
+    var confirmUnlinkRelay by remember(profile) { mutableStateOf<RelayLinkedAccount?>(null) }
+    var activeRelayCode by remember(profile) { mutableStateOf<RelayLinkCodeResult?>(null) }
 
     SettingsSectionHeader("待审批配对请求 (${pairing?.pending?.size ?: 0})")
+    pairingError?.let {
+        SettingsNoticeCard(
+            text = if (pairing != null) "刷新配对列表失败（已保留上次数据）：$it" else "读取配对列表失败：$it",
+            tone = if (pairing != null) HermesBadgeTone.Warning else HermesBadgeTone.Danger,
+        )
+    }
     if (pairing?.pending.isNullOrEmpty()) {
         Text("暂无待审批的配对请求", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
@@ -999,6 +1016,7 @@ private fun MessagingPairingAndRelaySection(
                             style = HermesButtonStyle.Primary,
                             enabled = !busy,
                             onClick = {
+                                if (busy) return@HermesButton
                                 busy = true
                                 scope.launch {
                                     try {
@@ -1034,21 +1052,7 @@ private fun MessagingPairingAndRelaySection(
             style = HermesButtonStyle.Text,
             destructive = true,
             enabled = !busy,
-            onClick = {
-                busy = true
-                scope.launch {
-                    try {
-                        val cleared = client.clearPendingPairing(profile)
-                        onChanged("已清空 $cleared 条待审批请求")
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (ex: Exception) {
-                        onError(ex.message ?: "清空待审批失败")
-                    } finally {
-                        busy = false
-                    }
-                }
-            },
+            onClick = { if (!busy) confirmClearPending = true },
         )
     }
 
@@ -1076,6 +1080,7 @@ private fun MessagingPairingAndRelaySection(
             text = "批准",
             enabled = !busy && manualPlatform.isNotBlank() && manualCode.isNotBlank(),
             onClick = {
+                if (busy || manualPlatform.isBlank() || manualCode.isBlank()) return@HermesButton
                 busy = true
                 scope.launch {
                     try {
@@ -1123,15 +1128,21 @@ private fun MessagingPairingAndRelaySection(
         }
     }
 
-    if (relay != null && relay.platforms.isNotEmpty()) {
+    if (!relayError.isNullOrBlank() || (relay != null && relay.platforms.isNotEmpty())) {
         SettingsSectionHeader("团队网关中继绑定 (Relay)")
+        relayError?.let {
+            SettingsNoticeCard(
+                text = if (relay != null) "刷新中继绑定失败（已保留上次数据）：$it" else "读取中继绑定失败：$it",
+                tone = if (relay != null) HermesBadgeTone.Warning else HermesBadgeTone.Danger,
+            )
+        }
         activeRelayCode?.let { issued ->
             SettingsNoticeCard(
                 text = "请在 ${issued.platform} 中向共享 Bot 发送：${issued.command}",
                 tone = HermesBadgeTone.Primary,
             )
         }
-        relay.platforms.forEach { rp ->
+        relay?.platforms.orEmpty().forEach { rp ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1144,6 +1155,7 @@ private fun MessagingPairingAndRelaySection(
                         style = HermesButtonStyle.Tonal,
                         enabled = !busy,
                         onClick = {
+                            if (busy) return@HermesButton
                             busy = true
                             scope.launch {
                                 try {
@@ -1169,27 +1181,40 @@ private fun MessagingPairingAndRelaySection(
                                 style = HermesButtonStyle.Text,
                                 destructive = true,
                                 enabled = !busy,
-                                onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        try {
-                                            client.unlinkRelayAccount(acc.platform, acc.platformUserId)
-                                            onChanged("已解绑 ${acc.platform} 账号")
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
-                                        } catch (ex: Exception) {
-                                            onError(ex.message ?: "解绑失败")
-                                        } finally {
-                                            busy = false
-                                        }
-                                    }
-                                },
+                                onClick = { if (!busy) confirmUnlinkRelay = acc },
                             )
                         },
                     )
                 }
             }
         }
+    }
+
+    if (confirmClearPending) {
+        SettingsConfirmDialog(
+            title = "清空全部待审批请求？",
+            impact = "将移除当前全部 ${pairing?.pending?.size ?: 0} 条待审批配对请求，用户需重新发起配对。",
+            confirmLabel = "确认清空",
+            destructive = true,
+            onDismiss = { confirmClearPending = false },
+            onConfirm = {
+                if (busy) return@SettingsConfirmDialog
+                confirmClearPending = false
+                busy = true
+                scope.launch {
+                    try {
+                        val cleared = client.clearPendingPairing(profile)
+                        onChanged("已清空 $cleared 条待审批请求")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (ex: Exception) {
+                        onError(ex.message ?: "清空待审批失败")
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        )
     }
 
     confirmRevoke?.let { user ->
@@ -1200,16 +1225,52 @@ private fun MessagingPairingAndRelaySection(
             destructive = true,
             onDismiss = { confirmRevoke = null },
             onConfirm = {
+                if (busy) return@SettingsConfirmDialog
                 confirmRevoke = null
                 busy = true
                 scope.launch {
                     try {
-                        client.revokePairing(user.platform, user.userId, profile = profile)
-                        onChanged("已撤销 ${user.userId} 的配对授权")
+                        val revoked = client.revokePairing(user.platform, user.userId, profile = profile)
+                        if (!revoked) {
+                            onError("服务端未确认撤销 ${user.userId} 的配对授权，请刷新核对")
+                        } else {
+                            onChanged("已撤销 ${user.userId} 的配对授权")
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (ex: Exception) {
                         onError(ex.message ?: "撤销授权失败")
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        )
+    }
+
+    confirmUnlinkRelay?.let { acc ->
+        SettingsConfirmDialog(
+            title = "解绑中继账号？",
+            impact = "将解除 ${acc.platform} 账号 ${acc.displayName}（${acc.platformUserId}）与团队网关的绑定。",
+            confirmLabel = "确认解绑",
+            destructive = true,
+            onDismiss = { confirmUnlinkRelay = null },
+            onConfirm = {
+                if (busy) return@SettingsConfirmDialog
+                confirmUnlinkRelay = null
+                busy = true
+                scope.launch {
+                    try {
+                        val unlinked = client.unlinkRelayAccount(acc.platform, acc.platformUserId)
+                        if (!unlinked) {
+                            onError("服务端未确认解绑 ${acc.platform} 账号，请刷新核对")
+                        } else {
+                            onChanged("已解绑 ${acc.platform} 账号")
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (ex: Exception) {
+                        onError(ex.message ?: "解绑失败")
                     } finally {
                         busy = false
                     }

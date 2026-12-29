@@ -246,7 +246,15 @@ internal class GitOperationException(
     httpCode: Int,
     val errorCode: String? = null,
     retryable: Boolean = false,
-) : ApiException(message, httpCode = httpCode, retryable = retryable)
+    maybeAccepted: Boolean = false,
+    retryAfterHeader: String? = null,
+) : ApiException(
+        message = message,
+        httpCode = httpCode,
+        retryable = retryable,
+        maybeAccepted = maybeAccepted,
+        retryAfterHeader = retryAfterHeader,
+    )
 
 /**
  * Full client for Hermes v1.0.8 `/api/git/{op}` (all 22 endpoints) plus repo discovery
@@ -595,9 +603,9 @@ internal class GitClient(
                 .url(endpoint("/api/git/worktree/add"))
                 .tagGitServiceScope(path)
                 .post(OneShotRequestBody(payload.toString().toByteArray(Charsets.UTF_8), gitJsonMediaType))
-        val (statusCode, body) = executeRawRequest(req, isWrite = true)
-        if (statusCode == 507) {
-            val detail = runCatching { parseStrictObject(body).optJSONObject("detail") }.getOrNull()
+        val raw = executeRawRequest(req, isWrite = true)
+        if (raw.code == 507) {
+            val detail = runCatching { parseStrictObject(raw.body).optJSONObject("detail") }.getOrNull()
             val rawMessage = detail?.optNonEmptyString("message") ?: "磁盘可用空间不足，无法创建工作树"
             return GitWorktreeAddResult.LowDisk(
                 message = sanitizeGitErrorText(rawMessage),
@@ -608,10 +616,16 @@ internal class GitClient(
                         ?: detail?.nativeInteger("requiredBytes"),
             )
         }
-        if (statusCode !in 200..299) {
-            throw buildGitError(statusCode, body)
+        if (raw.code !in 200..299) {
+            throw buildGitError(
+                code = raw.code,
+                body = raw.body,
+                isWrite = true,
+                retryAfterHeader = raw.retryAfterHeader,
+                dateHeader = raw.dateHeader,
+            )
         }
-        val obj = parseStrictObject(body, isWrite = true)
+        val obj = parseStrictObject(raw.body, isWrite = true)
         return GitWorktreeAddResult.Created(
             path = (obj.opt("path") as? String).orEmpty(),
             branch = (obj.opt("branch") as? String).orEmpty(),
@@ -759,19 +773,34 @@ internal class GitClient(
         return parseStrictObject(executeRequest(req, isWrite = isWrite), isWrite = isWrite)
     }
 
+    private data class RawGitResponse(
+        val code: Int,
+        val body: String,
+        val retryAfterHeader: String? = null,
+        val dateHeader: String? = null,
+    )
+
     private suspend fun executeRequest(
         builder: Request.Builder,
         isWrite: Boolean = false,
     ): String {
-        val (code, body) = executeRawRequest(builder, isWrite = isWrite)
-        if (code !in 200..299) throw buildGitError(code, body)
-        return body
+        val raw = executeRawRequest(builder, isWrite = isWrite)
+        if (raw.code !in 200..299) {
+            throw buildGitError(
+                code = raw.code,
+                body = raw.body,
+                isWrite = isWrite,
+                retryAfterHeader = raw.retryAfterHeader,
+                dateHeader = raw.dateHeader,
+            )
+        }
+        return raw.body
     }
 
     private suspend fun executeRawRequest(
         builder: Request.Builder,
         isWrite: Boolean = false,
-    ): Pair<Int, String> {
+    ): RawGitResponse {
         val guard = if (isWrite) writeGuard else readGuard
         guard?.verify?.invoke()
         val reqBuilder =
@@ -811,7 +840,12 @@ internal class GitClient(
                         .newDecoder()
                         .decode(ByteBuffer.wrap(source.readByteArray()))
                         .toString()
-                resp.code to text
+                RawGitResponse(
+                    code = resp.code,
+                    body = text,
+                    retryAfterHeader = resp.header("Retry-After"),
+                    dateHeader = resp.header("Date"),
+                )
             } catch (err: Exception) {
                 when (err) {
                     is ApiException -> throw err
@@ -852,6 +886,9 @@ internal class GitClient(
     private fun buildGitError(
         code: Int,
         body: String,
+        isWrite: Boolean = false,
+        retryAfterHeader: String? = null,
+        dateHeader: String? = null,
     ): GitOperationException {
         var detailMsg: String? = null
         var errorCode: String? = null
@@ -866,12 +903,23 @@ internal class GitClient(
                 }
             }
         }
+        val effectiveRetryAfter =
+            retryAfterHeader?.trim()?.takeIf(String::isNotEmpty)?.let { raw ->
+                if (raw.all { it in '0'..'9' }) {
+                    raw
+                } else {
+                    retryAfterMillis(raw, dateHeader)?.let { ms -> ((ms + 999L) / 1000L).toString() }
+                }
+            }
         val safeMessage = detailMsg?.let(::sanitizeGitErrorText)?.takeIf { it.isNotBlank() }
+        val uncertainStatus = code in setOf(408, 500, 502, 503, 504)
         return GitOperationException(
             message = safeMessage ?: httpMessage(code),
             httpCode = code,
             errorCode = errorCode,
-            retryable = code == 429 || (code in 500..599 && code != 501),
+            retryable = !isWrite && (code == 429 || uncertainStatus || (code in 500..599 && code != 501)),
+            maybeAccepted = isWrite && uncertainStatus,
+            retryAfterHeader = effectiveRetryAfter,
         )
     }
 

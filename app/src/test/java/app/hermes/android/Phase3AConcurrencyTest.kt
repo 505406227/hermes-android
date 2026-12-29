@@ -1214,8 +1214,8 @@ class Phase3AConcurrencyTest {
     @Test(timeout = 15_000L)
     fun quickReply4001PreservesOnlyExplicitUnacceptedReasonsAndBlocksUnknownOrAuth4001() =
         runBlocking {
-            // Explicit unaccepted 4001 reasons (runtime_draining, queue_full) preserve draft under valid production guard.
-            for (reason in listOf("runtime_draining", "queue_full")) {
+            // Explicit unaccepted 4001 reasons (queue_full, session_busy) preserve draft under valid production guard (#1246).
+            for (reason in listOf("queue_full", "session_busy")) {
                 withDashboardTestApi { server, api ->
                     val methods = CopyOnWriteArrayList<String>()
                     val submitted = CopyOnWriteArrayList<JSONObject>()
@@ -1263,8 +1263,10 @@ class Phase3AConcurrencyTest {
                 }
             }
 
-            // Unknown/blank 4001 and auth-denied 4001 save zero draft.
-            for (reason in listOf("", "custom_unknown_reason", "unauthorized")) {
+            // Unknown/blank 4001, uncertain (#1246), and auth-denied 4001 save zero editable draft.
+            val unconfirmedReasons =
+                listOf("", "custom_unknown_reason", "unauthorized", "runtime_draining", "overloaded", "admission_conflict")
+            for (reason in unconfirmedReasons) {
                 withDashboardTestApi { server, api ->
                     val methods = CopyOnWriteArrayList<String>()
                     val submitted = CopyOnWriteArrayList<JSONObject>()
@@ -1301,8 +1303,12 @@ class Phase3AConcurrencyTest {
                     if (reason == "unauthorized") {
                         assertTrue(outcome is QuickReplyOutcome.Rejected)
                     } else {
-                        assertTrue(outcome is QuickReplyOutcome.Failed)
-                        assertFalse((outcome as QuickReplyOutcome.Failed).reason.contains("原文已保留"))
+                        val failed = outcome as QuickReplyOutcome.Failed
+                        assertFalse(failed.reason.contains("原文已保留"))
+                        if (reason in setOf("runtime_draining", "overloaded", "admission_conflict")) {
+                            assertTrue(failed.routeBackToSession)
+                            assertTrue(failed.reason.contains("未确认"))
+                        }
                     }
                     val slot = localSessionSlot("rose", "sess-1", false)
                     assertTrue(draftStore.absorbExternalDrafts(slot))

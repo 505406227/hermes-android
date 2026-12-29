@@ -668,12 +668,16 @@ internal class LiveVoiceClient(
         }
         beforeSend()
         return http.newCall(request).awaitResponse(
-            onFailure = {
-                ApiException(
-                    message = if (isWrite) "语音操作结果尚未确认，请刷新核对" else "语音服务暂不可用",
-                    retryable = !isWrite,
-                    maybeAccepted = isWrite,
-                )
+            onFailure = { error ->
+                if (error is AuthRefreshBackoffException) {
+                    AuthRefreshBackoffApiException(error)
+                } else {
+                    ApiException(
+                        message = if (isWrite) "语音操作结果尚未确认，请刷新核对" else "语音服务暂不可用",
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
+                }
             },
         ) { resp ->
             try {
@@ -709,6 +713,10 @@ internal class LiveVoiceClient(
                             ?: detailObj?.lvString("message")
                             ?: errObj?.lvString("error")
                             ?: errObj?.lvString("message")
+                    val uncertainHttpStatus = resp.code in setOf(408, 502, 503, 504)
+                    val retryableStatus =
+                        !isWrite &&
+                            (resp.code == 429 || uncertainHttpStatus || (resp.code in 500..599 && resp.code != 501))
                     throw ApiException(
                         message =
                             detail
@@ -716,7 +724,8 @@ internal class LiveVoiceClient(
                                 ?.takeIf { it.isNotBlank() }
                                 ?: httpMessage(resp.code),
                         httpCode = resp.code,
-                        retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                        retryable = retryableStatus,
+                        maybeAccepted = isWrite && uncertainHttpStatus,
                         retryAfterHeader = retryAfter,
                     )
                 }
@@ -724,7 +733,7 @@ internal class LiveVoiceClient(
                 if (resp.body.contentLength() > MAX_LIVE_VOICE_HTTP_BYTES ||
                     source.request(MAX_LIVE_VOICE_HTTP_BYTES + 1)
                 ) {
-                    throw ApiException("语音配置响应过大", 502)
+                    throw ApiException("语音配置响应过大", 502, retryable = false, maybeAccepted = isWrite)
                 }
                 val raw =
                     Charsets.UTF_8
@@ -735,7 +744,7 @@ internal class LiveVoiceClient(
                     JSONObject().put("ok", true)
                 } else {
                     StrictJsonReader(raw, skipKeys = skipKeys).read() as? JSONObject
-                        ?: throw ApiException("语音服务返回格式无效", 502)
+                        ?: throw ApiException("语音服务返回格式无效", 502, retryable = false, maybeAccepted = isWrite)
                 }
             } catch (err: ApiException) {
                 throw err
@@ -744,8 +753,8 @@ internal class LiveVoiceClient(
                     is JSONException,
                     is IllegalArgumentException,
                     is CharacterCodingException,
-                    -> throw ApiException("语音服务返回格式无效", 502)
-                    is IOException -> throw ApiException("读取语音响应失败", 503, retryable = true)
+                    -> throw ApiException("语音服务返回格式无效", 502, retryable = false, maybeAccepted = isWrite)
+                    is IOException -> throw ApiException("读取语音响应失败", 503, retryable = !isWrite, maybeAccepted = isWrite)
                     else -> throw err
                 }
             }

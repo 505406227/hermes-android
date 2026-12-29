@@ -354,7 +354,7 @@ internal data class WebhooksSnapshot(
 // Validators (pure JVM)
 // ---------------------------------------------------------------------------
 
-internal fun isValidEnvVarKey(key: String): Boolean = envKeyRegex.matches(key.trim())
+internal fun isValidEnvVarKey(key: String): Boolean = envKeyRegex.matches(key)
 
 internal fun isValidWebhookRouteName(name: String): Boolean = webhookRouteNameRegex.matches(name.trim())
 
@@ -628,6 +628,7 @@ internal class VaultAndConfigClient(
                 for (i in 0 until varsArr.length()) {
                     val row = varsArr.optJSONObject(i) ?: continue
                     val key = row.vcString("key") ?: row.vcString("name") ?: continue
+                    if (!isValidEnvVarKey(key)) continue
                     add(parseEnvVarRow(key, row))
                 }
             }
@@ -644,6 +645,7 @@ internal class VaultAndConfigClient(
             val keys = mapObj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
+                if (!isValidEnvVarKey(key)) continue
                 val raw = mapObj.opt(key)
                 when (raw) {
                     is JSONObject -> add(parseEnvVarRow(key, raw))
@@ -703,6 +705,9 @@ internal class VaultAndConfigClient(
         val cleanKey = key.trim()
         require(isValidEnvVarKey(cleanKey)) { "环境变量名无效（仅支持字母、数字与下划线）" }
         require('\u0000' !in value && '\n' !in value && '\r' !in value) { "环境变量值不能包含换行或空字节" }
+        require(!isRedactedSecretPreview(value) && !isLikelyRedactedCredentialPreview(value)) {
+            "检测到脱敏占位符，未提交环境变量 $cleanKey；如需修改请输入真实值"
+        }
         val url = withProfile("/api/env").build()
         val body =
             JSONObject()
@@ -1002,9 +1007,25 @@ internal class VaultAndConfigClient(
                 .put("clear_env", JSONArray())
                 .apply { profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) } }
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
+        if (obj.opt("ok") != true) {
+            throw ApiException(
+                obj.vcString("detail") ?: obj.vcString("error") ?: "服务端未确认 Webhook 启停变更，请刷新核对。",
+                502,
+                retryable = false,
+                maybeAccepted = true,
+            )
+        }
+        if (obj.vcString("platform") != "webhook") {
+            throw ApiException(
+                "服务端返回了不匹配的平台回执，请刷新核对 Webhook 状态。",
+                502,
+                retryable = false,
+                maybeAccepted = true,
+            )
+        }
         val live = obj.optJSONObject("live")
         return WebhookToggleResult(
-            ok = obj.opt("ok") == true,
+            ok = true,
             enabled = enabled,
             hotServed = obj.optBoolean("hot_served", false),
             liveState = live?.vcString("state"),
@@ -1079,7 +1100,12 @@ internal class VaultAndConfigClient(
         val body = JSONObject().put("enabled", enabled)
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
         if (obj.opt("ok") != true) {
-            throw ApiException(obj.vcString("detail") ?: obj.vcString("error") ?: "服务端未确认路由启停变更", 502)
+            throw ApiException(
+                obj.vcString("detail") ?: obj.vcString("error") ?: "服务端未确认路由启停变更",
+                502,
+                retryable = false,
+                maybeAccepted = true,
+            )
         }
         return obj.optBoolean("enabled", enabled)
     }
@@ -1093,7 +1119,12 @@ internal class VaultAndConfigClient(
         val url = withProfile("/api/webhooks/$clean").build()
         val obj = executeJson(Request.Builder().url(url).delete(), beforeSend)
         if (obj.opt("ok") != true) {
-            throw ApiException(obj.vcString("detail") ?: obj.vcString("error") ?: "服务端未确认删除路由", 502)
+            throw ApiException(
+                obj.vcString("detail") ?: obj.vcString("error") ?: "服务端未确认删除路由",
+                502,
+                retryable = false,
+                maybeAccepted = true,
+            )
         }
         return true
     }
@@ -1288,6 +1319,7 @@ internal class VaultAndConfigClient(
                             val errObj = StrictJsonReader(errText).read() as? JSONObject
                             errObj?.vcString("detail") ?: errObj?.vcString("error") ?: errObj?.vcString("message")
                         }.getOrNull()
+                    val uncertainWrite = isWrite && (resp.code == 408 || (resp.code in 500..599 && resp.code != 501))
                     throw ApiException(
                         message =
                             detail
@@ -1296,14 +1328,20 @@ internal class VaultAndConfigClient(
                                 ?.take(240)
                                 ?: httpMessage(resp.code),
                         httpCode = resp.code,
-                        retryable = resp.code == 429 || (resp.code in 500..599 && resp.code != 501),
+                        retryable = !uncertainWrite && (resp.code == 429 || (resp.code in 500..599 && resp.code != 501)),
+                        maybeAccepted = uncertainWrite,
                     )
                 }
                 val source = resp.body.source()
                 if (resp.body.contentLength() > MAX_VAULT_CONFIG_HTTP_BYTES ||
                     source.request(MAX_VAULT_CONFIG_HTTP_BYTES + 1)
                 ) {
-                    throw ApiException("配置响应超出 4 MiB 上限", 502)
+                    throw ApiException(
+                        "配置响应超出 4 MiB 上限",
+                        502,
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
                 }
                 val raw =
                     Charsets.UTF_8
@@ -1311,19 +1349,45 @@ internal class VaultAndConfigClient(
                         .decode(ByteBuffer.wrap(source.readByteArray()))
                         .toString()
                 if (raw.isBlank()) {
-                    JSONObject().put("ok", true)
+                    if (isWrite) {
+                        throw ApiException(
+                            "服务端已返回成功状态但回执为空，请刷新核对。",
+                            502,
+                            retryable = false,
+                            maybeAccepted = true,
+                        )
+                    }
+                    throw ApiException("配置服务返回空响应", 502, retryable = true)
                 } else {
                     StrictJsonReader(raw).read() as? JSONObject
-                        ?: throw ApiException("配置服务返回格式无效", 502)
+                        ?: throw ApiException(
+                            "配置服务返回格式无效",
+                            502,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
                 }
             } catch (err: Exception) {
                 when (err) {
                     is ApiException -> throw err
                     is JSONException,
                     is IllegalArgumentException,
+                    is NumberFormatException,
                     is CharacterCodingException,
-                    -> throw ApiException("配置服务返回格式无效", 502)
-                    is IOException -> throw ApiException("读取配置服务响应失败", 503, retryable = true)
+                    ->
+                        throw ApiException(
+                            "配置服务返回格式无效",
+                            502,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
+                    is IOException ->
+                        throw ApiException(
+                            if (isWrite) "配置或密钥变更结果尚未确认，请刷新核对" else "读取配置服务响应失败",
+                            503,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
                     else -> throw err
                 }
             }

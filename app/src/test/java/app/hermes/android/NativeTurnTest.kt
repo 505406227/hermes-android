@@ -1779,6 +1779,193 @@ class NativeTurnTest {
             it.call("session.resume", JSONObject().put("session_id", "session-1"))
         }
     }
+
+    @Test
+    fun definitePreAdmissionWhitelistKeepsUncertainRpcFailuresPending() {
+        val definite =
+            listOf(
+                NativeGatewayRpcException(-32602, "invalid_params"),
+                NativeGatewayRpcException(4003, "permission_denied"),
+                NativeGatewayRpcException(4003, "profile_mismatch"),
+                NativeGatewayRpcException(4009, "session_busy"),
+                NativeGatewayRpcException(4001, "queue_full"),
+                NativeGatewayRpcException(-32601, "method_not_found"),
+                NativeGatewayRpcException(4001, "unsupported_control"),
+                NativeGatewayRpcException(401, ""),
+                NativeGatewayRpcException(403, ""),
+                NativeGatewayRpcException(429, ""),
+            )
+        definite.forEach { assertTrue("${it.code}:${it.reason}", it.isDefinitePreAdmissionRejection()) }
+
+        val uncertain =
+            listOf(
+                NativeGatewayRpcException(408, ""),
+                NativeGatewayRpcException(500, ""),
+                NativeGatewayRpcException(502, ""),
+                NativeGatewayRpcException(503, ""),
+                NativeGatewayRpcException(504, ""),
+                NativeGatewayRpcException(5001, ""),
+                NativeGatewayRpcException(-32603, ""),
+                NativeGatewayRpcException(4001, "timeout"),
+                NativeGatewayRpcException(4001, "internal_error"),
+                NativeGatewayRpcException(4001, "storage_unavailable"),
+                NativeGatewayRpcException(4001, "service_unavailable"),
+                NativeGatewayRpcException(4001, "runtime_draining"),
+                NativeGatewayRpcException(4001, "unknown_execution"),
+                NativeGatewayRpcException(4001, "admission_conflict"),
+                NativeGatewayRpcException(4001, "admission_started"),
+                NativeGatewayRpcException(4001, ""),
+                NativeGatewayRpcException(500, "invalid_params"),
+            )
+        uncertain.forEach { assertFalse("${it.code}:${it.reason}", it.isDefinitePreAdmissionRejection()) }
+    }
+
+    @Test
+    fun submitPromptKeepsUncertainCheckpointOnServerErrorAndClearsOnDefiniteRefusal() =
+        runTest {
+            suspend fun runCase(
+                code: Int,
+                reason: String,
+            ): NativeCheckpoint {
+                val transport = NativeGatewaySocket(100L, onUnused = NativeGatewaySocket::close, profile = "default")
+                val handshake = Request.Builder().url("http://localhost/").build()
+                val socket =
+                    object : WebSocket {
+                        override fun request(): Request = handshake
+
+                        override fun queueSize(): Long = 0L
+
+                        override fun send(bytes: ByteString): Boolean = false
+
+                        override fun close(
+                            code: Int,
+                            reason: String?,
+                        ): Boolean = true
+
+                        override fun cancel() = Unit
+
+                        override fun send(text: String): Boolean {
+                            val req = JSONObject(text)
+                            val method = req.getString("method")
+                            val reply =
+                                JSONObject()
+                                    .put("jsonrpc", "2.0")
+                                    .put("id", req.get("id"))
+                            when (method) {
+                                "session.resume" -> reply.put("result", nativeGatewayTestSnapshot("session-1", "epoch-1"))
+                                "session.detach" -> reply.put("result", JSONObject().put("detached", true))
+                                "config.set" -> reply.put("result", JSONObject())
+                                "prompt.submit" ->
+                                    reply.put(
+                                        "error",
+                                        JSONObject().put("code", code).put("data", JSONObject().put("reason", reason)),
+                                    )
+                                else -> reply.put("result", JSONObject())
+                            }
+                            transport.onMessage(this, reply.toString())
+                            return true
+                        }
+                    }
+                val response =
+                    Response
+                        .Builder()
+                        .request(handshake)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(101)
+                        .message("Switching Protocols")
+                        .header("Sec-WebSocket-Protocol", "hermes-gateway-v1")
+                        .build()
+                transport.onOpen(socket, response)
+                val ready =
+                    JSONObject()
+                        .put("type", "gateway.ready")
+                        .put("payload", JSONObject().put("session_authority", true))
+                transport.onMessage(
+                    socket,
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("method", "event")
+                        .put("params", ready)
+                        .toString(),
+                )
+                val link = transport.acquire(receivePrompts = true)
+                var latest = NativeCheckpoint("epoch-1", 0L)
+                try {
+                    val attached = attachNative(link, "session-1", "sub-1")
+                    runCatching {
+                        NativeTurnStream(latest).read(
+                            link,
+                            attached,
+                            LiveTurn(),
+                            "hello",
+                            "sub-1",
+                            false,
+                            latest,
+                            save = {
+                                latest = it
+                                true
+                            },
+                        )
+                    }
+                    return latest
+                } finally {
+                    link.close()
+                }
+            }
+
+            assertTrue(runCase(-32603, "internal_error").maybeAccepted)
+            assertTrue(runCase(5001, "storage_unavailable").maybeAccepted)
+            assertFalse(runCase(4003, "permission_denied").maybeAccepted)
+            assertFalse(runCase(4009, "session_busy").maybeAccepted)
+        }
+
+    @Test
+    fun verifyReferencesPropagatesBackoffAndDeferredExceptions() =
+        runTest {
+            val link = scriptedAuthorityConnection(JSONObject())
+            try {
+                val attached = attachNative(link, "session-1", "sub-ref")
+                val target = ReferenceTarget("default", "proj", attached.storedSessionId)
+                val refs = ReferenceSelection(target, listOf(SessionReference("other-session", "Prior")))
+                val checkpoint = NativeCheckpoint("epoch-1", 0L, references = refs)
+                val backoff = AuthRefreshBackoffApiException(AuthRefreshBackoffException(429, 5_000L))
+                val deferred = ServiceReadDeferred(ServiceIssue.RATE_LIMITED, 5_000L)
+
+                val caughtBackoff =
+                    runCatching {
+                        NativeTurnStream(checkpoint).read(
+                            link,
+                            attached,
+                            LiveTurn(),
+                            "hello",
+                            "sub-ref",
+                            false,
+                            checkpoint,
+                            checkReferences = { throw backoff },
+                            save = { true },
+                        )
+                    }.exceptionOrNull()
+                assertSame(backoff, caughtBackoff)
+
+                val caughtDeferred =
+                    runCatching {
+                        NativeTurnStream(checkpoint).read(
+                            link,
+                            attached,
+                            LiveTurn(),
+                            "hello",
+                            "sub-ref",
+                            false,
+                            checkpoint,
+                            checkReferences = { throw deferred },
+                            save = { true },
+                        )
+                    }.exceptionOrNull()
+                assertSame(deferred, caughtDeferred)
+            } finally {
+                link.close()
+            }
+        }
 }
 
 private fun nativeGatewayTestSnapshot(

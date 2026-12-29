@@ -1,10 +1,12 @@
 package app.hermes.android
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PersistableBundle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +66,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
 
 /**
  * Pure-Kotlin ISO/IEC 18004 QR Code matrix encoder (Byte mode, Error Correction Level L,
@@ -531,8 +536,11 @@ internal fun TelegramQuickSetupSheet(
     onDismiss: () -> Unit,
     onCompleted: (OnboardingApplyResult) -> Unit,
     beforeWrite: () -> Unit = {},
+    pendingApplyPairingIds: Set<String> = emptySet(),
+    onPendingApplyPairingIdsChange: ((Set<String>) -> Unit)? = null,
 ) {
     SelfAppControlGuard.ProtectScreen()
+    ProtectSetupSecrets(active = true)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -544,21 +552,38 @@ internal fun TelegramQuickSetupSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var applyResult by remember { mutableStateOf<OnboardingApplyResult?>(null) }
-    var pendingApplyPairingIds by rememberSaveable(stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
+    var localPendingApplyIds by rememberSaveable(stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
+    val effectivePendingApplyIds = if (onPendingApplyPairingIdsChange != null) pendingApplyPairingIds else localPendingApplyIds
+    val updatePendingApplyIds: (Set<String>) -> Unit = { next ->
+        if (onPendingApplyPairingIdsChange != null) {
+            onPendingApplyPairingIdsChange(next)
+        } else {
+            localPendingApplyIds = next
+        }
+    }
     var pollNonce by remember { mutableIntStateOf(0) }
-    val pairingGuard = remember { OnboardingPairingCleanupGuard() }
+    val pairingGuard =
+        remember(profile) {
+            OnboardingPairingCleanupGuard().also { it.restorePendingUncertainIds(effectivePendingApplyIds) }
+        }
+    LaunchedEffect(pairingGuard, effectivePendingApplyIds) {
+        pairingGuard.restorePendingUncertainIds(effectivePendingApplyIds)
+    }
 
-    val telegramPendingApplyIds by rememberUpdatedState(pendingApplyPairingIds)
-    DisposableEffect(Unit) {
+    val telegramPendingApplyIds by rememberUpdatedState(effectivePendingApplyIds)
+    DisposableEffect(pairingGuard) {
         onDispose { pairingGuard.dispose() }
     }
 
     // Cancel unapplied pairing session at most once across manual cancel and sheet disposal.
     // Never fire DELETE for an unconfirmed pairing ID whose apply may already have succeeded.
-    DisposableEffect(session?.pairingId) {
+    DisposableEffect(pairingGuard, session?.pairingId) {
         val activeId = session?.pairingId
         onDispose {
-            if (activeId !in telegramPendingApplyIds && pairingGuard.claimCancel(activeId)) {
+            if (activeId !in telegramPendingApplyIds &&
+                !pairingGuard.isPendingUncertain(activeId) &&
+                pairingGuard.claimCancel(activeId)
+            ) {
                 val idToCancel = requireNotNull(activeId)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching { client.cancelTelegramOnboarding(idToCancel) }
@@ -639,6 +664,7 @@ internal fun TelegramQuickSetupSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
+        SecureDialogWindowEffect()
         Column(
             modifier =
                 Modifier
@@ -765,11 +791,20 @@ internal fun TelegramQuickSetupSheet(
                             },
                         )
                     }
-                    val isPendingApply = currentSession.pairingId in pendingApplyPairingIds
+                    val isPendingApply =
+                        currentSession.pairingId in effectivePendingApplyIds ||
+                            pairingGuard.isPendingUncertain(currentSession.pairingId)
                     if (isPendingApply) {
                         SettingsNoticeCard(
                             text = "配置可能已写入服务端并触发重启，未收到明确回执；请刷新渠道列表核对是否已生效，系统不会自动重发。",
                             tone = HermesBadgeTone.Warning,
+                        )
+                        HermesButton(
+                            text = "重新发起配对",
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !busy,
+                            onClick = ::startPairing,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     HermesButton(
@@ -777,12 +812,14 @@ internal fun TelegramQuickSetupSheet(
                         enabled = !busy && allowedUserIds.isNotEmpty() && !isPendingApply,
                         modifier = Modifier.fillMaxWidth().testTag("telegram-setup-apply"),
                         onClick = {
-                            if (currentSession.pairingId in pendingApplyPairingIds) return@HermesButton
+                            if (busy || isPendingApply) return@HermesButton
                             if (!pairingGuard.beginApply(currentSession.pairingId)) return@HermesButton
+                            updatePendingApplyIds(pairingGuard.pendingUncertainIds())
                             busy = true
                             error = null
                             scope.launch {
                                 var appliedOk = false
+                                var retainUncertain = true
                                 try {
                                     beforeWrite()
                                     val res =
@@ -795,18 +832,21 @@ internal fun TelegramQuickSetupSheet(
                                         error = "服务端未确认保存 Telegram 配置，请刷新渠道列表核对。"
                                     } else {
                                         appliedOk = true
-                                        pendingApplyPairingIds = pendingApplyPairingIds - currentSession.pairingId
+                                        retainUncertain = false
                                         applyResult = res
                                     }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: Exception) {
-                                    if (shouldRetainPendingOnboardingApply(failure)) {
-                                        pendingApplyPairingIds = pendingApplyPairingIds + currentSession.pairingId
-                                    }
+                                    retainUncertain = shouldRetainPendingOnboardingApply(failure)
                                     error = failure.message ?: "保存 Telegram 配置失败"
                                 } finally {
-                                    pairingGuard.endApply(currentSession.pairingId, appliedOk)
+                                    pairingGuard.endApply(
+                                        currentSession.pairingId,
+                                        ok = appliedOk,
+                                        retainUncertain = retainUncertain,
+                                    )
+                                    updatePendingApplyIds(pairingGuard.pendingUncertainIds())
                                     busy = false
                                 }
                             }
@@ -841,7 +881,11 @@ internal fun TelegramQuickSetupSheet(
                             text = "在 Telegram 中打开",
                             leadingIcon = AppIconName.Browser,
                             modifier = Modifier.weight(1f).testTag("telegram-open-deeplink"),
-                            onClick = { openExternalDeepLink(context, currentSession.deepLink) },
+                            onClick = {
+                                if (!openTelegramDeepLink(context, currentSession.deepLink)) {
+                                    error = "未能打开 Telegram 链接，请复制链接或扫码继续。"
+                                }
+                            },
                         )
                         HermesButton(
                             text = "复制链接",
@@ -885,7 +929,11 @@ internal fun WhatsAppQuickSetupSheet(
     onDismiss: () -> Unit,
     onCompleted: (OnboardingApplyResult) -> Unit,
     beforeWrite: () -> Unit = {},
+    pendingApplyPairingIds: Set<String> = emptySet(),
+    onPendingApplyPairingIdsChange: ((Set<String>) -> Unit)? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
+    ProtectSetupSecrets(active = true)
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var modeIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = bot, 1 = self-chat
@@ -895,21 +943,38 @@ internal fun WhatsAppQuickSetupSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var applyResult by remember { mutableStateOf<OnboardingApplyResult?>(null) }
-    var pendingApplyPairingIds by rememberSaveable(stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
+    var localPendingApplyIds by rememberSaveable(stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
+    val effectivePendingApplyIds = if (onPendingApplyPairingIdsChange != null) pendingApplyPairingIds else localPendingApplyIds
+    val updatePendingApplyIds: (Set<String>) -> Unit = { next ->
+        if (onPendingApplyPairingIdsChange != null) {
+            onPendingApplyPairingIdsChange(next)
+        } else {
+            localPendingApplyIds = next
+        }
+    }
     var pollNonce by remember { mutableIntStateOf(0) }
-    val pairingGuard = remember { OnboardingPairingCleanupGuard() }
+    val pairingGuard =
+        remember(profile) {
+            OnboardingPairingCleanupGuard().also { it.restorePendingUncertainIds(effectivePendingApplyIds) }
+        }
+    LaunchedEffect(pairingGuard, effectivePendingApplyIds) {
+        pairingGuard.restorePendingUncertainIds(effectivePendingApplyIds)
+    }
 
     val selectedMode = if (modeIndex == 0) "bot" else "self-chat"
 
-    val whatsAppPendingApplyIds by rememberUpdatedState(pendingApplyPairingIds)
-    DisposableEffect(Unit) {
+    val whatsAppPendingApplyIds by rememberUpdatedState(effectivePendingApplyIds)
+    DisposableEffect(pairingGuard) {
         onDispose { pairingGuard.dispose() }
     }
 
-    DisposableEffect(state?.pairingId) {
+    DisposableEffect(pairingGuard, state?.pairingId) {
         val activeId = state?.pairingId?.takeIf(String::isNotBlank)
         onDispose {
-            if (activeId !in whatsAppPendingApplyIds && pairingGuard.claimCancel(activeId)) {
+            if (activeId !in whatsAppPendingApplyIds &&
+                !pairingGuard.isPendingUncertain(activeId) &&
+                pairingGuard.claimCancel(activeId)
+            ) {
                 val idToCancel = requireNotNull(activeId)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching { client.cancelWhatsAppOnboarding(idToCancel) }
@@ -986,6 +1051,7 @@ internal fun WhatsAppQuickSetupSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
+        SecureDialogWindowEffect()
         Column(
             modifier =
                 Modifier
@@ -1079,11 +1145,20 @@ internal fun WhatsAppQuickSetupSheet(
                                 .joinToString(" · ")
                                 .ifBlank { "WhatsApp 账号" }
                         SettingsNoticeCard("已成功关联：$linkedLabel", tone = HermesBadgeTone.Success)
-                        val isPendingApply = current.pairingId in pendingApplyPairingIds
+                        val isPendingApply =
+                            current.pairingId in effectivePendingApplyIds ||
+                                pairingGuard.isPendingUncertain(current.pairingId)
                         if (isPendingApply) {
                             SettingsNoticeCard(
                                 text = "配置可能已写入服务端并触发重启，未收到明确回执；请刷新渠道列表核对是否已生效，系统不会自动重发。",
                                 tone = HermesBadgeTone.Warning,
+                            )
+                            HermesButton(
+                                text = "重新发起配对",
+                                style = HermesButtonStyle.Tonal,
+                                enabled = !busy,
+                                onClick = ::startWhatsApp,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         HermesButton(
@@ -1091,12 +1166,14 @@ internal fun WhatsAppQuickSetupSheet(
                             enabled = !busy && !isPendingApply,
                             modifier = Modifier.fillMaxWidth().testTag("whatsapp-setup-apply"),
                             onClick = {
-                                if (current.pairingId in pendingApplyPairingIds) return@HermesButton
+                                if (busy || isPendingApply) return@HermesButton
                                 if (!pairingGuard.beginApply(current.pairingId)) return@HermesButton
+                                updatePendingApplyIds(pairingGuard.pendingUncertainIds())
                                 busy = true
                                 error = null
                                 scope.launch {
                                     var appliedOk = false
+                                    var retainUncertain = true
                                     try {
                                         beforeWrite()
                                         val res =
@@ -1110,18 +1187,21 @@ internal fun WhatsAppQuickSetupSheet(
                                             error = "服务端未确认保存 WhatsApp 配置，请刷新渠道列表核对。"
                                         } else {
                                             appliedOk = true
-                                            pendingApplyPairingIds = pendingApplyPairingIds - current.pairingId
+                                            retainUncertain = false
                                             applyResult = res
                                         }
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (failure: Exception) {
-                                        if (shouldRetainPendingOnboardingApply(failure)) {
-                                            pendingApplyPairingIds = pendingApplyPairingIds + current.pairingId
-                                        }
+                                        retainUncertain = shouldRetainPendingOnboardingApply(failure)
                                         error = failure.message ?: "保存 WhatsApp 配置失败"
                                     } finally {
-                                        pairingGuard.endApply(current.pairingId, appliedOk)
+                                        pairingGuard.endApply(
+                                            current.pairingId,
+                                            ok = appliedOk,
+                                            retainUncertain = retainUncertain,
+                                        )
+                                        updatePendingApplyIds(pairingGuard.pendingUncertainIds())
                                         busy = false
                                     }
                                 }
@@ -1169,6 +1249,27 @@ internal class OnboardingPairingCleanupGuard {
     private val cancelledIds = mutableSetOf<String>()
     private val applyingIds = mutableSetOf<String>()
     private val appliedIds = mutableSetOf<String>()
+    private val pendingUncertainIds = mutableSetOf<String>()
+
+    /** Restores previously persisted uncertain apply IDs without dropping in-memory entries. */
+    fun restorePendingUncertainIds(ids: Set<String>) {
+        synchronized(lock) {
+            ids.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotEmpty() && clean !in appliedIds) {
+                    pendingUncertainIds.add(clean)
+                }
+            }
+        }
+    }
+
+    fun pendingUncertainIds(): Set<String> = synchronized(lock) { pendingUncertainIds.toSet() }
+
+    fun isPendingUncertain(pairingId: String?): Boolean =
+        synchronized(lock) {
+            val clean = pairingId?.trim()?.takeIf(String::isNotEmpty) ?: return false
+            clean in pendingUncertainIds
+        }
 
     /** Issues a start token without clearing the currently displayed active/expired pairing until start succeeds. */
     fun nextStartToken(): Long =
@@ -1212,38 +1313,51 @@ internal class OnboardingPairingCleanupGuard {
     fun beginApply(pairingId: String): Boolean =
         synchronized(lock) {
             val clean = pairingId.trim()
-            if (clean.isEmpty() || clean in cancelledIds || clean in appliedIds || !applyingIds.add(clean)) {
+            if (
+                clean.isEmpty() ||
+                clean in cancelledIds ||
+                clean in appliedIds ||
+                clean in pendingUncertainIds ||
+                !applyingIds.add(clean)
+            ) {
                 return false
             }
+            pendingUncertainIds.add(clean)
             true
         }
 
     fun endApply(
         pairingId: String,
         ok: Boolean,
+        retainUncertain: Boolean = !ok,
     ) {
         synchronized(lock) {
             val clean = pairingId.trim()
             if (clean.isEmpty()) return
             applyingIds.remove(clean)
             if (ok) {
+                pendingUncertainIds.remove(clean)
                 appliedIds.add(clean)
                 if (activePairingId == clean) {
                     activePairingId = null
                     generation++
                 }
+            } else if (!retainUncertain) {
+                pendingUncertainIds.remove(clean)
             }
         }
     }
 
     fun markApplied(pairingId: String) {
-        endApply(pairingId, ok = true)
+        endApply(pairingId, ok = true, retainUncertain = false)
     }
 
     fun claimCancel(pairingId: String?): Boolean =
         synchronized(lock) {
             val clean = pairingId?.trim()?.takeIf(String::isNotEmpty) ?: return false
-            if (clean in appliedIds || clean in applyingIds || !cancelledIds.add(clean)) return false
+            if (clean in appliedIds || clean in applyingIds || clean in pendingUncertainIds || !cancelledIds.add(clean)) {
+                return false
+            }
             if (activePairingId == clean) {
                 activePairingId = null
                 generation++
@@ -1256,9 +1370,11 @@ internal fun resolveOnboardingPollRetryDelayMs(
     failure: Throwable,
     defaultMs: Long = 3_000L,
     nowMs: Long = System.currentTimeMillis(),
+    nowElapsedMs: Long = System.nanoTime() / 1_000_000L,
 ): Long {
     val headerMs =
         when (failure) {
+            is ServiceReadDeferred -> failure.retryAtMs?.let { (it - nowElapsedMs).coerceAtLeast(0L) }
             is AuthRefreshBackoffApiException -> failure.retryAfterMs
             is AuthRefreshBackoffException -> failure.retryAfterMs
             is MessagingChannelsHttpException ->
@@ -1282,7 +1398,7 @@ internal fun shouldRetainPendingOnboardingApply(error: Throwable): Boolean {
     return (error is ApiException && error.maybeAccepted) || error !is ApiException
 }
 
-private val pendingPairingIdsSaver =
+internal val pendingPairingIdsSaver =
     listSaver<Set<String>, String>(
         save = { it.toList() },
         restore = { it.toSet() },
@@ -1294,30 +1410,92 @@ internal fun shouldCancelPairingOnDispose(
     pendingApply: Boolean = false,
 ): Boolean = !pairingId.isNullOrBlank() && !appliedOk && !pendingApply
 
-internal fun isSafeExternalDeepLink(url: String): Boolean {
-    val trimmed = url.trim()
-    if (trimmed.isEmpty()) return false
-    val scheme = trimmed.substringBefore(':', missingDelimiterValue = "").lowercase()
-    if (scheme !in setOf("https", "tg")) return false
-    val afterScheme = trimmed.substringAfter(':', missingDelimiterValue = "")
-    if (!afterScheme.startsWith("//")) return false
-    val authority =
-        afterScheme
-            .removePrefix("//")
-            .substringBefore('/')
-            .substringBefore('?')
-            .substringBefore('#')
-    return authority.isNotBlank() && !authority.contains('@')
+private val allowedTelegramHosts = setOf("t.me", "telegram.me", "telegram.org")
+
+private fun rawAuthority(url: String): String? {
+    val afterScheme = url.substringAfter(':', missingDelimiterValue = "")
+    if (!afterScheme.startsWith("//")) return null
+    return afterScheme
+        .removePrefix("//")
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
 }
 
-internal fun openExternalDeepLink(
+private fun parseSafeHttpsDocsUrl(url: String): HttpUrl? {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it == '\\' || it.isWhitespace() }) return null
+    val authority = rawAuthority(trimmed) ?: return null
+    if (authority.isEmpty() || authority.contains('@')) return null
+    val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    return parsed.takeIf {
+        it.isHttps &&
+            it.username.isEmpty() &&
+            it.password.isEmpty() &&
+            it.host.isNotBlank()
+    }
+}
+
+private fun parseSafeTelegramDeepLinkUri(url: String): String? {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it == '\\' || it.isWhitespace() }) return null
+    val scheme = trimmed.substringBefore(':', missingDelimiterValue = "").lowercase(Locale.ROOT)
+    return when (scheme) {
+        "https" -> {
+            val authority = rawAuthority(trimmed) ?: return null
+            if (authority.isEmpty() || authority.contains('@')) return null
+            val parsed = trimmed.toHttpUrlOrNull() ?: return null
+            parsed
+                .takeIf {
+                    it.isHttps &&
+                        it.username.isEmpty() &&
+                        it.password.isEmpty() &&
+                        it.host.lowercase(Locale.ROOT) in allowedTelegramHosts
+                }?.toString()
+        }
+        "tg" -> {
+            val authority = rawAuthority(trimmed) ?: return null
+            val rest = trimmed.substringAfter("://", missingDelimiterValue = "")
+            val pathPart =
+                rest
+                    .removePrefix(authority)
+                    .substringBefore('?')
+                    .substringBefore('#')
+            if (authority.equals("resolve", ignoreCase = true) &&
+                !authority.contains('@') &&
+                (pathPart.isEmpty() || pathPart == "/")
+            ) {
+                trimmed
+            } else {
+                null
+            }
+        }
+        else -> null
+    }
+}
+
+internal fun isSafeHttpsDocsUrl(url: String): Boolean = parseSafeHttpsDocsUrl(url) != null
+
+internal fun isSafeTelegramDeepLink(url: String): Boolean = parseSafeTelegramDeepLinkUri(url) != null
+
+internal fun openExternalDocsUrl(
     context: Context,
     url: String,
-) {
-    if (!isSafeExternalDeepLink(url)) return
-    val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return
+): Boolean {
+    val canonical = parseSafeHttpsDocsUrl(url)?.toString() ?: return false
+    val uri = runCatching { Uri.parse(canonical) }.getOrNull() ?: return false
     val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }
+    return runCatching { context.startActivity(intent) }.isSuccess
+}
+
+internal fun openTelegramDeepLink(
+    context: Context,
+    url: String,
+): Boolean {
+    val canonical = parseSafeTelegramDeepLinkUri(url) ?: return false
+    val uri = runCatching { Uri.parse(canonical) }.getOrNull() ?: return false
+    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { context.startActivity(intent) }.isSuccess
 }
 
 private fun copyToClipboard(
@@ -1326,5 +1504,10 @@ private fun copyToClipboard(
     text: String,
 ) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    val clip = ClipData.newPlainText(label, text)
+    clip.description.extras =
+        PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    cm.setPrimaryClip(clip)
 }

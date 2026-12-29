@@ -12,6 +12,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -1828,7 +1829,7 @@ internal class AgentDistributionClient(
                             }
                             error
                         } else {
-                            ApiException("网络或服务暂不可用", retryable = true, maybeAccepted = write)
+                            ApiException("网络或服务暂不可用", retryable = !write, maybeAccepted = write)
                         }
                     },
                     onGuardAborted = { aborted ->
@@ -1838,43 +1839,79 @@ internal class AgentDistributionClient(
                         aborted.originalCause
                     },
                 ) { res ->
-                    if (!res.isSuccessful) {
-                        if (submission != null && method == "PATCH" && res.code == 400) {
-                            val error =
-                                runCatching {
-                                    val bytes = res.peekBody(2049L).bytes()
-                                    require(bytes.size <= 2048)
-                                    StrictJsonReader(
-                                        bytes.decodeToString(throwOnInvalidSequence = true),
-                                    ).read() as? JSONObject
-                                }.getOrNull()
-                            val detail = error?.takeIf { it.length() == 1 }?.opt("detail") as? String
-                            if (detail != null && submission.refusedMove(detail)) {
-                                submission.outcome = BotIdentityOutcome.Rejected
+                    try {
+                        if (!res.isSuccessful) {
+                            if (submission != null && method == "PATCH" && res.code == 400) {
+                                val error =
+                                    runCatching {
+                                        val bytes = res.peekBody(2049L).bytes()
+                                        require(bytes.size <= 2048)
+                                        StrictJsonReader(
+                                            bytes.decodeToString(throwOnInvalidSequence = true),
+                                        ).read() as? JSONObject
+                                    }.getOrNull()
+                                val detail = error?.takeIf { it.length() == 1 }?.opt("detail") as? String
+                                if (detail != null && submission.refusedMove(detail)) {
+                                    submission.outcome = BotIdentityOutcome.Rejected
+                                }
                             }
+                            val retryAfter =
+                                if (res.code == 429 || res.code == 503) {
+                                    dateAdjustedRetryAfterHeader(res.header("Retry-After"), res.header("Date"))
+                                } else {
+                                    null
+                                }
+                            throw ApiException(
+                                httpMessage(res.code),
+                                httpCode = res.code,
+                                retryable = res.code == 429 || (!write && res.code in 500..599 && res.code != 501),
+                                maybeAccepted =
+                                    submission?.outcome == BotIdentityOutcome.Awaiting ||
+                                        write &&
+                                        (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                                retryAfterHeader = retryAfter,
+                            )
                         }
-                        throw ApiException(
-                            httpMessage(res.code),
-                            httpCode = res.code,
-                            retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
-                            maybeAccepted =
-                                submission?.outcome == BotIdentityOutcome.Awaiting ||
-                                    write &&
-                                    (res.code == 408 || (res.code in 500..599 && res.code != 501)),
-                        )
+                        val source = res.body.source()
+                        if (res.body.contentLength() > MAX_PROFILE_HTTP_BYTES ||
+                            source.request(MAX_PROFILE_HTTP_BYTES + 1)
+                        ) {
+                            throw ApiException(
+                                "服务器返回数据超出大小限制",
+                                503,
+                                retryable = !write,
+                                maybeAccepted = write,
+                            )
+                        }
+                        val raw =
+                            Charsets.UTF_8
+                                .newDecoder()
+                                .decode(ByteBuffer.wrap(source.readByteArray()))
+                                .toString()
+                        if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
+                    } catch (error: Exception) {
+                        when (error) {
+                            is ApiException -> throw error
+                            is JSONException,
+                            is IllegalArgumentException,
+                            is CharacterCodingException,
+                            ->
+                                throw ApiException(
+                                    "服务器返回数据格式无效",
+                                    502,
+                                    retryable = !write,
+                                    maybeAccepted = write,
+                                )
+                            is IOException ->
+                                throw ApiException(
+                                    "读取服务器响应失败",
+                                    503,
+                                    retryable = !write,
+                                    maybeAccepted = write,
+                                )
+                            else -> throw error
+                        }
                     }
-                    val source = res.body.source()
-                    if (res.body.contentLength() > MAX_PROFILE_HTTP_BYTES ||
-                        source.request(MAX_PROFILE_HTTP_BYTES + 1)
-                    ) {
-                        throw ApiException("服务器返回数据超出大小限制", 503, retryable = true)
-                    }
-                    val raw =
-                        Charsets.UTF_8
-                            .newDecoder()
-                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                            .toString()
-                    if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
                 }
             } catch (deferred: ServiceReadDeferred) {
                 if (submission != null && !submission.reachedNetwork) {
@@ -1890,6 +1927,7 @@ internal class AgentDistributionClient(
         url: HttpUrl,
         body: JSONObject?,
     ): ByteArray {
+        val write = body != null
         val requestBody = body?.let { OneShotRequestBody(it.toString().encodeToByteArray(), "application/json".toMediaType()) }
         val request =
             Request
@@ -1903,18 +1941,51 @@ internal class AgentDistributionClient(
         checkOwner()
         val bytes =
             http.newCall(request).awaitResponse(
-                onFailure = { ApiException("下载导出归档失败，请稍后重试", retryable = true) },
+                onFailure = { error ->
+                    if (error is AuthRefreshBackoffException) {
+                        error
+                    } else {
+                        ApiException(
+                            "下载导出归档失败，请稍后重试",
+                            retryable = !write,
+                            maybeAccepted = write,
+                        )
+                    }
+                },
             ) { res ->
                 if (!res.isSuccessful) {
-                    throw ApiException(httpMessage(res.code), httpCode = res.code)
+                    val retryAfter =
+                        if (res.code == 429 || res.code == 503) {
+                            dateAdjustedRetryAfterHeader(res.header("Retry-After"), res.header("Date"))
+                        } else {
+                            null
+                        }
+                    throw ApiException(
+                        httpMessage(res.code),
+                        httpCode = res.code,
+                        retryable = res.code == 429 || (!write && res.code in 500..599 && res.code != 501),
+                        maybeAccepted = write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                        retryAfterHeader = retryAfter,
+                    )
                 }
-                val source = res.body.source()
-                if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
-                    source.request(MAX_ARCHIVE_DOWNLOAD_BYTES + 1)
-                ) {
-                    throw ApiException("导出归档超过 32 MiB 限制", 413)
+                try {
+                    val source = res.body.source()
+                    if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
+                        source.request(MAX_ARCHIVE_DOWNLOAD_BYTES + 1)
+                    ) {
+                        throw ApiException("导出归档超过 32 MiB 限制", 413, maybeAccepted = write)
+                    }
+                    source.readByteArray()
+                } catch (error: ApiException) {
+                    throw error
+                } catch (_: IOException) {
+                    throw ApiException(
+                        "下载导出归档失败，请稍后重试",
+                        503,
+                        retryable = !write,
+                        maybeAccepted = write,
+                    )
                 }
-                source.readByteArray()
             }
         checkOwner()
         return bytes

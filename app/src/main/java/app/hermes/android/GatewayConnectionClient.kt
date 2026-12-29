@@ -749,6 +749,7 @@ internal class GatewayConnectionClient(
         beforeSend: () -> Unit,
         collectionRoute: Boolean = false,
     ): Any {
+        val isWrite = method != "GET" && method != "HEAD"
         val hasBody = method == "POST" || method == "PUT" || method == "PATCH"
         val body =
             if (hasBody) {
@@ -771,7 +772,11 @@ internal class GatewayConnectionClient(
                 if (error is AuthRefreshBackoffException) {
                     AuthRefreshBackoffApiException(error)
                 } else {
-                    ApiException("无法连接 Gateway 管理服务", retryable = true)
+                    ApiException(
+                        "无法连接 Gateway 管理服务",
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
                 }
             },
         ) { response ->
@@ -790,10 +795,18 @@ internal class GatewayConnectionClient(
                         }
                         throw GatewaySurfaceUnsupportedException()
                     }
+                    val retryAfter =
+                        if (response.code == 429 || response.code == 503) {
+                            dateAdjustedRetryAfterHeader(response.header("Retry-After"), response.header("Date"))
+                        } else {
+                            null
+                        }
                     throw ApiException(
                         httpMessage(response.code),
                         httpCode = response.code,
-                        retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                        retryable = response.code == 429 || (!isWrite && response.code in 500..599 && response.code != 501),
+                        maybeAccepted = isWrite && (response.code == 408 || (response.code in 500..599 && response.code != 501)),
+                        retryAfterHeader = retryAfter,
                     )
                 }
                 if (method == "DELETE" && response.code == 204) {
@@ -803,7 +816,12 @@ internal class GatewayConnectionClient(
                 if (response.body.contentLength() > MAX_GATEWAY_HTTP_BYTES ||
                     source.request(MAX_GATEWAY_HTTP_BYTES + 1)
                 ) {
-                    throw ApiException("Gateway 响应超过 1 MiB 上限", 503, retryable = true)
+                    throw ApiException(
+                        "Gateway 响应超过 1 MiB 上限",
+                        503,
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
                 }
                 val raw =
                     Charsets.UTF_8
@@ -820,8 +838,20 @@ internal class GatewayConnectionClient(
                     is JSONException,
                     is IllegalArgumentException,
                     is CharacterCodingException,
-                    -> throw ApiException("Gateway 响应格式无效", 502)
-                    is IOException -> throw ApiException("读取 Gateway 响应失败", 503, retryable = true)
+                    ->
+                        throw ApiException(
+                            "Gateway 响应格式无效",
+                            502,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
+                    is IOException ->
+                        throw ApiException(
+                            "读取 Gateway 响应失败",
+                            503,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
                     else -> throw error
                 }
             }

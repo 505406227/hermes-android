@@ -15,6 +15,8 @@ import java.net.URI
 import java.util.Locale
 
 private const val GIT_STATUS_FILES_CAP = 200
+internal const val MAX_GIT_DIFF_CACHE_ENTRIES = 8
+internal const val MAX_GIT_DIFF_CACHE_BYTES = 8 * 1024 * 1024
 private val githubPrNumberRegex = Regex("/(?:pull|pulls)/([0-9]+)(?:[/?#]|$)")
 private val githubPrHostRepoRegex = Regex("^(.*?)/(?:pull|pulls)/[0-9]+/?$")
 
@@ -593,6 +595,7 @@ internal class GitReviewController(
     private var baseBranchesJob: Job? = null
     private val diffJobs = LinkedHashMap<String, Job>()
     private var commitMessageJob: Job? = null
+    private var writeJob: Job? = null
     private var commitDialogTarget: GitActionTarget? = null
     private var userExplicitlySelectedScope: Boolean = false
     private val rememberedRepos =
@@ -1228,6 +1231,7 @@ internal class GitReviewController(
     }
 
     fun dispose() {
+        val hadInFlightWrite = writeJob?.isActive == true || inFlightWriteTicket != null
         refreshJob?.cancel()
         refreshJob = null
         auxiliaryJob?.cancel()
@@ -1236,9 +1240,23 @@ internal class GitReviewController(
         branchesJob = null
         baseBranchesJob?.cancel()
         baseBranchesJob = null
+        writeJob?.cancel()
+        writeJob = null
         cancelDiffAndDraftJobs()
         inFlightWriteTicket = null
         commitDialogTarget = null
+        if (hadInFlightWrite) {
+            val msg = "页面已关闭，进行中的 Git 写操作可能已在服务端生效。返回后请手动刷新核对，系统不会自动重发。"
+            publishState(
+                state.copy(
+                    busyAction = null,
+                    needsReconciliation = true,
+                    receipt = TaskReceipt.Unconfirmed(msg),
+                    error = null,
+                    notice = null,
+                ),
+            )
+        }
     }
 
     private fun switchWorkspacePath(
@@ -1822,36 +1840,111 @@ internal class GitReviewController(
         val ticket = InFlightWriteTicket(target = target, routeEpoch = access.currentRouteEpoch())
         inFlightWriteTicket = ticket
         publishState(state.copy(busyAction = busyLabel, error = null, notice = null, receipt = null))
-        scope.launch {
-            var postRefreshEpoch = writeEpoch
-            try {
-                val outcome =
-                    try {
-                        run()
-                    } finally {
-                        if (inFlightWriteTicket == ticket) inFlightWriteTicket = null
+        val job =
+            scope.launch {
+                var postRefreshEpoch = writeEpoch
+                try {
+                    val outcome =
+                        try {
+                            run()
+                        } finally {
+                            if (inFlightWriteTicket == ticket) inFlightWriteTicket = null
+                        }
+                    if (!recheckAuthorization()) return@launch
+                    when (outcome) {
+                        is WriteOutcome.NeedsLowDiskConfirm ->
+                            publishState(
+                                state.copy(
+                                    busyAction = null,
+                                    pendingAction = outcome.action,
+                                    lowDiskPrompt = outcome.action.lowDisk,
+                                ),
+                            )
+                        is WriteOutcome.Unconfirmed ->
+                            publishState(
+                                state.copy(
+                                    busyAction = null,
+                                    needsReconciliation = true,
+                                    receipt = TaskReceipt.Unconfirmed(outcome.message),
+                                    error = null,
+                                    notice = null,
+                                ),
+                            )
+                        is WriteOutcome.Confirmed -> {
+                            postRefreshEpoch = ++loadEpoch
+                            val refreshedCleanly =
+                                try {
+                                    performRefresh(
+                                        epoch = postRefreshEpoch,
+                                        requestedPath = nextRepoPathOnSuccess(),
+                                        requestedScope = if (clearContextOnNextPath) null else state.scope,
+                                        manual = true,
+                                        clearContextFirst = clearContextOnNextPath,
+                                    )
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (refreshError: Exception) {
+                                    if (handleIfUnauthorized(refreshError)) return@launch
+                                    false
+                                }
+                            if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
+                            if (!refreshedCleanly) {
+                                publishState(
+                                    state.copy(
+                                        busyAction = null,
+                                        needsReconciliation = true,
+                                        receipt = TaskReceipt.Acknowledged("${actionName}已由服务端受理，但刷新最新状态失败，请手动刷新核对。"),
+                                        notice = null,
+                                        error = null,
+                                    ),
+                                )
+                            } else {
+                                val check =
+                                    verifyAfterRefresh?.invoke(preStatus, preHead, state, outcome, postRefreshEpoch)
+                                        ?: PostWriteCheck.Verified(outcome.message)
+                                if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
+                                val nextDraft = if (check.clearCommitDraft) "" else state.draftCommitMessage
+                                val isVerified = check is PostWriteCheck.Verified
+                                val receipt =
+                                    when (check) {
+                                        is PostWriteCheck.Verified -> TaskReceipt.Completed(check.message)
+                                        is PostWriteCheck.Mismatch -> TaskReceipt.Unconfirmed(check.message)
+                                    }
+                                publishState(
+                                    state.copy(
+                                        busyAction = null,
+                                        needsReconciliation = !isVerified,
+                                        draftCommitMessage = nextDraft,
+                                        receipt = receipt,
+                                        notice = if (isVerified) check.message else null,
+                                        error = null,
+                                    ),
+                                )
+                                if (isVerified) {
+                                    outcome.prUrlToOpen?.let { url ->
+                                        if (isAllowedExternalBrowserUrl(url) && access.isAuthorized()) onOpenPrUrl(url)
+                                    }
+                                }
+                            }
+                        }
                     }
-                if (!recheckAuthorization()) return@launch
-                when (outcome) {
-                    is WriteOutcome.NeedsLowDiskConfirm ->
-                        publishState(
-                            state.copy(
-                                busyAction = null,
-                                pendingAction = outcome.action,
-                                lowDiskPrompt = outcome.action.lowDisk,
-                            ),
-                        )
-                    is WriteOutcome.Unconfirmed ->
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (handleIfUnauthorized(error)) return@launch
+                    val apiErr = error as? ApiException
+                    if (apiErr?.maybeAccepted == true) {
+                        val msg = "网络或响应中断，${actionName}可能已在服务端生效。请手动刷新核对，系统不会自动重发。"
                         publishState(
                             state.copy(
                                 busyAction = null,
                                 needsReconciliation = true,
-                                receipt = TaskReceipt.Unconfirmed(outcome.message),
+                                receipt = TaskReceipt.Unconfirmed(msg),
                                 error = null,
                                 notice = null,
                             ),
                         )
-                    is WriteOutcome.Confirmed -> {
+                    } else if (apiErr?.httpCode == 400 && reconcileOnHttp400 != null) {
                         postRefreshEpoch = ++loadEpoch
                         val refreshedCleanly =
                             try {
@@ -1870,122 +1963,61 @@ internal class GitReviewController(
                             }
                         if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
                         if (!refreshedCleanly) {
+                            val msg = "${actionName}返回 400 且状态刷新失败，无法确认是否已部分生效，请手动刷新核对。"
                             publishState(
                                 state.copy(
                                     busyAction = null,
                                     needsReconciliation = true,
-                                    receipt = TaskReceipt.Acknowledged("${actionName}已由服务端受理，但刷新最新状态失败，请手动刷新核对。"),
-                                    notice = null,
+                                    receipt = TaskReceipt.Unconfirmed(msg),
                                     error = null,
+                                    notice = null,
                                 ),
                             )
                         } else {
-                            val check =
-                                verifyAfterRefresh?.invoke(preStatus, preHead, state, outcome, postRefreshEpoch)
-                                    ?: PostWriteCheck.Verified(outcome.message)
+                            val reconciled =
+                                reconcileOnHttp400(
+                                    apiErr,
+                                    preStatus,
+                                    preStatusSig,
+                                    preHead,
+                                    state,
+                                    postRefreshEpoch,
+                                    preBranches,
+                                )
                             if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
-                            val nextDraft = if (check.clearCommitDraft) "" else state.draftCommitMessage
-                            val isVerified = check is PostWriteCheck.Verified
-                            val receipt =
-                                when (check) {
-                                    is PostWriteCheck.Verified -> TaskReceipt.Completed(check.message)
-                                    is PostWriteCheck.Mismatch -> TaskReceipt.Unconfirmed(check.message)
-                                }
+                            val nextDraft = if (reconciled.clearCommitDraft) "" else state.draftCommitMessage
+                            val stayLocked =
+                                reconciled.receipt is TaskReceipt.Unconfirmed ||
+                                    reconciled.receipt is TaskReceipt.Acknowledged
                             publishState(
                                 state.copy(
                                     busyAction = null,
-                                    needsReconciliation = !isVerified,
+                                    needsReconciliation = stayLocked,
                                     draftCommitMessage = nextDraft,
-                                    receipt = receipt,
-                                    notice = if (isVerified) check.message else null,
-                                    error = null,
+                                    receipt = reconciled.receipt,
+                                    error = reconciled.errorText,
+                                    notice = null,
                                 ),
                             )
-                            if (isVerified) {
-                                outcome.prUrlToOpen?.let { url ->
-                                    if (isAllowedExternalBrowserUrl(url) && access.isAuthorized()) onOpenPrUrl(url)
-                                }
-                            }
                         }
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (handleIfUnauthorized(error)) return@launch
-                val apiErr = error as? ApiException
-                if (apiErr?.maybeAccepted == true) {
-                    val msg = "网络或响应中断，${actionName}可能已在服务端生效。请手动刷新核对，系统不会自动重发。"
-                    publishState(
-                        state.copy(
-                            busyAction = null,
-                            needsReconciliation = true,
-                            receipt = TaskReceipt.Unconfirmed(msg),
-                            error = null,
-                            notice = null,
-                        ),
-                    )
-                } else if (apiErr?.httpCode == 400 && reconcileOnHttp400 != null) {
-                    postRefreshEpoch = ++loadEpoch
-                    val refreshedCleanly =
-                        try {
-                            performRefresh(
-                                epoch = postRefreshEpoch,
-                                requestedPath = nextRepoPathOnSuccess(),
-                                requestedScope = if (clearContextOnNextPath) null else state.scope,
-                                manual = true,
-                                clearContextFirst = clearContextOnNextPath,
-                            )
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (refreshError: Exception) {
-                            if (handleIfUnauthorized(refreshError)) return@launch
-                            false
-                        }
-                    if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
-                    if (!refreshedCleanly) {
-                        val msg = "${actionName}返回 400 且状态刷新失败，无法确认是否已部分生效，请手动刷新核对。"
-                        publishState(
-                            state.copy(
-                                busyAction = null,
-                                needsReconciliation = true,
-                                receipt = TaskReceipt.Unconfirmed(msg),
-                                error = null,
-                                notice = null,
-                            ),
-                        )
                     } else {
-                        val reconciled = reconcileOnHttp400(apiErr, preStatus, preStatusSig, preHead, state, postRefreshEpoch, preBranches)
-                        if (!recheckAuthorization() || postRefreshEpoch != loadEpoch) return@launch
-                        val nextDraft = if (reconciled.clearCommitDraft) "" else state.draftCommitMessage
-                        val stayLocked =
-                            reconciled.receipt is TaskReceipt.Unconfirmed ||
-                                reconciled.receipt is TaskReceipt.Acknowledged
-                        publishState(
-                            state.copy(
-                                busyAction = null,
-                                needsReconciliation = stayLocked,
-                                draftCommitMessage = nextDraft,
-                                receipt = reconciled.receipt,
-                                error = reconciled.errorText,
-                                notice = null,
-                            ),
-                        )
+                        val msg = error.message?.takeIf(String::isNotBlank) ?: "${actionName}失败。"
+                        publishState(state.copy(busyAction = null, receipt = TaskReceipt.Refused(msg), error = msg, notice = null))
                     }
-                } else {
-                    val msg = error.message?.takeIf(String::isNotBlank) ?: "${actionName}失败。"
-                    publishState(state.copy(busyAction = null, receipt = TaskReceipt.Refused(msg), error = msg, notice = null))
-                }
-            } finally {
-                if (inFlightWriteTicket == ticket) inFlightWriteTicket = null
-                if (!state.authorizationRevoked &&
-                    state.busyAction == busyLabel &&
-                    (loadEpoch == writeEpoch || loadEpoch == postRefreshEpoch)
-                ) {
-                    publishState(state.copy(busyAction = null))
+                } finally {
+                    if (inFlightWriteTicket == ticket) {
+                        inFlightWriteTicket = null
+                        writeJob = null
+                    }
+                    if (!state.authorizationRevoked &&
+                        state.busyAction == busyLabel &&
+                        (loadEpoch == writeEpoch || loadEpoch == postRefreshEpoch)
+                    ) {
+                        publishState(state.copy(busyAction = null))
+                    }
                 }
             }
-        }
+        writeJob = job.takeIf { it.isActive }
     }
 
     private fun launchRefresh(
@@ -2763,7 +2795,7 @@ internal class GitReviewController(
                     }
                     publishState(
                         state.copy(
-                            diffCache = state.diffCache + (diffKey to diff),
+                            diffCache = putBoundedDiffCache(state.diffCache, diffKey, diff),
                             diffStates = state.diffStates + (diffKey to GitDiffLoadState.Loaded(diff)),
                         ),
                     )
@@ -2903,6 +2935,7 @@ internal class GitReviewController(
     private fun isUnauthorizedError(error: Throwable): Boolean = (error as? ApiException)?.httpCode == 401
 
     private fun revokeAccess(notifyHost: Boolean) {
+        val hadInFlightWrite = writeJob?.isActive == true || inFlightWriteTicket != null
         ++loadEpoch
         refreshJob?.cancel()
         refreshJob = null
@@ -2912,9 +2945,17 @@ internal class GitReviewController(
         branchesJob = null
         baseBranchesJob?.cancel()
         baseBranchesJob = null
+        writeJob?.cancel()
+        writeJob = null
         cancelDiffAndDraftJobs()
         inFlightWriteTicket = null
         commitDialogTarget = null
+        val revokedMessage =
+            if (hadInFlightWrite) {
+                "$GIT_REVOKED_MESSAGE（此前已发出的写操作可能已在服务端生效，重新授权后请手动刷新核对。）"
+            } else {
+                GIT_REVOKED_MESSAGE
+            }
         publishState(
             GitReviewUiState(
                 serverLabel = access.serverLabel,
@@ -2922,8 +2963,9 @@ internal class GitReviewController(
                 ownerKey = access.ownerKey,
                 scope = GitReviewScope.UNCOMMITTED,
                 authorizationRevoked = true,
-                receipt = TaskReceipt.Refused(GIT_REVOKED_MESSAGE),
-                error = GIT_REVOKED_MESSAGE,
+                needsReconciliation = hadInFlightWrite,
+                receipt = if (hadInFlightWrite) TaskReceipt.Unconfirmed(revokedMessage) else TaskReceipt.Refused(GIT_REVOKED_MESSAGE),
+                error = revokedMessage,
                 loading = false,
             ),
         )
@@ -2957,3 +2999,35 @@ internal fun diffCacheEntryKey(
     rowKey: String,
     stagedView: Boolean,
 ): String = "$rowKey#${if (stagedView) "staged" else "unstaged"}"
+
+internal fun putBoundedDiffCache(
+    cache: Map<String, String>,
+    key: String,
+    diff: String,
+    maxEntries: Int = MAX_GIT_DIFF_CACHE_ENTRIES,
+    maxBytes: Int = MAX_GIT_DIFF_CACHE_BYTES,
+): Map<String, String> {
+    val diffBytes = diff.toByteArray(Charsets.UTF_8).size
+    if (maxEntries <= 0 || maxBytes <= 0 || diffBytes > maxBytes) {
+        return if (key in cache) cache - key else cache
+    }
+    val next = LinkedHashMap<String, String>(cache)
+    next.remove(key)
+    next[key] = diff
+    var totalBytes = 0L
+    for (entry in next.values) {
+        totalBytes += entry.toByteArray(Charsets.UTF_8).size.toLong()
+    }
+    val iterator = next.entries.iterator()
+    while (iterator.hasNext() && (next.size > maxEntries || totalBytes > maxBytes.toLong())) {
+        val oldest = iterator.next()
+        if (oldest.key == key && next.size == 1) break
+        totalBytes -=
+            oldest.value
+                .toByteArray(Charsets.UTF_8)
+                .size
+                .toLong()
+        iterator.remove()
+    }
+    return next
+}

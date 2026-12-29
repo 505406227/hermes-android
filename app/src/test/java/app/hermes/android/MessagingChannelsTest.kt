@@ -388,15 +388,39 @@ class MessagingChannelsTest {
         assertFalse(shouldCancelPairingOnDispose(pairingId = null, appliedOk = false))
         assertFalse(shouldCancelPairingOnDispose(pairingId = "", appliedOk = false))
 
-        // Only safe https:// and tg:// deep links may launch ACTION_VIEW.
-        assertTrue(isSafeExternalDeepLink("https://t.me/HermesSetupBot?start=pair_1"))
-        assertTrue(isSafeExternalDeepLink("tg://resolve?domain=HermesSetupBot&start=pair_1"))
-        assertFalse(isSafeExternalDeepLink("http://t.me/HermesSetupBot"))
-        assertFalse(isSafeExternalDeepLink("file:///etc/passwd"))
-        assertFalse(isSafeExternalDeepLink("intent://scan/#Intent;end"))
-        assertFalse(isSafeExternalDeepLink("javascript:alert(1)"))
-        assertFalse(isSafeExternalDeepLink("content://com.android.contacts/data"))
-        assertFalse(isSafeExternalDeepLink("https://user:pass@evil.example/x"))
+        // HTTPS docs URLs allow valid https origins without userinfo, backslashes, or control characters.
+        assertTrue(isSafeHttpsDocsUrl("https://hermes.docs/telegram"))
+        assertTrue(isSafeHttpsDocsUrl("https://t.me/HermesSetupBot?start=pair_1"))
+        assertFalse(isSafeHttpsDocsUrl("http://hermes.docs/telegram"))
+        assertFalse(isSafeHttpsDocsUrl("tg://resolve?domain=HermesSetupBot&start=pair_1"))
+        assertFalse(isSafeHttpsDocsUrl("https://user:pass@evil.example/x"))
+        assertFalse(isSafeHttpsDocsUrl("https://@hermes.docs/telegram"))
+        assertFalse(isSafeHttpsDocsUrl("https://hermes.docs/a b"))
+        assertFalse(isSafeHttpsDocsUrl("https://hermes.docs\\evil.example"))
+        assertFalse(isSafeHttpsDocsUrl("https://hermes.docs/a\nb"))
+        assertFalse(isSafeHttpsDocsUrl("javascript:alert(1)"))
+
+        // Telegram deep links allow only t.me / telegram.me / telegram.org HTTPS and tg://resolve.
+        assertTrue(isSafeTelegramDeepLink("https://t.me/HermesSetupBot?start=pair_1"))
+        assertTrue(isSafeTelegramDeepLink("https://telegram.me/HermesSetupBot?start=pair_1"))
+        assertTrue(isSafeTelegramDeepLink("https://telegram.org/faq"))
+        assertTrue(isSafeTelegramDeepLink("tg://resolve?domain=HermesSetupBot&start=pair_1"))
+        assertTrue(isSafeTelegramDeepLink("tg://resolve/?domain=HermesSetupBot"))
+        assertFalse(isSafeTelegramDeepLink("https://evil.example/t.me"))
+        assertFalse(isSafeTelegramDeepLink("https://t.me.evil.example/bot"))
+        assertFalse(isSafeTelegramDeepLink("https://user:pass@t.me/bot"))
+        assertFalse(isSafeTelegramDeepLink("https://@t.me/bot"))
+        assertFalse(isSafeTelegramDeepLink("https://t.me/bot name"))
+        assertFalse(isSafeTelegramDeepLink("https://t.me\\@evil.example"))
+        assertFalse(isSafeTelegramDeepLink("https://t.me/bot\r\nx"))
+        assertFalse(isSafeTelegramDeepLink("tg://join?invite=abc"))
+        assertFalse(isSafeTelegramDeepLink("tg://user@resolve?domain=HermesSetupBot"))
+        assertFalse(isSafeTelegramDeepLink("tg://resolve/extra?domain=HermesSetupBot"))
+        assertFalse(isSafeTelegramDeepLink("http://t.me/HermesSetupBot"))
+        assertFalse(isSafeTelegramDeepLink("file:///etc/passwd"))
+        assertFalse(isSafeTelegramDeepLink("intent://scan/#Intent;end"))
+        assertFalse(isSafeTelegramDeepLink("javascript:alert(1)"))
+        assertFalse(isSafeTelegramDeepLink("content://com.android.contacts/data"))
     }
 
     private fun assertValidQrInvariants(qr: QrCodeMatrix) {
@@ -478,10 +502,28 @@ class MessagingChannelsTest {
                 val failedRetryTok = g5.nextStartToken()
                 assertTrue(g5.canAcceptPoll("tg-active"))
                 assertTrue(g5.beginApply("tg-active"))
+                assertTrue(g5.isPendingUncertain("tg-active")) // inserted synchronously BEFORE network send
                 assertFalse(g5.claimCancel("tg-active")) // cannot DELETE while apply is in flight
-                g5.endApply("tg-active", ok = false)
+                g5.endApply("tg-active", ok = false, retainUncertain = false) // definite pre-send failure clears uncertain
+                assertFalse(g5.isPendingUncertain("tg-active"))
                 assertTrue(g5.claimCancel("tg-active"))
                 assertFalse(g5.acceptStarted(failedRetryTok, "tg-active"))
+
+                // 6. D8b-H3: CancellationException / uncertain apply keeps ID in pendingUncertainIds across dispose.
+                val g6 = OnboardingPairingCleanupGuard()
+                val tok6 = g6.nextStartToken()
+                assertTrue(g6.acceptStarted(tok6, "tg-cancel-mid-apply"))
+                assertTrue(g6.beginApply("tg-cancel-mid-apply"))
+                assertTrue("tg-cancel-mid-apply" in g6.pendingUncertainIds())
+                assertFalse(g6.beginApply("tg-cancel-mid-apply"))
+                g6.endApply("tg-cancel-mid-apply", ok = false) // default retainUncertain=true (e.g. CancellationException)
+                assertTrue(g6.isPendingUncertain("tg-cancel-mid-apply"))
+                assertFalse(g6.claimCancel("tg-cancel-mid-apply"))
+                assertFalse(g6.beginApply("tg-cancel-mid-apply"))
+                val g6Restored = OnboardingPairingCleanupGuard()
+                g6Restored.restorePendingUncertainIds(g6.pendingUncertainIds())
+                assertTrue(g6Restored.isPendingUncertain("tg-cancel-mid-apply"))
+                assertFalse(g6Restored.claimCancel("tg-cancel-mid-apply"))
             }
         }
 
@@ -514,12 +556,24 @@ class MessagingChannelsTest {
                 assertFalse(err501?.retryable ?: true)
                 assertFalse(err501?.maybeAccepted ?: true)
 
-                // 500 on write is retryable=true and maybeAccepted=true.
+                // 408 and 500 on write are non-retryable and maybeAccepted=true; 500 on GET stays retryable=true, maybeAccepted=false.
+                server.enqueue(MockResponse().setResponseCode(408).setBody("""{"detail":"timeout"}"""))
+                val err408 = runCatching { client.requestRelayLink("telegram") }.exceptionOrNull() as? ApiException
+                assertEquals(408, err408?.httpCode)
+                assertFalse(err408?.retryable ?: true)
+                assertTrue(err408?.maybeAccepted == true)
+
                 server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"boom"}"""))
                 val err500 = runCatching { client.requestRelayLink("telegram") }.exceptionOrNull() as? ApiException
                 assertEquals(500, err500?.httpCode)
-                assertTrue(err500?.retryable == true)
+                assertFalse(err500?.retryable ?: true)
                 assertTrue(err500?.maybeAccepted == true)
+
+                server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"boom"}"""))
+                val getErr500 = runCatching { client.getPlatforms() }.exceptionOrNull() as? ApiException
+                assertEquals(500, getErr500?.httpCode)
+                assertTrue(getErr500?.retryable == true)
+                assertFalse(getErr500?.maybeAccepted ?: true)
 
                 // NativeWriteGuard abort unwraps original cause with zero HTTP requests.
                 val beforeCount = server.requestCount
@@ -532,6 +586,100 @@ class MessagingChannelsTest {
                 val guardErr = runCatching { guarded.requestRelayLink("telegram") }.exceptionOrNull() as? ApiException
                 assertEquals(403, guardErr?.httpCode)
                 assertEquals(beforeCount, server.requestCount)
+            }
+        }
+
+    @Test
+    fun strictGetValidationMalformedJsonBlankGetAndMutationReceiptsFailClosed() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = MessagingChannelsClient(server.url("/"), httpClient)
+
+                // Invalid UTF-8 on GET -> 502 retryable=true, maybeAccepted=false; on write -> retryable=false, maybeAccepted=true.
+                server.enqueue(
+                    MockResponse().setBody(okio.Buffer().write(byteArrayOf(0xFF.toByte(), 0xFE.toByte()))),
+                )
+                val badUtf8Get = runCatching { client.getPlatforms() }.exceptionOrNull() as ApiException
+                assertEquals(502, badUtf8Get.httpCode)
+                assertTrue(badUtf8Get.retryable)
+                assertFalse(badUtf8Get.maybeAccepted)
+
+                server.enqueue(
+                    MockResponse().setBody(okio.Buffer().write(byteArrayOf(0xFF.toByte(), 0xFE.toByte()))),
+                )
+                val badUtf8Write = runCatching { client.requestRelayLink("telegram") }.exceptionOrNull() as ApiException
+                assertEquals(502, badUtf8Write.httpCode)
+                assertFalse(badUtf8Write.retryable)
+                assertTrue(badUtf8Write.maybeAccepted)
+
+                // Duplicate JSON key / malformed JSON rejected cleanly as 502.
+                server.enqueue(MockResponse().setBody("""{"platforms":[],"platforms":[]}"""))
+                val dupKeyErr = runCatching { client.getPlatforms() }.exceptionOrNull() as ApiException
+                assertEquals(502, dupKeyErr.httpCode)
+                assertTrue(dupKeyErr.retryable)
+
+                // Blank 2xx GET fails closed as 502 retryable=true.
+                server.enqueue(MockResponse().setResponseCode(200).setBody("  "))
+                val blankGet = runCatching { client.getPairing() }.exceptionOrNull() as ApiException
+                assertEquals(502, blankGet.httpCode)
+                assertTrue(blankGet.retryable)
+
+                // Required top-level keys enforced on GET endpoints.
+                server.enqueue(MockResponse().setBody("""{"signature":"s1"}"""))
+                assertEquals(502, (runCatching { client.getPlatforms() }.exceptionOrNull() as ApiException).httpCode)
+                server.enqueue(MockResponse().setBody("""{"pending":[]}"""))
+                assertEquals(502, (runCatching { client.getPairing() }.exceptionOrNull() as ApiException).httpCode)
+                server.enqueue(MockResponse().setBody("""{"approved":[]}"""))
+                assertEquals(502, (runCatching { client.getPairing() }.exceptionOrNull() as ApiException).httpCode)
+                server.enqueue(MockResponse().setBody("""{"status":"waiting"}"""))
+                assertEquals(502, (runCatching { client.pollWhatsAppOnboarding("wa-1") }.exceptionOrNull() as ApiException).httpCode)
+                server.enqueue(MockResponse().setBody("""{"pairing_id":"wa-1"}"""))
+                assertEquals(502, (runCatching { client.pollWhatsAppOnboarding("wa-1") }.exceptionOrNull() as ApiException).httpCode)
+                server.enqueue(MockResponse().setBody("""{}"""))
+                assertEquals(502, (runCatching { client.pollRelayLinkState("CODE1") }.exceptionOrNull() as ApiException).httpCode)
+                server.enqueue(MockResponse().setBody("""{}"""))
+                assertEquals(502, (runCatching { client.getRelayLinks() }.exceptionOrNull() as ApiException).httpCode)
+
+                // unlinkRelayAccount / revokePairing / clearPendingPairing fail closed on missing or non-boolean receipts.
+                server.enqueue(MockResponse().setBody("""{"unlinked":false}"""))
+                assertFalse(client.unlinkRelayAccount("telegram", "777"))
+                server.enqueue(MockResponse().setBody("""{}"""))
+                val unlinkMissing = runCatching { client.unlinkRelayAccount("telegram", "777") }.exceptionOrNull() as ApiException
+                assertEquals(502, unlinkMissing.httpCode)
+                assertTrue(unlinkMissing.maybeAccepted)
+
+                server.enqueue(MockResponse().setBody("""{"ok":false}"""))
+                assertFalse(client.revokePairing("telegram", "777"))
+                server.enqueue(MockResponse().setBody("""{"ok":"true"}"""))
+                val revokeBad = runCatching { client.revokePairing("telegram", "777") }.exceptionOrNull() as ApiException
+                assertEquals(502, revokeBad.httpCode)
+                assertTrue(revokeBad.maybeAccepted)
+
+                server.enqueue(MockResponse().setBody("""{"cleared":3}"""))
+                val clearNoOk = runCatching { client.clearPendingPairing() }.exceptionOrNull() as ApiException
+                assertEquals(502, clearNoOk.httpCode)
+                assertTrue(clearNoOk.maybeAccepted)
+                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                val clearNoCount = runCatching { client.clearPendingPairing() }.exceptionOrNull() as ApiException
+                assertEquals(502, clearNoCount.httpCode)
+                assertTrue(clearNoCount.maybeAccepted)
+                server.enqueue(MockResponse().setBody("""{"ok":true,"cleared":1.5}"""))
+                val clearFractional = runCatching { client.clearPendingPairing() }.exceptionOrNull() as ApiException
+                assertEquals(502, clearFractional.httpCode)
+                assertFalse(clearFractional.retryable)
+                assertTrue(clearFractional.maybeAccepted)
+                server.enqueue(MockResponse().setBody("""{"ok":true,"cleared":9999999999}"""))
+                val clearOverflow = runCatching { client.clearPendingPairing() }.exceptionOrNull() as ApiException
+                assertEquals(502, clearOverflow.httpCode)
+                assertFalse(clearOverflow.retryable)
+                assertTrue(clearOverflow.maybeAccepted)
+
+                // startWhatsAppOnboarding (POST) marks missing pairing_id/status as maybeAccepted=true, retryable=false.
+                server.enqueue(MockResponse().setBody("""{"status":"waiting"}"""))
+                val waStartMissingId = runCatching { client.startWhatsAppOnboarding("bot") }.exceptionOrNull() as ApiException
+                assertEquals(502, waStartMissingId.httpCode)
+                assertFalse(waStartMissingId.retryable)
+                assertTrue(waStartMissingId.maybeAccepted)
             }
         }
 }

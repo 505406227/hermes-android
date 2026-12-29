@@ -31,6 +31,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,6 +53,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.withResumed
@@ -60,6 +63,7 @@ import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -432,6 +436,15 @@ private fun AppUpdateSheet(
     }
 }
 
+internal const val INSTALL_PREPARING_BROADCAST_TIMEOUT_MS: Long = 10_000L
+
+internal fun shouldResetPreparingInstallOnResume(
+    preparingInstall: Boolean,
+    localBusy: Boolean,
+    activeReleaseMatches: Boolean,
+    pausedAfterPreparing: Boolean,
+): Boolean = preparingInstall && !localBusy && activeReleaseMatches && pausedAfterPreparing
+
 @Composable
 private fun UpdatePackageActions(
     updates: AppUpdates,
@@ -454,6 +467,50 @@ private fun UpdatePackageActions(
     val unmetered = remember(route, state.stage, refresh) { online && updates.unmetered() }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var pausedAfterPreparing by remember(target.fileId) { mutableStateOf(false) }
+
+    // Reset stuck preparingInstall if the system installer broadcast was dropped or the user returned via ON_RESUME.
+    DisposableEffect(lifecycle, target.fileId, busy) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                val snap = updates.state.value
+                val matches = snap.release?.fileId == target.fileId && snap.stage == UpdateStage.Ready
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> {
+                        if (matches && (busy || snap.preparingInstall)) {
+                            pausedAfterPreparing = true
+                        }
+                    }
+                    Lifecycle.Event.ON_RESUME -> {
+                        val shouldReset =
+                            shouldResetPreparingInstallOnResume(
+                                preparingInstall = snap.preparingInstall,
+                                localBusy = busy,
+                                activeReleaseMatches = matches,
+                                pausedAfterPreparing = pausedAfterPreparing,
+                            )
+                        pausedAfterPreparing = false
+                        if (shouldReset) {
+                            updates.setPreparingInstall(target, false)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(target.fileId, state.stage, state.preparingInstall, busy) {
+        if (state.stage != UpdateStage.Ready || !state.preparingInstall || busy) return@LaunchedEffect
+        delay(INSTALL_PREPARING_BROADCAST_TIMEOUT_MS)
+        val snap = updates.state.value
+        if (snap.release?.fileId == target.fileId && snap.stage == UpdateStage.Ready && snap.preparingInstall && !busy) {
+            pausedAfterPreparing = false
+            updates.setPreparingInstall(target, false)
+            onProblem("未能收到系统安装确认回调，请重试")
+        }
+    }
 
     fun report(
         step: UpdateStep,

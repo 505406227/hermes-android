@@ -38,6 +38,7 @@ internal const val QUICK_REPLY_BROADCAST_TIMEOUT_MS: Long = 8_000L
 private val QUICK_REPLY_POSITIVE_AUTHORITY_STATUSES =
     setOf("admitted", "queued", "running", "started", "accepted", "terminal")
 
+private val QUICK_REPLY_AUTH_DENIED_RPC_CODES = setOf(401, 403, 4003, 4401, 4403)
 private val QUICK_REPLY_AUTH_DENIED_RPC_REASONS =
     setOf(
         "permission_denied",
@@ -50,55 +51,17 @@ private val QUICK_REPLY_AUTH_DENIED_RPC_REASONS =
         "profile_not_found",
     )
 
-private val QUICK_REPLY_AMBIGUOUS_RPC_CODES = setOf(5001, -32603)
-private val QUICK_REPLY_AMBIGUOUS_RPC_REASONS =
-    setOf("timeout", "gateway_timeout", "internal_error", "unknown_execution")
-
-private val QUICK_REPLY_EXPLICIT_UNACCEPTED_4001_REASONS =
-    setOf(
-        "runtime_draining",
-        "queue_full",
-        "session_busy",
-        "invalid_params",
-        "not_found",
-        "compacted",
-        "rate_limited",
-        "rate_limit",
-        "too_many_requests",
-        "overloaded",
-        "admission_conflict",
-        "revision_conflict",
-        "stale_generation",
-        "command_unavailable",
-        "steer_unavailable",
-        "execution_not_ready",
-        "session_idle",
-        "unsupported_control",
-        "unknown_method",
-        "method_not_found",
-    )
-
 internal fun isQuickReplyAuthDeniedRpc(rpc: NativeGatewayRpcException): Boolean {
     val reason = rpc.reason.trim().lowercase()
-    return rpc.code == 4003 || reason in QUICK_REPLY_AUTH_DENIED_RPC_REASONS
+    return rpc.code in QUICK_REPLY_AUTH_DENIED_RPC_CODES || reason in QUICK_REPLY_AUTH_DENIED_RPC_REASONS
 }
 
-internal fun isQuickReplyAmbiguousRpc(rpc: NativeGatewayRpcException): Boolean {
-    val reason = rpc.reason.trim().lowercase()
-    return rpc.code in QUICK_REPLY_AMBIGUOUS_RPC_CODES || reason in QUICK_REPLY_AMBIGUOUS_RPC_REASONS
-}
-
-private val QUICK_REPLY_EXPLICIT_PRE_ACCEPTANCE_RPC_CODES =
-    setOf(-32700, -32600, -32601, -32602, 4004)
+internal fun isQuickReplyAmbiguousRpc(rpc: NativeGatewayRpcException): Boolean =
+    !isQuickReplyAuthDeniedRpc(rpc) && !rpc.isDefinitePreAdmissionRejection()
 
 internal fun isQuickReplyPreservableRpc(rpc: NativeGatewayRpcException): Boolean {
-    if (isQuickReplyAuthDeniedRpc(rpc) || isQuickReplyAmbiguousRpc(rpc)) return false
-    val reason = rpc.reason.trim().lowercase()
-    return when (rpc.code) {
-        4001, -32000 -> reason in QUICK_REPLY_EXPLICIT_UNACCEPTED_4001_REASONS
-        in QUICK_REPLY_EXPLICIT_PRE_ACCEPTANCE_RPC_CODES -> true
-        else -> false
-    }
+    if (isQuickReplyAuthDeniedRpc(rpc)) return false
+    return rpc.isDefinitePreAdmissionRejection()
 }
 
 internal class QuickReplyRejectedException(

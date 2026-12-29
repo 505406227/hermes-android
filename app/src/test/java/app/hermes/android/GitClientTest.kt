@@ -733,4 +733,33 @@ class GitClientTest {
                 }
             }
         }
+
+    @Test
+    fun buildGitErrorClassifiesWriteUncertaintyAndNormalizesDateAdjustedRetryAfter() =
+        runTest {
+            withGitServer { server, client ->
+                for (code in listOf(408, 500, 502, 503, 504)) {
+                    server.enqueue(MockResponse().setResponseCode(code).setBody("""{"detail":"err"}"""))
+                    val err = runCatching { client.push("/repo") }.exceptionOrNull() as? GitOperationException
+                    assertNotNull(err)
+                    assertEquals(code, err?.httpCode)
+                    assertFalse(err!!.retryable)
+                    assertTrue(err.maybeAccepted)
+                }
+
+                // Read 503 with HTTP-date Retry-After adjusted against server Date header.
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(503)
+                        .setHeader("Date", "Wed, 21 Oct 2026 07:28:00 GMT")
+                        .setHeader("Retry-After", "Wed, 21 Oct 2026 07:28:45 GMT")
+                        .setBody("""{"detail":"busy"}"""),
+                )
+                val readErr = runCatching { client.getStatus("/repo") }.exceptionOrNull() as? GitOperationException
+                assertNotNull(readErr)
+                assertTrue(readErr!!.retryable)
+                assertFalse(readErr.maybeAccepted)
+                assertEquals("45", readErr.retryAfterHeader)
+            }
+        }
 }

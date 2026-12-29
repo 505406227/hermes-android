@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.net.Uri
-import android.view.WindowManager
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -1507,11 +1505,5 @@ private fun localizeConnectorStatus(raw: String): String =
 
 @Composable
 internal fun SecureDialogWindowEffect() {
-    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-    DisposableEffect(window) {
-        val flag = WindowManager.LayoutParams.FLAG_SECURE
-        val changed = window != null && (window.attributes.flags and flag) == 0
-        if (changed) window.addFlags(flag)
-        onDispose { if (changed) window?.clearFlags(flag) }
-    }
+    SecureWindowEffect((LocalView.current.parent as? DialogWindowProvider)?.window)
 }

@@ -226,6 +226,31 @@ class MessagingChannelsScreenDiffTest {
 
             assertEquals(7_000L, resolveOnboardingPollRetryDelayMs(ApiException("rate limit", 429, retryAfterHeader = "7")))
             assertEquals(3_000L, resolveOnboardingPollRetryDelayMs(ApiException("boom", 500)))
+            // ServiceReadDeferred uses monotonic elapsed clock base (System.nanoTime() / 1_000_000L).
+            assertEquals(
+                15_000L,
+                resolveOnboardingPollRetryDelayMs(
+                    ServiceReadDeferred(ServiceIssue.RATE_LIMITED, retryAtMs = 1_015_000L),
+                    defaultMs = 8_000L,
+                    nowElapsedMs = 1_000_000L,
+                ),
+            )
+            assertEquals(
+                2_000L,
+                resolveOnboardingPollRetryDelayMs(
+                    ServiceReadDeferred(ServiceIssue.RATE_LIMITED, retryAtMs = 999_000L),
+                    defaultMs = 8_000L,
+                    nowElapsedMs = 1_000_000L,
+                ),
+            )
+            assertEquals(
+                8_000L,
+                resolveOnboardingPollRetryDelayMs(
+                    ServiceReadDeferred(ServiceIssue.CONNECTION, retryAtMs = null),
+                    defaultMs = 8_000L,
+                    nowElapsedMs = 1_000_000L,
+                ),
+            )
             assertTrue(shouldRetainPendingOnboardingApply(ApiException("lost", 503, maybeAccepted = true)))
             assertFalse(shouldRetainPendingOnboardingApply(ApiException("bad", 400, maybeAccepted = false)))
             // Direct AuthRefreshBackoffException (and wrapped cause) bypass pre-send lock on both executor and onboarding apply.

@@ -288,7 +288,7 @@ class NetworkBackoffBatch3B2aTest {
                 val addErr = runCatching { mcp.add("other", "https://example.com/mcp-b", "") }.exceptionOrNull() as? ApiException
                 assertEquals(409, addErr?.httpCode)
 
-                // 3. Re-enabling a disabled server restores ToolHosts even when host matches, and cancel rolls back to null.
+                // 3. Re-enabling a disabled server restores ToolHosts even when host matches, and post-PUT cancel preserves it (D9-H6).
                 hostUpdates.clear()
                 enabledFlag.set(false)
                 val targetServer =
@@ -303,8 +303,7 @@ class NetworkBackoffBatch3B2aTest {
                 toggleJob.cancel(CancellationException("user cancelled"))
                 toggleJob.join()
                 releasePut.countDown()
-                assertEquals("demo" to "example.com", hostUpdates.first())
-                assertEquals("demo" to null, hostUpdates.last())
+                assertEquals(listOf("demo" to "example.com"), hostUpdates)
 
                 // 3b. Blank endpointFingerprint fails closed for remove() and toggle() with zero writes.
                 val blankFp = PhoneServer(name = "demo", host = "example.com", enabled = false, endpointFingerprint = "")

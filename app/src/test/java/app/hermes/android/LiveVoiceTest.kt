@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -941,5 +942,72 @@ class LiveVoiceTest {
                     http.connectionPool.evictAll()
                 }
             }
+        }
+
+    @Test
+    fun writeErrorsClassifyUncertainStatusesAndBoundedDirectAudioQueueEnforcesCapsAndBargeIn() =
+        runTest {
+            withVoiceServer { server, client ->
+                val req = LiveVoiceSessionRequest(mode = LiveVoiceChatMode.GROK_LIVE, engine = LiveVoiceChatMode.GROK_LIVE)
+                for (code in listOf(408, 502, 503, 504)) {
+                    server.enqueue(MockResponse().setResponseCode(code).setBody("""{"detail":"upstream"}"""))
+                    val err = runCatching { client.createLiveSession(req, profile = "rose") }.exceptionOrNull() as? ApiException
+                    assertNotNull(err)
+                    assertEquals(code, err?.httpCode)
+                    assertFalse(err!!.retryable)
+                    assertTrue(err.maybeAccepted)
+                }
+
+                // Malformed JSON and non-object JSON on POST stay unconfirmed and non-retryable.
+                server.enqueue(MockResponse().setResponseCode(200).setBody("{not-json"))
+                val badJson = runCatching { client.createLiveSession(req, profile = "rose") }.exceptionOrNull() as? ApiException
+                assertNotNull(badJson)
+                assertFalse(badJson!!.retryable)
+                assertTrue(badJson.maybeAccepted)
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+                val nonObj = runCatching { client.createLiveSession(req, profile = "rose") }.exceptionOrNull() as? ApiException
+                assertNotNull(nonObj)
+                assertFalse(nonObj!!.retryable)
+                assertTrue(nonObj.maybeAccepted)
+
+                // Oversized response on POST stays unconfirmed and non-retryable.
+                val oversized = "{\"ok\":true,\"pad\":\"" + "x".repeat(2 * 1024 * 1024 + 16) + "\"}"
+                server.enqueue(MockResponse().setResponseCode(200).setBody(oversized))
+                val tooLarge = runCatching { client.createLiveSession(req, profile = "rose") }.exceptionOrNull() as? ApiException
+                assertNotNull(tooLarge)
+                assertFalse(tooLarge!!.retryable)
+                assertTrue(tooLarge.maybeAccepted)
+
+                // Read 503 remains retryable and not maybeAccepted.
+                server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"busy"}"""))
+                val readErr = runCatching { client.getLiveStatus(profile = "rose") }.exceptionOrNull() as? ApiException
+                assertNotNull(readErr)
+                assertTrue(readErr!!.retryable)
+                assertFalse(readErr.maybeAccepted)
+            }
+
+            // BoundedDirectAudioQueue caps frame size, total bytes, and discards stale barge-in chunks.
+            val queue = BoundedDirectAudioQueue(maxFrameBytes = 10, maxFrames = 3, maxTotalBytes = 16)
+            assertFalse(queue.enqueue(ByteArray(11), bargeInGen = 0L))
+            assertEquals(0L, queue.bufferedBytes)
+            assertTrue(queue.enqueue(ByteArray(8), bargeInGen = 0L))
+            assertTrue(queue.enqueue(ByteArray(8), bargeInGen = 0L))
+            assertFalse(queue.enqueue(ByteArray(1), bargeInGen = 0L))
+            assertEquals(16L, queue.bufferedBytes)
+
+            queue.drainStale()
+            assertEquals(0L, queue.bufferedBytes)
+            assertTrue(queue.enqueue(ByteArray(4) { 1 }, bargeInGen = 1L))
+            assertTrue(queue.enqueue(ByteArray(4) { 2 }, bargeInGen = 2L))
+            val played = mutableListOf<Byte>()
+            val consumer =
+                launch {
+                    queue.consume(currentBargeInGen = { 2L }) { bytes -> played.add(bytes[0]) }
+                }
+            testScheduler.runCurrent()
+            queue.close()
+            consumer.join()
+            assertEquals(listOf(2.toByte()), played)
         }
 }

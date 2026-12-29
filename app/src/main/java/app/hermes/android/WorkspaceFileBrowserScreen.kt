@@ -77,6 +77,7 @@ internal fun WorkspaceFileBrowserScreen(
     onPick: () -> Unit,
     onCopy: (WorkspaceDocument, Boolean) -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     BackHandler(enabled = page.prompt == null, onBack = page::back)
     val doc = page.document
     val title =

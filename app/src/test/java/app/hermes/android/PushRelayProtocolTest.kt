@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -18,6 +19,7 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class PushRelayProtocolTest {
     private val install = "a".repeat(64)
@@ -368,4 +370,128 @@ class PushRelayProtocolTest {
         sessions.put(JSONObject(row.toString()).put("id", "second"))
         assertFalse(relayWaiting(snapshot, session))
     }
+
+    @Test
+    fun nonJsonEmptyAndOversized429Or503RecordServerDelayAndReturnRelayProblem() =
+        runBlocking {
+            withRelay { server, pending, http ->
+                val now = AtomicLong(1_000L)
+                val services = ServiceAvailability(elapsed = now::get)
+                val entry = pending.copy(stage = RelayStage.Active)
+                val relay = PushRelay(entry, secret, {}, http, services)
+                val dateHeader = "Wed, 21 Oct 2015 07:28:00 GMT"
+                val retryDate = "Wed, 21 Oct 2015 07:28:45 GMT"
+
+                // HTML 429 with HTTP-date Retry-After adjusted by Date.
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(429)
+                        .addHeader("Content-Type", "text/html")
+                        .addHeader("Date", dateHeader)
+                        .addHeader("Retry-After", retryDate)
+                        .setBody("<html>rate limited</html>"),
+                )
+                val first = runCatching { relay.sync() }.exceptionOrNull() as RelayProblem
+                assertEquals(429, first.status)
+                assertEquals("rate_limited", first.reason)
+                assertEquals(45_000L, first.retryAfterMs)
+
+                // Subsequent non-retire op is blocked locally by the shared serverTarget delay.
+                val blocked = runCatching { relay.firebase("app.hermes.android") }.exceptionOrNull() as RelayProblem
+                assertEquals(429, blocked.status)
+                assertFalse(blocked.dispatched)
+                assertEquals(1, server.requestCount)
+
+                // Advance clock past first cooldown; test empty 503.
+                now.addAndGet(45_000L)
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(503)
+                        .addHeader("Retry-After", "30"),
+                )
+                val second = runCatching { relay.sync() }.exceptionOrNull() as RelayProblem
+                assertEquals(503, second.status)
+                assertEquals("service_unavailable", second.reason)
+                assertEquals(30_000L, second.retryAfterMs)
+
+                // Advance clock; test oversized non-error JSON 429 still records server delay and returns fallback.
+                now.addAndGet(30_000L)
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(429)
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Retry-After", "20")
+                        .setBody("{\"error\":\"" + "x".repeat(1_100_000) + "\"}"),
+                )
+                val third = runCatching { relay.sync() }.exceptionOrNull() as RelayProblem
+                assertEquals(429, third.status)
+                assertEquals("rate_limited", third.reason)
+                assertEquals(20_000L, third.retryAfterMs)
+
+                // Valid JSON 503 preserves the server's explicit error reason.
+                now.addAndGet(20_000L)
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(503)
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Retry-After", "10")
+                        .setBody("""{"error":"overloaded"}"""),
+                )
+                val fourth = runCatching { relay.sync() }.exceptionOrNull() as RelayProblem
+                assertEquals(503, fourth.status)
+                assertEquals("overloaded", fourth.reason)
+                assertEquals(10_000L, fourth.retryAfterMs)
+            }
+        }
+
+    @Test
+    fun isolatedClientPreservesCancellationAndOriginalGuardAbortException() =
+        runBlocking {
+            withRelay { server, pending, http ->
+                val active = pending.copy(stage = RelayStage.Active)
+                server.enqueue(response(page(active)))
+                val cancelReason = CancellationException("caller cancelled")
+                val cancelledRelay = PushRelay(active, secret, { throw cancelReason }, http)
+                val caughtCancel = runCatching { cancelledRelay.sync() }.exceptionOrNull()
+                assertTrue(caughtCancel is CancellationException)
+                assertEquals(0, server.requestCount)
+
+                // Direct network-interceptor test: NativeWriteGuardAbortedException is rethrown without double-wrapping.
+                val preWrapped = NativeWriteGuardAbortedException(IllegalStateException("revoked"))
+                val req =
+                    okhttp3.Request
+                        .Builder()
+                        .url(
+                            server
+                                .url("/push/v1/sync")
+                                .newBuilder()
+                                .host("localhost")
+                                .build(),
+                        ).post(OneShotRequestBody("{}".encodeToByteArray()))
+                        .tag(NativeWriteGuard::class.java, NativeWriteGuard { throw preWrapped })
+                        .build()
+                val caught = runCatching { http.newCall(req).execute() }.exceptionOrNull()
+                assertTrue(caught === preWrapped)
+                assertEquals(0, server.requestCount)
+
+                // Direct network-interceptor test: CancellationException is wrapped in NativeWriteGuardAbortedException.
+                val innerCancel = CancellationException("wire cancel")
+                val cancelReq =
+                    okhttp3.Request
+                        .Builder()
+                        .url(
+                            server
+                                .url("/push/v1/sync")
+                                .newBuilder()
+                                .host("localhost")
+                                .build(),
+                        ).post(OneShotRequestBody("{}".encodeToByteArray()))
+                        .tag(NativeWriteGuard::class.java, NativeWriteGuard { throw innerCancel })
+                        .build()
+                val caughtWireCancel = runCatching { http.newCall(cancelReq).execute() }.exceptionOrNull()
+                assertTrue(caughtWireCancel is NativeWriteGuardAbortedException)
+                assertTrue((caughtWireCancel as NativeWriteGuardAbortedException).originalCause === innerCancel)
+                assertEquals(0, server.requestCount)
+            }
+        }
 }

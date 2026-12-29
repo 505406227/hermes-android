@@ -7,8 +7,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.util.concurrent.TimeUnit
 
 private const val MAX_MESSAGING_HTTP_BYTES: Long = 2L * 1024L * 1024L
@@ -496,8 +499,10 @@ internal class MessagingChannelsClient(
     suspend fun getPlatforms(profile: String? = null): MessagingPlatformsSnapshot {
         val json =
             executeJson(url("/api/messaging/platforms", profile), method = "GET") as? JSONObject
-                ?: throw ApiException("消息渠道列表格式无效", 502)
-        val platformsArr = json.optJSONArray("platforms") ?: JSONArray()
+                ?: throw ApiException("消息渠道列表格式无效", 502, retryable = true)
+        val platformsArr =
+            json.optJSONArray("platforms")
+                ?: throw ApiException("消息渠道列表缺少 platforms 字段", 502, retryable = true)
         val platforms =
             buildList {
                 for (i in 0 until platformsArr.length()) {
@@ -592,8 +597,11 @@ internal class MessagingChannelsClient(
     }
 
     suspend fun getPlatformsSignature(profile: String? = null): String {
-        val json = executeJson(url("/api/messaging/platforms/signature", profile), method = "GET") as? JSONObject ?: return ""
-        return (json.opt("signature") as? String).orEmpty()
+        val json =
+            executeJson(url("/api/messaging/platforms/signature", profile), method = "GET") as? JSONObject
+                ?: throw ApiException("消息渠道签名响应格式无效", 502, retryable = true)
+        return json.opt("signature") as? String
+            ?: throw ApiException("消息渠道签名响应缺少 signature 字段", 502, retryable = true)
     }
 
     suspend fun updatePlatform(
@@ -738,7 +746,7 @@ internal class MessagingChannelsClient(
         return try {
             val json =
                 executeJson(endpoint, method = "GET") as? JSONObject
-                    ?: throw ApiException("Telegram 配对状态格式无效", 502)
+                    ?: throw ApiException("Telegram 配对状态格式无效", 502, retryable = true)
             when ((json.opt("status") as? String)?.trim()?.lowercase()) {
                 "waiting" -> TelegramOnboardingPollState.Waiting((json.opt("expires_at") as? String).orEmpty())
                 "ready" ->
@@ -747,7 +755,7 @@ internal class MessagingChannelsClient(
                         ownerUserId = (json.opt("owner_user_id") as? String)?.trim()?.takeIf(String::isNotEmpty),
                         expiresAt = (json.opt("expires_at") as? String).orEmpty(),
                     )
-                else -> throw ApiException("Telegram 快速配置返回未知状态", 502)
+                else -> throw ApiException("Telegram 快速配置返回未知状态", 502, retryable = true)
             }
         } catch (error: ApiException) {
             when (error.httpCode) {
@@ -827,8 +835,8 @@ internal class MessagingChannelsClient(
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) } }
         val json =
             executeJson(url("/api/messaging/whatsapp/onboarding/start", profile), method = "POST", body = body) as? JSONObject
-                ?: throw ApiException("WhatsApp 扫码初始化回执无效", 502)
-        return parseWhatsAppOnboardingState(json)
+                ?: throw ApiException("WhatsApp 扫码初始化回执无效", 502, retryable = false, maybeAccepted = true)
+        return parseWhatsAppOnboardingState(json, isWrite = true)
     }
 
     suspend fun pollWhatsAppOnboarding(pairingId: String): WhatsAppOnboardingState {
@@ -841,8 +849,8 @@ internal class MessagingChannelsClient(
         return try {
             val json =
                 executeJson(endpoint, method = "GET") as? JSONObject
-                    ?: throw ApiException("WhatsApp 配对状态无效", 502)
-            parseWhatsAppOnboardingState(json)
+                    ?: throw ApiException("WhatsApp 配对状态无效", 502, retryable = true)
+            parseWhatsAppOnboardingState(json, isWrite = false)
         } catch (error: ApiException) {
             when (error.httpCode) {
                 410 ->
@@ -931,41 +939,41 @@ internal class MessagingChannelsClient(
     suspend fun getRelayLinks(): RelayLinksSnapshot {
         val json =
             executeJson(url("/api/messaging/relay"), method = "GET") as? JSONObject
-                ?: throw ApiException("团队中继状态格式无效", 502)
-        val platformsObj = json.optJSONObject("platforms")
+                ?: throw ApiException("团队中继状态格式无效", 502, retryable = true)
+        val platformsObj =
+            json.optJSONObject("platforms")
+                ?: throw ApiException("团队中继状态缺少 platforms 字段", 502, retryable = true)
         val list =
             buildList {
-                if (platformsObj != null) {
-                    val keys = platformsObj.keys()
-                    while (keys.hasNext()) {
-                        val plat = keys.next()
-                        val entry = platformsObj.optJSONObject(plat) ?: continue
-                        val accArr = entry.optJSONArray("accounts") ?: JSONArray()
-                        val accounts =
-                            (0 until accArr.length()).mapNotNull { idx ->
-                                val a = accArr.optJSONObject(idx) ?: return@mapNotNull null
-                                val uid = (a.opt("platform_user_id") as? String ?: a.opt("user_id") as? String)?.trim().orEmpty()
-                                if (uid.isEmpty()) return@mapNotNull null
-                                RelayLinkedAccount(
-                                    platform = plat,
-                                    platformUserId = uid,
-                                    displayName =
-                                        (a.opt("display_name") as? String ?: a.opt("username") as? String)
-                                            .orEmpty()
-                                            .ifBlank { uid },
-                                    linkedAt = (a.opt("linked_at") as? String)?.takeIf(String::isNotBlank),
-                                )
-                            }
-                        add(
-                            RelayPlatformInfo(
+                val keys = platformsObj.keys()
+                while (keys.hasNext()) {
+                    val plat = keys.next()
+                    val entry = platformsObj.optJSONObject(plat) ?: continue
+                    val accArr = entry.optJSONArray("accounts") ?: JSONArray()
+                    val accounts =
+                        (0 until accArr.length()).mapNotNull { idx ->
+                            val a = accArr.optJSONObject(idx) ?: return@mapNotNull null
+                            val uid = (a.opt("platform_user_id") as? String ?: a.opt("user_id") as? String)?.trim().orEmpty()
+                            if (uid.isEmpty()) return@mapNotNull null
+                            RelayLinkedAccount(
                                 platform = plat,
-                                botDmLink =
-                                    (entry.opt("dm_link") as? String ?: entry.opt("bot_dm_link") as? String)
-                                        ?.takeIf(String::isNotBlank),
-                                accounts = accounts,
-                            ),
-                        )
-                    }
+                                platformUserId = uid,
+                                displayName =
+                                    (a.opt("display_name") as? String ?: a.opt("username") as? String)
+                                        .orEmpty()
+                                        .ifBlank { uid },
+                                linkedAt = (a.opt("linked_at") as? String)?.takeIf(String::isNotBlank),
+                            )
+                        }
+                    add(
+                        RelayPlatformInfo(
+                            platform = plat,
+                            botDmLink =
+                                (entry.opt("dm_link") as? String ?: entry.opt("bot_dm_link") as? String)
+                                    ?.takeIf(String::isNotBlank),
+                            accounts = accounts,
+                        ),
+                    )
                 }
             }
         return RelayLinksSnapshot(platforms = list)
@@ -1002,10 +1010,13 @@ internal class MessagingChannelsClient(
                 .build()
         val json =
             executeJson(endpoint, method = "GET") as? JSONObject
-                ?: throw ApiException("中继绑定状态格式无效", 502)
+                ?: throw ApiException("中继绑定状态格式无效", 502, retryable = true)
+        val status =
+            (json.opt("status") as? String)?.trim()?.takeIf(String::isNotEmpty)
+                ?: throw ApiException("中继绑定状态缺少 status 字段", 502, retryable = true)
         return RelayLinkPollResult(
             code = cleanCode,
-            status = (json.opt("status") as? String).orEmpty().ifBlank { "waiting" },
+            status = status,
             platformUserId = (json.opt("platform_user_id") as? String)?.takeIf(String::isNotBlank),
             displayName = (json.opt("display_name") as? String)?.takeIf(String::isNotBlank),
         )
@@ -1024,8 +1035,14 @@ internal class MessagingChannelsClient(
                 .addPathSegment("accounts")
                 .addPathSegment(cleanUser)
                 .build()
-        val json = executeJson(endpoint, method = "DELETE") as? JSONObject
-        return json?.optBoolean("unlinked", true) ?: true
+        val json =
+            executeJson(endpoint, method = "DELETE") as? JSONObject
+                ?: throw ApiException("解绑中继账号回执无效，请刷新核对。", 502, retryable = false, maybeAccepted = true)
+        return when (json.opt("unlinked") as? Boolean) {
+            true -> true
+            false -> false
+            null -> throw ApiException("解绑中继账号未返回明确确认，请刷新核对。", 502, retryable = false, maybeAccepted = true)
+        }
     }
 
     // ── Pairing Management ─────────────────────────────────────
@@ -1033,8 +1050,10 @@ internal class MessagingChannelsClient(
     suspend fun getPairing(profile: String? = null): PairingSnapshot {
         val json =
             executeJson(url("/api/pairing", profile), method = "GET") as? JSONObject
-                ?: throw ApiException("配对列表格式无效", 502)
-        val pendingArr = json.optJSONArray("pending") ?: JSONArray()
+                ?: throw ApiException("配对列表格式无效", 502, retryable = true)
+        val pendingArr =
+            json.optJSONArray("pending")
+                ?: throw ApiException("配对列表缺少 pending 字段", 502, retryable = true)
         val pending =
             buildList {
                 for (i in 0 until pendingArr.length()) {
@@ -1053,7 +1072,9 @@ internal class MessagingChannelsClient(
                     )
                 }
             }
-        val approvedArr = json.optJSONArray("approved") ?: JSONArray()
+        val approvedArr =
+            json.optJSONArray("approved")
+                ?: throw ApiException("配对列表缺少 approved 字段", 502, retryable = true)
         val approved =
             buildList {
                 for (i in 0 until approvedArr.length()) {
@@ -1116,19 +1137,50 @@ internal class MessagingChannelsClient(
                 .put("platform", cleanPlat)
                 .put("user_id", cleanUser)
                 .apply { profile?.trim()?.takeIf(String::isNotEmpty)?.let { put("profile", it) } }
-        val json = executeJson(url("/api/pairing/revoke"), method = "POST", body = body) as? JSONObject
-        return json?.optBoolean("ok", false) == true
+        val json =
+            executeJson(url("/api/pairing/revoke"), method = "POST", body = body) as? JSONObject
+                ?: throw ApiException("撤销配对回执无效，请刷新核对。", 502, retryable = false, maybeAccepted = true)
+        return when (json.opt("ok") as? Boolean) {
+            true -> true
+            false -> false
+            null -> throw ApiException("撤销配对未返回明确确认，请刷新核对。", 502, retryable = false, maybeAccepted = true)
+        }
     }
 
     suspend fun clearPendingPairing(profile: String? = null): Int {
-        val json = executeJson(url("/api/pairing/clear-pending", profile), method = "POST", body = JSONObject()) as? JSONObject
-        return (json?.opt("cleared") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
+        val json =
+            executeJson(url("/api/pairing/clear-pending", profile), method = "POST", body = JSONObject()) as? JSONObject
+                ?: throw ApiException("清空待审批配对回执无效，请刷新核对。", 502, retryable = false, maybeAccepted = true)
+        if (json.opt("ok") != true) {
+            throw ApiException("清空待审批配对未返回明确确认，请刷新核对。", 502, retryable = false, maybeAccepted = true)
+        }
+        val cleared =
+            (json.opt("cleared") as? Number)
+                ?.takeIf {
+                    val d = it.toDouble()
+                    d.isFinite() && d >= 0.0 && d == kotlin.math.floor(d) && d <= Int.MAX_VALUE
+                }?.toInt()
+                ?: throw ApiException("清空待审批配对回执缺少有效 cleared 数量，请刷新核对。", 502, retryable = false, maybeAccepted = true)
+        return cleared
     }
 
-    private fun parseWhatsAppOnboardingState(json: JSONObject): WhatsAppOnboardingState =
-        WhatsAppOnboardingState(
-            pairingId = (json.opt("pairing_id") as? String).orEmpty(),
-            status = (json.opt("status") as? String).orEmpty().ifBlank { "starting" },
+    private fun parseWhatsAppOnboardingState(
+        json: JSONObject,
+        isWrite: Boolean,
+    ): WhatsAppOnboardingState {
+        val pairingId = (json.opt("pairing_id") as? String)?.trim().orEmpty()
+        val status = (json.opt("status") as? String)?.trim().orEmpty()
+        if (pairingId.isEmpty() || status.isEmpty()) {
+            throw ApiException(
+                "WhatsApp 配对状态缺少 pairing_id 或 status 字段",
+                502,
+                retryable = !isWrite,
+                maybeAccepted = isWrite,
+            )
+        }
+        return WhatsAppOnboardingState(
+            pairingId = pairingId,
+            status = status,
             qrPayload = (json.opt("qr_payload") as? String)?.takeIf(String::isNotBlank),
             expiresAt = (json.opt("expires_at") as? String).orEmpty(),
             mode = (json.opt("mode") as? String).orEmpty().ifBlank { "bot" },
@@ -1141,6 +1193,7 @@ internal class MessagingChannelsClient(
                     ?.takeIf(String::isNotBlank)
                     ?.let(::sanitizeFreeTextHostPaths),
         )
+    }
 
     private suspend fun executeJson(
         url: HttpUrl,
@@ -1172,43 +1225,63 @@ internal class MessagingChannelsClient(
                 val isRateLimited = res.code == 429 || res.code == 503
                 val retryAfter = if (isRateLimited) res.header("Retry-After") else null
                 val dateHeader = if (isRateLimited) res.header("Date") else null
+                val uncertainWrite = write && (res.code == 408 || (res.code in 500..599 && res.code != 501))
                 throw MessagingChannelsHttpException(
                     message = detail ?: httpMessage(res.code),
                     httpCode = res.code,
-                    retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
-                    maybeAccepted = write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                    retryable = !uncertainWrite && (res.code == 429 || (res.code in 500..599 && res.code != 501)),
+                    maybeAccepted = uncertainWrite,
                     retryAfterHeader = retryAfter,
                     dateHeader = dateHeader,
                 )
             }
-            val source = res.body.source()
-            if (res.body.contentLength() > MAX_MESSAGING_HTTP_BYTES ||
-                source.request(MAX_MESSAGING_HTTP_BYTES + 1)
-            ) {
-                throw ApiException(
-                    "消息渠道返回超出大小限制",
-                    503,
-                    retryable = !write,
-                    maybeAccepted = write,
-                )
-            }
-            val raw =
-                Charsets.UTF_8
-                    .newDecoder()
-                    .decode(ByteBuffer.wrap(source.readByteArray()))
-                    .toString()
-            if (raw.isBlank()) {
-                if (write) {
+            try {
+                val source = res.body.source()
+                if (res.body.contentLength() > MAX_MESSAGING_HTTP_BYTES ||
+                    source.request(MAX_MESSAGING_HTTP_BYTES + 1)
+                ) {
                     throw ApiException(
-                        "服务端已返回成功状态但回执为空，请刷新渠道列表核对。",
-                        502,
-                        retryable = false,
-                        maybeAccepted = true,
+                        "消息渠道返回超出大小限制",
+                        503,
+                        retryable = !write,
+                        maybeAccepted = write,
                     )
                 }
-                JSONObject()
-            } else {
-                StrictJsonReader(raw).read()
+                val raw =
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(source.readByteArray()))
+                        .toString()
+                if (raw.isBlank()) {
+                    if (write) {
+                        throw ApiException(
+                            "服务端已返回成功状态但回执为空，请刷新渠道列表核对。",
+                            502,
+                            retryable = false,
+                            maybeAccepted = true,
+                        )
+                    }
+                    throw ApiException("消息渠道响应为空", 502, retryable = true)
+                } else {
+                    StrictJsonReader(raw).read()
+                }
+            } catch (err: Exception) {
+                when (err) {
+                    is ApiException -> throw err
+                    is JSONException,
+                    is CharacterCodingException,
+                    is IllegalArgumentException,
+                    is NumberFormatException,
+                    ->
+                        throw ApiException(
+                            "消息渠道响应格式无效",
+                            502,
+                            retryable = !write,
+                            maybeAccepted = write,
+                        )
+                    is IOException -> throw mapMessagingChannelsFailure(err, write = write)
+                    else -> throw err
+                }
             }
         }
     }

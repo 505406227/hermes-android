@@ -16,7 +16,11 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -27,8 +31,19 @@ internal data class PhoneServer(
     val endpointFingerprint: String = "",
 )
 
-internal fun phoneServerEndpointFingerprint(address: HttpUrl): String =
-    phoneTextDigest("${address.scheme}://${address.host}:${address.port}${address.encodedPath}")
+internal fun dateAdjustedRetryAfterHeader(
+    retryAfter: String?,
+    date: String?,
+    now: Long = System.currentTimeMillis(),
+): String? {
+    val delayMs = retryAfterMillis(retryAfter, date, now) ?: return null
+    return ((delayMs + 999L) / 1_000L).coerceAtMost(86_400L).toString()
+}
+
+internal fun phoneServerEndpointFingerprint(address: HttpUrl): String {
+    val query = address.encodedQuery?.let { "?$it" }.orEmpty()
+    return phoneTextDigest("${address.scheme}://${address.host}:${address.port}${address.encodedPath}$query")
+}
 
 internal fun parsePhoneServers(payload: JSONObject): List<PhoneServer> {
     val entries = payload.getJSONArray("servers")
@@ -120,8 +135,68 @@ internal class PhoneMcp internal constructor(
             call.awaitResponse { response ->
                 if (response.code == 401 || response.code == 403) throw ApiException("无权查看 MCP 服务", response.code)
                 if (response.code == 409) throw ApiException("MCP 服务名称或配置冲突", 409, maybeAccepted = false)
-                check(response.isSuccessful && !response.body.source().request(4_194_305))
-                JSONObject(response.body.string())
+                val uncertainWrite =
+                    isWrite &&
+                        (
+                            response.code in 200..299 ||
+                                response.code == 408 ||
+                                (response.code in 500..599 && response.code != 501)
+                        )
+                if (!response.isSuccessful) {
+                    val retryAfter =
+                        if (response.code == 429 || response.code == 503) {
+                            dateAdjustedRetryAfterHeader(response.header("Retry-After"), response.header("Date"))
+                        } else {
+                            null
+                        }
+                    throw ApiException(
+                        httpMessage(response.code),
+                        httpCode = response.code,
+                        retryable = response.code == 429 || (!isWrite && response.code in 500..599 && response.code != 501),
+                        maybeAccepted = uncertainWrite,
+                        retryAfterHeader = retryAfter,
+                    )
+                }
+                try {
+                    val source = response.body.source()
+                    if (response.body.contentLength() > 4_194_304L || source.request(4_194_305L)) {
+                        throw ApiException(
+                            "MCP 服务响应超过 4 MiB 上限",
+                            httpCode = 503,
+                            retryable = !isWrite,
+                            maybeAccepted = isWrite,
+                        )
+                    }
+                    val raw =
+                        Charsets.UTF_8
+                            .newDecoder()
+                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                            .toString()
+                    JSONObject(raw)
+                } catch (err: ApiException) {
+                    throw err
+                } catch (_: CharacterCodingException) {
+                    throw ApiException(
+                        "MCP 服务响应编码无效",
+                        httpCode = 502,
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
+                } catch (_: JSONException) {
+                    throw ApiException(
+                        "MCP 服务响应格式无效",
+                        httpCode = 502,
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
+                } catch (_: IOException) {
+                    throw ApiException(
+                        "读取 MCP 服务响应失败",
+                        httpCode = 503,
+                        retryable = !isWrite,
+                        maybeAccepted = isWrite,
+                    )
+                }
             }
         } finally {
             activeCalls.remove(call)
@@ -239,14 +314,35 @@ internal class PhoneMcp internal constructor(
         val beforeHostWrite = hostWriteGuard()
         // Always restore ToolHosts mapping on enable (even when live.host == server.host after a prior disable).
         if (enabled) updateHost(server.name, server.host, beforeHostWrite)
+        var putStarted = false
+        val putWireAborted = AtomicBoolean(false)
         try {
             ensureAllowed()
-            check(request("PUT", "/${server.name}/enabled", JSONObject().put("enabled", enabled)).optBoolean("ok"))
+            putStarted = true
+            val reply =
+                request(
+                    method = "PUT",
+                    route = "/${server.name}/enabled",
+                    data = JSONObject().put("enabled", enabled),
+                    onWireGuardAbort = { putWireAborted.set(true) },
+                )
+            check(reply.optBoolean("ok"))
         } catch (cancelled: CancellationException) {
-            if (enabled && !live.enabled) runCatching { updateHost(server.name, null, {}) }
+            if (enabled && !live.enabled && (!putStarted || putWireAborted.get())) {
+                runCatching { updateHost(server.name, null, {}) }
+            }
             throw cancelled
         } catch (failure: Exception) {
-            if (enabled && !live.enabled && (failure.isBotPermissionDenied() || (failure is ApiException && !failure.maybeAccepted))) {
+            val shouldRollback =
+                enabled &&
+                    !live.enabled &&
+                    (
+                        !putStarted ||
+                            putWireAborted.get() ||
+                            failure.isBotPermissionDenied() ||
+                            (failure is ApiException && !failure.maybeAccepted)
+                    )
+            if (shouldRollback) {
                 runCatching { updateHost(server.name, null, {}) }
             }
             throw failure

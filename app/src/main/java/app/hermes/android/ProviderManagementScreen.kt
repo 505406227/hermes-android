@@ -1135,6 +1135,7 @@ private fun CatalogSetupDialog(
     }
 
     ModelEditorPane(entry.displayName, { if (!busy) onDismiss() }) {
+        SecureDialogWindowEffect()
         HermesTonalBadge(entry.tier.badgeLabel, tone = tierBadgeTone(entry.tier))
         entry.officialPluginPackage?.let { Text("需要插件 $it", style = MaterialTheme.typography.bodySmall) }
         if (entry.regions.isNotEmpty()) {
@@ -1257,7 +1258,7 @@ private fun CatalogSetupDialog(
                 enabled = !busy,
                 label = { Text(if (local) "API 密钥（可选）" else "API 密钥") },
                 supportingText = { Text(route.keyEnv) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
             )
@@ -1430,6 +1431,7 @@ private fun CustomEndpointEditorDialog(
     }
 
     ModelEditorPane(if (initial == null) "添加兼容接口" else "编辑兼容接口", { if (!busy) onDismiss() }) {
+        SecureDialogWindowEffect()
         OutlinedTextField(
             name,
             {
@@ -1473,7 +1475,7 @@ private fun CustomEndpointEditorDialog(
                 }
             },
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             singleLine = true,
         )
         if (initial?.hasApiKey == true) {
@@ -1629,6 +1631,7 @@ private fun OAuthSessionDialog(
             if (terminal) onClose() else onCancel()
         }
     }) {
+        SecureDialogWindowEffect()
         if (!terminal && session.userCode.isNotBlank()) {
             Text("设备码", style = MaterialTheme.typography.labelLarge)
             androidx.compose.foundation.text.selection.SelectionContainer {
@@ -1663,7 +1666,7 @@ private fun OAuthSessionDialog(
                 label = { Text("授权码或回调地址") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             )
             HermesButton(
                 "提交授权码",
@@ -1695,6 +1698,7 @@ private fun AddCredentialPoolDialog(
     var label by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     ModelEditorPane("添加密钥", onDismiss) {
+        SecureDialogWindowEffect()
         OutlinedTextField(
             provider,
             { provider = it },
@@ -1710,7 +1714,7 @@ private fun AddCredentialPoolDialog(
             label = { Text("API 密钥") },
             singleLine = true,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         )
         ModelToggle("显示密钥", showKey) { showKey = it }
         OutlinedTextField(
@@ -1724,7 +1728,11 @@ private fun AddCredentialPoolDialog(
         ModelActions {
             HermesButton(
                 "添加",
-                { onSave(provider.trim().lowercase(), apiKey.trim(), label.trim().ifEmpty { null }) },
+                {
+                    val submittedKey = apiKey.trim()
+                    apiKey = ""
+                    onSave(provider.trim().lowercase(), submittedKey, label.trim().ifEmpty { null })
+                },
                 enabled = provider.isNotBlank() && apiKey.isNotBlank(),
             )
             TextButton(onClick = onDismiss) { Text("取消") }

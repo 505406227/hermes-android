@@ -1,11 +1,21 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+
+private inline fun <T> cancellableRunCatching(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (err: Throwable) {
+        Result.failure(err)
+    }
 
 /**
  * Identity scope that owns a live voice handshake and any Nous-credits `release_id`.
@@ -94,15 +104,26 @@ internal class LiveVoiceReleaseHandle(
 ) {
     private val released = AtomicBoolean(false)
 
+    @Volatile
+    var lastOutcome: LiveVoiceReleaseOutcome? = null
+        private set
+
+    @Volatile
+    var retryableAfterAbort: Boolean = false
+        private set
+
     val applicable: Boolean
         get() = engine == LiveVoiceChatMode.GPT_LIVE && !releaseId.isNullOrBlank()
 
     val alreadyAttempted: Boolean
         get() = released.get()
 
+    val needsManualReleaseCheck: Boolean
+        get() = applicable && lastOutcome == LiveVoiceReleaseOutcome.UNCONFIRMED
+
     /**
      * Releases the remote gateway session at most once and ONLY if [currentOwner] still matches [owner].
-     * Never crosses accounts/profiles/servers; never retries on failure.
+     * Never crosses accounts/profiles/servers; resets only when guaranteed unsent before transport.
      */
     suspend fun releaseOnce(
         currentOwner: () -> LiveVoiceOwnerScope?,
@@ -115,21 +136,62 @@ internal class LiveVoiceReleaseHandle(
         if (!released.compareAndSet(false, true)) {
             return LiveVoiceReleaseReceipt(LiveVoiceReleaseOutcome.UNKNOWN)
         }
-        return runCatching {
-            client.releaseLiveSessionReceipt(
-                liveSessionId = id,
-                profile = owner.profile,
-                engine = engine,
-                beforeSend = {
-                    if (!owner.matches(currentOwner())) {
-                        throw ApiException("语音会话身份已变化，已中止释放请求", 403)
-                    }
-                    beforeSend()
-                },
-            )
-        }.getOrElse {
-            LiveVoiceReleaseReceipt(LiveVoiceReleaseOutcome.UNCONFIRMED)
-        }
+        val beforeSendCompleted = AtomicBoolean(false)
+        val guardAborted = AtomicBoolean(false)
+        retryableAfterAbort = false
+        val result =
+            try {
+                cancellableRunCatching {
+                    client.releaseLiveSessionReceipt(
+                        liveSessionId = id,
+                        profile = owner.profile,
+                        engine = engine,
+                        beforeSend = {
+                            beforeSendCompleted.set(false)
+                            try {
+                                if (!owner.matches(currentOwner())) {
+                                    throw ApiException("语音会话身份已变化，已中止释放请求", 403)
+                                }
+                                beforeSend()
+                                beforeSendCompleted.set(true)
+                            } catch (err: Throwable) {
+                                if (err !is CancellationException) {
+                                    guardAborted.set(true)
+                                }
+                                throw err
+                            }
+                        },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                if (!beforeSendCompleted.get() || guardAborted.get()) {
+                    retryableAfterAbort = true
+                    released.set(false)
+                }
+                throw cancelled
+            }
+        return result.fold(
+            onSuccess = { receipt ->
+                lastOutcome = receipt.outcome
+                receipt
+            },
+            onFailure = { err ->
+                val guaranteedUnsent =
+                    err is ServiceReadDeferred ||
+                        err is NativeWriteGuardAbortedException ||
+                        err is AuthRefreshBackoffException ||
+                        err is AuthRefreshBackoffApiException ||
+                        guardAborted.get()
+                if (guaranteedUnsent) {
+                    retryableAfterAbort = true
+                    released.set(false)
+                    LiveVoiceReleaseReceipt(LiveVoiceReleaseOutcome.UNKNOWN)
+                } else {
+                    lastOutcome = LiveVoiceReleaseOutcome.UNCONFIRMED
+                    LiveVoiceReleaseReceipt(LiveVoiceReleaseOutcome.UNCONFIRMED)
+                }
+            },
+        )
     }
 
     override fun toString(): String =

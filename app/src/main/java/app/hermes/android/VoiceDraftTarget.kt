@@ -260,12 +260,10 @@ internal fun rememberVoiceInput(
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val target = waiting
             waiting = null
-            if (target?.current() == true) {
-                if (granted) {
-                    controller.startVoiceRecording(target, onUnauthorized)
-                } else {
-                    target.cancel()
-                }
+            if (target?.current() == true && granted) {
+                controller.startVoiceRecording(target, onUnauthorized)
+            } else {
+                target?.cancel()
             }
         }
     confirming?.let { target ->
