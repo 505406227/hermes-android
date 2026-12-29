@@ -172,6 +172,7 @@ internal class ProviderVault(
         return entry.id
     }
 
+    @Synchronized
     fun save(config: JSONObject) {
         val entry = resolve(config)
         require(PhoneProtocol.modelId.matches(entry.model))
@@ -179,6 +180,7 @@ internal class ProviderVault(
         storeInternal(listOf(entry) + rest, applyModelOnStart = true)
     }
 
+    @Synchronized
     fun forget(id: String) {
         val entries = read()
         val removed = entries.singleOrNull { it.id == id } ?: throw IllegalArgumentException("Unknown provider")

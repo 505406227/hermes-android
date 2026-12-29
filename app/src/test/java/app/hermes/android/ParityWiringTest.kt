@@ -662,4 +662,117 @@ class ParityWiringTest {
         assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSystemAction(CommandPaletteSystemAction.EXPORT_THEME))
         assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSystemAction(CommandPaletteSystemAction.IMPORT_THEME))
     }
+
+    @Test
+    fun gatewayUnauthNoticesKeepCurrentSessionWithoutForcingServerPicker() {
+        val remoteNotice = resolveGatewaySwitchUnauthNotice("家庭网关", isCloudAgent = false, "请先登录目标服务器。")
+        assertNotNull(remoteNotice)
+        assertTrue(remoteNotice!!.contains("家庭网关"))
+        assertTrue(remoteNotice.contains("已保留当前连接"))
+        val cloudNotice = resolveGatewaySwitchUnauthNotice("", isCloudAgent = true, "目标站登录已失效，请重新登录。")
+        assertNotNull(cloudNotice)
+        assertTrue(cloudNotice!!.contains("已添加云端实例"))
+        assertTrue(cloudNotice.contains("已保留当前连接"))
+        assertNull(resolveGatewaySwitchUnauthNotice("家庭网关", isCloudAgent = false, "目标服务器暂时冷却中"))
+        assertTrue(resolveGatewayFallbackNotice("缺少有效地址").contains("已保留当前连接"))
+    }
+
+    @Test
+    fun messagingWriteGuardsEnforceOwnerAndPageSeparatelySoCancelDeleteStillRuns() {
+        // Owner-only guard (used for MessagingChannelsClient including cancel DELETE in onDispose)
+        verifyMessagingChannelsWrite(
+            hasIdentity = true,
+            authMatches = true,
+            ownerPresent = true,
+            ownerRetained = true,
+            requireCurrentPage = false,
+            isCurrentPage = false,
+        )
+        // Page guard (used for foreground mutations) rejects off-page writes
+        val offPage =
+            runCatching {
+                verifyMessagingChannelsWrite(
+                    hasIdentity = true,
+                    authMatches = true,
+                    ownerPresent = true,
+                    ownerRetained = true,
+                    requireCurrentPage = true,
+                    isCurrentPage = false,
+                )
+            }
+        assertEquals(409, (offPage.exceptionOrNull() as? ApiException)?.httpCode)
+        // Both guards reject revoked owner or changed auth generation
+        val revoked =
+            runCatching {
+                verifyMessagingChannelsWrite(
+                    hasIdentity = true,
+                    authMatches = false,
+                    ownerPresent = true,
+                    ownerRetained = true,
+                    requireCurrentPage = false,
+                    isCurrentPage = true,
+                )
+            }
+        assertEquals(403, (revoked.exceptionOrNull() as? ApiException)?.httpCode)
+    }
+
+    @Test
+    fun clearedSearchDatabaseCleanupOnlyRemovesRetiredUuidsAndRetriesFailures() {
+        val active = "11111111-1111-1111-1111-111111111111"
+        val retiredOk = "22222222-2222-2222-2222-222222222222"
+        val retiredFail = "33333333-3333-3333-3333-333333333333"
+        val unreferenced = "44444444-4444-4444-4444-444444444444"
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        prefs
+            .edit()
+            .putString(KEY_OWNER, active)
+            .putStringSet(KEY_CLEARED_OWNERS, setOf(active, retiredOk, retiredFail))
+            .apply()
+        val deletedCalls = mutableListOf<String>()
+        val first =
+            cleanupClearedSearchDatabases(
+                prefs = prefs,
+                lock = Any(),
+                hasDatabaseFiles = { true },
+                deleteDatabase = { id ->
+                    deletedCalls += id
+                    when (id) {
+                        retiredOk -> true
+                        retiredFail -> throw IllegalStateException("locked")
+                        else -> error("Must never delete $id")
+                    }
+                },
+            )
+        assertEquals(setOf(retiredOk), first)
+        assertEquals(setOf(retiredOk, retiredFail), deletedCalls.toSet())
+        assertTrue(active !in deletedCalls)
+        assertTrue(unreferenced !in deletedCalls)
+        assertEquals(setOf(active, retiredFail), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(utf8ByteLength("aé中\uD83D\uDE00"), "aé中\uD83D\uDE00".encodeToByteArray().size)
+
+        // commit() == false must return emptySet() without falsely reporting deletion.
+        val seeded =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs().apply {
+                edit()
+                    .putString(KEY_OWNER, active)
+                    .putStringSet(KEY_CLEARED_OWNERS, setOf(retiredOk))
+                    .commit()
+            }
+        val commitFailPrefs =
+            object : android.content.SharedPreferences by seeded {
+                override fun edit(): android.content.SharedPreferences.Editor =
+                    object : android.content.SharedPreferences.Editor by seeded.edit() {
+                        override fun commit(): Boolean = false
+                    }
+            }
+        val notCommitted =
+            cleanupClearedSearchDatabases(
+                prefs = commitFailPrefs,
+                lock = Any(),
+                hasDatabaseFiles = { true },
+                deleteDatabase = { true },
+            )
+        assertTrue(notCommitted.isEmpty())
+        assertEquals(setOf(retiredOk), seeded.getStringSet(KEY_CLEARED_OWNERS, null))
+    }
 }

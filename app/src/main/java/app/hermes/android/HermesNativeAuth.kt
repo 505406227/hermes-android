@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import okhttp3.Authenticator
@@ -53,6 +54,7 @@ internal class HermesNativeAuth(
     transport: OkHttpClient,
     private val store: NativeCredentialStore,
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val routes: StateFlow<NetworkEnvironment> = DeviceNetwork.state,
 ) {
     init {
         require(origin.isHttps && origin.username.isEmpty() && origin.password.isEmpty() && origin == origin.resolve("/"))
@@ -83,6 +85,9 @@ internal class HermesNativeAuth(
     private var rotating: CompletableFuture<NativeCredentials?>? = null
     private var refreshBlockedUntilMs: Long? = null
     private var refreshBlockedCode: Int? = null
+    private var refreshBlockedEpoch: Long? = null
+    private var refreshServerBlockedUntilMs: Long? = null
+    private var refreshServerBlockedCode: Int? = null
     private var refreshBackoffFailures: Int = 0
 
     // An open response body or upgraded socket outlives its interceptor. Keep its call
@@ -119,7 +124,11 @@ internal class HermesNativeAuth(
     }
 
     private fun servicesForOrigin() =
-        ServiceAvailability(loopback = DashboardServer(origin).networkPath == ServicePath.LOOPBACK, elapsed = elapsedMs)
+        ServiceAvailability(
+            loopback = DashboardServer(origin).networkPath == ServicePath.LOOPBACK,
+            routes = routes,
+            elapsed = elapsedMs,
+        )
 
     private fun resetServices() {
         services.retire()
@@ -129,6 +138,9 @@ internal class HermesNativeAuth(
     private fun clearRefreshBackoffLocked() {
         refreshBlockedUntilMs = null
         refreshBlockedCode = null
+        refreshBlockedEpoch = null
+        refreshServerBlockedUntilMs = null
+        refreshServerBlockedCode = null
         refreshBackoffFailures = 0
     }
 
@@ -374,6 +386,7 @@ internal class HermesNativeAuth(
         callerCall: Call? = null,
     ): NativeCredentials? {
         val flight = CompletableFuture<NativeCredentials?>()
+        var attemptEpoch = 0L
         val existing =
             synchronized(lock) {
                 requireGeneration(expected)
@@ -382,7 +395,22 @@ internal class HermesNativeAuth(
                 if (inFlight != null) {
                     inFlight
                 } else {
+                    val refreshTarget = services.rest("/api/auth/native/refresh", "POST")
+                    val currentEpoch = services.epochFor(refreshTarget)
+                    attemptEpoch = currentEpoch
                     val nowMs = elapsedMs()
+                    if (refreshBlockedEpoch != null && refreshBlockedEpoch != currentEpoch && refreshBlockedCode == 503) {
+                        // Reset local 503 fallback backoff on routeEpoch change; keep explicit server Retry-After intact.
+                        val serverUntil = refreshServerBlockedUntilMs?.takeIf { nowMs < it }
+                        refreshBackoffFailures = 0
+                        refreshBlockedEpoch = if (serverUntil != null) currentEpoch else null
+                        refreshBlockedUntilMs = serverUntil
+                        refreshBlockedCode = if (serverUntil != null) refreshServerBlockedCode else null
+                        if (serverUntil == null) {
+                            refreshServerBlockedUntilMs = null
+                            refreshServerBlockedCode = null
+                        }
+                    }
                     val blockedUntil = refreshBlockedUntilMs
                     if (blockedUntil != null && nowMs < blockedUntil) {
                         throw AuthRefreshBackoffException(
@@ -391,7 +419,6 @@ internal class HermesNativeAuth(
                             message = "Hermes 暂时无法续期登录，请稍后重试",
                         )
                     }
-                    val refreshTarget = services.rest("/api/auth/native/refresh", "POST")
                     val serviceState = services.state(refreshTarget)
                     val serviceWait = services.remainingRetryAfterMs(refreshTarget)
                     if (serviceWait != null && serviceWait > 0L) {
@@ -453,12 +480,36 @@ internal class HermesNativeAuth(
             if (e is AuthRefreshBackoffException) {
                 synchronized(lock) {
                     if (generation == expected) {
+                        val nowMs = elapsedMs()
+                        val priorEpoch = refreshBlockedEpoch
+                        if (priorEpoch != null && priorEpoch != attemptEpoch && refreshBlockedCode == 503) {
+                            val serverUntil = refreshServerBlockedUntilMs?.takeIf { nowMs < it }
+                            refreshBackoffFailures = 0
+                            refreshBlockedUntilMs = serverUntil
+                            refreshBlockedCode = if (serverUntil != null) refreshServerBlockedCode else null
+                            if (serverUntil == null) {
+                                refreshServerBlockedUntilMs = null
+                                refreshServerBlockedCode = null
+                            }
+                        }
                         refreshBackoffFailures = (refreshBackoffFailures + 1).coerceAtMost(6)
                         val fallbackBackoff = (3_000L shl (refreshBackoffFailures - 1)).coerceAtMost(60_000L)
-                        val waitMs = maxOf(e.retryAfterMs?.coerceIn(0L, 86_400_000L) ?: 0L, fallbackBackoff)
-                        val nextUntil = elapsedMs() + waitMs
+                        val serverWaitMs = e.retryAfterMs?.takeIf { it > 0L }?.coerceAtMost(86_400_000L)
+                        if (serverWaitMs != null) {
+                            val serverUntil = nowMs + serverWaitMs
+                            refreshServerBlockedUntilMs = refreshServerBlockedUntilMs?.let { maxOf(it, serverUntil) } ?: serverUntil
+                            refreshServerBlockedCode = e.httpCode
+                        }
+                        val waitMs = maxOf(serverWaitMs ?: 0L, fallbackBackoff)
+                        val nextUntil = nowMs + waitMs
                         refreshBlockedUntilMs = refreshBlockedUntilMs?.let { maxOf(it, nextUntil) } ?: nextUntil
-                        refreshBlockedCode = e.httpCode
+                        refreshBlockedCode =
+                            when {
+                                refreshServerBlockedUntilMs != null && refreshServerBlockedUntilMs == refreshBlockedUntilMs ->
+                                    refreshServerBlockedCode ?: e.httpCode
+                                else -> e.httpCode
+                            }
+                        refreshBlockedEpoch = attemptEpoch
                     }
                 }
             }

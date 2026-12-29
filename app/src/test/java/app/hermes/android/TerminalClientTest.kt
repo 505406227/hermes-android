@@ -772,7 +772,16 @@ class TerminalClientTest {
                         """{"type":"confirm_required","id":"t2","command":"gateway restart","message":"确认重启"}""",
                     )
                     // Overlapping confirm_required must not overwrite active prompt t1 (D7-H6).
-                    delay(60L)
+                    withTimeout(3_000L) {
+                        while (client.tabs.value
+                                .firstOrNull { it.tabId == consoleTabId }
+                                ?.lines
+                                .orEmpty()
+                                .none { it.plainText.contains("已忽略重叠的待确认命令") }
+                        ) {
+                            delay(10L)
+                        }
+                    }
                     val afterOverlap =
                         client.tabs.value
                             .firstOrNull { it.tabId == consoleTabId }

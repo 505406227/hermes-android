@@ -321,4 +321,25 @@ class EarlierMessageSearchTest {
         assertNull(controller.state.selectedTargetKey)
         assertEquals(EarlierSearchPhase.Idle, controller.state.phase)
     }
+
+    @Test
+    fun countMatchesInHistoryPageHandlesMultiPartStructuredAndNonSearchableMessages() {
+        val multiPart =
+            SessionMessage(
+                role = "assistant",
+                content = "",
+                orderedParts = listOf(Part.Text("alpha section"), Part.Reasoning(0, "beta hidden", 1L, true), Part.Text("gamma note")),
+            )
+        val structured = SessionMessage(role = "user", content = "private", structuredSearchText = "alpha gamma visible")
+        val tool = SessionMessage(role = "tool", content = "alpha gamma")
+        val notice =
+            SessionMessage(
+                role = "assistant",
+                content = "alpha gamma",
+                delegationNotice = Part.DelegationNotice("done", "d1", 1, 0, "done"),
+            )
+        assertTrue(multiPart.matchesSearchTerms(listOf("alpha", "gamma")))
+        assertFalse(multiPart.matchesSearchTerms(listOf("alpha", "beta")))
+        assertEquals(2, countMatchesInHistoryPage(listOf(multiPart, structured, tool, notice), listOf("alpha", "gamma")))
+    }
 }

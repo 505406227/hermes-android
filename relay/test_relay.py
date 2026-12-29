@@ -799,7 +799,23 @@ class RelayTests(unittest.TestCase):
             thread.join(timeout=2)
 
     def test_threaded_server_not_blocked_by_stalled_client_and_enforces_timeout_and_limit(self):
-        server_cls = functools.partial(BoundedThreadingWSGIServer, max_concurrent=2, request_timeout=1.0)
+        cond = threading.Condition()
+        active_threads = 0
+
+        class ObservingServer(BoundedThreadingWSGIServer):
+            def process_request_thread(self, request, client_address):
+                nonlocal active_threads
+                with cond:
+                    active_threads += 1
+                    cond.notify_all()
+                try:
+                    super().process_request_thread(request, client_address)
+                finally:
+                    with cond:
+                        active_threads -= 1
+                        cond.notify_all()
+
+        server_cls = functools.partial(ObservingServer, max_concurrent=2, request_timeout=1.5)
         server = make_server("127.0.0.1", 0, App(self.ledger, self.firebase), server_class=server_cls, handler_class=Quiet)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
@@ -817,35 +833,64 @@ class RelayTests(unittest.TestCase):
             def post(path, data, token):
                 headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
                 req = urllib.request.Request(base + path, data=data, headers=headers, method="POST")
-                with opener.open(req, timeout=0.6) as response:
+                with opener.open(req, timeout=0.8) as response:
                     return json.loads(response.read())
 
             stalled1 = open_stalled()
-            time.sleep(0.05)
+            with cond:
+                self.assertTrue(cond.wait_for(lambda: active_threads == 1, timeout=2.0))
             t0 = time.monotonic()
             self.assertEqual(post("/notify", json.dumps(envelope()).encode(), self.install_key)["status"], "queued")
+            with cond:
+                self.assertTrue(cond.wait_for(lambda: active_threads == 1, timeout=2.0))
             sync_body = json.dumps(dict(self.a.identity, results=True, requests=True, after=0, fid=None)).encode()
             self.assertEqual(post("/v1/sync", sync_body, self.a.token)["events"][0]["session"], "session-A")
-            self.assertLess(time.monotonic() - t0, 0.7)
+            self.assertLess(time.monotonic() - t0, 0.9)
 
+            with cond:
+                self.assertTrue(cond.wait_for(lambda: active_threads == 1, timeout=2.0))
             stalled2 = open_stalled()
-            time.sleep(0.08)
+            with cond:
+                self.assertTrue(cond.wait_for(lambda: active_threads == 2, timeout=2.0))
             probe = socket.create_connection(("127.0.0.1", server.server_port), timeout=1.0)
             sockets.append(probe)
             try:
-                probe.sendall(b"GET /v1/activity HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                probe.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             except OSError:
                 pass
-            raw_503 = probe.recv(4096)
+            raw_503 = b""
+            while True:
+                chunk = probe.recv(4096)
+                if not chunk:
+                    break
+                raw_503 += chunk
+                head, sep, body = raw_503.partition(b"\r\n\r\n")
+                if sep:
+                    content_length = next(
+                        (
+                            int(val)
+                            for line in head.split(b"\r\n")[1:]
+                            if line.lower().startswith(b"content-length:")
+                            for val in (line.split(b":", 1)[1].strip(),)
+                            if val.isdigit()
+                        ),
+                        None,
+                    )
+                    if content_length is not None and len(body) >= content_length:
+                        break
             self.assertTrue(raw_503.startswith(b"HTTP/1.1 503 "))
-            self.assertIn(b'{"error":"unavailable"}', raw_503)
+            head, sep, body = raw_503.partition(b"\r\n\r\n")
+            self.assertTrue(sep)
+            self.assertEqual(body, b'{"error":"unavailable"}')
 
             for sock in (stalled1, stalled2):
-                sock.settimeout(2.5)
+                sock.settimeout(3.0)
                 try:
                     self.assertEqual(sock.recv(1), b"")
                 except ConnectionError:
                     pass
+            with cond:
+                self.assertTrue(cond.wait_for(lambda: active_threads == 0, timeout=2.5))
             self.assertEqual(post("/notify", json.dumps(envelope(ref="after")).encode(), self.install_key)["status"], "queued")
         finally:
             for sock in sockets:

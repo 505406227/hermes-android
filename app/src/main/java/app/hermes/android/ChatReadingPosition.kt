@@ -94,6 +94,179 @@ internal fun readingBodyKey(
     text: String,
 ): String = "body:$number:${text.take(64)}"
 
+internal fun extractReadingPositionTimestamp(raw: String): Long? {
+    val len = raw.length
+    var pos = 0
+
+    fun skipWs() {
+        while (pos < len && raw[pos] in " \t\r\n") pos++
+    }
+
+    fun skipString(): Boolean {
+        if (pos >= len || raw[pos] != '"') return false
+        pos++
+        while (pos < len) {
+            val ch = raw[pos++]
+            if (ch == '\\') {
+                if (pos >= len) return false
+                val esc = raw[pos++]
+                when (esc) {
+                    '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> Unit
+                    'u' -> {
+                        if (pos + 4 > len) return false
+                        repeat(4) {
+                            val h = raw[pos++]
+                            val hex = h in '0'..'9' || h in 'a'..'f' || h in 'A'..'F'
+                            if (!hex) return false
+                        }
+                    }
+                    else -> return false
+                }
+            } else if (ch == '"') {
+                return true
+            } else if (ch.code < 0x20) {
+                return false
+            }
+        }
+        return false
+    }
+
+    fun parseIntOrSkipNumber(captureLong: Boolean): Pair<Boolean, Long?> {
+        val start = pos
+        if (pos < len && raw[pos] == '-') pos++
+        if (pos >= len) return false to null
+        val first = raw[pos]
+        if (first == '0') {
+            pos++
+        } else if (first in '1'..'9') {
+            pos++
+            while (pos < len && raw[pos] in '0'..'9') pos++
+        } else {
+            return false to null
+        }
+        var isInteger = true
+        if (pos < len && raw[pos] == '.') {
+            isInteger = false
+            pos++
+            val fracStart = pos
+            while (pos < len && raw[pos] in '0'..'9') pos++
+            if (pos == fracStart) return false to null
+        }
+        if (pos < len && (raw[pos] == 'e' || raw[pos] == 'E')) {
+            isInteger = false
+            pos++
+            if (pos < len && (raw[pos] == '+' || raw[pos] == '-')) pos++
+            val expStart = pos
+            while (pos < len && raw[pos] in '0'..'9') pos++
+            if (pos == expStart) return false to null
+        }
+        val parsed = if (captureLong && isInteger) raw.substring(start, pos).toLongOrNull() else null
+        return (if (captureLong) (isInteger && parsed != null) else true) to parsed
+    }
+
+    fun skipLiteral(lit: String): Boolean {
+        if (!raw.startsWith(lit, pos)) return false
+        pos += lit.length
+        return true
+    }
+
+    fun skipValue(depth: Int): Boolean {
+        if (depth > 32) return false
+        skipWs()
+        if (pos >= len) return false
+        return when (raw[pos]) {
+            '"' -> skipString()
+            '{' -> {
+                pos++
+                skipWs()
+                if (pos < len && raw[pos] == '}') {
+                    pos++
+                    true
+                } else {
+                    var open = true
+                    while (open) {
+                        skipWs()
+                        if (!skipString()) return false
+                        skipWs()
+                        if (pos >= len || raw[pos++] != ':') return false
+                        if (!skipValue(depth + 1)) return false
+                        skipWs()
+                        if (pos >= len) return false
+                        val sep = raw[pos++]
+                        if (sep == '}') {
+                            open = false
+                        } else if (sep != ',') {
+                            return false
+                        }
+                    }
+                    true
+                }
+            }
+            '[' -> {
+                pos++
+                skipWs()
+                if (pos < len && raw[pos] == ']') {
+                    pos++
+                    true
+                } else {
+                    var open = true
+                    while (open) {
+                        if (!skipValue(depth + 1)) return false
+                        skipWs()
+                        if (pos >= len) return false
+                        val sep = raw[pos++]
+                        if (sep == ']') {
+                            open = false
+                        } else if (sep != ',') {
+                            return false
+                        }
+                    }
+                    true
+                }
+            }
+            't' -> skipLiteral("true")
+            'f' -> skipLiteral("false")
+            'n' -> skipLiteral("null")
+            '-', in '0'..'9' -> parseIntOrSkipNumber(captureLong = false).first
+            else -> false
+        }
+    }
+
+    skipWs()
+    if (pos >= len || raw[pos++] != '{') return null
+    skipWs()
+    if (pos < len && raw[pos] == '}') return null
+    var seenAt = false
+    var result: Long? = null
+    while (true) {
+        skipWs()
+        val keyStart = pos
+        if (!skipString()) return null
+        val escIdx = raw.indexOf('\\', keyStart + 1)
+        if (escIdx in (keyStart + 1) until (pos - 1)) return null
+        val isAtKey = pos - keyStart == 4 && raw.regionMatches(keyStart, "\"at\"", 0, 4)
+        skipWs()
+        if (pos >= len || raw[pos++] != ':') return null
+        skipWs()
+        if (isAtKey) {
+            if (seenAt) return null
+            val (ok, parsed) = parseIntOrSkipNumber(captureLong = true)
+            if (!ok || parsed == null) return null
+            seenAt = true
+            result = parsed
+        } else {
+            if (!skipValue(1)) return null
+        }
+        skipWs()
+        if (pos >= len) return null
+        val sep = raw[pos++]
+        if (sep == '}') break
+        if (sep != ',') return null
+    }
+    skipWs()
+    return if (pos == len && seenAt) result else null
+}
+
 private fun matchingBody(
     old: String?,
     row: List<ReadingMark>,
@@ -738,6 +911,7 @@ internal class ChatReadingPositionStore(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val keyPrefix = readingPositionPrefix(accountKey)
+    private val timestampCache = HashMap<String, Pair<String, Long>>()
 
     init {
         require(maxEntries > 0)
@@ -772,6 +946,7 @@ internal class ChatReadingPositionStore(
         val decoded = decodeEntry(raw)
         if (decoded == null) {
             prefs.edit().remove(key).apply()
+            synchronized(timestampCache) { timestampCache.remove(key) }
             return null
         }
         return decoded.first
@@ -800,12 +975,15 @@ internal class ChatReadingPositionStore(
         val decoded = decodeEntry(raw)
         if (decoded == null) {
             prefs.edit().remove(key).apply()
+            synchronized(timestampCache) { timestampCache.remove(key) }
             return null
         }
         val (position, _) = decoded
-        val touched = encodeEntry(position, now())
+        val timestamp = now()
+        val touched = encodeEntry(position, timestamp)
         if (touched != raw) {
             prefs.edit().putString(key, touched).apply()
+            synchronized(timestampCache) { timestampCache[key] = touched to timestamp }
         }
         return position
     }
@@ -831,26 +1009,54 @@ internal class ChatReadingPositionStore(
         val id = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val key = entryKey(profile, id)
         if (position == null) {
-            if (prefs.contains(key)) prefs.edit().remove(key).apply()
+            if (prefs.contains(key)) {
+                prefs.edit().remove(key).apply()
+                synchronized(timestampCache) { timestampCache.remove(key) }
+            }
             return
         }
         val compact = compactReadingMarks(position.candidates)
         if (compact.isEmpty()) {
-            if (prefs.contains(key)) prefs.edit().remove(key).apply()
+            if (prefs.contains(key)) {
+                prefs.edit().remove(key).apply()
+                synchronized(timestampCache) { timestampCache.remove(key) }
+            }
             return
         }
-        val encoded = encodeEntry(ChatReadingPosition(compact, position.scroll), now())
+        val timestamp = now()
+        val encoded = encodeEntry(ChatReadingPosition(compact, position.scroll), timestamp)
         val editor = prefs.edit().putString(key, encoded)
-        val existing =
-            prefs.all
-                .filterKeys { it.startsWith(keyPrefix) && it != key }
-                .map { (k, v) -> k to ((v as? String)?.let(::decodeTimestamp) ?: 0L) }
-        val overflow = existing.size + 1 - maxEntries
-        if (overflow > 0) {
-            existing
-                .sortedBy { it.second }
-                .take(overflow)
-                .forEach { (evictKey, _) -> editor.remove(evictKey) }
+        val all = prefs.all
+        val otherKeys = all.keys.filter { it.startsWith(keyPrefix) && it != key }
+        val overflow = otherKeys.size + 1 - maxEntries
+        synchronized(timestampCache) {
+            timestampCache.keys.retainAll { it == key || it in all }
+            timestampCache[key] = encoded to timestamp
+            if (overflow > 0) {
+                val existing =
+                    otherKeys.map { k ->
+                        val raw = all[k] as? String
+                        val at =
+                            if (raw == null) {
+                                0L
+                            } else {
+                                val cached = timestampCache[k]
+                                if (cached != null && cached.first == raw) {
+                                    cached.second
+                                } else {
+                                    decodeTimestampFast(raw).also { timestampCache[k] = raw to it }
+                                }
+                            }
+                        k to at
+                    }
+                existing
+                    .sortedBy { it.second }
+                    .take(overflow)
+                    .forEach { (evictKey, _) ->
+                        editor.remove(evictKey)
+                        timestampCache.remove(evictKey)
+                    }
+            }
         }
         editor.apply()
     }
@@ -861,7 +1067,10 @@ internal class ChatReadingPositionStore(
     ) {
         val id = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val key = entryKey(profile, id)
-        if (prefs.contains(key)) prefs.edit().remove(key).apply()
+        if (prefs.contains(key)) {
+            prefs.edit().remove(key).apply()
+            synchronized(timestampCache) { timestampCache.remove(key) }
+        }
     }
 
     fun retainProfiles(
@@ -876,7 +1085,12 @@ internal class ChatReadingPositionStore(
             }
         if (toRemove.isEmpty()) return
         val editor = prefs.edit()
-        toRemove.forEach(editor::remove)
+        synchronized(timestampCache) {
+            toRemove.forEach {
+                editor.remove(it)
+                timestampCache.remove(it)
+            }
+        }
         editor.apply()
     }
 
@@ -884,7 +1098,12 @@ internal class ChatReadingPositionStore(
         val toRemove = prefs.all.keys.filter { it.startsWith(keyPrefix) }
         if (toRemove.isEmpty()) return
         val editor = prefs.edit()
-        toRemove.forEach(editor::remove)
+        synchronized(timestampCache) {
+            toRemove.forEach {
+                editor.remove(it)
+                timestampCache.remove(it)
+            }
+        }
         editor.apply()
     }
 
@@ -923,6 +1142,8 @@ internal class ChatReadingPositionStore(
             .put("marks", marks)
             .toString()
     }
+
+    private fun decodeTimestampFast(raw: String): Long = extractReadingPositionTimestamp(raw) ?: decodeTimestamp(raw)
 
     private fun decodeTimestamp(raw: String): Long = runCatching { JSONObject(raw).optLong("at", 0L) }.getOrDefault(0L)
 

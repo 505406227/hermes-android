@@ -3,6 +3,7 @@ package app.hermes.android
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.CipherSuite
@@ -1462,6 +1463,227 @@ class ServiceTransportTest {
                     baseHttp.dispatcher.executorService.shutdown()
                     baseHttp.connectionPool.evictAll()
                 }
+            }
+        }
+
+    @Test(timeout = 15_000L)
+    fun routeEpochChangeResetsLocal503FallbackButKeepsServerRetryAfterAnd429() =
+        runBlocking<Unit> {
+            val futureExp = System.currentTimeMillis() / 1000L + 3600L
+            val clock = AtomicLong(10_000L)
+            val routeFlow = MutableStateFlow(NetworkEnvironment(kind = RouteKind.MOBILE, epoch = 1L))
+            val refreshHits = AtomicInteger(0)
+            val refreshMode = AtomicInteger(0) // 0=503 no header, 1=200, 2=503 Retry-After:20, 3=429 no header
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("fixture.synthetic.ts.net").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val baseHttp =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                        },
+                    ).retryOnConnectionFailure(false)
+                    .followRedirects(false)
+                    .callTimeout(5, TimeUnit.SECONDS)
+                    .build()
+            MockWebServer().use { server ->
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            when (request.path) {
+                                "/auth/native/refresh" -> {
+                                    refreshHits.incrementAndGet()
+                                    when (refreshMode.get()) {
+                                        0 -> MockResponse().setResponseCode(503)
+                                        2 -> MockResponse().setResponseCode(503).setHeader("Retry-After", "20")
+                                        3 -> MockResponse().setResponseCode(429)
+                                        else ->
+                                            MockResponse().setBody(
+                                                """{"provider":"nous","token_type":"Bearer","access_token":"tok-2",""" +
+                                                    """"refresh_token":"ref-2","user_id":"user-1","expires_at":$futureExp}""",
+                                            )
+                                    }
+                                }
+                                "/api/sessions" ->
+                                    if (request.getHeader("Authorization") == "Bearer tok-1") {
+                                        MockResponse().setResponseCode(401)
+                                    } else {
+                                        MockResponse().setBody("""{"ok":true}""")
+                                    }
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                    }
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("fixture.synthetic.ts.net")
+                        .build()
+                val initial = NativeCredentials("tok-1", "ref-1", futureExp, "user-1", provider = "nous")
+                val auth =
+                    HermesNativeAuth(
+                        origin = origin,
+                        transport = baseHttp,
+                        store = MemoryCredentialStore(initial),
+                        elapsedMs = clock::get,
+                        routes = routeFlow,
+                    )
+                val authed = auth.authenticated(baseHttp)
+                try {
+                    // 1) Local 503 fallback blocks on same routeEpoch, then resets immediately on routeEpoch change.
+                    val err1 =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred()
+                        }.exceptionOrNull()
+                    assertTrue(err1 is AuthRefreshBackoffException)
+                    assertEquals(1, refreshHits.get())
+                    val stillBlocked =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred()
+                        }.exceptionOrNull()
+                    assertTrue(stillBlocked is AuthRefreshBackoffException)
+                    assertEquals(1, refreshHits.get())
+
+                    routeFlow.value = NetworkEnvironment(kind = RouteKind.WIFI, epoch = 2L)
+                    refreshMode.set(2)
+                    val errServer =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred()
+                        }.exceptionOrNull()
+                    assertTrue(errServer is AuthRefreshBackoffException)
+                    assertEquals(2, refreshHits.get())
+
+                    // 2) Server 503 Retry-After stays enforced even across routeEpoch changes.
+                    routeFlow.value = NetworkEnvironment(kind = RouteKind.MOBILE, epoch = 3L)
+                    val keptServer =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred()
+                        }.exceptionOrNull()
+                    assertTrue(keptServer is AuthRefreshBackoffException)
+                    assertEquals(503, (keptServer as AuthRefreshBackoffException).httpCode)
+                    assertEquals(2, refreshHits.get())
+
+                    // 3) Advance past 20s server wait; local 429 fallback survives routeEpoch change.
+                    clock.addAndGet(20_000L)
+                    refreshMode.set(3)
+                    val err429 =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred()
+                        }.exceptionOrNull()
+                    assertTrue(err429 is AuthRefreshBackoffException)
+                    assertEquals(429, (err429 as AuthRefreshBackoffException).httpCode)
+                    assertEquals(3, refreshHits.get())
+
+                    routeFlow.value = NetworkEnvironment(kind = RouteKind.WIFI, epoch = 4L)
+                    val kept429 =
+                        runCatching {
+                            authed.newCall(Request.Builder().url(origin.resolve("/api/sessions")!!).build()).executeUnwrappingDeferred()
+                        }.exceptionOrNull()
+                    assertTrue(kept429 is AuthRefreshBackoffException)
+                    assertEquals(429, (kept429 as AuthRefreshBackoffException).httpCode)
+                    assertEquals(3, refreshHits.get())
+                } finally {
+                    baseHttp.dispatcher.executorService.shutdown()
+                    baseHttp.connectionPool.evictAll()
+                }
+            }
+        }
+
+    @Test(timeout = 10_000L)
+    fun localModelsHonorsDateAdjusted503RetryAfterAndGatewaySocketMapsCloseCodes() =
+        runBlocking<Unit> {
+            // 1) Shared dateAdjustedRetryAfterHeader lives in ServiceTransport.kt.
+            assertEquals(
+                "30",
+                dateAdjustedRetryAfterHeader(
+                    retryAfter = "Wed, 21 Oct 2015 07:28:30 GMT",
+                    date = "Wed, 21 Oct 2015 07:28:00 GMT",
+                    now = 0L,
+                ),
+            )
+
+            // 2) LocalModelsClient preserves 503 and Date-adjusted Retry-After on POST writes.
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(503)
+                        .setHeader("Date", "Wed, 21 Oct 2015 07:28:00 GMT")
+                        .setHeader("Retry-After", "Wed, 21 Oct 2015 07:28:30 GMT")
+                        .setBody("""{"detail":"overloaded"}"""),
+                )
+                val client = LocalModelsClient(server.url("/"), transport().build())
+                val err = runCatching { client.pauseDownload("job-1") }.exceptionOrNull() as? ApiException
+                assertEquals(503, err?.httpCode)
+                assertEquals("30", err?.retryAfterHeader)
+                assertTrue(err?.maybeAccepted == true)
+                assertFalse(err?.retryable == true)
+            }
+
+            // 3) NativeGatewaySocket classifies WebSocket close codes and echoes only RFC-valid close codes.
+            val cases =
+                listOf(
+                    Triple(4401, ServiceIssue.AUTHENTICATION, 401),
+                    Triple(4403, ServiceIssue.PERMISSION, 403),
+                    Triple(1008, ServiceIssue.PERMISSION, 403),
+                    Triple(1013, ServiceIssue.RATE_LIMITED, 429),
+                    Triple(1011, ServiceIssue.SERVER, 503),
+                    Triple(1012, ServiceIssue.SERVER, 503),
+                    Triple(1003, ServiceIssue.INVALID_RESPONSE, 502),
+                    Triple(1000, null, 0),
+                )
+            for ((closeCode, expectedIssue, expectedHttp) in cases) {
+                val services = ServiceAvailability(elapsed = { 1_000L })
+                val socketTarget = services.socket("default")
+                val gatewaySocket =
+                    NativeGatewaySocket(
+                        rpcTimeoutMillis = 1_000L,
+                        profile = "default",
+                        services = services,
+                    )
+                val echoedCodes = mutableListOf<Int>()
+                val fakeWs =
+                    object : WebSocket {
+                        override fun request(): Request = Request.Builder().url("wss://synthetic.invalid/ws").build()
+
+                        override fun queueSize(): Long = 0L
+
+                        override fun send(text: String): Boolean = true
+
+                        override fun send(bytes: okio.ByteString): Boolean = true
+
+                        override fun close(
+                            code: Int,
+                            reason: String?,
+                        ): Boolean {
+                            echoedCodes += code
+                            return true
+                        }
+
+                        override fun cancel() = Unit
+                    }
+                val upgrade =
+                    Response
+                        .Builder()
+                        .request(fakeWs.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(101)
+                        .message("Switching Protocols")
+                        .header(WS_PROTOCOL_HEADER, GATEWAY_PROTOCOL)
+                        .build()
+                gatewaySocket.connecting()
+                gatewaySocket.onOpen(fakeWs, upgrade)
+                gatewaySocket.onClosing(fakeWs, closeCode, "")
+                assertEquals(listOf(closeCode), echoedCodes)
+                assertEquals("closeCode=$closeCode", expectedIssue, services.state(socketTarget).issue)
+                val err = runCatching { gatewaySocket.awaitReady() }.exceptionOrNull() as? ApiException
+                assertEquals("closeCode=$closeCode", expectedHttp, err?.httpCode)
             }
         }
 }

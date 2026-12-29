@@ -445,21 +445,24 @@ class ParityRouteHandlersTest {
                 sttProvider = "whisper",
                 ttsProvider = "elevenlabs",
                 geminiModel = "gemini-2.5-flash-live",
-                elevenLabsVoiceId = "voice_123",
+                elevenLabsVoiceId = "eleven_voice_123",
+                geminiVoice = "Aoede",
             )
             val loadedVoice = voiceStore.load()
             assertEquals(LiveVoiceChatMode.GEMINI_LIVE, loadedVoice.mode)
             assertEquals("gemini-2.5-flash-live", loadedVoice.geminiModel)
+            assertEquals("Aoede", loadedVoice.geminiVoice)
+            assertEquals("eleven_voice_123", loadedVoice.elevenLabsVoiceId)
             val patch =
                 buildVoiceConfigPatch(
                     mode = LiveVoiceChatMode.GEMINI_LIVE,
                     sttProvider = "whisper",
                     ttsProvider = "elevenlabs",
                     geminiModel = "gemini-2.5-flash-live",
-                    elevenLabsVoiceId = "voice_123",
+                    elevenLabsVoiceId = "eleven_voice_123",
                 )
             assertEquals("gemini-live", patch.getJSONObject("voice").getString("voice_chat_mode"))
-            assertEquals("voice_123", patch.getJSONObject("tts").getJSONObject("elevenlabs").getString("voice_id"))
+            assertEquals("eleven_voice_123", patch.getJSONObject("tts").getJSONObject("elevenlabs").getString("voice_id"))
 
             val unknownRun =
                 requireNotNull(

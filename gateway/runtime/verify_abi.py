@@ -112,25 +112,27 @@ def scan_tar(tf, rows):
         if entry.issym():
             links.add(posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.linkname)))
         if name == STAMP:
+            if not entry.isfile() or not 0 < entry.size <= 65536:
+                raise ValueError("invalid runtime stamp " + name)
             verify_stamp(json.loads(tf.extractfile(entry).read()))
             continue
         if name == CONNECTOR_MANIFEST:
-            if not entry.isfile() or entry.size > 65536:
+            if not entry.isfile() or not 0 < entry.size <= 65536:
                 raise ValueError("invalid connector manifest " + name)
             verify_connector_manifest(tf.extractfile(entry).read())
             continue
         if name == CONNECTOR_PRIVACY:
-            if not entry.isfile() or entry.size > 32768:
+            if not entry.isfile() or not 0 < entry.size <= 32768:
                 raise ValueError("invalid connector privacy module " + name)
             verify_connector_privacy(tf.extractfile(entry).read())
             continue
         if name == CONNECTOR_DASHBOARD_MANIFEST:
-            if not entry.isfile() or entry.size > 16384:
+            if not entry.isfile() or not 0 < entry.size <= 16384:
                 raise ValueError("invalid connector dashboard manifest " + name)
             verify_connector_dashboard_manifest(tf.extractfile(entry).read())
             continue
         if name == CONNECTOR_DASHBOARD_API:
-            if not entry.isfile() or entry.size > 32768:
+            if not entry.isfile() or not 0 < entry.size <= 32768:
                 raise ValueError("invalid connector dashboard API " + name)
             verify_connector_dashboard_api(tf.extractfile(entry).read())
             continue

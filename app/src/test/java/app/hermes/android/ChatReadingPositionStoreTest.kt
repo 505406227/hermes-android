@@ -198,6 +198,35 @@ class ChatReadingPositionStoreTest {
         assertEquals(pos4, store.peek("default", "s4"))
     }
 
+    @Test
+    fun fastTimestampExtractorIgnoresNestedKeysAndStaysCoherentAcrossSharedPrefs() {
+        assertEquals(123456L, extractReadingPositionTimestamp("""{"at":123456,"scroll":10,"marks":[]}"""))
+        assertEquals(789L, extractReadingPositionTimestamp("""{"marks":[{"part":"{\"at\":999,}","at":11}],"at":789,"scroll":0}"""))
+        assertEquals(42L, extractReadingPositionTimestamp("""{"at":42,"nested":{"x":[true,false,null,-1.5e2,"a\"b"]}}"""))
+        assertNull(extractReadingPositionTimestamp("""{"marks":[{"at":11}],"scroll":0}"""))
+        assertNull(extractReadingPositionTimestamp("""{"at":123, "bad": }"""))
+        assertNull(extractReadingPositionTimestamp("""{"at":100,"at":200}"""))
+        assertNull(extractReadingPositionTimestamp("""{"at":123} trailing"""))
+        assertNull(extractReadingPositionTimestamp("""{"at":123,}"""))
+        assertNull(extractReadingPositionTimestamp("""{bad-json"""))
+
+        val prefs = InMemoryReadingPrefs()
+        var clock = 10L
+        val writerA = ChatReadingPositionStore(prefs, "acct", maxEntries = 2, now = { ++clock })
+        val writerB = ChatReadingPositionStore(prefs, "acct", maxEntries = 2, now = { ++clock })
+
+        fun pos(id: Long) = ChatReadingPosition(listOf(ReadingMark(ReadingRow("assistant", id, null, id), null, 0, 80)), 100)
+
+        writerA.save("default", "s1", pos(1))
+        writerA.save("default", "s2", pos(2))
+        // writerB updates s1 externally; writerA must observe the newer timestamp and evict s2.
+        writerB.save("default", "s1", pos(1))
+        writerA.save("default", "s3", pos(3))
+        assertNotNull(writerA.peek("default", "s1"))
+        assertNull(writerA.peek("default", "s2"))
+        assertNotNull(writerA.peek("default", "s3"))
+    }
+
     internal class InMemoryReadingPrefs(
         private val committed: () -> Boolean = { true },
     ) : SharedPreferences {

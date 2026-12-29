@@ -69,9 +69,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -564,7 +569,9 @@ internal fun TopBarInlineSearchBar(
             }
             if (query.isNotEmpty()) {
                 if (resultCount != null) {
-                    HermesTonalBadge(text = "$resultCount", tone = HermesBadgeTone.Primary)
+                    Box(modifier = Modifier.clearAndSetSemantics { contentDescription = "共 $resultCount 条结果" }) {
+                        HermesTonalBadge(text = "$resultCount", tone = HermesBadgeTone.Primary)
+                    }
                 }
                 HermesIconButton(
                     icon = AppIconName.Close,
@@ -882,6 +889,7 @@ private fun TopSearchResultsBody(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(LocalHermesSemanticColors.current.warningContainer)
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -924,6 +932,7 @@ private fun TopSearchResultsBody(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(LocalHermesSemanticColors.current.warningContainer)
+                                        .semantics { liveRegion = LiveRegionMode.Polite }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -946,6 +955,7 @@ private fun TopSearchResultsBody(
                                         Modifier
                                             .fillMaxWidth()
                                             .padding(bottom = 6.dp)
+                                            .heightIn(min = HandTarget)
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(
                                                 if (questionsOnlyReadingMode) {
@@ -953,7 +963,9 @@ private fun TopSearchResultsBody(
                                                 } else {
                                                     scheme.surfaceContainerLow
                                                 },
-                                            ).clickable(role = Role.Button) {
+                                            ).semantics {
+                                                stateDescription = if (questionsOnlyReadingMode) "已开启" else "未开启"
+                                            }.clickable(role = Role.Button) {
                                                 if (currentQuestion()) {
                                                     onToggleQuestionsOnly(!questionsOnlyReadingMode)
                                                     controller.close()
@@ -1025,7 +1037,10 @@ private fun TopSearchResultsBody(
                                     color = scheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp, start = 4.dp),
+                                    modifier =
+                                        Modifier
+                                            .semantics { heading() }
+                                            .padding(top = 6.dp, bottom = 4.dp, start = 4.dp),
                                 )
                             }
                             itemsIndexed(
@@ -1068,6 +1083,7 @@ private fun TopSearchResultsBody(
                         if (onSearchHistory != null && query.isNotBlank()) {
                             item("all-history") {
                                 TextButton(
+                                    modifier = Modifier.heightIn(min = HandTarget),
                                     onClick = {
                                         if (retainsResults()) {
                                             controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
@@ -1105,7 +1121,10 @@ private fun TopSearchResultsBody(
                                     color = scheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp, start = 4.dp),
+                                    modifier =
+                                        Modifier
+                                            .semantics { heading() }
+                                            .padding(top = 10.dp, bottom = 4.dp, start = 4.dp),
                                 )
                             }
                             itemsIndexed(
@@ -1365,7 +1384,15 @@ private fun CommandPaletteHitRow(
                 .heightIn(min = HandTarget)
                 .clip(shape)
                 .background(container, shape)
-                .clickable(role = Role.Button, onClick = onClick)
+                .then(
+                    if (!item.isAvailable) {
+                        Modifier.semantics { stateDescription = "不可用" }
+                    } else if (item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED) {
+                        Modifier.semantics { stateDescription = "需确认" }
+                    } else {
+                        Modifier
+                    },
+                ).clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .testTag("command-palette-hit:${item.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -1464,7 +1491,7 @@ private fun CommandPaletteEmptyResults(
             style = MaterialTheme.typography.titleSmall,
         )
         Text(
-            text = "试试搜索中英文关键词、别名或命令前缀",
+            text = "试试搜索功能名称、中文或英文关键词，或输入 / 查找命令",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )

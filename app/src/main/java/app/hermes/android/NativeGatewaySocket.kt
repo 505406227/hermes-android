@@ -2386,8 +2386,9 @@ internal class NativeGatewaySocket(
         code: Int,
         reason: String,
     ) {
-        unexpectedDisconnect(webSocket)
-        webSocket.close(1000, null)
+        unexpectedDisconnect(webSocket, code)
+        val replyCode = if (code in 1000..1003 || code in 1007..1014 || code in 3000..4999) code else 1000
+        webSocket.close(replyCode, null)
     }
 
     override fun onClosed(
@@ -2395,14 +2396,34 @@ internal class NativeGatewaySocket(
         code: Int,
         reason: String,
     ) {
-        unexpectedDisconnect(webSocket)
+        unexpectedDisconnect(webSocket, code)
     }
 
-    private fun unexpectedDisconnect(webSocket: WebSocket) {
+    private fun unexpectedDisconnect(
+        webSocket: WebSocket,
+        code: Int,
+    ) {
+        val (issue, error) =
+            when (code) {
+                1000, 1001, 4409, 4410 -> ServiceIssue.INTERRUPTED to ApiException("连接已中断", retryable = true)
+                1003 -> ServiceIssue.INVALID_RESPONSE to ApiException("连接协议异常", httpCode = 502, retryable = false)
+                1008, 4403 -> ServiceIssue.PERMISSION to ApiException("无权访问此服务", httpCode = 403, retryable = false)
+                1011, 1012 -> ServiceIssue.SERVER to ApiException("服务暂不可用，请稍后重试", httpCode = 503, retryable = true)
+                1013 -> ServiceIssue.RATE_LIMITED to ApiException("请求过于频繁，请稍后重试", httpCode = 429, retryable = true)
+                4401 -> ServiceIssue.AUTHENTICATION to ApiException("登录已失效，请重新登录", httpCode = 401, retryable = false)
+                4000 -> ServiceIssue.PERMISSION to ApiException("无权访问此服务", httpCode = 403, retryable = false)
+                else -> ServiceIssue.INTERRUPTED to ApiException("连接已中断", retryable = true)
+            }
         synchronized(lock) {
-            if (!isClosed && socket === webSocket) connectionCheck?.failure(ServiceIssue.INTERRUPTED)
+            if (!isClosed && socket === webSocket) {
+                when (code) {
+                    1000, 1001, 4409, 4410 -> Unit
+                    4000 -> connectionCheck?.partial(issue)
+                    else -> connectionCheck?.failure(issue)
+                }
+            }
         }
-        finish(ApiException("连接已中断", retryable = true))
+        finish(error)
     }
 
     fun close() {
@@ -2422,18 +2443,32 @@ internal class NativeGatewaySocket(
             synchronized(lock) {
                 if (isClosed) return null
                 failure = error
+                connectionCheck = null
                 readyEvent = null
                 currentReader = null
                 supportsActivity = false
+                supportsSessionIdentity = false
+                deviceRequests = false
+                lastDeclaration = null
+                lastDeclarationConnections = false
+                protocol = null
                 consumers = 0
                 sessions.clear()
                 workspaceHandles.clear()
                 reverseOwners.clear()
                 deliveredReverse.clear()
                 interactive.clear()
+                install?.let {
+                    it.waiting = null
+                    it.prompt = null
+                }
                 install = null
                 desktopKey = null
                 seenGroupBroadcasts.clear()
+                attaching?.let {
+                    it.frames.clear()
+                    it.overflowed.clear()
+                }
                 attaching = null
                 Triple(
                     socket.also { socket = null },

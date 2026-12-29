@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,10 +16,15 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class PhoneMcpTest {
     private val identity = NativeAccountIdentity("owner", "device")
@@ -278,5 +285,323 @@ class PhoneMcpTest {
             assertTrue(errUtf8.maybeAccepted)
             assertFalse(errUtf8.retryable)
             assertEquals(listOf("docs" to "mcp.example.com"), hostUpdatesUtf8)
+        }
+
+    @Test
+    fun toolsChecksLiveServerListAndEndpointFingerprintWithoutEchoingRawUrl() =
+        runBlocking<Unit> {
+            val expectedUrl = "https://mcp.example.com/v1?tenant=alpha"
+            val changedUrl = "https://mcp.example.com/v2?tenant=secret-token"
+            val target = PhoneServer("docs", "mcp.example.com", enabled = true, phoneServerEndpointFingerprint(expectedUrl.toHttpUrl()))
+
+            val listBody = AtomicReference(serverListJson(enabled = false))
+            val hostUpdates = CopyOnWriteArrayList<Pair<String, String?>>()
+            val refreshCalls = AtomicInteger(0)
+            val client =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        if (req.method == "GET") {
+                            jsonResponse(req, 200, listBody.get())
+                        } else {
+                            refreshCalls.incrementAndGet()
+                            jsonResponse(req, 200, """{"ok":true,"tools":[{"name":"search"},{"name":"bad\nname"}]}""")
+                        }
+                    }.build()
+            val mcp = PhoneMcp(client, { identity }, { name, host, _ -> hostUpdates += name to host }, {})
+
+            // 1) Disabled server on live GET stops before ToolHosts write or POST /test?refresh=true.
+            val disabledErr = runCatching { mcp.tools(target) }.exceptionOrNull() as? PhoneMcpTargetChangedException
+            assertTrue(disabledErr != null)
+            assertFalse(disabledErr!!.maybeAccepted)
+            assertFalse(disabledErr.retryable)
+            assertFalse(disabledErr.message.orEmpty().contains("mcp.example.com"))
+            assertTrue(hostUpdates.isEmpty())
+            assertEquals(0, refreshCalls.get())
+
+            // 2) Same-name entry with changed path/query stops without writing ToolHosts or echoing raw URL.
+            listBody.set(
+                JSONObject()
+                    .put(
+                        "servers",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("name", "docs")
+                                .put("source", "config")
+                                .put("transport", "http")
+                                .put("url", changedUrl)
+                                .put("enabled", true),
+                        ),
+                    ).toString(),
+            )
+            val changedErr = runCatching { mcp.tools(target) }.exceptionOrNull() as? PhoneMcpTargetChangedException
+            assertTrue(changedErr != null)
+            assertFalse(changedErr!!.message.orEmpty().contains("secret-token"))
+            assertFalse(changedErr.message.orEmpty().contains("/v2"))
+            assertTrue(hostUpdates.isEmpty())
+            assertEquals(0, refreshCalls.get())
+
+            // 3) Blank endpointFingerprint fails closed with zero ToolHosts or network writes.
+            val blankTarget = PhoneServer("docs", "mcp.example.com", enabled = true, endpointFingerprint = "")
+            val blankErr = runCatching { mcp.tools(blankTarget) }.exceptionOrNull() as? PhoneMcpTargetChangedException
+            assertTrue(blankErr != null)
+            assertTrue(hostUpdates.isEmpty())
+            assertEquals(0, refreshCalls.get())
+
+            // 4) Matching enabled entry updates ToolHosts and returns sanitized tool names.
+            listBody.set(serverListJson(enabled = true))
+            val tools = mcp.tools(target)
+            assertEquals(listOf("search"), tools)
+            assertEquals(listOf("docs" to "mcp.example.com"), hostUpdates)
+            assertEquals(1, refreshCalls.get())
+        }
+
+    @Test
+    fun droppedReceiptAndCancelConvergeOnCompleteListWithoutPartialDeleteOrReplay() =
+        runBlocking<Unit> {
+            val serverUrl = "https://mcp.example.com/v1?tenant=alpha".toHttpUrl()
+            val disabledTarget = PhoneServer("docs", "mcp.example.com", enabled = false, phoneServerEndpointFingerprint(serverUrl))
+            val enabledTarget = disabledTarget.copy(enabled = true)
+
+            // 1) Dropped 503 on toggle(true) leaves host mapped until a complete authorized list confirms disabled.
+            val listMode = AtomicReference("initial-disabled")
+            val putCount = AtomicInteger(0)
+            val deleteCount = AtomicInteger(0)
+            val deleteEntered = CountDownLatch(1)
+            val releaseDelete = CountDownLatch(1)
+            val hostUpdates = CopyOnWriteArrayList<Pair<String, String?>>()
+            val client =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        when (req.method) {
+                            "GET" ->
+                                when (listMode.get()) {
+                                    "initial-disabled" -> jsonResponse(req, 200, serverListJson(enabled = false))
+                                    "initial-enabled" -> jsonResponse(req, 200, serverListJson(enabled = true))
+                                    "denied" -> jsonResponse(req, 403, """{"error":"forbidden"}""")
+                                    "truncated" -> jsonResponse(req, 200, """{"servers":[],"truncated":true}""")
+                                    "partial" -> jsonResponse(req, 200, """{"servers":[],"partial":true}""")
+                                    "has-more" -> jsonResponse(req, 200, """{"servers":[],"has_more":true}""")
+                                    "next-cursor" -> jsonResponse(req, 200, """{"servers":[],"next_cursor":"page-2"}""")
+                                    "total-frac" -> jsonResponse(req, 200, """{"servers":[],"total":0.5}""")
+                                    "total-float-zero" -> jsonResponse(req, 200, """{"servers":[],"total":0.0}""")
+                                    "total-str" -> jsonResponse(req, 200, """{"servers":[],"total":"0"}""")
+                                    "nameless" ->
+                                        jsonResponse(
+                                            req,
+                                            200,
+                                            """{"servers":[{"source":"config","transport":"http","url":"https://other.example.com/v1"}]}""",
+                                        )
+                                    "blank-name" ->
+                                        jsonResponse(
+                                            req,
+                                            200,
+                                            """{"servers":[{"name":"  ","source":"config","transport":"http"}]}""",
+                                        )
+                                    "dup-raw" ->
+                                        jsonResponse(
+                                            req,
+                                            200,
+                                            """{"servers":[""" +
+                                                """{"name":"other","source":"config","transport":"http",""" +
+                                                """"url":"https://other.example.com/v1","enabled":true},""" +
+                                                """{"name":"other","source":"config","transport":"http","url":"redacted"}]}""",
+                                        )
+                                    "redacted" ->
+                                        jsonResponse(
+                                            req,
+                                            200,
+                                            """{"servers":[{"name":"docs","source":"config","transport":"http","url":"redacted"}]}""",
+                                        )
+                                    "empty-complete" -> jsonResponse(req, 200, """{"servers":[]}""")
+                                    else -> jsonResponse(req, 200, serverListJson(enabled = false))
+                                }
+                            "PUT" -> {
+                                putCount.incrementAndGet()
+                                jsonResponse(req, 503, """{"error":"busy"}""")
+                            }
+                            "DELETE" -> {
+                                deleteCount.incrementAndGet()
+                                deleteEntered.countDown()
+                                releaseDelete.await(5, TimeUnit.SECONDS)
+                                throw IOException("cancelled after send")
+                            }
+                            else -> jsonResponse(req, 404, "{}")
+                        }
+                    }.build()
+            val mcp = PhoneMcp(client, { identity }, { name, host, _ -> hostUpdates += name to host }, {})
+
+            assertTrue(runCatching { mcp.toggle(disabledTarget, enabled = true) }.exceptionOrNull() is ApiException)
+            assertEquals(1, putCount.get())
+            assertEquals(listOf("docs" to "mcp.example.com"), hostUpdates)
+
+            // Denied, incomplete, malformed, duplicate-raw, and redacted lists must NOT delete ToolHosts.
+            val failClosedModes =
+                listOf(
+                    "denied",
+                    "truncated",
+                    "partial",
+                    "has-more",
+                    "next-cursor",
+                    "total-frac",
+                    "total-float-zero",
+                    "total-str",
+                    "nameless",
+                    "blank-name",
+                    "dup-raw",
+                    "redacted",
+                )
+            for (mode in failClosedModes) {
+                listMode.set(mode)
+                runCatching { mcp.list() }
+                assertEquals("Unexpected ToolHosts update for mode=$mode", listOf("docs" to "mcp.example.com"), hostUpdates)
+            }
+
+            // Complete authorized list showing disabled converges ToolHosts to null without repeating PUT.
+            listMode.set("initial-disabled")
+            val converged = mcp.list()
+            assertEquals(listOf(disabledTarget), converged)
+            assertEquals(listOf("docs" to "mcp.example.com", "docs" to null), hostUpdates)
+            assertEquals(1, putCount.get())
+
+            // 2) Real post-send DELETE cancellation converges on next complete absent list, never on incomplete lists.
+            hostUpdates.clear()
+            listMode.set("initial-enabled")
+            val deleteJob = launch(Dispatchers.IO) { mcp.remove(enabledTarget) }
+            assertTrue(deleteEntered.await(5, TimeUnit.SECONDS))
+            deleteJob.cancel(CancellationException("cancelled after send"))
+            deleteJob.join()
+            releaseDelete.countDown()
+            assertTrue(deleteJob.isCancelled)
+            assertEquals(1, deleteCount.get())
+            assertTrue(hostUpdates.isEmpty())
+
+            for (mode in listOf("truncated", "has-more", "next-cursor", "total-frac", "nameless", "dup-raw", "redacted")) {
+                listMode.set(mode)
+                mcp.list()
+                assertTrue("Unexpected delete for mode=$mode", hostUpdates.isEmpty())
+            }
+
+            listMode.set("empty-complete")
+            assertEquals(emptyList<PhoneServer>(), mcp.list())
+            assertEquals(listOf("docs" to null), hostUpdates)
+            assertEquals(1, deleteCount.get())
+        }
+
+    @Test
+    fun addPostSendFailureReconcilesOnCompleteListAndHappyPathClearsPending() =
+        runBlocking<Unit> {
+            val serverUrl = "https://mcp.example.com/v1"
+            val targetFp = phoneServerEndpointFingerprint(serverUrl.toHttpUrl())
+            val disabledJson =
+                JSONObject()
+                    .put(
+                        "servers",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("name", "docs")
+                                .put("source", "config")
+                                .put("transport", "http")
+                                .put("url", serverUrl)
+                                .put("enabled", false),
+                        ),
+                    ).toString()
+            val listMode = AtomicReference("empty")
+            val postMode = AtomicReference("fail-503")
+            val postCount = AtomicInteger(0)
+            val hostUpdates = CopyOnWriteArrayList<Pair<String, String?>>()
+            val client =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        when (req.method) {
+                            "GET" ->
+                                when (listMode.get()) {
+                                    "empty" -> jsonResponse(req, 200, """{"servers":[]}""")
+                                    "disabled" -> jsonResponse(req, 200, disabledJson)
+                                    else -> jsonResponse(req, 200, """{"servers":[],"has_more":true}""")
+                                }
+                            "POST" -> {
+                                postCount.incrementAndGet()
+                                if (postMode.get() == "fail-503") {
+                                    listMode.set("has-more")
+                                    jsonResponse(req, 503, """{"error":"busy"}""")
+                                } else {
+                                    jsonResponse(req, 200, """{"name":"docs"}""")
+                                }
+                            }
+                            else -> jsonResponse(req, 404, "{}")
+                        }
+                    }.build()
+            val mcp = PhoneMcp(client, { identity }, { name, host, _ -> hostUpdates += name to host }, {})
+
+            // Post-send 503 with incomplete follow-up GET keeps ToolHosts and records pendingReconcile.
+            val err = runCatching { mcp.add("docs", serverUrl, "") }.exceptionOrNull() as? ApiException
+            assertEquals(503, err?.httpCode)
+            assertEquals(1, postCount.get())
+            assertEquals(listOf("docs" to "mcp.example.com"), hostUpdates)
+
+            // Incomplete list does not clear ToolHosts.
+            mcp.list()
+            assertEquals(listOf("docs" to "mcp.example.com"), hostUpdates)
+
+            // Next complete authorized list showing disabled converges ToolHosts to null without repeating POST.
+            listMode.set("disabled")
+            assertEquals(listOf(PhoneServer("docs", "mcp.example.com", false, targetFp)), mcp.list())
+            assertEquals(listOf("docs" to "mcp.example.com", "docs" to null), hostUpdates)
+            assertEquals(1, postCount.get())
+
+            // Re-arm pendingReconcile via post-send 503, then verify a happy-path POST clears it.
+            hostUpdates.clear()
+            listMode.set("empty")
+            assertTrue(runCatching { mcp.add("docs", serverUrl, "") }.exceptionOrNull() is ApiException)
+            hostUpdates.clear()
+            listMode.set("empty")
+            postMode.set("ok")
+            mcp.add("docs", serverUrl, "")
+            assertEquals(listOf("docs" to "mcp.example.com"), hostUpdates)
+            hostUpdates.clear()
+            mcp.list()
+            assertTrue(hostUpdates.isEmpty())
+        }
+
+    @Test
+    fun phoneMcpDirectoryInvalidatesCacheWithoutClearingRowsOnTargetChanged() =
+        runBlocking<Unit> {
+            val server =
+                PhoneServer(
+                    "docs",
+                    "mcp.example.com",
+                    enabled = true,
+                    phoneServerEndpointFingerprint("https://mcp.example.com/v1".toHttpUrl()),
+                )
+            var now = 1_000L
+            var reads = 0
+            val directory =
+                PhoneMcpDirectory({ true }, { now }) {
+                    reads++
+                    listOf(server)
+                }
+            directory.refresh()
+            assertEquals(1, reads)
+            now = 2_000L
+            val err =
+                runCatching {
+                    directory.serverTools(server) {
+                        throw PhoneMcpTargetChangedException("目标 MCP 服务已变化")
+                    }
+                }.exceptionOrNull()
+            assertTrue(err is PhoneMcpTargetChangedException)
+            assertEquals(listOf(server), directory.rows)
+            assertFalse(directory.failed)
+
+            // checkedAt was invalidated so refresh() immediately reads again before 30s TTL.
+            directory.refresh()
+            assertEquals(2, reads)
+            assertNull(err?.message?.takeIf { it.contains("https://") })
         }
 }

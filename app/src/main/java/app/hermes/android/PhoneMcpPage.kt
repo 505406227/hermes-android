@@ -57,6 +57,7 @@ internal fun PhoneMcpPage(
     val busy = directory.changing
     var selected by remember(manager) { mutableStateOf<PhoneServer?>(null) }
     var failed by remember(manager, selected, adding) { mutableStateOf(false) }
+    var targetChanged by remember(manager) { mutableStateOf(false) }
     var confirm by remember(manager) { mutableStateOf(false) }
     var tools by remember(manager) { mutableStateOf<List<String>?>(null) }
 
@@ -68,6 +69,7 @@ internal fun PhoneMcpPage(
             directory.refresh(force = true)
             if (!directory.failed) {
                 failed = false
+                targetChanged = false
                 if (selected?.let { it !in directory.rows.orEmpty() } == true) selected = null
             }
         }
@@ -103,6 +105,14 @@ internal fun PhoneMcpPage(
                     directory.serverTools(server) { manager.tools(server) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (_: PhoneMcpTargetChangedException) {
+                    targetChanged = true
+                    directory.refresh(force = true)
+                    val latest = directory.rows?.firstOrNull { it.name == server.name }
+                    val disabledSameEndpoint = latest?.takeIf { it.endpointFingerprint == server.endpointFingerprint && !it.enabled }
+                    if (disabledSameEndpoint != null) targetChanged = false
+                    selected = disabledSameEndpoint
+                    null
                 } catch (_: Exception) {
                     null
                 }
@@ -127,6 +137,10 @@ internal fun PhoneMcpPage(
         if (!adding && selected == null && directory.needsCheck) {
             item {
                 TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对上次更改") }
+            }
+        } else if (!adding && selected == null && targetChanged && rows != null) {
+            item {
+                Text("目标 MCP 服务已变化，请刷新核对", color = MaterialTheme.colorScheme.error)
             }
         } else if (!adding && selected == null && failed && rows != null) {
             item {
@@ -153,6 +167,7 @@ internal fun PhoneMcpPage(
                 onClick = {
                     if (!busy) {
                         failed = false
+                        targetChanged = false
                         selected = server
                     }
                 },
@@ -282,7 +297,12 @@ internal fun PhoneMcpPage(
         fun back() {
             if (busy) return
             failed = false
-            if (confirm) confirm = false else selected = null
+            if (confirm) {
+                confirm = false
+            } else {
+                targetChanged = false
+                selected = null
+            }
         }
         val colors = MaterialTheme.colorScheme
         AlertDialog(

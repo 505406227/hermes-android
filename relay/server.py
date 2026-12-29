@@ -8,6 +8,8 @@ import argparse
 import json
 import os
 import re
+import select
+import socket
 import sqlite3
 import sys
 import threading
@@ -228,6 +230,44 @@ class BoundedThreadingWSGIServer(ThreadingMixIn, WSGIServer):
                     b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
                     b"Cache-Control: no-store\r\nContent-Length: 23\r\nConnection: close\r\n\r\n" + body
                 )
+            except OSError:
+                pass
+            try:
+                request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            try:
+                request.setblocking(False)
+                deadline = time.monotonic() + 0.05
+                drained = 0
+                tail = b""
+                saw_headers = False
+                while drained < 65536:
+                    if saw_headers:
+                        try:
+                            chunk = request.recv(4096)
+                        except BlockingIOError:
+                            break
+                    else:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        readable, _, _ = select.select([request], [], [], remaining)
+                        if not readable:
+                            break
+                        try:
+                            chunk = request.recv(4096)
+                        except BlockingIOError:
+                            continue
+                    if not chunk:
+                        break
+                    drained += len(chunk)
+                    if not saw_headers:
+                        probe = tail + chunk
+                        if b"\r\n\r\n" in probe:
+                            saw_headers = True
+                        else:
+                            tail = probe[-3:]
             except OSError:
                 pass
             self.shutdown_request(request)

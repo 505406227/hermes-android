@@ -375,13 +375,36 @@ internal fun List<SessionMessage>.honorHiddenRows(): List<SessionMessage> {
 
 /** Collapse repeated physical rows before projection. Hidden wins regardless of wire order. */
 private fun HistoryPage.physicalRows(): List<SessionMessage> {
-    val byId = mutableMapOf<Long, SessionMessage>()
+    if (messages.isEmpty()) return messages
+    var hasNullId = false
+    var hasHidden = false
+    var sortedUnique = true
+    var prevId = Long.MIN_VALUE
+    var seenFirstId = false
+    for (row in messages) {
+        if (row.role == "hidden") {
+            hasHidden = true
+            sortedUnique = false
+        }
+        val id = row.serverId
+        if (id == null) {
+            hasNullId = true
+            sortedUnique = false
+        } else if (sortedUnique) {
+            if (seenFirstId && id <= prevId) sortedUnique = false
+            prevId = id
+            seenFirstId = true
+        }
+        if (hasHidden && hasNullId) break
+    }
+    if (!hasHidden && sortedUnique && !hasNullId) return messages
+    val byId = HashMap<Long, SessionMessage>(messages.size)
     for (row in messages) {
         val id = row.serverId ?: continue
         if (byId[id]?.role != "hidden") byId[id] = row
     }
     // Preserve the position of legacy rows lacking an ID.
-    if (messages.any { it.serverId == null }) {
+    if (hasNullId) {
         return messages.mapNotNull { row -> row.serverId?.let { byId.remove(it) } ?: row.takeIf { it.serverId == null } }
     }
     return byId.values.sortedBy { it.serverId }
@@ -406,8 +429,18 @@ internal fun SessionState.applyLatestPage(
     clearConfirmedOnEmpty: Boolean = false,
 ) {
     val raw = page.physicalRows()
-    val rawIds = raw.mapNotNull { it.serverId }.toSet()
-    val first = rawIds.minOrNull()
+    val rawIds = HashSet<Long>(raw.size)
+    var first: Long? = null
+    var rawNonIdCount = 0
+    for (item in raw) {
+        val id = item.serverId
+        if (id == null) {
+            rawNonIdCount++
+        } else {
+            rawIds.add(id)
+            if (first == null || id < first) first = id
+        }
+    }
     val previous = knownRawServerIds
     // A restored preview alone carries no proof that the client paged through a contiguous window.
     val last = knownRawServerIds.maxOrNull()
@@ -460,7 +493,7 @@ internal fun SessionState.applyLatestPage(
     reconcileLiveInput(evicted)
     knownRawServerIds = earlier + rawIds
     if (reset) earlierRawNonIdCount = 0
-    serverLoaded = knownRawServerIds.size + earlierRawNonIdCount + raw.count { it.serverId == null }
+    serverLoaded = knownRawServerIds.size + earlierRawNonIdCount + rawNonIdCount
     reachedBeginning = !page.hasMore || (!reset && reachedBeginning)
     noMore = reachedBeginning
     historyError = null
@@ -777,17 +810,37 @@ internal fun mergeHistoryWindow(
     rawPageMinServerId: Long?,
     pageHasMore: Boolean,
 ): MergedHistory {
-    val fetchedIds = fetched.mapNotNull { it.serverId }.toSet()
+    val fetchedIds = HashSet<Long>(fetched.size)
+    var fetchedServerCount = 0
+    for (row in fetched) {
+        val id = row.serverId ?: continue
+        fetchedIds.add(id)
+        fetchedServerCount++
+    }
+    var droppedAny = false
+    for (row in local) {
+        val id = row.serverId ?: continue
+        if (id in evictedServerIds ||
+            (id !in fetchedIds && (!pageHasMore || rawPageMinServerId != null && id >= rawPageMinServerId))
+        ) {
+            droppedAny = true
+            break
+        }
+    }
     val available =
-        local.filterNot { row ->
-            val id = row.serverId ?: return@filterNot false
-            id in evictedServerIds ||
-                (id !in fetchedIds && (!pageHasMore || rawPageMinServerId != null && id >= rawPageMinServerId))
+        if (!droppedAny) {
+            local
+        } else {
+            local.filterNot { row ->
+                val id = row.serverId ?: return@filterNot false
+                id in evictedServerIds ||
+                    (id !in fetchedIds && (!pageHasMore || rawPageMinServerId != null && id >= rawPageMinServerId))
+            }
         }
     val update = available.matchNativeTurns(fetched)
     val activeLocal = update.local.reconcileReplyStorage(fetched)
     if (fetched.isEmpty()) return MergedHistory(activeLocal, knownServerCount(activeLocal))
-    if (activeLocal.isEmpty()) return MergedHistory(fetched, knownServerCount(fetched))
+    if (activeLocal.isEmpty()) return MergedHistory(fetched, fetchedServerCount)
     val remaining = activeLocal.withoutPersistedDelegationEchoes(fetched)
     // 服务端一条 id 都没给（极老版本/异常响应）：没有可靠判据，退回按前缀文本对齐，
     // 只做“整段重叠”的拼接，绝不按“任意位置出现过”折叠（那会吞掉用户重发的同文本消息）。
@@ -805,18 +858,20 @@ internal fun mergeHistoryWindow(
     }
     // 本地 null-id 尾部如果是服务端历史的回声，丢掉它（刷新/冷启动不显示两份）
     val keptUnknown = dropEchoedLocalTail(fetched, unknown)
-    val richById =
-        activeLocal
-            .filter { item ->
-                item.serverId != null &&
-                    item.serverId !in evictedServerIds &&
-                    (
-                        item.nativeFailure != null ||
-                            item.parts.any {
-                                it is Part.Reasoning || it is Part.Subagent || it is Part.Interim || it is Part.DelegationNotice
-                            }
-                    )
-            }.associateBy { it.serverId }
+    var richById: HashMap<Long, ChatMsg>? = null
+    for (item in activeLocal) {
+        val id = item.serverId ?: continue
+        if (id in evictedServerIds) continue
+        val isRich =
+            item.nativeFailure != null ||
+                item.parts.any {
+                    it is Part.Reasoning || it is Part.Subagent || it is Part.Interim || it is Part.DelegationNotice
+                }
+        if (isRich) {
+            val map = richById ?: HashMap<Long, ChatMsg>().also { richById = it }
+            map[id] = item
+        }
+    }
     val projected =
         fetched.map { row ->
             // Never copy the verified owner onto richer cached text, files or a tool with a matching ID.
@@ -827,7 +882,7 @@ internal fun mergeHistoryWindow(
             ) {
                 return@map row
             }
-            val known = richById[row.serverId] ?: return@map update.restoreTool(row)
+            val known = richById?.get(row.serverId) ?: return@map update.restoreTool(row)
             if (known.sourceOwner != row.sourceOwner || known.sourceHistory != row.sourceHistory) return@map row
             row.authoritativeReplyOver(known)?.let { return@map it }
             val notice = known.delegationNoticePart()
@@ -837,7 +892,7 @@ internal fun mergeHistoryWindow(
                 else -> row
             }
         }
-    return MergedHistory((older + projected + keptUnknown).positionNativeFailures(activeLocal), older.size + knownServerCount(fetched))
+    return MergedHistory((older + projected + keptUnknown).positionNativeFailures(activeLocal), older.size + fetchedServerCount)
 }
 
 /**

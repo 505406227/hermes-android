@@ -1356,8 +1356,9 @@ internal class AndroidCalendarProviderBackend(
                         val eventId = cursor.getLong(0)
                         val calId = cursor.getLong(1)
                         val allDay = cursor.getInt(7) != 0
-                        val beginMs = normalizeCalendarInstanceTime(cursor.getLong(5), allDay, zone)
-                        val endMs = normalizeCalendarInstanceTime(cursor.getLong(6), allDay, zone)
+                        val eventZone = resolveCalendarEventZone(cursor.getString(8), zone)
+                        val beginMs = normalizeCalendarInstanceTime(cursor.getLong(5), allDay, eventZone)
+                        val endMs = normalizeCalendarInstanceTime(cursor.getLong(6), allDay, eventZone)
                         add(
                             MobileCalendarEventRecord(
                                 id = eventId.toString(),
@@ -1368,7 +1369,7 @@ internal class AndroidCalendarProviderBackend(
                                 allDay = allDay,
                                 notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
                                 location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
-                                timezone = cursor.getString(8).orEmpty().ifBlank { zone.id },
+                                timezone = eventZone.id,
                                 rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
                                 reminderMinutes = queryEventReminders(eventId),
                                 availability = mapAvailability(cursor.getInt(10)),

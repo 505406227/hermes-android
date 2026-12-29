@@ -246,6 +246,7 @@ internal fun MessagingChannelsScreen(
                         revision++
                     },
                     onError = { error = it },
+                    beforeWrite = beforeWrite,
                 )
                 return@ProfileSettingsLayout
             }
@@ -346,6 +347,7 @@ internal fun MessagingChannelsScreen(
                                             error = null
                                             scope.launch {
                                                 try {
+                                                    beforeWrite()
                                                     val res = client.installCatalogPlatform(item.name, profile)
                                                     if (res.ok) {
                                                         banner =
@@ -873,6 +875,7 @@ private fun MessagingPlatformDetailScreen(
                     error = null
                     scope.launch {
                         try {
+                            beforeWrite()
                             testResult = client.testPlatform(platform.id, profile)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -984,6 +987,7 @@ private fun MessagingPairingAndRelaySection(
     relayError: String?,
     onChanged: (String) -> Unit,
     onError: (String) -> Unit,
+    beforeWrite: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var manualPlatform by rememberSaveable { mutableStateOf("telegram") }
@@ -1020,6 +1024,7 @@ private fun MessagingPairingAndRelaySection(
                                 busy = true
                                 scope.launch {
                                     try {
+                                        beforeWrite()
                                         val res =
                                             client.approvePairing(
                                                 req.platform,
@@ -1084,6 +1089,7 @@ private fun MessagingPairingAndRelaySection(
                 busy = true
                 scope.launch {
                     try {
+                        beforeWrite()
                         val res = client.approvePairing(manualPlatform, code = manualCode, profile = profile)
                         if (!res.ok) {
                             onError("服务端未确认批准 $manualPlatform 配对码，请核对后重试")
@@ -1159,6 +1165,7 @@ private fun MessagingPairingAndRelaySection(
                             busy = true
                             scope.launch {
                                 try {
+                                    beforeWrite()
                                     activeRelayCode = client.requestRelayLink(rp.platform)
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
@@ -1203,6 +1210,7 @@ private fun MessagingPairingAndRelaySection(
                 busy = true
                 scope.launch {
                     try {
+                        beforeWrite()
                         val cleared = client.clearPendingPairing(profile)
                         onChanged("已清空 $cleared 条待审批请求")
                     } catch (cancelled: CancellationException) {
@@ -1230,6 +1238,7 @@ private fun MessagingPairingAndRelaySection(
                 busy = true
                 scope.launch {
                     try {
+                        beforeWrite()
                         val revoked = client.revokePairing(user.platform, user.userId, profile = profile)
                         if (!revoked) {
                             onError("服务端未确认撤销 ${user.userId} 的配对授权，请刷新核对")
@@ -1261,6 +1270,7 @@ private fun MessagingPairingAndRelaySection(
                 busy = true
                 scope.launch {
                     try {
+                        beforeWrite()
                         val unlinked = client.unlinkRelayAccount(acc.platform, acc.platformUserId)
                         if (!unlinked) {
                             onError("服务端未确认解绑 ${acc.platform} 账号，请刷新核对")

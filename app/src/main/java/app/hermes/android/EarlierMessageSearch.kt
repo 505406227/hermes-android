@@ -128,16 +128,47 @@ internal class EarlierMessageSearchHost(
             !isDenied(target.profile, target.storedSessionId.rawSessionId())
 }
 
+internal fun SessionMessage.matchesSearchTerms(terms: List<String>): Boolean {
+    if (terms.isEmpty() || delegationNotice != null || (role != "user" && role != "assistant")) return false
+    val structured = structuredSearchText
+    if (structured != null) {
+        if (structured.isBlank()) return false
+        val folded = foldSessionSearchText(structured)
+        return terms.all(folded::contains)
+    }
+    if (orderedParts.isEmpty()) {
+        if (content.isBlank()) return false
+        val folded = foldSessionSearchText(content)
+        return terms.all(folded::contains)
+    }
+    val hasWhitespaceTerm = terms.any { term -> term.any(Char::isWhitespace) }
+    if (hasWhitespaceTerm) {
+        val joined = orderedParts.filterIsInstance<Part.Text>().joinToString("\n\n") { it.text }
+        if (joined.isBlank()) return false
+        val folded = foldSessionSearchText(joined)
+        return terms.all(folded::contains)
+    }
+    val remaining = if (terms.size == 1) null else terms.toMutableSet()
+    val singleTerm = if (terms.size == 1) terms[0] else null
+    for (part in orderedParts) {
+        if (part !is Part.Text || part.text.isBlank()) continue
+        val folded = foldSessionSearchText(part.text)
+        if (singleTerm != null) {
+            if (singleTerm in folded) return true
+        } else if (remaining != null) {
+            remaining.removeAll { it in folded }
+            if (remaining.isEmpty()) return true
+        }
+    }
+    return false
+}
+
 internal fun countMatchesInHistoryPage(
     messages: List<SessionMessage>,
     terms: List<String>,
 ): Int {
     if (terms.isEmpty()) return 0
-    return messages.count { msg ->
-        val body = msg.sessionSearchBody()?.text ?: return@count false
-        val folded = foldSessionSearchText(body)
-        terms.all(folded::contains)
-    }
+    return messages.count { it.matchesSearchTerms(terms) }
 }
 
 internal fun buildEarlierMessageTargets(

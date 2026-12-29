@@ -223,4 +223,55 @@ class HistoryWindowInvariantTest {
         checkWindow(listOf(100L, 110L), beginning = false)
         assertEquals("unsent", session.input)
     }
+
+    @Test
+    fun sortedUniquePageAndDuplicateOutOfOrderPageProduceIdenticalWindowAndPreserveRichRow() {
+        val sorted = (1L..5L).map { SessionMessage(if (it % 2L == 0L) "assistant" else "user", "msg-$it", serverId = it) }
+        session.applyLatestPage(HistoryPage(sorted, hasMore = false))
+        checkWindow(listOf(1L, 2L, 3L, 4L, 5L), beginning = true)
+        val rich = session.messages[1].copy(parts = listOf(Part.Reasoning(0, "thought", 1L, true), Part.Text("msg-2")))
+        session.messages = session.messages.toMutableList().apply { set(1, rich) }
+        val refreshed =
+            mergeHistoryWindow(
+                fetched = listOf(session.messages[1].copy(parts = listOf(Part.Text("msg-2")))),
+                local = session.messages,
+                evictedServerIds = emptySet(),
+                rawPageMinServerId = 2L,
+                pageHasMore = true,
+            )
+        assertTrue(refreshed.messages.any { it.serverId == 2L && it.parts.any { part -> part is Part.Reasoning } })
+        assertEquals(listOf(1L, 2L), refreshed.messages.map { it.serverId })
+        assertEquals(2, refreshed.serverLoaded)
+    }
+
+    @Test
+    fun physicalRowsRetainsLegacyNullIdRowsAfterHiddenRowAndDropsShadowedDuplicate() {
+        val mixed =
+            HistoryPage(
+                listOf(
+                    SessionMessage("hidden", "", serverId = 1L),
+                    SessionMessage("user", "shadowed", serverId = 1L),
+                    SessionMessage("user", "legacy-tail", serverId = null),
+                ),
+                hasMore = false,
+            )
+        session.applyLatestPage(mixed, replaceExisting = true)
+        assertEquals(setOf(1L), session.knownRawServerIds)
+        assertEquals(2, session.serverLoaded)
+        assertEquals(listOf("legacy-tail"), session.messages.map { it.plainText })
+        assertEquals(listOf(null), session.messages.map { it.serverId })
+
+        val hiddenThenNull =
+            HistoryPage(
+                listOf(
+                    SessionMessage("hidden", "", serverId = 1L),
+                    SessionMessage("user", "legacy-only", serverId = null),
+                ),
+                hasMore = false,
+            )
+        session.applyLatestPage(hiddenThenNull, replaceExisting = true)
+        assertEquals(setOf(1L), session.knownRawServerIds)
+        assertEquals(2, session.serverLoaded)
+        assertEquals(listOf("legacy-only"), session.messages.map { it.plainText })
+    }
 }

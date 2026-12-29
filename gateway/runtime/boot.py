@@ -176,7 +176,7 @@ def _reconcile_custom_providers(existing_providers, app_profiles, managed_provid
 
 def _match_app_profile(cur, app_profiles, owned_provider_keys):
     cur_provider = cur.get("provider")
-    if cur_provider in owned_provider_keys:
+    if isinstance(cur_provider, str) and cur_provider in owned_provider_keys:
         for entry in app_profiles:
             if entry["provider_key"] == cur_provider:
                 return entry
@@ -268,12 +268,15 @@ def configure(data):
                 (prior_rec is not None and cur_key == prior_rec["api_key"])
                 or (active_rec is not None and cur_key == active_rec["api_key"])
                 or (isinstance(cur_provider, str) and cur_provider in legacy_by_key and cur_key == legacy_by_key[cur_provider])
-                or (cur_provider in owned_provider_keys and not cur_key)
+                or (isinstance(cur_provider, str) and cur_provider in owned_provider_keys and not cur_key)
                 or (cur_provider == "custom" and isinstance(cur_key, str) and cur_key in known_app_keys)
             )
             if is_app_model:
                 model_owned_keys = set(owned_provider_keys)
-                if prior_rec is not None and cur_key == prior_rec["api_key"]:
+                if (
+                    (prior_rec is not None and cur_key == prior_rec["api_key"])
+                    or (active_rec is not None and cur_key == active_rec["api_key"])
+                ):
                     model_owned_keys.add(cur_provider)
                 matched = _match_app_profile(cur, app_profiles, model_owned_keys)
                 if matched is not None:

@@ -54,6 +54,16 @@ internal fun retryAfterMillis(
     return (until - since).coerceIn(0L, 86_400_000L)
 }
 
+/** Converts a Retry-After header (delay-seconds or HTTP-date relative to Date) into bounded delay-seconds text. */
+internal fun dateAdjustedRetryAfterHeader(
+    retryAfter: String?,
+    date: String?,
+    now: Long = System.currentTimeMillis(),
+): String? {
+    val delayMs = retryAfterMillis(retryAfter, date, now) ?: return null
+    return ((delayMs + 999L) / 1_000L).coerceAtMost(86_400L).toString()
+}
+
 /** GitHub returns 403 for a depleted anonymous budget as well as for a denied request.
  * Only documented quota headers on that exact service can convert a 403 into a timed wait. */
 private fun githubRetryMillis(response: Response): Long? {

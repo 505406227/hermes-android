@@ -3,6 +3,7 @@ package app.hermes.android.gateway
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -28,13 +29,27 @@ internal class ToolHosts(
 
     private fun stored() = if (names.isFile && names.length() < 262144) JSONObject(names.readText()) else JSONObject()
 
+    private fun <T> withFileLock(block: () -> T): T =
+        synchronized(lock) {
+            val lockFile = File(app.noBackupFilesDir, "tool-hosts.lock")
+            lockFile.parentFile?.mkdirs()
+            RandomAccessFile(lockFile, "rw").use { raf ->
+                val fileLock = raf.channel.lock()
+                try {
+                    block()
+                } finally {
+                    runCatching { fileLock.release() }
+                }
+            }
+        }
+
     fun update(
         name: String,
         host: String?,
         beforeWrite: () -> Unit = {},
     ) {
         require(name.matches(Regex("[a-z0-9][a-z0-9_-]{0,63}")))
-        synchronized(lock) {
+        withFileLock {
             val current = stored()
             if (host == null) {
                 current.remove(name)
@@ -70,7 +85,7 @@ internal class ToolHosts(
         guest: File,
         providers: Collection<AccountProvider>,
     ) {
-        synchronized(lock) {
+        withFileLock {
             val entries = buildEntries(runCatching { stored() }.getOrDefault(JSONObject()), null, providers.toSet())
             replace(hostFile(guest), entries)
         }

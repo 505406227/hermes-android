@@ -160,10 +160,60 @@ private fun previewBlocks(parts: List<Part>): JSONArray =
         }
     }
 
-private fun SessionMessage.isFinishedReply(): Boolean =
-    role == "assistant" && mapHistory(listOf(this)).singleOrNull()?.replyBodyForActions() != null
+private fun SessionMessage.isFinishedReply(): Boolean {
+    if (role != "assistant" || truncated || delegationNotice != null) return false
+    if (orderedParts.isEmpty()) return content.isNotBlank()
+    if (orderedParts.any { it is Part.Error || (it is Part.Reasoning && !it.done) }) return false
+    val lastMeaningful =
+        orderedParts.indexOfLast { part ->
+            when (part) {
+                is Part.Text -> part.text.isNotBlank()
+                is Part.Tool, is Part.Subagent, is Part.Interim, is Part.Reasoning -> true
+                is Part.Approval -> part.resolved == null
+                is Part.Clarify -> part.resolved == null
+                else -> false
+            }
+        }
+    return lastMeaningful >= 0 && orderedParts[lastMeaningful] is Part.Text
+}
 
-private fun SessionMessage.noticeOrInvisible(): Boolean = delegationNotice != null || mapHistory(listOf(this)).isEmpty()
+private fun SessionMessage.noticeOrInvisible(): Boolean {
+    if (delegationNotice != null || role == "hidden") return true
+    return when (role) {
+        "user" -> content.isBlank() && attachmentNames.isEmpty() && attachmentIds.isEmpty() && !hasHiddenOriginalAttachments
+        "assistant" -> reasoning.isBlank() && orderedParts.isEmpty() && content.isBlank()
+        "tool" -> false
+        else -> true
+    }
+}
+
+internal fun utf8ByteLength(value: String): Int {
+    var bytes = 0
+    var i = 0
+    val len = value.length
+    while (i < len) {
+        val ch = value[i]
+        when {
+            ch.code < 0x80 -> {
+                bytes += 1
+                i += 1
+            }
+            ch.code < 0x800 -> {
+                bytes += 2
+                i += 1
+            }
+            Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(value[i + 1]) -> {
+                bytes += 4
+                i += 2
+            }
+            else -> {
+                bytes += 3
+                i += 1
+            }
+        }
+    }
+    return bytes
+}
 
 private fun SessionMessage.inToolBatch() = role == "tool" || (role == "user" && displayKind == "steer")
 
@@ -261,17 +311,17 @@ private fun SessionSearchDb.saveTranscriptPreview(
     rows: List<SessionMessage>,
     hasMore: Boolean,
 ) {
-    val latest = ArrayDeque<JSONObject>()
+    val latest = ArrayDeque<String>()
     // Resolve before trimming so the retained result survives the loss of an older call row.
     val routes = HistoryToolRoutes()
     val resolved = if (rows.any { it.toolDevices.isNotEmpty() }) rows.map(routes::accept) else rows
     var bytes = 64
 
     fun prepend(index: Int): Boolean {
-        val value = resolved[index].previewRow()
-        val size = value.toString().toByteArray().size + 1
+        val encoded = resolved[index].previewRow().toString()
+        val size = utf8ByteLength(encoded) + 1
         if (bytes + size > PAGE_BYTES) return false
-        latest.addFirst(value)
+        latest.addFirst(encoded)
         bytes += size
         return true
     }
@@ -290,14 +340,21 @@ private fun SessionSearchDb.saveTranscriptPreview(
         delete("transcript_previews", "stored_id=?", arrayOf(id))
         return
     }
-    val page =
-        JSONObject()
-            .put(
-                "messages",
-                JSONArray(latest.toList()),
-            ).put("has_more", hasMore || latest.size < rows.size)
-            .put("public_bodies", true)
-    execSQL("INSERT OR REPLACE INTO transcript_previews(stored_id,page,bytes) VALUES(?,?,?)", arrayOf<Any>(id, page.toString(), bytes))
+    val hasMoreFlag = hasMore || latest.size < rows.size
+    val pageJson =
+        buildString(bytes + 64) {
+            append("{\"messages\":[")
+            var first = true
+            for (encoded in latest) {
+                if (!first) append(',')
+                first = false
+                append(encoded)
+            }
+            append("],\"has_more\":")
+            append(hasMoreFlag)
+            append(",\"public_bodies\":true}")
+        }
+    execSQL("INSERT OR REPLACE INTO transcript_previews(stored_id,page,bytes) VALUES(?,?,?)", arrayOf<Any>(id, pageJson, bytes))
     var total = 0L
     rawQuery("SELECT rowid,bytes FROM transcript_previews ORDER BY rowid DESC", null).use { sizes ->
         while (sizes.moveToNext()) {
@@ -359,12 +416,22 @@ internal fun SessionSearchDb.readTranscriptPreview(id: String): HistoryPage? =
                         message.role == "user" &&
                             message.displayKind == "steer" &&
                             (message.hasHiddenOriginalAttachments || restoredHidden)
-                    message.copy(
-                        structuredSearchText = if (hiddenSteer) message.structuredSearchText else text ?: message.structuredSearchText,
-                        attachmentNames = restoredNames,
-                        attachmentIds = restoredIds,
-                        hasHiddenOriginalAttachments = restoredHidden || message.hasHiddenOriginalAttachments,
-                    )
+                    val nextStructured = if (hiddenSteer) message.structuredSearchText else text ?: message.structuredSearchText
+                    val nextHidden = restoredHidden || message.hasHiddenOriginalAttachments
+                    if (nextStructured === message.structuredSearchText &&
+                        restoredNames === message.attachmentNames &&
+                        restoredIds === message.attachmentIds &&
+                        nextHidden == message.hasHiddenOriginalAttachments
+                    ) {
+                        message
+                    } else {
+                        message.copy(
+                            structuredSearchText = nextStructured,
+                            attachmentNames = restoredNames,
+                            attachmentIds = restoredIds,
+                            hasHiddenOriginalAttachments = nextHidden,
+                        )
+                    }
                 }
             HistoryPage(messages, page.getBoolean("has_more"))
         } catch (_: JSONException) {

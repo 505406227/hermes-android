@@ -2,11 +2,14 @@ package app.hermes.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -18,22 +21,76 @@ import java.io.File
 import java.util.UUID
 
 internal const val SESSION_SEARCH_DB_VERSION = 4
-private const val KEY_OWNER = "owner"
-private const val KEY_CLEARED_OWNERS = "cleared_owners"
+private const val SEARCH_STORAGE_LOG_TAG = "HermesSearch"
+internal const val KEY_OWNER = "owner"
+internal const val KEY_CLEARED_OWNERS = "cleared_owners"
 private val UUID_OWNER_PATTERN = Regex("[a-f0-9-]{36}")
 
-private fun readUuidOwner(prefs: android.content.SharedPreferences): String? =
+private fun readUuidOwner(prefs: SharedPreferences): String? =
     try {
         prefs.getString(KEY_OWNER, null)?.takeIf(UUID_OWNER_PATTERN::matches)
     } catch (_: ClassCastException) {
         null
     }
 
-private fun readClearedOwners(prefs: android.content.SharedPreferences): Set<String> =
-    (prefs.all[KEY_CLEARED_OWNERS] as? Set<*>)
-        ?.mapNotNull { (it as? String)?.takeIf(UUID_OWNER_PATTERN::matches) }
-        ?.toSet()
-        .orEmpty()
+private fun readClearedOwners(prefs: SharedPreferences): Set<String> =
+    try {
+        prefs
+            .getStringSet(KEY_CLEARED_OWNERS, null)
+            ?.mapNotNull { it?.takeIf(UUID_OWNER_PATTERN::matches) }
+            ?.toSet()
+            .orEmpty()
+    } catch (_: ClassCastException) {
+        emptySet()
+    }
+
+/**
+ * Deletes ONLY database UUIDs explicitly retired into [KEY_CLEARED_OWNERS].
+ * Unreferenced UUID databases are intentionally preserved (#928) so a lost/rotated owner pointer
+ * can never destroy recoverable user history.
+ */
+@SuppressLint("ApplySharedPref")
+internal fun cleanupClearedSearchDatabases(
+    prefs: SharedPreferences,
+    lock: Any,
+    hasDatabaseFiles: (String) -> Boolean,
+    deleteDatabase: (String) -> Boolean,
+): Set<String> {
+    val pending =
+        synchronized(lock) {
+            val ownerNow = readUuidOwner(prefs)
+            readClearedOwners(prefs).filter { it != ownerNow }
+        }
+    if (pending.isEmpty()) return emptySet()
+    val deleted = mutableSetOf<String>()
+    for (retired in pending) {
+        if (synchronized(lock) { retired == readUuidOwner(prefs) }) continue
+        val removed =
+            try {
+                !hasDatabaseFiles(retired) || deleteDatabase(retired)
+            } catch (_: RuntimeException) {
+                false
+            }
+        if (removed) deleted += retired
+    }
+    if (deleted.isNotEmpty()) {
+        synchronized(lock) {
+            val remaining = readClearedOwners(prefs) - deleted
+            val editor = prefs.edit()
+            if (remaining.isEmpty()) {
+                editor.remove(KEY_CLEARED_OWNERS)
+            } else {
+                editor.putStringSet(KEY_CLEARED_OWNERS, remaining)
+            }
+            val committed = editor.commit()
+            if (!committed) {
+                Log.w(SEARCH_STORAGE_LOG_TAG, "Failed to commit cleared search owner cleanup")
+                return emptySet()
+            }
+        }
+    }
+    return deleted
+}
 
 private fun SQLiteDatabase.tableHasColumn(
     schema: String,
@@ -191,6 +248,7 @@ internal class LocalSessionSearchStorage(
 
     private companion object {
         val stores = mutableMapOf<String, Access>()
+        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     private val app = context.applicationContext
@@ -201,47 +259,42 @@ internal class LocalSessionSearchStorage(
     @SuppressLint("ApplySharedPref")
     val owner: String =
         synchronized(access) {
-            readUuidOwner(prefs) ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_OWNER, it).commit() }
+            readUuidOwner(prefs) ?: UUID.randomUUID().toString().also { generated ->
+                if (!prefs.edit().putString(KEY_OWNER, generated).commit()) {
+                    // Fail closed: current() remains false when owner was not persisted.
+                    access.revision.update { it + 1 }
+                }
+            }
         }
 
     private fun current(): Boolean = owner == readUuidOwner(prefs)
 
     private fun database(owner: String) = "$name.$owner.db"
 
-    @SuppressLint("ApplySharedPref")
-    private fun removeClearedDatabases() {
-        val pending =
-            synchronized(access) {
-                val ownerNow = readUuidOwner(prefs)
-                readClearedOwners(prefs).filter { it != ownerNow }
-            }
-        if (pending.isEmpty()) return
-        val deleted = mutableSetOf<String>()
-        for (retired in pending) {
-            if (synchronized(access) { retired == readUuidOwner(prefs) }) continue
-            val dbName = database(retired)
-            val hasFile =
-                app.getDatabasePath(dbName).exists() ||
-                    app.getDatabasePath("$dbName-wal").exists() ||
-                    app.getDatabasePath("$dbName-shm").exists() ||
-                    app.getDatabasePath("$dbName-journal").exists()
-            if (!hasFile || app.deleteDatabase(dbName)) {
-                deleted += retired
-            }
-        }
-        if (deleted.isNotEmpty()) {
-            synchronized(access) {
-                val remaining = readClearedOwners(prefs) - deleted
-                val editor = prefs.edit()
-                if (remaining.isEmpty()) {
-                    editor.remove(KEY_CLEARED_OWNERS)
-                } else {
-                    editor.putStringSet(KEY_CLEARED_OWNERS, remaining)
-                }
-                editor.commit()
-            }
-        }
+    private fun hasDatabaseFiles(ownerId: String): Boolean {
+        val dbName = database(ownerId)
+        return app.getDatabasePath(dbName).exists() ||
+            app.getDatabasePath("$dbName-wal").exists() ||
+            app.getDatabasePath("$dbName-shm").exists() ||
+            app.getDatabasePath("$dbName-journal").exists()
     }
+
+    private fun removeClearedDatabases() {
+        cleanupClearedSearchDatabases(
+            prefs = prefs,
+            lock = access,
+            hasDatabaseFiles = ::hasDatabaseFiles,
+            deleteDatabase = { retired -> app.deleteDatabase(database(retired)) },
+        )
+    }
+
+    private fun hasPendingClearedOwners(): Boolean =
+        try {
+            prefs.contains(KEY_CLEARED_OWNERS)
+        } catch (err: RuntimeException) {
+            Log.w(SEARCH_STORAGE_LOG_TAG, "Failed to inspect cleared search owners: ${err.javaClass.simpleName}")
+            false
+        }
 
     suspend fun <T> use(
         retired: T,
@@ -249,6 +302,7 @@ internal class LocalSessionSearchStorage(
     ): T =
         withContext(Dispatchers.IO) {
             access.io.withLock {
+                if (hasPendingClearedOwners()) removeClearedDatabases()
                 if (!current()) return@withLock retired
                 val result = SessionSearchDatabase(app, database(owner)).use { action(it.writableDatabase) }
                 if (current()) result else retired
@@ -271,6 +325,12 @@ internal class LocalSessionSearchStorage(
             if (!committed) return
             access.revision.update { it + 1 }
         }
-        CoroutineScope(Dispatchers.IO).launch { access.io.withLock { removeClearedDatabases() } }
+        cleanupScope.launch {
+            try {
+                access.io.withLock { removeClearedDatabases() }
+            } catch (err: RuntimeException) {
+                Log.w(SEARCH_STORAGE_LOG_TAG, "Background cleared search DB cleanup failed: ${err.javaClass.simpleName}")
+            }
+        }
     }
 }

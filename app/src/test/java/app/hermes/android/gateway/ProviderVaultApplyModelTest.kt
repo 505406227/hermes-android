@@ -231,4 +231,28 @@ class ProviderVaultApplyModelTest {
         assertFalse(vault.pendingModelApply())
         assertEquals(listOf(provider.id), vault.read().map { it.id })
     }
+
+    @Test
+    fun storePreservesPendingModelApplyWhenNonEmptyAndClearsWhenEmpty() {
+        val prefs = MemoryPrefs()
+        val keyHolder = arrayOfNulls<SecretKey>(1)
+        val vault = newVault(prefs, keyHolder)
+
+        vault.save(
+            JSONObject()
+                .put("base", "https://api.example.com/v1")
+                .put("model", "model-a")
+                .put("key", "sk-test-a")
+                .put("label", "Provider A"),
+        )
+        assertTrue(vault.pendingModelApply())
+
+        val route = RelayRoute(42681, "b".repeat(64))
+        vault.store(vault.read().map { it.copy(route = route) })
+        assertTrue(vault.pendingModelApply())
+        assertTrue(newVault(prefs, keyHolder).pendingModelApply())
+
+        vault.store(emptyList())
+        assertFalse(vault.pendingModelApply())
+    }
 }

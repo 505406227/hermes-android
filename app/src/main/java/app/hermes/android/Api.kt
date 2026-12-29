@@ -234,8 +234,10 @@ class Api internal constructor(
             profile?.trim()?.takeIf { nativeProfileName.matches(it) && it !in setOf("all", "current") }
                 ?: nativeGateway.currentProfile
                 ?: "default"
+        val route = nativeGateway.withProfile(cleanProfile)
         // Deferred integration hunk: replace callParityTool wrapper with held BotScreenGatewaySession
         // once NativeGateway.openParityToolConnection(cleanProfile, expectedAuth) is wired.
+        // Track the profile route's live connection generation instead of falling back to 0L.
         val rpc =
             BotScreenRpcCaller { method, params, beforeSend ->
                 nativeGateway.callParityTool(
@@ -252,6 +254,7 @@ class Api internal constructor(
             profile = cleanProfile,
             services = services,
             wsClient = standaloneWebSocketTransport(expectedAuthGeneration = expectedAuth, permitted = permitted),
+            rpcGenerationProvider = { route.currentConnectionGeneration },
         )
     }
 

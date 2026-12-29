@@ -23,7 +23,12 @@ internal class PhoneMcpDirectory(
         private set
     var needsCheck by mutableStateOf(false)
         private set
-    private data class Tools(val items: List<String>, val at: Long)
+
+    private data class Tools(
+        val items: List<String>,
+        val at: Long,
+    )
+
     private val tools = mutableMapOf<PhoneServer, Tools>()
 
     fun clear() {
@@ -72,16 +77,27 @@ internal class PhoneMcpDirectory(
         }
     }
 
-    suspend fun serverTools(server: PhoneServer, read: suspend () -> List<String>): List<String>? {
+    suspend fun serverTools(
+        server: PhoneServer,
+        read: suspend () -> List<String>,
+    ): List<String>? {
         if (!allowed() || server !in rows.orEmpty()) return null
         tools[server]?.takeIf { elapsedMillis() - it.at in 0L until 30_000L }?.let { return it.items }
         val request = revision
-        val result = try {
-            read()
-        } catch (failure: Exception) {
-            if (revision == request && failure.isBotPermissionDenied()) clear()
-            throw failure
-        }
+        val result =
+            try {
+                read()
+            } catch (failure: Exception) {
+                if (revision == request) {
+                    if (failure.isBotPermissionDenied()) {
+                        clear()
+                    } else if (failure is PhoneMcpTargetChangedException) {
+                        tools.remove(server)
+                        checkedAt = null
+                    }
+                }
+                throw failure
+            }
         if (!allowed() || request != revision || server !in rows.orEmpty()) return null
         tools[server] = Tools(result, elapsedMillis())
         return result

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
@@ -12,6 +13,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -827,6 +829,7 @@ internal data class PersistedLiveVoicePrefs(
     val sttProvider: String? = null,
     val ttsProvider: String? = null,
     val geminiModel: String? = null,
+    val geminiVoice: String? = null,
     val elevenLabsVoiceId: String? = null,
 )
 
@@ -842,6 +845,7 @@ internal class LiveVoicePrefsStore(
             sttProvider = prefs.getString("${keyPrefix}stt", null)?.takeIf(String::isNotBlank),
             ttsProvider = prefs.getString("${keyPrefix}tts", null)?.takeIf(String::isNotBlank),
             geminiModel = prefs.getString("${keyPrefix}gemini_model", null)?.takeIf(String::isNotBlank),
+            geminiVoice = prefs.getString("${keyPrefix}gemini_voice", null)?.takeIf(String::isNotBlank),
             elevenLabsVoiceId = prefs.getString("${keyPrefix}elevenlabs_voice", null)?.takeIf(String::isNotBlank),
         )
 
@@ -851,6 +855,7 @@ internal class LiveVoicePrefsStore(
         ttsProvider: String,
         geminiModel: String,
         elevenLabsVoiceId: String,
+        geminiVoice: String = "",
     ) {
         prefs
             .edit()
@@ -858,10 +863,57 @@ internal class LiveVoicePrefsStore(
             .putString("${keyPrefix}stt", sttProvider.trim())
             .putString("${keyPrefix}tts", ttsProvider.trim())
             .putString("${keyPrefix}gemini_model", geminiModel.trim())
+            .putString("${keyPrefix}gemini_voice", geminiVoice.trim())
             .putString("${keyPrefix}elevenlabs_voice", elevenLabsVoiceId.trim())
             .apply()
     }
 }
+
+internal fun createClipboardClip(
+    label: String,
+    text: String,
+    sensitive: Boolean,
+): ClipData =
+    ClipData.newPlainText(label, text).apply {
+        if (sensitive) {
+            description.extras =
+                PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+        }
+    }
+
+internal fun verifyMessagingChannelsWrite(
+    hasIdentity: Boolean,
+    authMatches: Boolean,
+    ownerPresent: Boolean,
+    ownerRetained: Boolean,
+    requireCurrentPage: Boolean = false,
+    isCurrentPage: Boolean = true,
+) {
+    if (!hasIdentity || !authMatches || !ownerPresent || !ownerRetained) {
+        throw ApiException("当前账号或 Bot 授权已变化，已取消操作", 403)
+    }
+    if (requireCurrentPage && !isCurrentPage) {
+        throw ApiException("页面已切换，已取消操作", 409)
+    }
+}
+
+internal fun resolveGatewaySwitchUnauthNotice(
+    label: String,
+    isCloudAgent: Boolean,
+    switchError: String?,
+): String? {
+    val err = switchError ?: return null
+    if ("请先登录" !in err && "登录已失效" !in err) return null
+    return if (isCloudAgent) {
+        "已添加云端实例，但尚未登录或登录已失效，已保留当前连接。请在服务器管理中完成登录。"
+    } else {
+        "「$label」尚未登录或登录已失效，已保留当前连接。请在服务器管理中完成登录。"
+    }
+}
+
+internal fun resolveGatewayFallbackNotice(reason: String): String = "${reason.trim().ifEmpty { "连接需要重新核对" }}，已保留当前连接。请在服务器管理中核对后再切换。"
 
 internal class CommandCenterReadStateStore(
     private val prefs: SharedPreferences,
@@ -1329,6 +1381,31 @@ internal fun ParityKanbanSplitPane(
         onLoadTaskDetail = { taskId -> wave2.loadKanbanTaskDetail(taskId, uiAuth, onUnauthorized) },
         onCreateTask = { draft -> wave2.createKanbanTask(draft, authorizedSet, uiAuth, onUnauthorized) },
         onUpdateTask = { taskId, draft -> wave2.updateKanbanTask(taskId, draft, authorizedSet, uiAuth, onUnauthorized) },
+        onCreateTaskForBoard = { expectedBoardSlug, draft ->
+            wave2.createKanbanTask(
+                draft = draft,
+                authorizedProfiles = authorizedSet,
+                authGen = uiAuth,
+                onUnauthorized = onUnauthorized,
+                expectedBoardSlug = expectedBoardSlug,
+            )
+        },
+        onUpdateTaskForBoard = { expectedBoardSlug, taskId, draft, existingDetail ->
+            wave2.updateKanbanTask(
+                taskId = taskId,
+                draft = draft,
+                authorizedProfiles = authorizedSet,
+                authGen = uiAuth,
+                onUnauthorized = onUnauthorized,
+                expectedBoardSlug = expectedBoardSlug,
+                existingDetail = existingDetail,
+            )
+        },
+        onCreateDraftChanged = { boardSlug, draft -> wave2.saveKanbanCreateDraft(boardSlug, draft) },
+        onDismissPendingCreate = { boardSlug, idempotencyKey ->
+            wave2.dismissKanbanPendingCreate(boardSlug, idempotencyKey)
+        },
+        accountKey = wave2.accountKey,
         onMoveTask = { taskId, targetStatus -> wave2.moveKanbanTask(taskId, targetStatus, uiAuth, onUnauthorized) },
         onReassignTask = { taskId, targetProfile ->
             wave2.reassignKanbanTask(taskId, targetProfile, authorizedSet, uiAuth, onUnauthorized)
@@ -1588,7 +1665,11 @@ internal fun ParityRouteHost(
     }
     val copyText: (String) -> Unit = { text ->
         val clip = context.getSystemService(ClipboardManager::class.java)
-        clip?.setPrimaryClip(ClipData.newPlainText("Hermes", text))
+        clip?.setPrimaryClip(createClipboardClip("Hermes", text, sensitive = false))
+    }
+    val copySensitiveText: (String) -> Unit = { text ->
+        val clip = context.getSystemService(ClipboardManager::class.java)
+        clip?.setPrimaryClip(createClipboardClip("Hermes", text, sensitive = true))
     }
 
     val fileBack = remember(route, routeFocus) { WorkspaceFileBack() }
@@ -1652,7 +1733,6 @@ internal fun ParityRouteHost(
                     uiAuth = uiAuth,
                     onBack = onDismiss,
                     onOpenOAuthUrl = { start -> openExternalUrl(start.authorizeUrl.toString()) },
-                    onSwitchServer = onSwitchServer,
                     onUnauthorized = onUnauthorized,
                 )
             ParityRoute.Providers, ParityRoute.ModelAdvanced, ParityRoute.LocalModels -> {
@@ -1872,20 +1952,79 @@ internal fun ParityRouteHost(
                 )
             }
             ParityRoute.MessagingChannels -> {
+                SelfAppControlGuard.ProtectScreen()
+                ProtectSetupSecrets(active = true)
+                val owner = remember(route, activeProfile, uiAuth, taskAccess) { taskAccess.owner(activeProfile) }
+                val capturedAuthGen = remember(route, api, activeProfile, uiAuth) { api.nativeGateway.authenticationGeneration }
+                val currentIsPage by androidx.compose.runtime.rememberUpdatedState(isCurrentPage)
+                val ownerWriteGuard: () -> Unit = {
+                    verifyMessagingChannelsWrite(
+                        hasIdentity = api.identity != null,
+                        authMatches = api.nativeGateway.authenticationGeneration == capturedAuthGen,
+                        ownerPresent = owner != null,
+                        ownerRetained = owner != null && taskAccess.retains(owner),
+                    )
+                }
+                val pageWriteGuard: () -> Unit = {
+                    verifyMessagingChannelsWrite(
+                        hasIdentity = api.identity != null,
+                        authMatches = api.nativeGateway.authenticationGeneration == capturedAuthGen,
+                        ownerPresent = owner != null,
+                        ownerRetained = owner != null && taskAccess.retains(owner),
+                        requireCurrentPage = true,
+                        isCurrentPage = currentIsPage(),
+                    )
+                }
                 val client =
-                    remember(api) {
-                        runCatching { MessagingChannelsClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
+                    remember(api, owner, capturedAuthGen, taskAccess) {
+                        if (owner == null || !taskAccess.retains(owner)) {
+                            null
+                        } else {
+                            runCatching { MessagingChannelsClient(api.origin, api.authenticatedHttpClient, ownerWriteGuard) }.getOrNull()
+                        }
                     }
                 if (client != null) {
-                    MessagingChannelsScreen(client = client, profile = activeProfile, onBack = onDismiss)
+                    MessagingChannelsScreen(
+                        client = client,
+                        profile = activeProfile,
+                        onBack = onDismiss,
+                        beforeWrite = pageWriteGuard,
+                    )
                 } else {
                     ParityOriginNoticeScreen("消息渠道管理", onDismiss)
                 }
             }
             ParityRoute.TelegramQuickSetup -> {
+                SelfAppControlGuard.ProtectScreen()
+                ProtectSetupSecrets(active = true)
+                val owner = remember(route, activeProfile, uiAuth, taskAccess) { taskAccess.owner(activeProfile) }
+                val capturedAuthGen = remember(route, api, activeProfile, uiAuth) { api.nativeGateway.authenticationGeneration }
+                val currentIsPage by androidx.compose.runtime.rememberUpdatedState(isCurrentPage)
+                val ownerWriteGuard: () -> Unit = {
+                    verifyMessagingChannelsWrite(
+                        hasIdentity = api.identity != null,
+                        authMatches = api.nativeGateway.authenticationGeneration == capturedAuthGen,
+                        ownerPresent = owner != null,
+                        ownerRetained = owner != null && taskAccess.retains(owner),
+                    )
+                }
+                val pageWriteGuard: () -> Unit = {
+                    verifyMessagingChannelsWrite(
+                        hasIdentity = api.identity != null,
+                        authMatches = api.nativeGateway.authenticationGeneration == capturedAuthGen,
+                        ownerPresent = owner != null,
+                        ownerRetained = owner != null && taskAccess.retains(owner),
+                        requireCurrentPage = true,
+                        isCurrentPage = currentIsPage(),
+                    )
+                }
                 val client =
-                    remember(api) {
-                        runCatching { MessagingChannelsClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
+                    remember(api, owner, capturedAuthGen, taskAccess) {
+                        if (owner == null || !taskAccess.retains(owner)) {
+                            null
+                        } else {
+                            runCatching { MessagingChannelsClient(api.origin, api.authenticatedHttpClient, ownerWriteGuard) }.getOrNull()
+                        }
                     }
                 if (client != null) {
                     TelegramQuickSetupSheet(
@@ -1896,6 +2035,7 @@ internal fun ParityRouteHost(
                             Toast.makeText(context, "Telegram 渠道已更新", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         },
+                        beforeWrite = pageWriteGuard,
                     )
                 } else {
                     ParityOriginNoticeScreen("Telegram 快捷配对", onDismiss)
@@ -2060,7 +2200,7 @@ internal fun ParityRouteHost(
                     accountKey = accountKey,
                     serverLabel = serverLabel,
                     profile = activeProfile,
-                    onCopyText = copyText,
+                    onCopyText = copySensitiveText,
                     onSendSelectionToAgent = { draft ->
                         if (onInsertDraft(draft)) onDismiss()
                     },
@@ -2088,7 +2228,7 @@ internal fun ParityRouteHost(
                     profile = activeProfile,
                     activeSessionId = activeSessionId,
                     initialTab = route.initialTab,
-                    onCopySecret = copyText,
+                    onCopySecret = copySensitiveText,
                     onOpenSession =
                         activeSessionId?.let { sid ->
                             { onOpenSession(activeProfile, sid) }
@@ -2102,7 +2242,7 @@ internal fun ParityRouteHost(
                     api = api,
                     serverLabel = serverLabel,
                     profile = activeProfile,
-                    onCopyText = copyText,
+                    onCopyText = copySensitiveText,
                     onOpenLogsViewer = { onNavigateRoute(ParityRoute.LogsViewer, null) },
                     onBack = onDismiss,
                 )
@@ -2111,7 +2251,7 @@ internal fun ParityRouteHost(
                     api = api,
                     profile = activeProfile,
                     directorySessions = directorySessions,
-                    onCopyText = copyText,
+                    onCopyText = copySensitiveText,
                     onAnalyzeWithAi = { draft ->
                         if (onInsertDraft(draft)) onDismiss()
                     },
@@ -2607,7 +2747,6 @@ private fun ParityGatewayConnectionsRoute(
     uiAuth: Int,
     onBack: () -> Unit,
     onOpenOAuthUrl: (GatewayOAuthStartResult) -> Unit,
-    onSwitchServer: () -> Unit,
     onUnauthorized: (Int) -> Unit,
 ) {
     val context = LocalContext.current
@@ -2738,16 +2877,16 @@ private fun ParityGatewayConnectionsRoute(
                                 }
                                 if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
                                 val switchError = dashboard.switchTo(plan.server, expectedSwitchSeq = ticket)
+                                val unauthNotice = resolveGatewaySwitchUnauthNotice(plan.label, isCloudAgent = false, switchError)
                                 when {
                                     switchError == DashboardSessions.SWITCH_CANCELLED -> Unit
                                     switchError == null -> {
                                         uiState = uiState.copy(activeConnectionId = connection.id, notice = "已切换到「${plan.label}」")
                                         onBack()
                                     }
-                                    "请先登录" in switchError || "登录已失效" in switchError -> {
+                                    unauthNotice != null -> {
                                         if (dashboard.isSwitchCurrent(ticket)) {
-                                            uiState = uiState.copy(notice = "请完成「${plan.label}」的登录后切换")
-                                            onSwitchServer()
+                                            uiState = uiState.copy(notice = unauthNotice)
                                         }
                                     }
                                     else -> throw IllegalStateException(switchError)
@@ -2766,7 +2905,9 @@ private fun ParityGatewayConnectionsRoute(
                                     )
                             }
                             is GatewaySwitchPlan.FallbackToPicker -> {
-                                if (dashboard.isSwitchCurrent(ticket)) onSwitchServer()
+                                if (dashboard.isSwitchCurrent(ticket)) {
+                                    uiState = uiState.copy(notice = resolveGatewayFallbackNotice(plan.reason))
+                                }
                             }
                         }
                     }
@@ -2850,6 +2991,7 @@ private fun ParityGatewayConnectionsRoute(
                                         if (!dashboard.isSwitchCurrent(ticket)) return@onSuccess
                                         val switchError = dashboard.switchTo(validServer, expectedSwitchSeq = ticket)
                                         var switchFailed = false
+                                        val unauthNotice = resolveGatewaySwitchUnauthNotice("", isCloudAgent = true, switchError)
                                         when {
                                             switchError == DashboardSessions.SWITCH_CANCELLED -> Unit
                                             switchError == null -> {
@@ -2857,10 +2999,9 @@ private fun ParityGatewayConnectionsRoute(
                                                 onBack()
                                                 return@onSuccess
                                             }
-                                            "请先登录" in switchError || "登录已失效" in switchError -> {
+                                            unauthNotice != null -> {
                                                 if (dashboard.isSwitchCurrent(ticket)) {
-                                                    uiState = uiState.copy(notice = "已添加云端实例，请完成登录")
-                                                    onSwitchServer()
+                                                    uiState = uiState.copy(notice = unauthNotice)
                                                 }
                                             }
                                             else -> {
@@ -3007,6 +3148,7 @@ private fun ParityLiveVoiceRoute(
                 selectedSttProvider = persisted.sttProvider ?: VoiceSttProvider.LOCAL.wireValue,
                 selectedTtsProvider = persisted.ttsProvider ?: VoiceTtsProvider.EDGE.wireValue,
                 selectedGeminiModel = persisted.geminiModel.orEmpty(),
+                selectedGeminiVoice = persisted.geminiVoice.orEmpty(),
                 selectedElevenLabsVoiceId = persisted.elevenLabsVoiceId.orEmpty(),
                 loading = true,
             ),
@@ -3068,6 +3210,7 @@ private fun ParityLiveVoiceRoute(
             ttsProvider = next.selectedTtsProvider,
             geminiModel = next.selectedGeminiModel,
             elevenLabsVoiceId = next.selectedElevenLabsVoiceId,
+            geminiVoice = next.selectedGeminiVoice,
         )
         val isLoopback = api.services.instancePath == ServicePath.LOOPBACK
         val route = api.services.network
@@ -3143,7 +3286,7 @@ private fun ParityLiveVoiceRoute(
                                     plan = plan,
                                     userConfirmedStart = true,
                                     geminiModel = uiState.selectedGeminiModel.ifBlank { null },
-                                    geminiVoice = uiState.selectedElevenLabsVoiceId.ifBlank { null },
+                                    geminiVoice = uiState.selectedGeminiVoice.ifBlank { null },
                                     isCancelledBeforeReturn = { cancelledDuringStart.get() || dialGeneration.get() != myDialGen },
                                 )
                             callReleaseHandle = outcome.releaseHandle
@@ -3300,7 +3443,16 @@ private fun ParityLiveVoiceRoute(
                         selectedSttProvider = persisted.sttProvider ?: uiState.selectedSttProvider,
                         selectedTtsProvider = persisted.ttsProvider ?: uiState.selectedTtsProvider,
                         selectedGeminiModel = persisted.geminiModel ?: snap.status.activeModel.orEmpty(),
-                        selectedElevenLabsVoiceId = persisted.elevenLabsVoiceId ?: snap.status.activeVoice.orEmpty(),
+                        selectedGeminiVoice =
+                            persisted.geminiVoice
+                                ?: snap.status.activeVoice
+                                    .takeIf { snap.status.resolvedEngine == LiveVoiceChatMode.GEMINI_LIVE }
+                                    .orEmpty(),
+                        selectedElevenLabsVoiceId =
+                            persisted.elevenLabsVoiceId
+                                ?: snap.status.activeVoice
+                                    .takeIf { snap.status.resolvedEngine == LiveVoiceChatMode.ELEVENLABS_LIVE }
+                                    .orEmpty(),
                         geminiModels = gemini,
                         elevenLabsVoices = eleven,
                         loading = false,
@@ -3441,6 +3593,11 @@ private fun ParityLiveVoiceRoute(
         },
         onSelectGeminiModel = { m ->
             val next = uiState.copy(selectedGeminiModel = m)
+            uiState = next
+            persistVoiceSelection(next)
+        },
+        onSelectGeminiVoice = { v ->
+            val next = uiState.copy(selectedGeminiVoice = v)
             uiState = next
             persistVoiceSelection(next)
         },
@@ -3797,7 +3954,28 @@ private fun ParityTerminalRoute(
         onTerminateRemoteTerminal = { client.terminateRemoteTerminal(it) },
         onReconnectTab = { client.connectTab(it) },
         onSendInput = { tabId, payload, record -> client.sendInput(tabId, payload, record) },
-        onConfirmConsole = { client.confirmConsoleCommand(it) },
+        onConfirmConsole = { tabId ->
+            val tab = client.tabs.value.firstOrNull { it.tabId == tabId }
+            val cmd = tab?.pendingConfirmCommand
+            if (cmd != null) {
+                client.confirmConsoleCommand(
+                    tabId = tabId,
+                    command = cmd,
+                    expectedConfirmId = tab.pendingConfirmId,
+                    expectedCommand = cmd,
+                )
+            }
+        },
+        onConfirmConsoleVerified = { tabId, expectedConfirmId, expectedCommand ->
+            if (expectedCommand != null) {
+                client.confirmConsoleCommand(
+                    tabId = tabId,
+                    command = expectedCommand,
+                    expectedConfirmId = expectedConfirmId,
+                    expectedCommand = expectedCommand,
+                )
+            }
+        },
         onCancelConsole = { client.cancelConsoleCommand(it) },
         onClearBuffer = { client.clearBuffer(it) },
         onCopyText = onCopyText,

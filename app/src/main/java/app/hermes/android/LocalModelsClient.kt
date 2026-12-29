@@ -831,12 +831,18 @@ internal class LocalModelsClient(
                     val rawText = readBoundedUtf8(res)
                     if (!res.isSuccessful) {
                         val detail = extractLocalModelsErrorDetail(rawText)
+                        val retryAfter =
+                            if (res.code == 429 || res.code == 503) {
+                                dateAdjustedRetryAfterHeader(res.header("Retry-After"), res.header("Date"))
+                            } else {
+                                null
+                            }
                         throw ApiException(
                             message = detail ?: localModelsHttpErrorMessage(res.code),
                             httpCode = res.code,
                             retryable = readOnly && (res.code == 429 || res.code in 500..599),
                             maybeAccepted = !readOnly && (res.code == 408 || res.code in 500..599),
-                            retryAfterHeader = res.header("Retry-After"),
+                            retryAfterHeader = retryAfter,
                         )
                     }
                     if (res.code == 204 && method == "DELETE") {
@@ -848,6 +854,15 @@ internal class LocalModelsClient(
                     when (error) {
                         is ApiException ->
                             if (method != "GET" && error.httpCode >= 500) {
+                                if (error.httpCode == 503 && error.retryAfterHeader != null) {
+                                    throw ApiException(
+                                        message = "未收到有效回执。请先核对任务。",
+                                        httpCode = 503,
+                                        retryable = false,
+                                        maybeAccepted = true,
+                                        retryAfterHeader = error.retryAfterHeader,
+                                    )
+                                }
                                 missingLocalReceipt()
                             } else {
                                 throw error

@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.ConcurrentHashMap
@@ -31,14 +32,9 @@ internal data class PhoneServer(
     val endpointFingerprint: String = "",
 )
 
-internal fun dateAdjustedRetryAfterHeader(
-    retryAfter: String?,
-    date: String?,
-    now: Long = System.currentTimeMillis(),
-): String? {
-    val delayMs = retryAfterMillis(retryAfter, date, now) ?: return null
-    return ((delayMs + 999L) / 1_000L).coerceAtMost(86_400L).toString()
-}
+internal class PhoneMcpTargetChangedException(
+    message: String,
+) : ApiException(message, retryable = false, maybeAccepted = false)
 
 internal fun phoneServerEndpointFingerprint(address: HttpUrl): String {
     val query = address.encodedQuery?.let { "?$it" }.orEmpty()
@@ -81,6 +77,7 @@ internal class PhoneMcp internal constructor(
 
     private val lock = Mutex()
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+    private val pendingReconcile = ConcurrentHashMap.newKeySet<String>()
 
     fun cancelAll() {
         activeCalls.forEach { runCatching { it.cancel() } }
@@ -238,7 +235,110 @@ internal class PhoneMcp internal constructor(
         }
     }
 
-    suspend fun list() = io { parsePhoneServers(request("GET", "")) }
+    private fun isCompleteServerList(payload: JSONObject): Boolean {
+        if (payload.optBoolean("truncated") ||
+            payload.optBoolean("partial") ||
+            payload.optBoolean("restricted") ||
+            payload.optBoolean("filtered") ||
+            payload.optBoolean("has_more") ||
+            (payload.has("complete") && payload.opt("complete") != true)
+        ) {
+            return false
+        }
+        if (payload.has("next_cursor") && !payload.isNull("next_cursor")) {
+            val cursor = payload.opt("next_cursor")
+            if (cursor !is String || cursor.isNotBlank()) return false
+        }
+        val entries = payload.optJSONArray("servers") ?: return false
+        if (payload.has("total") && !payload.isNull("total")) {
+            val exactTotal =
+                when (val total = payload.opt("total")) {
+                    is Int -> total.toLong()
+                    is Long -> total
+                    is Short -> total.toLong()
+                    is Byte -> total.toLong()
+                    is BigInteger -> if (total.bitLength() <= 63) total.toLong() else return false
+                    else -> return false
+                }
+            if (exactTotal < 0L || exactTotal != entries.length().toLong()) return false
+        }
+        val seenRawNames = HashSet<String>(entries.length())
+        for (index in 0 until entries.length()) {
+            val entry = entries.optJSONObject(index) ?: return false
+            val rawName = entry.opt("name") as? String
+            if (rawName.isNullOrBlank() || !seenRawNames.add(rawName)) return false
+        }
+        return true
+    }
+
+    private fun rawServerNames(payload: JSONObject): Set<String> {
+        val entries = payload.optJSONArray("servers") ?: return emptySet()
+        return buildSet {
+            for (index in 0 until entries.length()) {
+                (entries.optJSONObject(index)?.opt("name") as? String)
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(::add)
+            }
+        }
+    }
+
+    private suspend fun reconcilePendingHosts(
+        payload: JSONObject,
+        parsed: List<PhoneServer>,
+    ) {
+        if (pendingReconcile.isEmpty() || !isCompleteServerList(payload)) return
+        if (parsed.distinctBy { it.name }.size != parsed.size) return
+        val byName = parsed.associateBy { it.name }
+        val rawNames = rawServerNames(payload)
+        val beforeHostWrite = hostWriteGuard()
+        for (name in pendingReconcile.toList()) {
+            val live = byName[name]
+            val targetHost =
+                when {
+                    live != null -> if (live.enabled) live.host else null
+                    name !in rawNames -> null
+                    else -> continue
+                }
+            try {
+                ensureAllowed()
+                updateHost(name, targetHost, beforeHostWrite)
+                pendingReconcile.remove(name)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (failure.isBotPermissionDenied()) throw failure
+            }
+        }
+    }
+
+    private suspend fun requireLiveServer(
+        server: PhoneServer,
+        requireEnabled: Boolean = false,
+        changedMessage: String = "目标 MCP 服务已变化，已取消操作，请刷新核对",
+    ): PhoneServer {
+        if (server.endpointFingerprint.isBlank()) {
+            throw PhoneMcpTargetChangedException("缺少目标 MCP 端点指纹，请刷新列表后再操作")
+        }
+        ensureAllowed()
+        val matches = parsePhoneServers(request("GET", "")).filter { it.name == server.name }
+        val live = matches.singleOrNull()
+        if (live == null ||
+            live.host != server.host ||
+            live.endpointFingerprint != server.endpointFingerprint ||
+            (requireEnabled && !live.enabled)
+        ) {
+            throw PhoneMcpTargetChangedException(changedMessage)
+        }
+        return live
+    }
+
+    suspend fun list() =
+        io {
+            val payload = request("GET", "")
+            val parsed = parsePhoneServers(payload)
+            reconcilePendingHosts(payload, parsed)
+            parsed
+        }
 
     suspend fun add(
         name: String,
@@ -270,9 +370,12 @@ internal class PhoneMcp internal constructor(
                     onWireGuardAbort = { postWireAborted.set(true) },
                 ).optString("name") == name,
             )
+            pendingReconcile.remove(name)
         } catch (cancelled: CancellationException) {
             if (!postStarted || postWireAborted.get()) {
                 runCatching { updateHost(name, null, {}) }
+            } else {
+                pendingReconcile.add(name)
             }
             throw cancelled
         } catch (failure: Exception) {
@@ -284,16 +387,62 @@ internal class PhoneMcp internal constructor(
                 runCatching { updateHost(name, null, {}) }
                 throw failure
             }
-            if (activeIdentity() == null || !permitted()) throw failure
+            if (activeIdentity() == null || !permitted()) {
+                pendingReconcile.add(name)
+                throw failure
+            }
             // A response can be lost after a successful save. Require exact endpoint fingerprint match.
-            val saved =
-                runCatching {
-                    parsePhoneServers(request("GET", "")).any {
-                        it.name == name && it.host == target.host && it.endpointFingerprint == targetFingerprint
+            val savedPayload =
+                try {
+                    request("GET", "")
+                } catch (cancelled: CancellationException) {
+                    pendingReconcile.add(name)
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            val savedList = savedPayload?.let { runCatching { parsePhoneServers(it) }.getOrNull() }
+            val savedEntry =
+                savedList
+                    ?.filter { it.name == name }
+                    ?.singleOrNull()
+                    ?.takeIf { it.host == target.host && it.endpointFingerprint == targetFingerprint }
+            when {
+                savedEntry != null -> {
+                    if (!savedEntry.enabled) {
+                        try {
+                            updateHost(name, null, hostWriteGuard())
+                            pendingReconcile.remove(name)
+                        } catch (cancelled: CancellationException) {
+                            pendingReconcile.add(name)
+                            throw cancelled
+                        } catch (_: Exception) {
+                            pendingReconcile.add(name)
+                        }
+                    } else {
+                        pendingReconcile.remove(name)
                     }
                 }
-            if (saved.getOrNull() == false) runCatching { updateHost(name, null, {}) }
-            if (saved.getOrNull() != true) throw failure
+                savedPayload != null && isCompleteServerList(savedPayload) && savedList != null -> {
+                    if (name !in rawServerNames(savedPayload)) {
+                        try {
+                            updateHost(name, null, {})
+                        } catch (cancelled: CancellationException) {
+                            pendingReconcile.add(name)
+                            throw cancelled
+                        } catch (_: Exception) {
+                            pendingReconcile.add(name)
+                        }
+                    } else {
+                        pendingReconcile.add(name)
+                    }
+                    throw failure
+                }
+                else -> {
+                    pendingReconcile.add(name)
+                    throw failure
+                }
+            }
         }
     }
 
@@ -302,14 +451,7 @@ internal class PhoneMcp internal constructor(
         enabled: Boolean,
     ) = applyChange {
         require(nativeProfileName.matches(server.name))
-        if (server.endpointFingerprint.isBlank()) {
-            throw ApiException("缺少目标 MCP 端点指纹，请刷新列表后再操作", retryable = false, maybeAccepted = false)
-        }
-        ensureAllowed()
-        val live = parsePhoneServers(request("GET", "")).firstOrNull { it.name == server.name }
-        if (live == null || live.host != server.host || live.endpointFingerprint != server.endpointFingerprint) {
-            throw ApiException("目标 MCP 服务已变化，已取消操作，请刷新核对", retryable = false, maybeAccepted = false)
-        }
+        val live = requireLiveServer(server)
         ensureAllowed()
         val beforeHostWrite = hostWriteGuard()
         // Always restore ToolHosts mapping on enable (even when live.host == server.host after a prior disable).
@@ -330,56 +472,90 @@ internal class PhoneMcp internal constructor(
         } catch (cancelled: CancellationException) {
             if (enabled && !live.enabled && (!putStarted || putWireAborted.get())) {
                 runCatching { updateHost(server.name, null, {}) }
+            } else if (putStarted && !putWireAborted.get()) {
+                pendingReconcile.add(server.name)
             }
             throw cancelled
         } catch (failure: Exception) {
-            val shouldRollback =
-                enabled &&
-                    !live.enabled &&
-                    (
-                        !putStarted ||
-                            putWireAborted.get() ||
-                            failure.isBotPermissionDenied() ||
-                            (failure is ApiException && !failure.maybeAccepted)
-                    )
-            if (shouldRollback) {
+            val preSendAbort =
+                !putStarted ||
+                    putWireAborted.get() ||
+                    failure.isBotPermissionDenied() ||
+                    (failure is ApiException && !failure.maybeAccepted)
+            if (enabled && !live.enabled && preSendAbort) {
                 runCatching { updateHost(server.name, null, {}) }
+            } else if (!preSendAbort && putStarted && !putWireAborted.get()) {
+                pendingReconcile.add(server.name)
             }
             throw failure
         }
         if (!enabled) {
-            ensureAllowed()
-            updateHost(server.name, null, beforeHostWrite)
+            try {
+                ensureAllowed()
+                updateHost(server.name, null, beforeHostWrite)
+                pendingReconcile.remove(server.name)
+            } catch (err: Throwable) {
+                pendingReconcile.add(server.name)
+                throw err
+            }
+        } else {
+            pendingReconcile.remove(server.name)
         }
     }
 
     suspend fun remove(server: PhoneServer) =
         applyChange {
             require(nativeProfileName.matches(server.name))
-            if (server.endpointFingerprint.isBlank()) {
-                throw ApiException("缺少目标 MCP 端点指纹，请刷新列表后再操作", retryable = false, maybeAccepted = false)
+            requireLiveServer(server, changedMessage = "目标 MCP 服务已变化，已取消旧删除操作，请刷新核对")
+            ensureAllowed()
+            var deleteStarted = false
+            val deleteWireAborted = AtomicBoolean(false)
+            try {
+                deleteStarted = true
+                check(
+                    request(
+                        method = "DELETE",
+                        route = "/${server.name}",
+                        onWireGuardAbort = { deleteWireAborted.set(true) },
+                    ).optBoolean("ok"),
+                )
+            } catch (cancelled: CancellationException) {
+                if (deleteStarted && !deleteWireAborted.get()) pendingReconcile.add(server.name)
+                throw cancelled
+            } catch (failure: Exception) {
+                val preSendAbort =
+                    !deleteStarted ||
+                        deleteWireAborted.get() ||
+                        failure.isBotPermissionDenied() ||
+                        (failure is ApiException && !failure.maybeAccepted)
+                if (!preSendAbort && deleteStarted && !deleteWireAborted.get()) {
+                    pendingReconcile.add(server.name)
+                }
+                throw failure
             }
-            ensureAllowed()
-            val live = parsePhoneServers(request("GET", "")).firstOrNull { it.name == server.name }
-            if (live == null ||
-                live.host != server.host ||
-                live.endpointFingerprint != server.endpointFingerprint
-            ) {
-                throw ApiException("目标 MCP 服务已变化，已取消旧删除操作，请刷新核对", retryable = false, maybeAccepted = false)
+            try {
+                ensureAllowed()
+                updateHost(server.name, null, hostWriteGuard())
+                pendingReconcile.remove(server.name)
+            } catch (err: Throwable) {
+                pendingReconcile.add(server.name)
+                throw err
             }
-            ensureAllowed()
-            check(request("DELETE", "/${server.name}").optBoolean("ok"))
-            ensureAllowed()
-            updateHost(server.name, null, hostWriteGuard())
         }
 
     suspend fun tools(server: PhoneServer): List<String> =
         io {
             require(server.enabled && nativeProfileName.matches(server.name))
+            val live =
+                requireLiveServer(
+                    server,
+                    requireEnabled = true,
+                    changedMessage = "目标 MCP 服务已变化或已停用，已取消读取，请刷新核对",
+                )
             ensureAllowed()
-            updateHost(server.name, server.host, hostWriteGuard())
+            updateHost(live.name, live.host, hostWriteGuard())
             ensureAllowed()
-            val reply = request("POST", "/${server.name}/test?refresh=true", JSONObject())
+            val reply = request("POST", "/${live.name}/test?refresh=true", JSONObject())
             check(reply.optBoolean("ok"))
             val rows = reply.optJSONArray("tools") ?: JSONArray()
             List(rows.length()) { i -> rows.optJSONObject(i)?.optString("name") ?: rows.optString(i) }
