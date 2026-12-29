@@ -2,6 +2,7 @@ package app.hermes.android.gateway
 
 import app.hermes.android.CalendarDetailLevel
 import app.hermes.android.CalendarProviderBackend
+import app.hermes.android.CalendarRecurrenceScope
 import app.hermes.android.DenialReason
 import app.hermes.android.InMemoryMobileGrantStorage
 import app.hermes.android.MobileActionAccessRequest
@@ -27,6 +28,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class LocalCalendarBridgeTest {
@@ -70,6 +74,8 @@ class LocalCalendarBridgeTest {
         var beforeCreateHook: (() -> Unit)? = null
         var beforeUpdateHook: (() -> Unit)? = null
         var failAfterCommitAttempt: RuntimeException? = null
+        val seenUpdateScopes = mutableListOf<CalendarRecurrenceScope?>()
+        val seenDeleteScopes = mutableListOf<CalendarRecurrenceScope?>()
 
         override fun hasReadPermission(): Boolean = readGranted
 
@@ -134,6 +140,7 @@ class LocalCalendarBridgeTest {
             beforeUpdateHook?.invoke()
             beforeCommit()
             failAfterCommitAttempt?.let { throw it }
+            seenUpdateScopes.add(input.recurrenceScope)
             val existing = checkNotNull(events[input.eventId])
             val rows = rawReminders.getOrPut(existing.id) { mutableListOf() }
             if (input.reminderMinutes != null) {
@@ -166,8 +173,17 @@ class LocalCalendarBridgeTest {
             eventId: String,
             beforeCommit: () -> Unit,
             onCommitted: () -> Unit,
+        ): Boolean = deleteEvent(eventId, null, null, beforeCommit, onCommitted)
+
+        override fun deleteEvent(
+            eventId: String,
+            recurrenceScope: CalendarRecurrenceScope?,
+            instanceStart: Instant?,
+            beforeCommit: () -> Unit,
+            onCommitted: () -> Unit,
         ): Boolean {
             beforeCommit()
+            seenDeleteScopes.add(recurrenceScope)
             val removed = events.remove(eventId) != null
             if (removed) {
                 rawReminders.remove(eventId)
@@ -245,9 +261,7 @@ class LocalCalendarBridgeTest {
             subject: MobileGrantSubject,
             grantId: String,
             nowWallMs: Long,
-        ) {
-            store.consumeOnceGrant(subject, grantId, nowWallMs)
-        }
+        ): Boolean = store.consumeOnceGrant(subject, grantId, nowWallMs)
     }
 
     @Test
@@ -478,6 +492,85 @@ class LocalCalendarBridgeTest {
         assertEquals(501, unsupportedSplit.status)
         assertEquals("unsupported_recurrence_scope", unsupportedSplit.body.getString("code"))
         assertTrue(backend.events.containsKey("rec-1"))
+
+        val updatedAll =
+            handler.handle(
+                ownership(callId = "c-rec-upd", idempotencyKey = "idem-rec-upd"),
+                JSONObject()
+                    .put("action", "update")
+                    .put("event_id", "rec-1")
+                    .put("title", "Weekly (All)")
+                    .put("recurrence_scope", "all"),
+            )
+        assertEquals(200, updatedAll.status)
+        assertEquals("all", updatedAll.body.getString("applied_scope"))
+        assertEquals(CalendarRecurrenceScope.ALL_EVENTS, backend.seenUpdateScopes.last())
+
+        val deletedAll =
+            handler.handle(
+                ownership(callId = "c-rec-del", idempotencyKey = "idem-rec-del"),
+                JSONObject()
+                    .put("action", "delete")
+                    .put("event_id", "rec-1")
+                    .put("recurrence_scope", "all"),
+            )
+        assertEquals(200, deletedAll.status)
+        assertEquals("all", deletedAll.body.getString("applied_scope"))
+        assertEquals(CalendarRecurrenceScope.ALL_EVENTS, backend.seenDeleteScopes.last())
+        assertFalse(backend.events.containsKey("rec-1"))
+    }
+
+    @Test
+    fun onceGrantAllowsExactlyOneCommitAcrossConcurrentDistinctKeysAndMapsErrors() {
+        val backend = FakeCalendarBackend()
+        val onceStore = grantStoreWith(duration = MobileGrantDuration.ONCE)
+        val handler = PhoneCalendarTaskHandler(backend, onceStore, MobileGrantPolicyEngine(onceStore), wallClock = { nowMs })
+        val createJson =
+            JSONObject()
+                .put("action", "create")
+                .put("title", "Single Shot")
+                .put("start", "2026-12-30T09:00:00+08:00")
+                .put("end", "2026-12-30T10:00:00+08:00")
+        val ready = CountDownLatch(2)
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val f1 =
+                pool.submit<LocalCalendarResponse> {
+                    ready.countDown()
+                    start.await(5, TimeUnit.SECONDS)
+                    handler.handle(ownership(callId = "once-1", idempotencyKey = "idem-once-1"), createJson)
+                }
+            val f2 =
+                pool.submit<LocalCalendarResponse> {
+                    ready.countDown()
+                    start.await(5, TimeUnit.SECONDS)
+                    handler.handle(ownership(callId = "once-2", idempotencyKey = "idem-once-2"), createJson)
+                }
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            start.countDown()
+            val statuses = listOf(f1.get(5, TimeUnit.SECONDS).status, f2.get(5, TimeUnit.SECONDS).status).sorted()
+            assertEquals(listOf(200, 403), statuses)
+            assertEquals(1, backend.events.size)
+        } finally {
+            pool.shutdownNow()
+        }
+
+        val errBackend = FakeCalendarBackend()
+        val errStore = grantStoreWith()
+        val errHandler = PhoneCalendarTaskHandler(errBackend, errStore, MobileGrantPolicyEngine(errStore), wallClock = { nowMs })
+        errBackend.beforeCreateHook = { throw IllegalArgumentException("bad field") }
+        val badArg = errHandler.handle(ownership(callId = "arg-1", idempotencyKey = "idem-arg-1"), createJson)
+        assertEquals(400, badArg.status)
+        assertEquals("invalid_request", badArg.body.getString("code"))
+        errBackend.beforeCreateHook = null
+        val retriedClean = errHandler.handle(ownership(callId = "arg-1", idempotencyKey = "idem-arg-1"), createJson)
+        assertEquals(200, retriedClean.status)
+
+        errBackend.failAfterCommitAttempt = UnsupportedOperationException("late unsupported")
+        val lateUnsupported = errHandler.handle(ownership(callId = "unsup-1", idempotencyKey = "idem-unsup-1"), createJson)
+        assertEquals(409, lateUnsupported.status)
+        assertEquals("outcome_unknown", lateUnsupported.body.getString("code"))
     }
 
     private fun JSONArray.toList(): List<String> = List(length()) { getString(it) }

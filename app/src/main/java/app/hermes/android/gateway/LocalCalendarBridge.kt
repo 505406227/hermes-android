@@ -2,6 +2,7 @@ package app.hermes.android.gateway
 
 import app.hermes.android.CalendarDetailLevel
 import app.hermes.android.CalendarProviderBackend
+import app.hermes.android.CalendarRecurrenceScope
 import app.hermes.android.DenialReason
 import app.hermes.android.MobileActionAccessRequest
 import app.hermes.android.MobileCalendarCreateInput
@@ -12,6 +13,7 @@ import app.hermes.android.MobileCalendarUpdateInput
 import app.hermes.android.MobileCapability
 import app.hermes.android.MobileCapabilityGrant
 import app.hermes.android.MobileGrantDecision
+import app.hermes.android.MobileGrantDuration
 import app.hermes.android.MobileGrantPolicyEngine
 import app.hermes.android.MobileGrantStore
 import app.hermes.android.MobileGrantSubject
@@ -327,7 +329,7 @@ internal interface CalendarGrantEvaluator {
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long,
-    )
+    ): Boolean
 }
 
 internal class MobileGrantPolicyEvaluator(
@@ -350,9 +352,7 @@ internal class MobileGrantPolicyEvaluator(
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long,
-    ) {
-        grantStore.consumeOnceGrant(subject, grantId, nowWallMs)
-    }
+    ): Boolean = grantStore.consumeOnceGrant(subject, grantId, nowWallMs)
 }
 
 /**
@@ -514,13 +514,30 @@ internal class PhoneCalendarTaskHandler(
             }
             errorResponse(err.status, err.code, err.message, ownership, err.candidates)
         } catch (_: UnsupportedOperationException) {
-            if (isMutating && !commitAttempted.get()) ledger.abortBeforeCommit(scopedKey)
+            if (isMutating) {
+                if (commitAttempted.get()) {
+                    val unknownMsg = "Calendar $action outcome is unknown after unsupported operation. Do not retry-create blindly."
+                    ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
+                    return outcomeUnknownResponse(ownership, unknownMsg)
+                }
+                ledger.abortBeforeCommit(scopedKey)
+            }
             errorResponse(
                 501,
                 "unsupported_recurrence_scope",
                 "Requested recurrence scope is not supported without modifying the master series.",
                 ownership,
             )
+        } catch (_: IllegalArgumentException) {
+            if (isMutating) {
+                if (commitAttempted.get()) {
+                    val unknownMsg = "Calendar $action outcome is unknown after invalid commit state. Do not retry-create blindly."
+                    ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
+                    return outcomeUnknownResponse(ownership, unknownMsg)
+                }
+                ledger.abortBeforeCommit(scopedKey)
+            }
+            errorResponse(400, "invalid_request", "Invalid calendar request.", ownership)
         } catch (_: IllegalStateException) {
             if (isMutating) {
                 if (commitAttempted.get() && !committed.get()) {
@@ -732,11 +749,11 @@ internal class PhoneCalendarTaskHandler(
                     if (!stillAllowed) {
                         throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
                     }
+                    consumeOnceIfNeeded(ownership, rechecked)
                     commitAttempted.set(true)
                 },
                 onCommitted = {
                     committed.set(true)
-                    grantEvaluator.consumeOnceGrant(ownership.subject, grant.grantId, wallClock())
                 },
             )
         return JSONObject()
@@ -783,6 +800,8 @@ internal class PhoneCalendarTaskHandler(
         val nextReminders = requestedReminders ?: previousReminders
         val previousZone = resolvedZone(existing.timezone)
         val previousAlerts = alertPairs(existing, baseStart)
+        val executorScope =
+            if (target.scope == LocalCalendarRecurrenceScope.ALL) CalendarRecurrenceScope.ALL_EVENTS else null
         val input =
             MobileCalendarUpdateInput(
                 eventId = existing.id,
@@ -790,6 +809,7 @@ internal class PhoneCalendarTaskHandler(
                 end = targetEnd,
                 timezone = explicitZone,
                 reminderMinutes = nextReminders,
+                recurrenceScope = executorScope,
             )
         val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
         val beforeCommit: () -> Unit = {
@@ -807,7 +827,6 @@ internal class PhoneCalendarTaskHandler(
         }
         val onCommitted: () -> Unit = {
             committed.set(true)
-            grantEvaluator.consumeOnceGrant(ownership.subject, target.grant.grantId, wallClock())
         }
         val updated = executeUpdate(input, target, setOf(existing.calendarId), beforeCommit, onCommitted)
         val activeAlerts = alertPairs(updated)
@@ -886,7 +905,6 @@ internal class PhoneCalendarTaskHandler(
         val realWritable = backend.listCalendars(includeReadOnly = false).filter { it.writable }
         val realWritableIds = realWritable.mapTo(hashSetOf()) { it.id }
         val authorizedWritable = linkedSetOf(existing.calendarId)
-        val grantedIds = linkedSetOf(target.grant.grantId)
         if (targetCalId != null) {
             val destGrant =
                 requireAuthorized(
@@ -901,11 +919,12 @@ internal class PhoneCalendarTaskHandler(
                 if (destGrant.dataScope.allCalendars) realWritableIds else destGrant.dataScope.calendarIds.intersect(realWritableIds)
             resolveTargetWritableCalendar(targetCalId, realWritable, destAllowed)
             authorizedWritable.add(targetCalId)
-            grantedIds.add(destGrant.grantId)
         }
         val baseStart = target.instanceStart ?: existing.start
         val previousAlerts = alertPairs(existing, baseStart)
         val previousReminders = normalizedReminders(existing.reminderMinutes)
+        val executorScope =
+            if (target.scope == LocalCalendarRecurrenceScope.ALL) CalendarRecurrenceScope.ALL_EVENTS else null
         val input =
             MobileCalendarUpdateInput(
                 eventId = existing.id,
@@ -922,6 +941,7 @@ internal class PhoneCalendarTaskHandler(
                 rrule = rrule,
                 clearRrule = clearRrule,
                 reminderMinutes = reminderMinutes,
+                recurrenceScope = executorScope,
             )
         val beforeCommit: () -> Unit = {
             verifyUnchangedAndAuthorized(
@@ -938,7 +958,6 @@ internal class PhoneCalendarTaskHandler(
         }
         val onCommitted: () -> Unit = {
             committed.set(true)
-            grantedIds.forEach { grantEvaluator.consumeOnceGrant(ownership.subject, it, wallClock()) }
         }
         val updated = executeUpdate(input, target, authorizedWritable, beforeCommit, onCommitted)
         val activeAlerts = alertPairs(updated)
@@ -981,7 +1000,6 @@ internal class PhoneCalendarTaskHandler(
         }
         val onCommitted: () -> Unit = {
             committed.set(true)
-            grantEvaluator.consumeOnceGrant(ownership.subject, target.grant.grantId, wallClock())
         }
         val deleted = executeDelete(existing.id, target, setOf(existing.calendarId), beforeCommit, onCommitted)
         if (!deleted) {
@@ -1029,7 +1047,15 @@ internal class PhoneCalendarTaskHandler(
                     ?: throw UnsupportedOperationException("Recurring split scope is not supported by this backend.")
             ext.deleteRecurringEvent(eventId, scope, target.instanceStart, beforeCommit, onCommitted)
         } else {
-            executor.deleteEvent(eventId, writableCalendarIds, beforeCommit, onCommitted)
+            val executorScope = if (scope == LocalCalendarRecurrenceScope.ALL) CalendarRecurrenceScope.ALL_EVENTS else null
+            executor.deleteEvent(
+                eventId = eventId,
+                writableCalendarIds = writableCalendarIds,
+                beforeCommit = beforeCommit,
+                onCommitted = onCommitted,
+                recurrenceScope = executorScope,
+                instanceStart = target.instanceStart,
+            )
         }
     }
 
@@ -1079,7 +1105,23 @@ internal class PhoneCalendarTaskHandler(
                 "Target calendar event was modified externally; refresh before retrying.",
             )
         }
+        consumeOnceIfNeeded(ownership, rechecked)
         commitAttempted.set(true)
+    }
+
+    private fun consumeOnceIfNeeded(
+        ownership: LocalCalendarOwnership,
+        grant: MobileCapabilityGrant,
+    ) {
+        if (grant.duration == MobileGrantDuration.ONCE &&
+            !grantEvaluator.consumeOnceGrant(ownership.subject, grant.grantId, wallClock())
+        ) {
+            throw LocalCalendarTaskException(
+                403,
+                "authorization_revoked",
+                "One-time calendar grant has already been consumed.",
+            )
+        }
     }
 
     private fun resolveReadableCalendarIds(
