@@ -2575,8 +2575,8 @@ private fun ParityGatewayConnectionsRoute(
         )
     }
 
-    suspend fun loadAll(): Result<Unit> {
-        uiState = uiState.copy(loading = true, error = null)
+    suspend fun loadAll(preserveError: Boolean = false): Result<Unit> {
+        uiState = uiState.copy(loading = true, error = if (preserveError) uiState.error else null)
         return cancellableRunCatching {
             val registry = client.listConnections()
             val agents = cancellableRunCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
@@ -2597,7 +2597,7 @@ private fun ParityGatewayConnectionsRoute(
                     notice = surfaceNotice,
                 )
         }.onFailure { err ->
-            uiState = uiState.copy(loading = false, error = err.message ?: "无法读取连接列表")
+            uiState = uiState.copy(loading = false, error = if (preserveError) uiState.error else (err.message ?: "无法读取连接列表"))
         }
     }
     LaunchedEffect(client) { loadAll() }
@@ -2640,61 +2640,80 @@ private fun ParityGatewayConnectionsRoute(
                         }
                 }
 
-                override suspend fun switchConnection(connection: SavedGatewayConnection): Result<Unit> =
+                override fun beginSwitch(): Long = DashboardSessions.get(context).beginSwitch()
+
+                override fun isSwitchCurrent(ticket: Long): Boolean = DashboardSessions.get(context).isSwitchCurrent(ticket)
+
+                override suspend fun switchConnection(
+                    connection: SavedGatewayConnection,
+                    expectedSwitchSeq: Long?,
+                ): Result<Unit> =
                     cancellableRunCatching {
-                        cancellableRunCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
-                            uiState = uiState.copy(registry = updated)
-                        }
                         val dashboard = DashboardSessions.get(context)
+                        val ticket = expectedSwitchSeq ?: dashboard.beginSwitch()
+                        if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
                         val alreadyConfirmedHttp =
                             dashboard.servers.any {
                                 it.display.equals(connection.url?.trim()?.trimEnd('/'), ignoreCase = true)
                             }
                         when (val plan = resolveGatewaySwitchTarget(connection, allowConfirmedPrivateHttp = alreadyConfirmedHttp)) {
                             is GatewaySwitchPlan.SwitchLocalPhone -> {
+                                if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
                                 if (api.phone != null) {
                                     uiState = uiState.copy(activeConnectionId = connection.id, notice = "当前已连接到本机运行时")
+                                    cancellableRunCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
+                                        if (dashboard.isSwitchCurrent(ticket)) uiState = uiState.copy(registry = updated)
+                                    }
                                 } else {
                                     dashboard.showPhone()
                                     onBack()
                                 }
                             }
                             is GatewaySwitchPlan.SwitchRemoteServer -> {
+                                if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
                                 if (plan.server.origin == api.origin) {
                                     uiState = uiState.copy(activeConnectionId = connection.id, notice = "当前已连接到「${plan.label}」")
+                                    cancellableRunCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
+                                        if (dashboard.isSwitchCurrent(ticket)) uiState = uiState.copy(registry = updated)
+                                    }
                                     return@cancellableRunCatching
                                 }
+                                if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
                                 if (plan.server !in dashboard.servers) {
                                     dashboard.addServer(plan.server)
                                     if (plan.label.isNotBlank()) dashboard.rename(plan.server, plan.label)
                                 }
-                                val switchError = dashboard.switchTo(plan.server)
+                                if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
+                                val switchError = dashboard.switchTo(plan.server, expectedSwitchSeq = ticket)
                                 when {
+                                    switchError == DashboardSessions.SWITCH_CANCELLED -> Unit
                                     switchError == null -> {
                                         uiState = uiState.copy(activeConnectionId = connection.id, notice = "已切换到「${plan.label}」")
                                         onBack()
                                     }
                                     "请先登录" in switchError || "登录已失效" in switchError -> {
-                                        uiState = uiState.copy(notice = "请完成「${plan.label}」的登录后切换")
-                                        onSwitchServer()
+                                        if (dashboard.isSwitchCurrent(ticket)) {
+                                            uiState = uiState.copy(notice = "请完成「${plan.label}」的登录后切换")
+                                            onSwitchServer()
+                                        }
                                     }
                                     else -> throw IllegalStateException(switchError)
                                 }
                             }
                             is GatewaySwitchPlan.SwitchViaSshTunnel -> {
                                 val tunnel = client.connectSshTunnel(plan.connectionId)
+                                if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
                                 if (!tunnel.connected) {
                                     throw IllegalStateException("SSH 隧道未能建立连接")
                                 }
                                 val portNote = tunnel.localPort?.let { "（本地端口 $it）" }.orEmpty()
                                 uiState =
                                     uiState.copy(
-                                        activeConnectionId = connection.id,
-                                        notice = "SSH 隧道「${plan.label}」已就绪$portNote",
+                                        notice = "SSH 隧道「${plan.label}」已就绪$portNote，当前对话仍连接原服务器",
                                     )
                             }
                             is GatewaySwitchPlan.FallbackToPicker -> {
-                                onSwitchServer()
+                                if (dashboard.isSwitchCurrent(ticket)) onSwitchServer()
                             }
                         }
                     }
@@ -2751,11 +2770,15 @@ private fun ParityGatewayConnectionsRoute(
                 override suspend fun connectCloudAgent(
                     agentId: String,
                     accountId: String?,
+                    expectedSwitchSeq: Long?,
                 ): Result<CloudAgentConnectResult> {
+                    val dashboard = DashboardSessions.get(context)
+                    val ticket = expectedSwitchSeq ?: dashboard.beginSwitch()
                     uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds + agentId)
                     return try {
                         cancellableRunCatching { wave2.cloudDiscovery.connectCloudAgent(agentId, accountId) }
                             .onSuccess { connected ->
+                                if (!dashboard.isSwitchCurrent(ticket)) return@onSuccess
                                 val rawUrl = connected.dashboardUrl?.trim().orEmpty()
                                 val validServer =
                                     if (connected.ok && rawUrl.isNotEmpty()) {
@@ -2764,28 +2787,41 @@ private fun ParityGatewayConnectionsRoute(
                                         null
                                     }
                                 if (validServer != null) {
-                                    val dashboard = DashboardSessions.get(context)
                                     if (validServer.origin == api.origin) {
                                         uiState = uiState.copy(notice = "当前已连接到该云端实例")
                                     } else {
+                                        if (!dashboard.isSwitchCurrent(ticket)) return@onSuccess
                                         if (validServer !in dashboard.servers) {
                                             dashboard.addServer(validServer)
                                         }
-                                        val switchError = dashboard.switchTo(validServer)
+                                        if (!dashboard.isSwitchCurrent(ticket)) return@onSuccess
+                                        val switchError = dashboard.switchTo(validServer, expectedSwitchSeq = ticket)
+                                        var switchFailed = false
                                         when {
+                                            switchError == DashboardSessions.SWITCH_CANCELLED -> Unit
                                             switchError == null -> {
                                                 uiState = uiState.copy(notice = "已切换到云端实例")
                                                 onBack()
+                                                return@onSuccess
                                             }
                                             "请先登录" in switchError || "登录已失效" in switchError -> {
-                                                uiState = uiState.copy(notice = "已添加云端实例，请完成登录")
-                                                onSwitchServer()
+                                                if (dashboard.isSwitchCurrent(ticket)) {
+                                                    uiState = uiState.copy(notice = "已添加云端实例，请完成登录")
+                                                    onSwitchServer()
+                                                }
                                             }
-                                            else -> uiState = uiState.copy(error = switchError)
+                                            else -> {
+                                                switchFailed = true
+                                                if (dashboard.isSwitchCurrent(ticket)) {
+                                                    uiState = uiState.copy(error = switchError)
+                                                }
+                                            }
                                         }
+                                        if (dashboard.isSwitchCurrent(ticket)) loadAll(preserveError = switchFailed)
+                                        return@onSuccess
                                     }
                                 }
-                                loadAll()
+                                if (dashboard.isSwitchCurrent(ticket)) loadAll()
                             }
                     } finally {
                         uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds - agentId)
@@ -4195,11 +4231,30 @@ private fun ParitySystemDiagnosticsRoute(
             scope.launch {
                 uiState = uiState.copy(loading = true, error = if (preserveError) uiState.error else null)
                 cancellableRunCatching {
-                    val status = cancellableRunCatching { client.getStatus(profile) }.getOrNull()
-                    val health = cancellableRunCatching { client.getHealth() }.getOrNull()
-                    val stats = cancellableRunCatching { client.getSystemStats() }.getOrNull()
-                    val identity = cancellableRunCatching { client.getHostIdentity() }.getOrNull()
+                    val failures = mutableListOf<String>()
+                    val status =
+                        cancellableRunCatching { client.getStatus(profile) }
+                            .onFailure { failures += "状态" }
+                            .getOrNull()
+                    val health =
+                        cancellableRunCatching { client.getHealth() }
+                            .onFailure { failures += "健康检查" }
+                            .getOrNull()
+                    val stats =
+                        cancellableRunCatching { client.getSystemStats() }
+                            .onFailure { failures += "主机资源" }
+                            .getOrNull()
+                    val identity =
+                        cancellableRunCatching { client.getHostIdentity() }
+                            .onFailure { failures += "主机标识" }
+                            .getOrNull()
                     if (seq != refreshSeq) return@launch
+                    val nextError =
+                        when {
+                            preserveError && !uiState.error.isNullOrBlank() -> uiState.error
+                            failures.isEmpty() -> null
+                            else -> "未能获取${failures.joinToString("、")}，当前显示可能不完整"
+                        }
                     uiState =
                         uiState.copy(
                             status = status,
@@ -4207,6 +4262,7 @@ private fun ParitySystemDiagnosticsRoute(
                             stats = stats,
                             identity = identity,
                             loading = false,
+                            error = nextError,
                         )
                 }.onFailure { err ->
                     if (seq != refreshSeq) return@launch

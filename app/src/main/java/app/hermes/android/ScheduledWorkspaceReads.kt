@@ -84,7 +84,13 @@ private fun ScheduledTask.json() =
                 if (!receipt.plain && isPlainCronPlan()) put("monitor_state", true)
             }
             when (liveRunning) {
-                true -> put("live_execution", JSONObject().put("status", "running"))
+                true ->
+                    put(
+                        "live_execution",
+                        JSONObject().put("status", "running").apply {
+                            liveExecutionId?.let { put("id", it) }
+                        },
+                    )
                 false -> put("live_execution", JSONObject.NULL)
                 null -> Unit
             }

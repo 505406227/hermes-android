@@ -2542,7 +2542,6 @@ internal class SprintWorkspaceController(
                 if (contextSessionKey == sessionKey) contextSessionKey = null
                 sessionParameters[sessionKey] = previous.awaitingModelReadback()
                 parameterErrors.remove(sessionKey)
-                if (requested.fastMode == null && requested.reasoningEffort == null) return
                 val selected = attempt.target
                 val route = api.services.socket(profile)
                 val attachment = handle.attached
@@ -2578,7 +2577,7 @@ internal class SprintWorkspaceController(
                         throw ApiException("操作条件已变。请核对当前模型。", 409)
                     }
                 }
-                val complete =
+                val result =
                     try {
                         sessionControl.restoreSelectedModelSettings(
                             handle.connection,
@@ -2593,13 +2592,41 @@ internal class SprintWorkspaceController(
                         throw cancelled
                     } catch (failure: Exception) {
                         if (failure is ApiException && failure.httpCode == 401) throw failure
-                        false
+                        ModelSettingsRestoreResult(complete = requested.fastMode == null && requested.reasoningEffort == null)
                     }
-                if (!complete &&
-                    isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
                     !isAttachedSessionDenied(profile, attachment)
                 ) {
-                    session.queueNotice = "模型切换已提交。部分偏好未确认，请核对思考和速度。"
+                    val tierRes = result.tierResult
+                    val reasoningRes = result.reasoningResult
+                    if (tierRes != null || reasoningRes != null) {
+                        sessionParameters[sessionKey]?.let { cur ->
+                            var next = cur
+                            if (tierRes != null) {
+                                val tierState = (tierRes as? CachedProbeResult.Available)?.value
+                                next =
+                                    next.copy(
+                                        serviceTier = normalizeServiceTierForUi(tierState?.value),
+                                        supportedServiceTiers = tierState?.options.orEmpty(),
+                                        canToggleFast = tierState?.canToggleFast == true,
+                                        fastIssue = tierRes.controlIssue(),
+                                    )
+                            }
+                            if (reasoningRes != null) {
+                                val reasoningValue = (reasoningRes as? CachedProbeResult.Available)?.value
+                                next =
+                                    next.copy(
+                                        reasoningEffort = reasoningValue,
+                                        canSwitchReasoning = reasoningRes is CachedProbeResult.Available,
+                                        reasoningIssue = reasoningRes.controlIssue(),
+                                    )
+                            }
+                            sessionParameters[sessionKey] = next
+                        }
+                    }
+                    if (!result.complete && (requested.fastMode != null || requested.reasoningEffort != null)) {
+                        session.queueNotice = "模型切换已提交。部分偏好未确认，请核对思考和速度。"
+                    }
                 }
             }
 

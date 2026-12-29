@@ -778,11 +778,13 @@ internal class GatewayConnectionClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
+                        when (e) {
+                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
+                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
+                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
+                            else ->
+                                continuation.resumeWith(Result.failure(ApiException("无法连接 Gateway 管理服务", retryable = true)))
                         }
-                        continuation.resumeWith(Result.failure(ApiException("无法连接 Gateway 管理服务", retryable = true)))
                     }
 
                     override fun onResponse(
@@ -1127,6 +1129,50 @@ internal fun projectCloudAgents(parsed: Any): CloudAgentsSnapshot {
     if (obj != null && ((obj.has("ok") && obj.opt("ok") != true) || !obj.isNull("error"))) {
         throw ApiException("无法识别云端代理列表", 502)
     }
+    if (obj != null && !obj.has("agents") && !obj.has("items") && obj.has("accounts")) {
+        val accounts = obj.optJSONArray("accounts") ?: throw ApiException("无法识别云端代理列表", 502)
+        val seenAccounts = mutableSetOf<String>()
+        val seenAgents = mutableSetOf<String>()
+        val agents =
+            buildList {
+                for (i in 0 until accounts.length()) {
+                    val group = accounts.optJSONObject(i) ?: throw ApiException("无法识别云端代理列表", 502)
+                    val account = group.optJSONObject("account") ?: throw ApiException("无法识别云端代理列表", 502)
+                    val accountId = account.firstNonBlank("id") ?: throw ApiException("无法识别云端代理列表", 502)
+                    if (!seenAccounts.add(accountId)) throw ApiException("无法识别云端代理列表", 502)
+                    val machines = group.optJSONArray("machines") ?: throw ApiException("无法识别云端代理列表", 502)
+                    for (j in 0 until machines.length()) {
+                        val row = machines.optJSONObject(j) ?: throw ApiException("云端代理项格式无效", 502)
+                        val id = row.firstNonBlank("id", "agent_id", "agentId") ?: throw ApiException("缺少云端代理标识", 502)
+                        if (!cloudAgentIdPattern.matches(id) || id == "." || id == ".." || !seenAgents.add(id)) {
+                            throw ApiException("云端代理标识无效", 502)
+                        }
+                        if ((row.has("accountId") && row.opt("accountId") != accountId) ||
+                            (row.has("account_id") && row.opt("account_id") != accountId)
+                        ) {
+                            throw ApiException("云端代理账号不匹配", 502)
+                        }
+                        val rawUrl = row.firstNonBlank("dashboardUrl", "dashboard_url", "url")
+                        val validUrl = rawUrl?.let { (parseDashboardServer(it) as? DashboardServerInput.Valid)?.server?.display }
+                        val name = sanitizeFreeTextHostPaths(row.firstNonBlank("name", "label").orEmpty()).ifBlank { id }.take(120)
+                        add(
+                            CloudAgentItem(
+                                id = id,
+                                name = name,
+                                status = row.firstNonBlank("status", "state") ?: "unknown",
+                                dashboardUrl = validUrl,
+                                org = row.firstNonBlank("org", "organization"),
+                                accountId = accountId,
+                                asleep = row.opt("asleep") == true || row.opt("isSleeping") == true,
+                                isSelf = row.opt("self") == true || row.opt("is_self") == true,
+                                isCloudManaged = validUrl == null || isHermesCloudUrl(validUrl),
+                            ),
+                        )
+                    }
+                }
+            }
+        return CloudAgentsSnapshot(supported = true, agents = agents)
+    }
     val rows =
         when (parsed) {
             is JSONArray -> parsed
@@ -1139,7 +1185,9 @@ internal fun projectCloudAgents(parsed: Any): CloudAgentsSnapshot {
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONObject(i) ?: throw ApiException("云端代理项格式无效", 502)
                 val id = row.firstNonBlank("id", "agent_id", "agentId") ?: throw ApiException("缺少云端代理标识", 502)
-                if (!cloudAgentIdPattern.matches(id) || !seen.add(id)) throw ApiException("云端代理标识无效", 502)
+                if (!cloudAgentIdPattern.matches(id) || id == "." || id == ".." || !seen.add(id)) {
+                    throw ApiException("云端代理标识无效", 502)
+                }
                 val rawUrl = row.firstNonBlank("dashboardUrl", "dashboard_url", "url")
                 val validUrl = rawUrl?.let { (parseDashboardServer(it) as? DashboardServerInput.Valid)?.server?.display }
                 val name = sanitizeFreeTextHostPaths(row.firstNonBlank("name", "label").orEmpty()).ifBlank { id }.take(120)
@@ -1181,9 +1229,71 @@ internal fun projectCloudAgentAction(
 internal fun projectCloudAgentConnect(
     agentId: String,
     parsed: Any,
+    accountId: String? = null,
 ): CloudAgentConnectResult {
     val obj = parsed as? JSONObject ?: throw ApiException("无法识别云端连接响应", 502)
     val ok = obj.opt("ok") != false && obj.isNull("error")
+    if (obj.has("accounts")) {
+        if (!ok) {
+            return CloudAgentConnectResult(
+                agentId = agentId,
+                ok = false,
+                dashboardUrl = null,
+                connectionId = null,
+                status = obj.firstNonBlank("status", "state") ?: "failed",
+            )
+        }
+        val accounts = obj.optJSONArray("accounts") ?: throw ApiException("无法识别云端连接响应", 502)
+        val expectedAccount = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        var matched: JSONObject? = null
+        val seenAccounts = mutableSetOf<String>()
+        for (i in 0 until accounts.length()) {
+            val group = accounts.optJSONObject(i) ?: throw ApiException("无法识别云端连接响应", 502)
+            val account = group.optJSONObject("account") ?: throw ApiException("无法识别云端连接响应", 502)
+            val rowAccountId = account.firstNonBlank("id") ?: throw ApiException("无法识别云端连接响应", 502)
+            if (!seenAccounts.add(rowAccountId)) throw ApiException("无法识别云端连接响应", 502)
+            val machines = group.optJSONArray("machines") ?: throw ApiException("无法识别云端连接响应", 502)
+            if (expectedAccount != null && rowAccountId != expectedAccount) continue
+            for (j in 0 until machines.length()) {
+                val row = machines.optJSONObject(j) ?: throw ApiException("无法识别云端连接响应", 502)
+                val id = row.firstNonBlank("id", "agent_id", "agentId") ?: throw ApiException("云端代理标识无效", 502)
+                if (!cloudAgentIdPattern.matches(id) || id == "." || id == "..") throw ApiException("云端代理标识无效", 502)
+                if ((row.has("accountId") && row.opt("accountId") != rowAccountId) ||
+                    (row.has("account_id") && row.opt("account_id") != rowAccountId)
+                ) {
+                    throw ApiException("云端代理账号不匹配", 502)
+                }
+                if (id == agentId) {
+                    if (matched != null) throw ApiException("云端响应包含重复目标实例", 502)
+                    matched = row
+                }
+            }
+        }
+        val target = matched ?: throw ApiException("云端响应未包含目标实例", 502)
+        if (target.opt("missing") == true || target.opt("disconnected") == true) {
+            return CloudAgentConnectResult(
+                agentId = agentId,
+                ok = false,
+                dashboardUrl = null,
+                connectionId = null,
+                status = if (target.opt("missing") == true) "missing" else "disconnected",
+            )
+        }
+        val rawUrl =
+            target.firstNonBlank("dashboardUrl", "dashboard_url", "url")
+                ?: obj.firstNonBlank("dashboardUrl", "dashboard_url", "url")
+        val validUrl = rawUrl?.let { (parseDashboardServer(it) as? DashboardServerInput.Valid)?.server?.display }
+        val connId =
+            target.firstNonBlank("connectionId", "connection_id")
+                ?: obj.firstNonBlank("connectionId", "connection_id")
+        return CloudAgentConnectResult(
+            agentId = agentId,
+            ok = true,
+            dashboardUrl = validUrl,
+            connectionId = connId,
+            status = target.firstNonBlank("status", "state") ?: obj.firstNonBlank("status", "state") ?: "connected",
+        )
+    }
     val rawUrl = obj.firstNonBlank("dashboardUrl", "dashboard_url", "url")
     val validUrl = rawUrl?.let { (parseDashboardServer(it) as? DashboardServerInput.Valid)?.server?.display }
     return CloudAgentConnectResult(

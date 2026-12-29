@@ -16,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。"
 
@@ -80,11 +82,105 @@ internal fun resumePhoneSetup(
     noSites: Boolean,
 ): Boolean = !hasAccount && (resumeHome != null || (rememberedMode ?: noSites))
 
+internal class AccountProbeBackoff(
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private val retryAtMs = ConcurrentHashMap<String, Long>()
+
+    private fun keyFor(
+        originKey: String,
+        identity: NativeAccountIdentity?,
+    ): String = if (identity != null) "$originKey|${identity.provider}|${identity.userId}" else originKey
+
+    private fun isKeyBlocked(key: String): Boolean {
+        val blockedUntil = retryAtMs[key] ?: return false
+        if (elapsedMs() < blockedUntil) return true
+        retryAtMs.remove(key, blockedUntil)
+        return false
+    }
+
+    fun isBlocked(
+        originKey: String,
+        identity: NativeAccountIdentity? = null,
+    ): Boolean {
+        if (identity != null && isKeyBlocked(keyFor(originKey, identity))) return true
+        return isKeyBlocked(originKey)
+    }
+
+    fun preserveFrom(
+        originKey: String,
+        target: Api,
+        failure: ApiException?,
+        identity: NativeAccountIdentity? = target.identity,
+    ) {
+        val meRemaining = target.services.remainingRetryAfterMs(target.services.rest("/api/auth/me")) ?: 0L
+        val refreshRemaining =
+            target.services.remainingRetryAfterMs(target.services.rest("/api/auth/native/refresh", "POST")) ?: 0L
+        val headerRemaining =
+            if (failure != null && failure.httpCode in setOf(429, 503)) {
+                retryAfterMillis(failure.retryAfterHeader, null, System.currentTimeMillis()) ?: 0L
+            } else {
+                0L
+            }
+        val remaining = maxOf(meRemaining, refreshRemaining, headerRemaining)
+        if (remaining > 0L) {
+            retryAtMs.merge(keyFor(originKey, identity), elapsedMs() + remaining, ::maxOf)
+        }
+    }
+
+    fun clear(
+        originKey: String,
+        identity: NativeAccountIdentity? = null,
+    ) {
+        if (identity != null) {
+            retryAtMs.remove(keyFor(originKey, identity))
+            retryAtMs.remove(originKey)
+        } else {
+            val prefix = "$originKey|"
+            retryAtMs.keys.removeIf { it == originKey || it.startsWith(prefix) }
+        }
+    }
+}
+
+internal class SwitchSequenceGate {
+    private val current = AtomicLong(0L)
+    private var ownerSeq: Long = 0L
+
+    /** Capture immediately on click before any async pre-work runs. */
+    @Synchronized
+    fun begin(): Long = current.incrementAndGet()
+
+    @Synchronized
+    fun isCurrent(ticket: Long): Boolean = ticket > 0L && current.get() == ticket
+
+    @Synchronized
+    fun claimOwnerIfCurrent(ticket: Long): Boolean {
+        if (ticket <= 0L || current.get() != ticket) return false
+        ownerSeq = ticket
+        return true
+    }
+
+    @Synchronized
+    fun releaseOwner(ticket: Long): Boolean {
+        if (ticket <= 0L || ownerSeq != ticket) return false
+        ownerSeq = 0L
+        return true
+    }
+
+    @Synchronized
+    fun invalidate() {
+        current.incrementAndGet()
+        ownerSeq = 0L
+    }
+}
+
 internal class DashboardSessions(
     private val context: Context,
     private val discoveryTransport: OkHttpClient = OkHttpClient(),
     private val createApi: (Context, HttpUrl) -> Api = ::Api,
+    elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)
     private var loginRequests = LoginRequests(discoveryTransport)
     internal var lostPhone = false
@@ -123,7 +219,7 @@ internal class DashboardSessions(
         private set
     private var api: Api? = null
     private val secondary = mutableMapOf<DashboardServer, Api>()
-    private var switchSequence = 0L
+    private val switchGate = SwitchSequenceGate()
     var switching by mutableStateOf<DashboardServer?>(null)
         private set
     var account by mutableStateOf<DashboardAccount?>(null)
@@ -281,28 +377,52 @@ internal class DashboardSessions(
         openAccount(target)
     }
 
+    /** Captures a click-time switch token so late async pre-work cannot overwrite a newer selection. */
+    fun beginSwitch(): Long = switchGate.begin()
+
+    fun isSwitchCurrent(ticket: Long): Boolean = switchGate.isCurrent(ticket)
+
     // A switch is committed on the UI dispatcher only after both the remote identity and its local space are usable.
-    suspend fun switchTo(server: DashboardServer): String? = switchToTask(server, null) { true }
+    suspend fun switchTo(
+        server: DashboardServer,
+        expectedSwitchSeq: Long? = null,
+    ): String? =
+        switchToTask(
+            server = server,
+            destination = null,
+            expectedSwitchSeq = expectedSwitchSeq,
+            retained = { true },
+        )
 
     suspend fun switchToTask(
         server: DashboardServer,
         destination: TaskDestination?,
+        expectedSwitchSeq: Long? = null,
         retained: () -> Boolean,
     ): String? {
         val source = account ?: return "原登录已结束。"
+        if (expectedSwitchSeq != null && !switchGate.isCurrent(expectedSwitchSeq)) return SWITCH_CANCELLED
         if (server == selected) return if (destination == null) null else SWITCH_CANCELLED
         if (server !in servers) return "目标服务器已移除。"
         if (server in secondary) return "正在核对此服务器，请稍候。"
-        val request = ++switchSequence
+        if (accountProbeBackoff.isBlocked(server.originKey)) {
+            return "目标服务器暂时冷却中，请稍后再试。"
+        }
+        val request = expectedSwitchSeq ?: switchGate.begin()
+        if (!switchGate.claimOwnerIfCurrent(request)) return SWITCH_CANCELLED
         switching = server
         var candidate: Api? = null
+        var probeFailure: ApiException? = null
 
-        fun stillCurrent() = request == switchSequence && account === source && server in servers && retained()
+        fun stillCurrent() = switchGate.isCurrent(request) && account === source && server in servers && retained()
 
         try {
             val target = borrow(server)
             candidate = target
             val identity = target.identity ?: return "请先登录目标服务器。"
+            if (accountProbeBackoff.isBlocked(server.originKey, identity)) {
+                return "目标服务器暂时冷却中，请稍后再试。"
+            }
             if (destination != null &&
                 (
                     !stillCurrent() ||
@@ -319,6 +439,7 @@ internal class DashboardSessions(
             if (verified == null || verified.subject != identity.userId || target.identity != identity) {
                 return "无法核对目标站的登录身份，已保留当前会话。"
             }
+            accountProbeBackoff.clear(server.originKey, identity)
             val storage = migration.open(server.origin, identity, target.upgradeOwner)
             val next = DashboardAccount(target, storage, identity.userId)
             if (destination != null) {
@@ -335,6 +456,7 @@ internal class DashboardSessions(
             store.select(server)
             secondary.remove(server, target)
             candidate = null
+            accountProbeBackoff.preserveFrom(source.api.origin.toString(), source.api, null)
             release()
             selected = server
             api = target
@@ -344,6 +466,7 @@ internal class DashboardSessions(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ApiException) {
+            probeFailure = failure
             if (!stillCurrent()) return SWITCH_CANCELLED
             if (failure.httpCode == 401) {
                 try {
@@ -361,8 +484,11 @@ internal class DashboardSessions(
         } catch (_: Exception) {
             return "无法打开目标服务器，已保留当前会话。"
         } finally {
-            candidate?.let { closeSecondary(server, it) }
-            if (request == switchSequence) switching = null
+            candidate?.let {
+                accountProbeBackoff.preserveFrom(server.originKey, it, probeFailure)
+                closeSecondary(server, it)
+            }
+            if (switchGate.releaseOwner(request)) switching = null
         }
     }
 
@@ -676,7 +802,7 @@ internal class DashboardSessions(
             }
         val signingOut = account?.takeIf { it.api === target }?.storage?.identity ?: target.photoAccount
         if (switching == server) {
-            switchSequence++
+            switchGate.invalidate()
             switching = null
         }
         if (current) {
@@ -686,7 +812,10 @@ internal class DashboardSessions(
         }
         try {
             clearLoginAndPhoneAccess(target, signingOut, revokeRemote = true)
-            if (removeAddress) store.remove(server)
+            if (removeAddress) {
+                accountProbeBackoff.clear(server.originKey)
+                store.remove(server)
+            }
             error = null
         } catch (_: Exception) {
             if (current) store.deselect()
@@ -752,7 +881,7 @@ internal class DashboardSessions(
         pendingPhoneStartupHandoff = null
         phoneStartupBots = null
         if (account?.api?.phone != null) phonePrefs.edit { remove("active") }
-        switchSequence++
+        switchGate.invalidate()
         switching = null
         val retired = secondary.values.toList()
         secondary.clear()
@@ -772,6 +901,9 @@ internal class DashboardSessions(
     }
 
     private fun release() {
+        api?.let { current ->
+            accountProbeBackoff.preserveFrom(current.origin.toString(), current, null)
+        }
         suspendAccount()
         legacyOffer = null
         api?.deactivate()
@@ -779,7 +911,7 @@ internal class DashboardSessions(
     }
 
     companion object {
-        private const val SWITCH_CANCELLED = "切换已取消。"
+        internal const val SWITCH_CANCELLED = "切换已取消。"
         private const val DEFER_CLAIM = "dashboard_defer_legacy_claim"
         private var instance: DashboardSessions? = null
 

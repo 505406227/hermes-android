@@ -64,6 +64,12 @@ internal class SessionModelPreferences(
     }
 }
 
+internal data class ModelSettingsRestoreResult(
+    val complete: Boolean,
+    val tierResult: CachedProbeResult<CachedServiceTierState>? = null,
+    val reasoningResult: CachedProbeResult<String?>? = null,
+)
+
 /** Restore only as part of the original, non-deferred selection on its still-open
  * connection. The read-only recovery flow never invokes this function. */
 internal suspend fun SessionControlClient.restoreSelectedModelSettings(
@@ -74,8 +80,7 @@ internal suspend fun SessionControlClient.restoreSelectedModelSettings(
     model: SessionModelApplied,
     wanted: RestoredModelSelection,
     beforeSend: () -> Unit,
-): Boolean {
-    if (wanted.reasoningEffort == null && wanted.fastMode == null) return true
+): ModelSettingsRestoreResult {
     beforeSend()
     val current = attachNative(connection, sid, requestId = "", beforeSend = beforeSend)
     val (provider, id) = extractSessionModelAndProvider(current.snapshot)
@@ -85,16 +90,17 @@ internal suspend fun SessionControlClient.restoreSelectedModelSettings(
         !provider.equals(model.provider, true) ||
         id != model.model
     ) {
-        return false
+        return ModelSettingsRestoreResult(complete = wanted.reasoningEffort == null && wanted.fastMode == null)
     }
     beforeSend()
 
-    // The server can change a model's valid tiers independently of its catalog.
+    // Always refresh service_tier via config.get so speed options match the newly active model.
     val tier = wanted.fastMode
     var complete = true
+    var tierResult: CachedProbeResult<CachedServiceTierState> =
+        readServiceTier(connection, profile, sid, id, connectionGeneration, beforeSend)
     if (tier != null) {
-        val state = readServiceTier(connection, profile, sid, id, connectionGeneration, beforeSend)
-        val actual = (state as? CachedProbeResult.Available)?.value
+        val actual = (tierResult as? CachedProbeResult.Available)?.value
         if (actual == null || tier !in actual.options) {
             complete = false
         } else if (normalizeServiceTierForUi(actual.value) != tier) {
@@ -110,22 +116,30 @@ internal suspend fun SessionControlClient.restoreSelectedModelSettings(
                     connectionGeneration,
                     beforeSend,
                 )
-            if (reply !is SessionMutationOutcome.Applied ||
-                reply.deferred ||
-                normalizeServiceTierForUi(reply.value.value) != tier
-            ) {
-                return false
+            if (reply is SessionMutationOutcome.Applied && !reply.deferred) {
+                tierResult = CachedProbeResult.Available(reply.value)
+                if (normalizeServiceTierForUi(reply.value.value) != tier) {
+                    return ModelSettingsRestoreResult(complete = false, tierResult = tierResult)
+                }
+            } else {
+                return ModelSettingsRestoreResult(complete = false, tierResult = tierResult)
             }
         }
     }
-    val effort = wanted.reasoningEffort ?: return complete
+    val effort = wanted.reasoningEffort ?: return ModelSettingsRestoreResult(complete = complete, tierResult = tierResult)
     beforeSend()
     val reading = readReasoningEffort(connection, profile, sid, connectionGeneration, beforeSend)
-    if (reading !is CachedProbeResult.Available) return false
-    if (reading.value == effort) return complete
+    if (reading !is CachedProbeResult.Available) {
+        return ModelSettingsRestoreResult(complete = false, tierResult = tierResult, reasoningResult = reading)
+    }
+    if (reading.value == effort) {
+        return ModelSettingsRestoreResult(complete = complete, tierResult = tierResult, reasoningResult = reading)
+    }
 
     val version = fetchMutationSnapshot(profile, sid, beforeSend)
-    if (!version.exists || model.revision == null || version.runtimeRevision != model.revision) return false
+    if (!version.exists || model.revision == null || version.runtimeRevision != model.revision) {
+        return ModelSettingsRestoreResult(complete = false, tierResult = tierResult, reasoningResult = reading)
+    }
     beforeSend()
     val reply =
         mutateReasoningEffort(
@@ -137,8 +151,14 @@ internal suspend fun SessionControlClient.restoreSelectedModelSettings(
             effort = effort,
             beforeSend = beforeSend,
         )
-    if (reply !is SessionMutationOutcome.Applied || reply.deferred || reply.value) return false
+    if (reply !is SessionMutationOutcome.Applied || reply.deferred || reply.value) {
+        return ModelSettingsRestoreResult(complete = false, tierResult = tierResult, reasoningResult = reading)
+    }
     beforeSend()
     val readback = readReasoningEffort(connection, profile, sid, connectionGeneration, beforeSend)
-    return complete && readback is CachedProbeResult.Available && readback.value == effort
+    return ModelSettingsRestoreResult(
+        complete = complete && readback is CachedProbeResult.Available && readback.value == effort,
+        tierResult = tierResult,
+        reasoningResult = readback,
+    )
 }

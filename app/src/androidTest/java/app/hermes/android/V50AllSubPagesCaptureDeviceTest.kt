@@ -517,7 +517,10 @@ class V50AllSubPagesCaptureDeviceTest {
                         ),
                     )
 
-                override suspend fun switchConnection(connection: SavedGatewayConnection) = Result.success(Unit)
+                override suspend fun switchConnection(
+                    connection: SavedGatewayConnection,
+                    expectedSwitchSeq: Long?,
+                ) = Result.success(Unit)
 
                 override suspend fun startOAuth(connectionId: String) =
                     Result.success(GatewayOAuthStartResult(connectionId, "https://auth.example.com".toHttpUrl(), "nous"))
@@ -541,6 +544,7 @@ class V50AllSubPagesCaptureDeviceTest {
                 override suspend fun connectCloudAgent(
                     agentId: String,
                     accountId: String?,
+                    expectedSwitchSeq: Long?,
                 ) = Result.success(CloudAgentConnectResult(agentId, true, "https://cloud.example.com"))
             }
         val planState =

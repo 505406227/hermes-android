@@ -1280,19 +1280,21 @@ internal class VaultAndConfigClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
+                        when (e) {
+                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
+                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
+                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
+                            else ->
+                                continuation.resumeWith(
+                                    Result.failure(
+                                        ApiException(
+                                            message = if (isWrite) "配置或密钥变更结果尚未确认，请刷新核对" else "配置与密钥服务暂不可用",
+                                            retryable = !isWrite,
+                                            maybeAccepted = isWrite,
+                                        ),
+                                    ),
+                                )
                         }
-                        continuation.resumeWith(
-                            Result.failure(
-                                ApiException(
-                                    message = if (isWrite) "配置或密钥变更结果尚未确认，请刷新核对" else "配置与密钥服务暂不可用",
-                                    retryable = !isWrite,
-                                    maybeAccepted = isWrite,
-                                ),
-                            ),
-                        )
                     }
 
                     override fun onResponse(

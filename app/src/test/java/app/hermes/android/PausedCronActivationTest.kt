@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
@@ -422,5 +423,236 @@ class PausedCronActivationTest {
                 access.close()
                 chat.close()
             }
+        }
+
+    @Test
+    fun pausedDraftAllowsAddingLocalFailureDeliverAndReSealingAfterReadbackButRejectsExternalFailureDeliver() =
+        runBlocking {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            var storedFailureDeliver: String? = null
+            var enabled = false
+            val gateway =
+                object : PausedCronGateway {
+                    override suspend fun use(
+                        profile: String,
+                        resumeId: String?,
+                        block: suspend (PausedCronConnection) -> Unit,
+                    ) {
+                        block(
+                            object : PausedCronConnection {
+                                override suspend fun profiles() =
+                                    JSONObject()
+                                        .put("install_id", install)
+                                        .put("profiles", JSONArray().put(JSONObject().put("name", "rose")))
+
+                                override suspend fun jobs(): JSONObject {
+                                    val rpcRow =
+                                        JSONObject()
+                                            .put("job_id", id)
+                                            .put("name", fields.getString("name"))
+                                            .put("prompt_preview", "🌏".repeat(100) + "...")
+                                            .put("schedule", fields.getString("schedule"))
+                                            .put("deliver", "local")
+                                            .put("repeat", "forever")
+                                            .put("enabled", enabled)
+                                            .put("state", if (enabled) "scheduled" else "paused")
+                                            .put("paused_at", if (enabled) JSONObject.NULL else created)
+                                            .put("next_run_at", if (enabled) next else JSONObject.NULL)
+                                            .put("last_run_at", JSONObject.NULL)
+                                    if (storedFailureDeliver != null) rpcRow.put("failure_deliver", storedFailureDeliver)
+                                    return JSONObject()
+                                        .put("scoped", "rose")
+                                        .put("success", true)
+                                        .put("count", 1)
+                                        .put("jobs", JSONArray().put(rpcRow))
+                                }
+
+                                override suspend fun resume(beforeSend: () -> Unit): JSONObject {
+                                    beforeSend()
+                                    enabled = true
+                                    return JSONObject()
+                                        .put("success", true)
+                                        .put("job", jobs().getJSONArray("jobs").getJSONObject(0))
+                                }
+                            },
+                        )
+                    }
+                }
+            val activation = PausedCronActivation(prefs, gateway)
+
+            fun currentRow(): JSONObject =
+                JSONObject(fields.toString())
+                    .put("id", id)
+                    .put("profile", "rose")
+                    .put("profile_name", "rose")
+                    .put("schedule_display", fields.getString("schedule"))
+                    .put("schedule", JSONObject().put("kind", "cron").put("expr", fields.getString("schedule")))
+                    .put("repeat", JSONObject().put("times", JSONObject.NULL).put("completed", 0))
+                    .put("created_at", created)
+                    .put("paused_at", if (enabled) JSONObject.NULL else created)
+                    .put("state", if (enabled) "scheduled" else "paused")
+                    .put("enabled", enabled)
+                    .put("last_run_at", JSONObject.NULL)
+                    .put("next_run_at", if (enabled) next else JSONObject.NULL)
+                    .put("paused_draft", JSONObject().put("id", draft.toString()).put("digest", "1".repeat(64)))
+                    .put("skills", JSONArray())
+                    .put("no_agent", false)
+                    .apply { if (storedFailureDeliver != null) put("failure_deliver", storedFailureDeliver) }
+
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        val path = req.url.encodedPath
+                        val body =
+                            when {
+                                req.method == "GET" && path == "/api/cron/jobs/paused/$draft" ->
+                                    JSONObject().put("profile", "rose").put("install_id", install).toString()
+                                req.method == "GET" && path == "/api/cron/jobs" ->
+                                    JSONArray().put(currentRow()).toString()
+                                req.method == "POST" && path == "/api/cron/jobs/paused/$draft" ->
+                                    currentRow().toString()
+                                req.method == "PUT" && path == "/api/cron/jobs/$id" -> {
+                                    val buffer = okio.Buffer()
+                                    req.body?.writeTo(buffer)
+                                    val updates = JSONObject(buffer.readUtf8()).getJSONObject("updates")
+                                    storedFailureDeliver =
+                                        if (updates.isNull("failure_deliver")) null else updates.getString("failure_deliver")
+                                    currentRow().toString()
+                                }
+                                else -> error("Unexpected ${req.method} $path")
+                            }
+                        Response
+                            .Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .message("ok")
+                            .code(200)
+                            .body(body.toResponseBody())
+                            .build()
+                    }.build()
+            val editableClient =
+                ScheduledTaskClient(
+                    "https://test.invalid/".toHttpUrl(),
+                    http,
+                    "rose",
+                    allowItemWrites = true,
+                    writeGuard = NativeWriteGuard {},
+                    activation = activation,
+                )
+            val paused = editableClient.createPaused(fields, editableClient.pausedTarget(draft))
+            assertNull(paused.failureDeliver)
+
+            val edited = editableClient.edit(id, JSONObject().put("failure_deliver", "local"))
+            assertEquals("local", edited.failureDeliver)
+            assertTrue(edited.pausedDraft?.plain == true)
+            val review = editableClient.reviewPausedTask(edited)
+            val activated = editableClient.enablePausedTask(review)
+            assertTrue(activated.scheduleEnabled)
+            assertEquals("local", activated.failureDeliver)
+
+            // External failure_deliver MUST remain rejected by isPlainCronPlan and activation.
+            assertFalse(currentRow().put("failure_deliver", "telegram:123").isPlainCronPlan())
+            assertFalse(currentRow().put("failure_deliver", "room:r1@rose").isPlainCronPlan())
+            assertFalse(currentRow().put("failure_deliver", "").isPlainCronPlan())
+            assertTrue(currentRow().put("failure_deliver", "local").isPlainCronPlan())
+            assertTrue(currentRow().put("failure_deliver", JSONObject.NULL).isPlainCronPlan())
+        }
+
+    @Test
+    fun safePausedFailureDeliverEditFailsBeforePutWhenLocalTicketDoesNotMatchAndMarksPostPutMismatchUncertain() =
+        runBlocking {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val putCount =
+                java.util.concurrent.atomic
+                    .AtomicInteger(0)
+            var mutateAfterPut = false
+            val activation =
+                PausedCronActivation(
+                    prefs,
+                    object : PausedCronGateway {
+                        override suspend fun use(
+                            profile: String,
+                            resumeId: String?,
+                            block: suspend (PausedCronConnection) -> Unit,
+                        ) = Unit
+                    },
+                )
+
+            fun row(name: String = fields.getString("name")): JSONObject =
+                JSONObject(fields.toString())
+                    .put("id", id)
+                    .put("profile", "rose")
+                    .put("profile_name", "rose")
+                    .put("name", name)
+                    .put("schedule_display", fields.getString("schedule"))
+                    .put("schedule", JSONObject().put("kind", "cron").put("expr", fields.getString("schedule")))
+                    .put("repeat", JSONObject().put("times", JSONObject.NULL).put("completed", 0))
+                    .put("created_at", created)
+                    .put("paused_at", created)
+                    .put("state", "paused")
+                    .put("enabled", false)
+                    .put("last_run_at", JSONObject.NULL)
+                    .put("next_run_at", JSONObject.NULL)
+                    .put("paused_draft", JSONObject().put("id", draft.toString()).put("digest", "1".repeat(64)))
+                    .put("skills", JSONArray())
+                    .put("no_agent", false)
+
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        val path = req.url.encodedPath
+                        val body =
+                            when {
+                                req.method == "GET" && path == "/api/cron/jobs/paused/$draft" ->
+                                    JSONObject().put("profile", "rose").put("install_id", install).toString()
+                                req.method == "GET" && path == "/api/cron/jobs" ->
+                                    JSONArray()
+                                        .put(
+                                            row(name = if (mutateAfterPut) "Tampered" else fields.getString("name"))
+                                                .apply { if (mutateAfterPut) put("failure_deliver", "local") },
+                                        ).toString()
+                                req.method == "POST" && path == "/api/cron/jobs/paused/$draft" ->
+                                    row().toString()
+                                req.method == "PUT" && path == "/api/cron/jobs/$id" -> {
+                                    putCount.incrementAndGet()
+                                    mutateAfterPut = true
+                                    row().put("failure_deliver", "local").toString()
+                                }
+                                else -> error("Unexpected ${req.method} $path")
+                            }
+                        Response
+                            .Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .message("ok")
+                            .code(200)
+                            .body(body.toResponseBody())
+                            .build()
+                    }.build()
+            val editableClient =
+                ScheduledTaskClient(
+                    "https://test.invalid/".toHttpUrl(),
+                    http,
+                    "rose",
+                    allowItemWrites = true,
+                    writeGuard = NativeWriteGuard {},
+                    activation = activation,
+                )
+            // 1. Missing ticket MUST fail BEFORE PUT (0 PUT requests).
+            val missingTicketErr =
+                runCatching { editableClient.edit(id, JSONObject().put("failure_deliver", "local")) }.exceptionOrNull()
+            assertTrue(missingTicketErr is CronActivationProblem && !missingTicketErr.maybeAccepted)
+            assertEquals(0, putCount.get())
+
+            // 2. Post-PUT readback mismatch MUST surface maybeAccepted = true.
+            editableClient.createPaused(fields, editableClient.pausedTarget(draft))
+            val mismatchErr =
+                runCatching { editableClient.edit(id, JSONObject().put("failure_deliver", "local")) }.exceptionOrNull()
+            assertEquals(1, putCount.get())
+            assertTrue(mismatchErr is CronActivationProblem && mismatchErr.maybeAccepted)
         }
 }

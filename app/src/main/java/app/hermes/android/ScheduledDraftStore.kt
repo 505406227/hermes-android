@@ -22,7 +22,10 @@ internal data class ScheduledDraft(
     val timezone: String? = null,
     val phoneZone: String? = null,
     val repeat: String = "",
+    val repeatTouched: Boolean = false,
     val catchUp: Boolean = false,
+    val catchUpUnlimited: Boolean = false,
+    val catchUpTouched: Boolean = false,
     val grace: Int = 60,
     val deliver: String? = null,
     val model: String? = null,
@@ -41,7 +44,7 @@ internal data class ScheduledDraft(
     val failureDeliver: String? = null,
     val monitorScript: String? = null,
     val monitorUrl: String? = null,
-    val attachToSession: String? = null,
+    val attachToSession: Boolean? = null,
 ) {
     override fun toString() = "ScheduledDraft(redacted)"
 }
@@ -60,11 +63,23 @@ internal data class PendingScheduledAction(
 
     fun isConfirmedBy(current: ScheduledTask): Boolean =
         when (operation) {
-            ScheduledOperation.RUN ->
-                current.last != baselineLastRun || current.isRunning || current.terminal
-            ScheduledOperation.PAUSE -> !current.scheduleEnabled
-            ScheduledOperation.RESUME -> current.scheduleEnabled
-            ScheduledOperation.CANCEL -> !current.isRunning
+            ScheduledOperation.RUN -> {
+                val advancedLast =
+                    current.last.isNotBlank() &&
+                        current.last != baselineLastRun &&
+                        run {
+                            val curInstant = taskInstant(current.last)
+                            val baseInstant = taskInstant(baselineLastRun)
+                            if (curInstant != null && baseInstant != null) curInstant > baseInstant else true
+                        }
+                val terminalTransition = current.hasExplicitState && current.terminal && current.state != baselineState
+                advancedLast || current.hasActiveLiveExecution || terminalTransition
+            }
+            ScheduledOperation.PAUSE -> current.hasExplicitState && current.hasExplicitEnabled && !current.scheduleEnabled
+            ScheduledOperation.RESUME -> current.hasExplicitState && current.hasExplicitEnabled && current.scheduleEnabled
+            ScheduledOperation.CANCEL ->
+                current.liveRunning == false ||
+                    (current.hasExplicitState && !current.state.equals("running", true) && current.liveRunning != true)
             ScheduledOperation.EDIT, ScheduledOperation.CREATE, ScheduledOperation.DELETE -> false
         }
 
@@ -494,7 +509,10 @@ internal class ScheduledDraftStore(
                         put("timezone", timezone)
                         put("phoneZone", phoneZone)
                         put("repeat", repeat)
+                        if (repeatTouched) put("repeatTouched", true)
                         put("catchUp", catchUp)
+                        if (catchUpUnlimited) put("catchUpUnlimited", true)
+                        if (catchUpTouched) put("catchUpTouched", true)
                         put("grace", grace)
                         put("deliver", deliver)
                         put("model", model)
@@ -513,7 +531,7 @@ internal class ScheduledDraftStore(
                         if (!failureDeliver.isNullOrBlank()) put("failureDeliver", failureDeliver)
                         if (!monitorScript.isNullOrBlank()) put("monitorScript", monitorScript)
                         if (!monitorUrl.isNullOrBlank()) put("monitorUrl", monitorUrl)
-                        if (!attachToSession.isNullOrBlank()) put("attachToSession", attachToSession)
+                        if (attachToSession != null) put("attachToSession", attachToSession)
                     }
                 }.toString()
     }
@@ -550,7 +568,10 @@ internal class ScheduledDraftStore(
                 timezone = optional("timezone")?.also { require(isValidIanaTimezone(it)) },
                 phoneZone = optional("phoneZone"),
                 repeat = string("repeat"),
+                repeatTouched = json.optBoolean("repeatTouched", false),
                 catchUp = json.get("catchUp") as Boolean,
+                catchUpUnlimited = json.optBoolean("catchUpUnlimited", false),
+                catchUpTouched = json.optBoolean("catchUpTouched", false),
                 grace = json.get("grace") as Int,
                 deliver = optional("deliver"),
                 model = optional("model"),
@@ -569,7 +590,7 @@ internal class ScheduledDraftStore(
                 failureDeliver = optional("failureDeliver"),
                 monitorScript = optional("monitorScript"),
                 monitorUrl = optional("monitorUrl"),
-                attachToSession = optional("attachToSession"),
+                attachToSession = json.opt("attachToSession") as? Boolean,
             )
         require(form.day in 1..31 && form.interval in cronIntervalRange(form.unit))
         // Earlier versions only recorded an id after a partially completed create.

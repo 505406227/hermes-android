@@ -125,17 +125,22 @@ internal class PausedDraftReceipt private constructor(
 
 private val otherCronFields =
     FORBIDDEN_CRON_FIELDS +
-        setOf("origin", "failure_deliver", "jitter_seconds", "wrap_response", "reasoning_effort", "continuity", "monitor_state")
+        setOf("origin", "jitter_seconds", "wrap_response", "reasoning_effort", "continuity", "monitor_state")
 
 /** Never extend a user confirmation to a script or other options absent from the mobile editor. */
-internal fun JSONObject.isPlainCronPlan(): Boolean =
-    otherCronFields.all { key ->
+internal fun JSONObject.isPlainCronPlan(): Boolean {
+    val failureDeliverOk =
+        isNull("failure_deliver") ||
+            isExplicitLocalCronDeliver(opt("failure_deliver") as? String)
+    if (!failureDeliverOk) return false
+    return otherCronFields.all { key ->
         isNull(key) ||
             key == "no_agent" &&
             opt(key) == false ||
             (key == "skills" || key == "context_from") &&
             optJSONArray(key)?.length() == 0
     }
+}
 
 internal class ScheduledTargetChanged : ApiException("目标服务器或执行 Bot 已变化。草稿已保留，请重新核对目标。", 409)
 

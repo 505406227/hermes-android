@@ -181,4 +181,46 @@ class AnalyticsEnhancedTest {
         assertEquals("暂无", formatChatStatusBarChip(ChatStatusBarMetric.GENERATION_SPEED, emptyLive))
         assertFalse(formatChatStatusBarChip(ChatStatusBarMetric.CACHE_HIT_RATE, emptyLive).contains("0.0%"))
     }
+
+    @Test
+    fun partialMissingModelAmountsReturnNullInsteadOfUnderstatedTotals() {
+        val usageJson = JSONObject("""{"period_days":7}""")
+        val modelsJson =
+            JSONObject()
+                .put("period_days", 7)
+                .put(
+                    "models",
+                    org.json
+                        .JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("model", "claude-sonnet-4")
+                                .put("provider", "anthropic")
+                                .put("input_tokens", 1000)
+                                .put("output_tokens", 200)
+                                .put("estimated_cost", 1.00)
+                                .put("actual_cost", 0.80)
+                                .put("api_calls", 3),
+                        ).put(
+                            JSONObject()
+                                .put("model", "claude-opus-4")
+                                .put("provider", "anthropic")
+                                .put("input_tokens", 500)
+                                .put("output_tokens", 100),
+                        ),
+                )
+        val snap = projectEnhancedAnalytics(7, usageJson, modelsJson)
+        val provider = snap.providers.single()
+
+        assertEquals(1500L, snap.inputTokens)
+        assertEquals(300L, snap.outputTokens)
+        assertNull("Partial missing estimated cost must not report $1.00", snap.estimatedCostUsd)
+        assertNull("Partial missing actual cost must not report $0.80", snap.actualCostUsd)
+        assertNull("Partial missing api_calls must not report 3", snap.totalApiCalls)
+        assertNull("Provider partial missing estimated cost must be null", provider.estimatedCostUsd)
+        assertNull("Provider partial missing actual cost must be null", provider.actualCostUsd)
+        assertNull("Provider partial missing api_calls must be null", provider.apiCalls)
+        assertEquals("暂无", formatNullableUsdCost(snap.estimatedCostUsd))
+        assertEquals("暂无", formatNullableUsdCost(provider.estimatedCostUsd))
+    }
 }

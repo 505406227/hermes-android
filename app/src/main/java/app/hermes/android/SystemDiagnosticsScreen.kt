@@ -230,8 +230,8 @@ internal fun SystemDiagnosticsScreen(
     // High-impact service control confirmations
     if (confirmAction != null) {
         val action = confirmAction!!
-        val activeSessions = state.status?.activeSessions ?: 0
-        val activeAgents = state.status?.activeAgents ?: 0
+        val activeSessions = state.status?.activeSessions?.toString() ?: "未知"
+        val activeAgents = state.status?.activeAgents?.toString() ?: "未知"
         val title =
             when (action) {
                 "start" -> "确认启动 Hermes Gateway"
@@ -242,6 +242,9 @@ internal fun SystemDiagnosticsScreen(
             buildString {
                 appendLine("目标服务器：${state.serverLabel}（Profile: ${state.profileLabel}）")
                 appendLine("当前活跃会话：$activeSessions · 运行中任务：$activeAgents")
+                if (state.status == null) {
+                    appendLine("提示：未能获取实时状态，影响范围暂不可确认。")
+                }
                 appendLine()
                 when (action) {
                     "start" -> append("将启动该 Profile 的 Hermes Gateway 服务。")

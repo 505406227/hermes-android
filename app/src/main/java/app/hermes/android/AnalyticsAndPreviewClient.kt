@@ -1000,19 +1000,19 @@ internal fun projectEnhancedAnalytics(
     val input =
         usageTotals.optNonNegLong("total_input", "input_tokens")
             ?: totals.optNonNegLong("total_input", "input_tokens")
-            ?: sumNullableLongs(models.map { it.inputTokens })
+            ?: sumAllOrNullLongs(models.map { it.inputTokens })
     val output =
         usageTotals.optNonNegLong("total_output", "output_tokens")
             ?: totals.optNonNegLong("total_output", "output_tokens")
-            ?: sumNullableLongs(models.map { it.outputTokens })
+            ?: sumAllOrNullLongs(models.map { it.outputTokens })
     val cacheRead =
         usageTotals.optNonNegLong("total_cache_read", "cache_read_tokens")
             ?: totals.optNonNegLong("total_cache_read", "cache_read_tokens")
-            ?: sumNullableLongs(models.map { it.cacheReadTokens })
+            ?: sumAllOrNullLongs(models.map { it.cacheReadTokens })
     val reasoning =
         usageTotals.optNonNegLong("total_reasoning", "reasoning_tokens")
             ?: totals.optNonNegLong("total_reasoning", "reasoning_tokens")
-            ?: sumNullableLongs(models.map { it.reasoningTokens })
+            ?: sumAllOrNullLongs(models.map { it.reasoningTokens })
     val totalTokens =
         usageTotals.optNonNegLong("total_tokens")
             ?: totals.optNonNegLong("total_tokens")
@@ -1020,16 +1020,16 @@ internal fun projectEnhancedAnalytics(
     val estimatedCost =
         usageTotals.optNonNegDouble("total_estimated_cost", "estimated_cost_usd", "estimated_cost")
             ?: totals.optNonNegDouble("total_estimated_cost", "estimated_cost_usd", "estimated_cost")
-            ?: sumNullableDoubles(models.map { it.estimatedCostUsd })
+            ?: sumAllOrNullDoubles(models.map { it.estimatedCostUsd })
     val actualCost =
         usageTotals.optNonNegDouble("total_actual_cost", "actual_cost_usd", "actual_cost", "settled_cost", "settled_cost_usd")
             ?: totals.optNonNegDouble("total_actual_cost", "actual_cost_usd", "actual_cost", "settled_cost", "settled_cost_usd")
-            ?: sumNullableDoubles(models.map { it.actualCostUsd })
+            ?: sumAllOrNullDoubles(models.map { it.actualCostUsd })
     val sessions = usageTotals.optNonNegInt("total_sessions", "sessions") ?: totals.optNonNegInt("total_sessions", "sessions")
     val apiCalls =
         usageTotals.optNonNegLong("total_api_calls", "api_calls")
             ?: totals.optNonNegLong("total_api_calls", "api_calls")
-            ?: sumNullableLongs(models.map { it.apiCalls?.toLong() })
+            ?: sumAllOrNullLongs(models.map { it.apiCalls?.toLong() })
     val avgTps =
         usageTotals.optNonNegDouble("tokens_per_second", "avg_tokens_per_second", "generation_speed")
             ?: totals.optNonNegDouble("tokens_per_second", "avg_tokens_per_second", "generation_speed")
@@ -1092,13 +1092,13 @@ internal fun computeProviderUsageBreakdown(models: List<EnhancedModelUsage>): Li
     return models
         .groupBy { it.provider.ifBlank { "未标注提供商" } }
         .map { (provider, rows) ->
-            val input = sumNullableLongs(rows.map { it.inputTokens })
-            val output = sumNullableLongs(rows.map { it.outputTokens })
-            val cache = sumNullableLongs(rows.map { it.cacheReadTokens })
-            val reasoning = sumNullableLongs(rows.map { it.reasoningTokens })
-            val est = sumNullableDoubles(rows.map { it.estimatedCostUsd })
-            val act = sumNullableDoubles(rows.map { it.actualCostUsd })
-            val calls = sumNullableInts(rows.map { it.apiCalls })
+            val input = sumAllOrNullLongs(rows.map { it.inputTokens })
+            val output = sumAllOrNullLongs(rows.map { it.outputTokens })
+            val cache = sumAllOrNullLongs(rows.map { it.cacheReadTokens })
+            val reasoning = sumAllOrNullLongs(rows.map { it.reasoningTokens })
+            val est = sumAllOrNullDoubles(rows.map { it.estimatedCostUsd })
+            val act = sumAllOrNullDoubles(rows.map { it.actualCostUsd })
+            val calls = sumAllOrNullInts(rows.map { it.apiCalls })
             ProviderUsageBreakdown(
                 provider = provider,
                 inputTokens = input,
@@ -1151,17 +1151,17 @@ private fun JSONObject.optBooleanOrNull(key: String): Boolean? =
         else -> null
     }
 
-private fun sumNullableLongs(values: List<Long?>): Long? {
-    val nonNull = values.filterNotNull()
-    return if (nonNull.isEmpty()) null else nonNull.sum()
+private fun sumAllOrNullLongs(values: List<Long?>): Long? {
+    if (values.isEmpty() || values.any { it == null }) return null
+    return values.sumOf { it ?: 0L }
 }
 
-private fun sumNullableInts(values: List<Int?>): Int? {
-    val nonNull = values.filterNotNull()
-    return if (nonNull.isEmpty()) null else nonNull.sum()
+private fun sumAllOrNullInts(values: List<Int?>): Int? {
+    if (values.isEmpty() || values.any { it == null }) return null
+    return values.sumOf { it ?: 0 }
 }
 
-private fun sumNullableDoubles(values: List<Double?>): Double? {
-    val nonNull = values.filterNotNull().filter { it.isFinite() }
-    return if (nonNull.isEmpty()) null else nonNull.sum()
+private fun sumAllOrNullDoubles(values: List<Double?>): Double? {
+    if (values.isEmpty() || values.any { it == null || !it.isFinite() }) return null
+    return values.sumOf { it ?: 0.0 }
 }

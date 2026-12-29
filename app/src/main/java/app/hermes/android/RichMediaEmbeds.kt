@@ -626,10 +626,34 @@ internal class RichEmbedMetadataClient(
     private class Preview(
         val target: ServiceTarget,
         var metadata: RichEmbedMetadata? = null,
+        var activeReaders: Int = 0,
     )
 
     private val cacheLock = Any()
     private val cache = LinkedHashMap<Key, Preview>()
+
+    private fun pruneIdleEntriesLocked(): List<ServiceTarget> {
+        if (cache.size <= MAX_PREVIEW_CACHE_ENTRIES) return emptyList()
+        val removed = mutableListOf<ServiceTarget>()
+        val delayedIdle = mutableListOf<Key>()
+        val iterator = cache.entries.iterator()
+        while (cache.size > MAX_PREVIEW_CACHE_ENTRIES && iterator.hasNext()) {
+            val item = iterator.next()
+            if (item.value.activeReaders == 0) {
+                if (services.isServerDelayed(item.value.target)) {
+                    delayedIdle.add(item.key)
+                } else {
+                    removed.add(item.value.target)
+                    iterator.remove()
+                }
+            }
+        }
+        for (key in delayedIdle) {
+            if (cache.size <= MAX_PREVIEW_CACHE_ENTRIES) break
+            cache.remove(key)?.let { removed.add(it.target) }
+        }
+        return removed
+    }
 
     private fun previewTarget(descriptor: RichUrlEmbedDescriptor): ServiceTarget {
         val service =
@@ -688,13 +712,13 @@ internal class RichEmbedMetadataClient(
             RichEmbedUrlClassifier.isSafePublicHttpsUrl(targetUrl, allowLoopbackForTest = allowLoopbackForTest)
                 ?: return RichEmbedFetchResult.Blocked("预览地址不符合安全边界")
 
-        val entry =
+        val (entry, evictedOnInsert) =
             synchronized(cacheLock) {
-                cache.getOrPut(cacheKey) {
-                    if (cache.size >= 64) cache.remove(cache.keys.first())?.let { services.forget(it.target) }
-                    Preview(previewTarget(descriptor))
-                }
+                val resolved = cache.getOrPut(cacheKey) { Preview(previewTarget(descriptor)) }
+                resolved.activeReaders++
+                resolved to pruneIdleEntriesLocked()
             }
+        evictedOnInsert.forEach { services.forget(it) }
 
         fun allowed(): Boolean =
             grant?.current != false &&
@@ -702,13 +726,13 @@ internal class RichEmbedMetadataClient(
                 consentStore.canPreview(accountKey, descriptor, explicitOneShotConsent) &&
                 synchronized(cacheLock) { cache[cacheKey] === entry }
 
-        val cached = synchronized(cacheLock) { entry.metadata }
-        val decision = services.decision(listOf(entry.target), hasCache = cached != null)
-        if (cached != null && allowed() && (decision.useCache || decision.status == ServiceStatus.AVAILABLE)) {
-            return RichEmbedFetchResult.Loaded(cached)
-        }
-        val epoch = services.epochFor(entry.target)
         return try {
+            val cached = synchronized(cacheLock) { entry.metadata }
+            val decision = services.decision(listOf(entry.target), hasCache = cached != null)
+            if (cached != null && allowed() && (decision.useCache || decision.status == ServiceStatus.AVAILABLE)) {
+                return RichEmbedFetchResult.Loaded(cached)
+            }
+            val epoch = services.epochFor(entry.target)
             services.checks.preview(entry.target, manual) {
                 if (!allowed()) return@preview RichEmbedFetchResult.Blocked("预览授权已更改。")
                 val request =
@@ -753,6 +777,13 @@ internal class RichEmbedMetadataClient(
             RichEmbedFetchResult.Failed(deferred.message.orEmpty())
         } catch (error: IOException) {
             RichEmbedFetchResult.Failed(connectionProblem(transportIssue(error)))
+        } finally {
+            val evictedOnRelease =
+                synchronized(cacheLock) {
+                    entry.activeReaders = (entry.activeReaders - 1).coerceAtLeast(0)
+                    pruneIdleEntriesLocked()
+                }
+            evictedOnRelease.forEach { services.forget(it) }
         }
     }
 
@@ -784,6 +815,7 @@ internal class RichEmbedMetadataClient(
     }
 
     companion object {
+        private const val MAX_PREVIEW_CACHE_ENTRIES = 64
         private val defaultHttpClient: OkHttpClient by lazy { OkHttpClient() }
         private val metaTagRegex = Regex("""(?is)<meta\b([^>]+)>""")
         private val attrRegex = Regex("""([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")

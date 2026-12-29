@@ -66,7 +66,7 @@ internal fun ScheduledTask.toAdvancedOptions(): CronAdvancedOptionsInput {
         reasoningEffort = reasoningEffort?.trim()?.takeIf(String::isNotEmpty),
         repeat = repeat?.takeIf { it >= 1 },
         catchUp = catchUp,
-        graceMinutes = graceMinutes?.takeIf { it in 1..1440 },
+        graceMinutes = graceMinutes?.takeIf { it in 0..1440 },
         roomDeliveryTarget = normalizedDeliver?.takeIf { it.startsWith("room:", ignoreCase = true) },
     )
 }
@@ -235,11 +235,27 @@ internal fun ScheduledTaskEditor(
     var repeatLimitText by rememberEditorValue(draftSlot, originalId) {
         mutableStateOf(restored?.repeat ?: resolvedInitialAdvanced?.repeat?.toString().orEmpty())
     }
+    var repeatTouched by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(restored?.repeatTouched ?: false)
+    }
     var catchUpEnabled by rememberEditorValue(draftSlot, originalId) {
-        mutableStateOf(restored?.catchUp ?: resolvedInitialAdvanced?.catchUp ?: false)
+        mutableStateOf(
+            restored?.catchUp
+                ?: (resolvedInitialAdvanced?.catchUp == true || (resolvedInitialAdvanced?.graceMinutes ?: 0) > 0),
+        )
+    }
+    var catchUpUnlimited by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.catchUpUnlimited else resolvedInitialAdvanced?.catchUp == true)
+    }
+    var catchUpTouched by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(restored?.catchUpTouched ?: false)
     }
     var graceMinutes by rememberEditorValue(draftSlot, originalId) {
-        mutableIntStateOf(restored?.grace ?: resolvedInitialAdvanced?.graceMinutes ?: 60)
+        mutableIntStateOf(
+            restored?.grace?.takeIf { it in 1..1440 }
+                ?: resolvedInitialAdvanced?.graceMinutes?.takeIf { it in 1..1440 }
+                ?: 60,
+        )
     }
     val extDefaults = remember(originalId) { resolveCronExtendedFormDefaults(original) }
     var useRawSchedule by rememberEditorValue(draftSlot, originalId) {
@@ -285,8 +301,8 @@ internal fun ScheduledTaskEditor(
     var baseUrlText by rememberEditorValue(draftSlot, originalId) {
         mutableStateOf(if (restored != null) restored.baseUrl.orEmpty() else extDefaults.baseUrl)
     }
-    var attachToSessionText by rememberEditorValue(draftSlot, originalId) {
-        mutableStateOf(if (restored != null) restored.attachToSession.orEmpty() else extDefaults.attachToSession)
+    var attachToSession by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.attachToSession else extDefaults.attachToSession)
     }
     var wrapResponse by rememberEditorValue(draftSlot, originalId) {
         mutableStateOf(restored?.wrapResponse ?: extDefaults.wrapResponse)
@@ -304,7 +320,7 @@ internal fun ScheduledTaskEditor(
                 extDefaults.enabledToolsetsCsv.isNotBlank() ||
                 extDefaults.workdir.isNotBlank() ||
                 extDefaults.baseUrl.isNotBlank() ||
-                extDefaults.attachToSession.isNotBlank() ||
+                extDefaults.attachToSession != null ||
                 extDefaults.wrapResponseTouched,
         )
     }
@@ -349,7 +365,10 @@ internal fun ScheduledTaskEditor(
             timezone = selectedTimezone,
             phoneZone = deviceZone.id,
             repeat = repeatLimitText,
+            repeatTouched = repeatTouched,
             catchUp = catchUpEnabled,
+            catchUpUnlimited = catchUpUnlimited,
+            catchUpTouched = catchUpTouched,
             grace = graceMinutes,
             deliver = selectedDeliver,
             model = selectedModel,
@@ -368,7 +387,7 @@ internal fun ScheduledTaskEditor(
             failureDeliver = failureDeliverText.trim().takeIf(String::isNotEmpty),
             monitorScript = monitorScript.trim().takeIf(String::isNotEmpty),
             monitorUrl = monitorUrl.trim().takeIf(String::isNotEmpty),
-            attachToSession = attachToSessionText.trim().takeIf(String::isNotEmpty),
+            attachToSession = attachToSession,
         )
     var stale by remember(draftSlot) { mutableStateOf(false) }
     if (draftSlot != null) {
@@ -892,8 +911,14 @@ internal fun ScheduledTaskEditor(
                         }
                     }
 
-                    // Repeat count limit: only for recurring schedules (hidden for one-shot tasks)
-                    if (!preserveOriginal && kind != CronScheduleKind.ONCE) {
+                    // Repeat count limit: available for recurring schedules (visual and raw expressions).
+                    val activeIsRecurring =
+                        if (useRawSchedule) {
+                            effectiveScheduleIsRecurring(true, rawScheduleExpr, kind)
+                        } else {
+                            !preserveOriginal && kind != CronScheduleKind.ONCE
+                        }
+                    if (activeIsRecurring) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -907,14 +932,20 @@ internal fun ScheduledTaskEditor(
                                     label = "不限",
                                     selected = repeatLimitText.isBlank(),
                                     enabled = effectiveEditable,
-                                    onClick = { repeatLimitText = "" },
+                                    onClick = {
+                                        repeatLimitText = ""
+                                        repeatTouched = true
+                                    },
                                 )
                                 CRON_REPEAT_PRESETS.forEach { preset ->
                                     HermesFilterChip(
                                         label = "$preset 次",
                                         selected = repeatLimitText == preset.toString(),
                                         enabled = effectiveEditable,
-                                        onClick = { repeatLimitText = preset.toString() },
+                                        onClick = {
+                                            repeatLimitText = preset.toString()
+                                            repeatTouched = true
+                                        },
                                     )
                                 }
                             }
@@ -922,6 +953,7 @@ internal fun ScheduledTaskEditor(
                                 value = repeatLimitText,
                                 onValueChange = { raw ->
                                     repeatLimitText = raw.filter(Char::isDigit).take(4)
+                                    repeatTouched = true
                                     error = ""
                                 },
                                 enabled = effectiveEditable,
@@ -936,17 +968,27 @@ internal fun ScheduledTaskEditor(
                     }
 
                     // Native grace_minutes only applies to a recurring wall-clock expression.
-                    if (kind.usesCronClock) {
+                    val activeUsesCronClock = effectiveScheduleUsesCronClock(useRawSchedule, rawScheduleExpr, kind)
+                    if (activeUsesCronClock) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ProfileSettingSwitch(
                                 title = "错过时自动补跑",
-                                supporting = "仅在服务重启后补跑",
+                                supporting =
+                                    when {
+                                        catchUpEnabled && catchUpUnlimited -> "服务恢复后始终补跑已错过执行"
+                                        catchUpEnabled -> "仅在错过后 $graceMinutes 分钟内补跑"
+                                        else -> "不自动补跑已错过的执行"
+                                    },
                                 checked = catchUpEnabled,
                                 enabled = effectiveEditable,
-                                onCheckedChange = { catchUpEnabled = it },
+                                onCheckedChange = {
+                                    catchUpEnabled = it
+                                    catchUpTouched = true
+                                    if (!it) catchUpUnlimited = false
+                                },
                             )
                             if (catchUpEnabled) {
                                 Text("最晚补跑时间", fontSize = 12.sp, color = scheme.onSurfaceVariant)
@@ -954,15 +996,34 @@ internal fun ScheduledTaskEditor(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    CRON_GRACE_MINUTE_PRESETS.forEach { mins ->
+                                    val presets =
+                                        if (graceMinutes in CRON_GRACE_MINUTE_PRESETS) {
+                                            CRON_GRACE_MINUTE_PRESETS
+                                        } else {
+                                            (CRON_GRACE_MINUTE_PRESETS + graceMinutes).sorted()
+                                        }
+                                    presets.forEach { mins ->
                                         val label = if (mins >= 60 && mins % 60 == 0) "${mins / 60} 小时" else "$mins 分钟"
                                         HermesFilterChip(
                                             label = label,
-                                            selected = graceMinutes == mins,
+                                            selected = !catchUpUnlimited && graceMinutes == mins,
                                             enabled = effectiveEditable,
-                                            onClick = { graceMinutes = mins },
+                                            onClick = {
+                                                catchUpUnlimited = false
+                                                graceMinutes = mins
+                                                catchUpTouched = true
+                                            },
                                         )
                                     }
+                                    HermesFilterChip(
+                                        label = "不限时间",
+                                        selected = catchUpUnlimited,
+                                        enabled = effectiveEditable,
+                                        onClick = {
+                                            catchUpUnlimited = true
+                                            catchUpTouched = true
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -1038,7 +1099,7 @@ internal fun ScheduledTaskEditor(
                                 if (enabledToolsetsCsv.isNotBlank()) add("指定工具集")
                                 if (workdirText.isNotBlank()) add("指定目录")
                                 if (baseUrlText.isNotBlank()) add("自定义地址")
-                                if (attachToSessionText.isNotBlank()) add("已关联会话")
+                                if (attachToSession != null) add(if (attachToSession == true) "附加到会话" else "不附加会话")
                                 if (wrapResponseTouched) add(if (wrapResponse) "包裹回复" else "不包裹回复")
                             }.joinToString(" · ")
                         Row(
@@ -1155,18 +1216,25 @@ internal fun ScheduledTaskEditor(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(16.dp),
                                 )
-                                OutlinedTextField(
-                                    value = attachToSessionText,
-                                    onValueChange = {
-                                        attachToSessionText = it
-                                        error = ""
-                                    },
-                                    enabled = effectiveEditable,
-                                    singleLine = true,
-                                    label = { Text("附加到会话") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("附加到会话", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        listOf(null to "默认", true to "开启", false to "关闭").forEach { (value, label) ->
+                                            HermesFilterChip(
+                                                label = label,
+                                                selected = attachToSession == value,
+                                                enabled = effectiveEditable,
+                                                onClick = {
+                                                    attachToSession = value
+                                                    error = ""
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                                 ProfileSettingSwitch(
                                     title = "包裹回复头部与页脚",
                                     supporting = "覆盖服务端默认回复包裹设置",
@@ -1187,14 +1255,17 @@ internal fun ScheduledTaskEditor(
         if (original == null && pausedOption != null) {
             PausedCronPicker(pausedOption, pausedInstall, effectiveEditable && !stale) { pausedInstall = it }
         }
+        val failureBlocksPaused =
+            failureDeliverText.isNotBlank() &&
+                !(pausedInstall != null && allowEdit && isExplicitLocalCronDeliver(failureDeliverText))
         val hasPutOnlyFollowUp =
             original == null &&
                 (
                     (showReasoningEffort && !selectedReasoningEffort.isNullOrBlank()) ||
-                        failureDeliverText.isNotBlank() ||
+                        failureBlocksPaused ||
                         monitorScript.isNotBlank() ||
                         monitorUrl.isNotBlank() ||
-                        attachToSessionText.isNotBlank()
+                        attachToSession != null
                 )
         if (hasPutOnlyFollowUp) {
             SettingsNoticeCard(
@@ -1238,30 +1309,49 @@ internal fun ScheduledTaskEditor(
                         timezone = selectedTimezone,
                         deliver = normalizedSelectedDeliver,
                     )
-                val repeatVal =
-                    if (!preserveOriginal && kind != CronScheduleKind.ONCE && repeatLimitText.isNotBlank()) {
-                        repeatLimitText.toIntOrNull()?.takeIf { it > 0 } ?: run {
-                            error = "至少执行一次"
-                            return@HermesButton
-                        }
+                val schedulePreservedUnedited =
+                    original != null && preserveOriginal && !scheduleVisualEdited && !useRawSchedule
+                val activeIsRecurring =
+                    if (useRawSchedule) {
+                        effectiveScheduleIsRecurring(true, rawScheduleExpr, kind)
                     } else {
-                        null
+                        !preserveOriginal && kind != CronScheduleKind.ONCE
                     }
+                if (activeIsRecurring &&
+                    repeatTouched &&
+                    repeatLimitText.isNotBlank() &&
+                    repeatLimitText.toIntOrNull()?.takeIf { it > 0 } == null
+                ) {
+                    error = "至少执行一次"
+                    return@HermesButton
+                }
+                val (repeatVal, clearRepeat) =
+                    resolveEditorRepeatField(
+                        original = resolvedInitialAdvanced,
+                        preserveUnedited = schedulePreservedUnedited,
+                        isRecurring = activeIsRecurring,
+                        repeatTouched = repeatTouched,
+                        repeatLimitText = repeatLimitText,
+                    )
+                val activeUsesCronClock = effectiveScheduleUsesCronClock(useRawSchedule, rawScheduleExpr, kind)
+                val (resolvedCatchUp, resolvedGrace) =
+                    resolveEditorCatchUpFields(
+                        original = resolvedInitialAdvanced,
+                        preserveUnedited = schedulePreservedUnedited,
+                        usesCronClock = activeUsesCronClock,
+                        catchUpEnabled = catchUpEnabled,
+                        catchUpUnlimited = catchUpUnlimited,
+                        catchUpTouched = catchUpTouched,
+                        graceMinutes = graceMinutes,
+                    )
                 val advanced =
                     CronAdvancedOptionsInput(
                         model = selectedModel?.trim()?.takeIf(String::isNotEmpty),
                         provider = selectedProvider?.trim()?.takeIf(String::isNotEmpty),
                         reasoningEffort = if (showReasoningEffort) selectedReasoningEffort else null,
                         repeat = repeatVal,
-                        catchUp =
-                            if (kind.usesCronClock &&
-                                (catchUpEnabled || resolvedInitialAdvanced?.catchUp == true)
-                            ) {
-                                catchUpEnabled
-                            } else {
-                                null
-                            },
-                        graceMinutes = if (kind.usesCronClock && catchUpEnabled) graceMinutes else null,
+                        catchUp = resolvedCatchUp,
+                        graceMinutes = resolvedGrace,
                         roomDeliveryTarget =
                             normalizedSelectedDeliver?.takeIf { it.startsWith("room:", ignoreCase = true) },
                     )
@@ -1283,7 +1373,7 @@ internal fun ScheduledTaskEditor(
                         baseUrlText = baseUrlText,
                         enabledToolsetsCsv = enabledToolsetsCsv,
                         workdirText = workdirText,
-                        attachToSessionText = attachToSessionText,
+                        attachToSession = attachToSession,
                         wrapResponse = wrapResponse,
                         wrapResponseTouched = wrapResponseTouched,
                     )
@@ -1304,6 +1394,7 @@ internal fun ScheduledTaskEditor(
                             allowReasoningEffortWrite = showReasoningEffort,
                             extendedOptions = extended,
                             replacePreservedSchedule = !useRawSchedule && scheduleVisualEdited,
+                            clearRepeat = clearRepeat,
                         )
                     } catch (e: IllegalArgumentException) {
                         error = e.message.orEmpty()
@@ -1640,7 +1731,7 @@ private data class CronExtendedFormDefaults(
     val enabledToolsetsCsv: String = "",
     val workdir: String = "",
     val baseUrl: String = "",
-    val attachToSession: String = "",
+    val attachToSession: Boolean? = null,
     val wrapResponse: Boolean = false,
     val wrapResponseTouched: Boolean = false,
 )
@@ -1659,7 +1750,7 @@ private fun resolveCronExtendedFormDefaults(original: ScheduledTask?): CronExten
         enabledToolsetsCsv = original.enabledToolsets?.joinToString(", ").orEmpty(),
         workdir = original.workdir.orEmpty(),
         baseUrl = original.baseUrl.orEmpty(),
-        attachToSession = original.attachToSession.orEmpty(),
+        attachToSession = original.attachToSession,
         wrapResponse = original.wrapResponse == true,
         wrapResponseTouched = original.wrapResponse != null,
     )
@@ -1680,7 +1771,7 @@ private fun buildCronExtendedFieldsInput(
     baseUrlText: String,
     enabledToolsetsCsv: String,
     workdirText: String,
-    attachToSessionText: String,
+    attachToSession: Boolean?,
     wrapResponse: Boolean,
     wrapResponseTouched: Boolean,
 ): CronExtendedFieldsInput {
@@ -1700,7 +1791,45 @@ private fun buildCronExtendedFieldsInput(
         baseUrl = baseUrlText.takeIf { it.isNotBlank() || original != null && original.baseUrl != null },
         enabledToolsets = parsedToolsets.takeIf { it.isNotEmpty() || original != null && original.enabledToolsets != null },
         workdir = workdirText.takeIf { it.isNotBlank() || original != null && original.workdir != null },
-        attachToSession = attachToSessionText.takeIf { it.isNotBlank() || original != null && original.attachToSession != null },
+        attachToSession = attachToSession,
         wrapResponse = if (wrapResponseTouched) wrapResponse else null,
+    )
+}
+
+internal fun resolveEditorRepeatField(
+    original: CronAdvancedOptionsInput?,
+    preserveUnedited: Boolean,
+    isRecurring: Boolean,
+    repeatTouched: Boolean,
+    repeatLimitText: String,
+): Pair<Int?, Boolean> {
+    if (preserveUnedited) return original?.repeat to false
+    if (!isRecurring) return (if (original == null) null else original.repeat) to false
+    if (!repeatTouched && original != null) return original.repeat to false
+    return if (repeatLimitText.isBlank()) {
+        null to (original?.repeat != null)
+    } else {
+        repeatLimitText.toIntOrNull()?.takeIf { it > 0 } to false
+    }
+}
+
+internal fun resolveEditorCatchUpFields(
+    original: CronAdvancedOptionsInput?,
+    preserveUnedited: Boolean,
+    usesCronClock: Boolean,
+    catchUpEnabled: Boolean,
+    catchUpUnlimited: Boolean,
+    catchUpTouched: Boolean,
+    graceMinutes: Int,
+    creating: Boolean = original == null,
+): Pair<Boolean?, Int?> {
+    if (preserveUnedited) return original?.catchUp to original?.graceMinutes
+    if (!usesCronClock) return if (creating) null to null else original?.catchUp to original?.graceMinutes
+    if (!catchUpTouched && !creating && original != null) return original.catchUp to original.graceMinutes
+    return resolveCronCatchUpAndGrace(
+        usesCronClock = true,
+        catchUpEnabled = catchUpEnabled,
+        catchUpUnlimited = catchUpUnlimited,
+        graceMinutes = graceMinutes,
     )
 }

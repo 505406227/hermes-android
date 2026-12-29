@@ -70,6 +70,8 @@ class ScheduledTaskRecoveryTest {
                         .put("prompt", "Check cluster health")
                         .put("schedule", "0 9 * * *")
                         .put("deliver", "local")
+                        .put("catch_up", false)
+                        .put("grace_minutes", 0)
                         .put("jitter_seconds", 30)
 
                 val failure = runCatching { client.create(payload) }.exceptionOrNull()
@@ -253,19 +255,28 @@ class ScheduledTaskRecoveryTest {
         assertTrue(reopened.pendingActionsForProfiles(setOf("lily")).isEmpty())
         assertEquals(1, reopened.pendingActionsForProfiles(setOf("rose", "lily")).size)
 
-        // Unchanged server state keeps lock active; running or advanced last_run_at confirms read-only.
+        // Unchanged server state or missing fields keep lock active; explicit execution id or advanced last_run_at confirms read-only.
         assertFalse(pending.isConfirmedBy(task))
-        assertTrue(pending.isConfirmedBy(task.copy(liveRunning = true)))
+        assertFalse(pending.isConfirmedBy(task.copy(liveRunning = true)))
+        assertFalse(pending.isConfirmedBy(task.copy(last = "")))
+        assertFalse(pending.isConfirmedBy(task.copy(state = "completed", hasExplicitState = false)))
+        assertTrue(pending.isConfirmedBy(task.copy(liveRunning = true, liveExecutionId = "exec-1")))
         assertTrue(pending.isConfirmedBy(task.copy(last = "2026-12-23T09:05:00Z")))
         assertTrue(pending.isConfirmedBy(task.copy(state = "completed", enabled = false)))
 
-        // Pause / Resume confirmation semantics.
+        // Pause / Resume / Cancel confirmation semantics require explicit server fields.
         val pausePending = pending.copy(operation = ScheduledOperation.PAUSE)
         assertFalse(pausePending.isConfirmedBy(task))
+        assertFalse(pausePending.isConfirmedBy(task.copy(enabled = false, state = "paused", hasExplicitState = false)))
+        assertFalse(pausePending.isConfirmedBy(task.copy(enabled = false, state = "paused", hasExplicitEnabled = false)))
         assertTrue(pausePending.isConfirmedBy(task.copy(enabled = false, state = "paused")))
         val resumePending = pending.copy(operation = ScheduledOperation.RESUME)
         assertFalse(resumePending.isConfirmedBy(task.copy(enabled = false, state = "paused")))
+        assertFalse(resumePending.isConfirmedBy(task.copy(hasExplicitState = false)))
         assertTrue(resumePending.isConfirmedBy(task))
+        val cancelPending = pending.copy(operation = ScheduledOperation.CANCEL)
+        assertFalse(cancelPending.isConfirmedBy(task.copy(liveRunning = null, state = "", hasExplicitState = false)))
+        assertTrue(cancelPending.isConfirmedBy(task.copy(liveRunning = false)))
 
         // Explicit unlock clears the local lock without mutating server state.
         assertTrue(reopened.clearPendingAction("rose", jobId))
@@ -385,6 +396,7 @@ class ScheduledTaskRecoveryTest {
                         schedule = CronScheduleInput(CronScheduleKind.DAILY, hour = 8, minute = 0),
                         deliver = "local",
                     ),
+                advancedOptions = CronAdvancedOptionsInput(catchUp = false, graceMinutes = 0),
                 extendedOptions =
                     CronExtendedFieldsInput(
                         script = "df -h",
@@ -545,4 +557,117 @@ class ScheduledTaskRecoveryTest {
                 assertEquals(0, server.requestCount)
             }
         }
+
+    @Test
+    fun legacyStringAttachToSessionDraftLoadsWithoutClassCastException() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val legacyJson =
+            JSONObject()
+                .put("version", 1)
+                .put("revision", UUID.randomUUID().toString())
+                .put("draftId", UUID.randomUUID().toString())
+                .put("submitted", false)
+                .put("target", "rose")
+                .put("title", "Legacy Draft")
+                .put("prompt", "Check logs")
+                .put("kind", CronScheduleKind.DAILY.name)
+                .put("date", LocalDate.of(2026, 12, 24).toString())
+                .put("time", LocalTime.of(9, 0).toString())
+                .put("weekdays", "1")
+                .put("day", 1)
+                .put("interval", 30)
+                .put("unit", CronIntervalUnit.MINUTES.name)
+                .put("repeat", "")
+                .put("catchUp", false)
+                .put("grace", 60)
+                .put("attachToSession", "legacy-session-id")
+                .toString()
+        prefs.edit().putString("draft:rose:false:blank", legacyJson).commit()
+
+        val reopened = ScheduledDraftStore(prefs).open("rose", overview = false, initialPrompt = null)
+        assertFalse(reopened.invalid)
+        assertEquals("Legacy Draft", reopened.draft?.title)
+        assertNull(reopened.draft?.attachToSession)
+    }
+
+    @Test
+    fun draftRoundTripsCatchUpUnlimitedAndCatchUpOffFlagsAndProducesExpectedPayload() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val store = ScheduledDraftStore(prefs)
+        val original =
+            ScheduledTask.decode(
+                jobJson("rose", enabled = true, state = "scheduled")
+                    .put("catch_up", false)
+                    .put("grace_minutes", 15),
+            )
+        val origAdv = resolveCronEditorInitialAdvancedOptions(original, null)
+        val input = CronTaskWriteInput(name = original.name, prompt = original.prompt, schedule = null, deliver = "local")
+
+        // 1. Draft saved after selecting "不限时间" restores catchUpUnlimited=true, catchUpTouched=true.
+        val unlimitedSlot = store.open("rose", overview = false, initialPrompt = null)
+        val unlimitedDraft =
+            ScheduledDraft(
+                target = "rose",
+                title = original.name,
+                prompt = original.prompt,
+                kind = CronScheduleKind.DAILY,
+                date = LocalDate.of(2026, 12, 24),
+                time = LocalTime.of(9, 0),
+                catchUp = true,
+                catchUpUnlimited = true,
+                catchUpTouched = true,
+                grace = 15,
+            )
+        assertTrue(unlimitedSlot.edit(unlimitedDraft))
+        val restoredUnlimited = requireNotNull(ScheduledDraftStore(prefs).open("rose", overview = false, initialPrompt = null).draft)
+        assertTrue(restoredUnlimited.catchUp)
+        assertTrue(restoredUnlimited.catchUpUnlimited)
+        assertTrue(restoredUnlimited.catchUpTouched)
+        val (uCatchUp, uGrace) =
+            resolveEditorCatchUpFields(
+                original = origAdv,
+                preserveUnedited = false,
+                usesCronClock = true,
+                catchUpEnabled = restoredUnlimited.catchUp,
+                catchUpUnlimited = restoredUnlimited.catchUpUnlimited,
+                catchUpTouched = restoredUnlimited.catchUpTouched,
+                graceMinutes = restoredUnlimited.grace,
+            )
+        val unlimitedPayload =
+            buildCronTaskPayload(
+                original = original,
+                input = input,
+                advancedOptions = origAdv?.copy(catchUp = uCatchUp, graceMinutes = uGrace),
+                originalAdvancedOptions = origAdv,
+            )
+        assertEquals(true, unlimitedPayload.getBoolean("catch_up"))
+        assertTrue(unlimitedPayload.has("grace_minutes") && unlimitedPayload.isNull("grace_minutes"))
+
+        // 2. Draft saved after turning catch-up OFF restores catchUp=false, catchUpTouched=true and clears grace_minutes.
+        val offSlot = ScheduledDraftStore(prefs).open("rose", overview = false, initialPrompt = null)
+        assertTrue(offSlot.edit(unlimitedDraft.copy(catchUp = false, catchUpUnlimited = false, catchUpTouched = true)))
+        val restoredOff = requireNotNull(ScheduledDraftStore(prefs).open("rose", overview = false, initialPrompt = null).draft)
+        assertFalse(restoredOff.catchUp)
+        assertFalse(restoredOff.catchUpUnlimited)
+        assertTrue(restoredOff.catchUpTouched)
+        val (oCatchUp, oGrace) =
+            resolveEditorCatchUpFields(
+                original = origAdv,
+                preserveUnedited = false,
+                usesCronClock = true,
+                catchUpEnabled = restoredOff.catchUp,
+                catchUpUnlimited = restoredOff.catchUpUnlimited,
+                catchUpTouched = restoredOff.catchUpTouched,
+                graceMinutes = restoredOff.grace,
+            )
+        val offPayload =
+            buildCronTaskPayload(
+                original = original,
+                input = input,
+                advancedOptions = origAdv?.copy(catchUp = oCatchUp, graceMinutes = oGrace),
+                originalAdvancedOptions = origAdv,
+            )
+        assertEquals(false, offPayload.getBoolean("catch_up"))
+        assertEquals(0, offPayload.getInt("grace_minutes"))
+    }
 }

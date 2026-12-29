@@ -53,7 +53,7 @@ internal data class CronExtendedFieldsInput(
     val baseUrl: String? = null,
     val enabledToolsets: List<String>? = null,
     val workdir: String? = null,
-    val attachToSession: String? = null,
+    val attachToSession: Boolean? = null,
     val wrapResponse: Boolean? = null,
 )
 
@@ -99,6 +99,9 @@ internal data class ScheduledTask(
     val timezone: String? = null,
     val deliver: String? = null,
     val liveRunning: Boolean? = null,
+    val liveExecutionId: String? = null,
+    val hasExplicitEnabled: Boolean = true,
+    val hasExplicitState: Boolean = state.isNotBlank(),
     val model: String? = null,
     val provider: String? = null,
     val reasoningEffort: String? = null,
@@ -118,7 +121,7 @@ internal data class ScheduledTask(
     val originSummary: String? = null,
     val enabledToolsets: List<String>? = null,
     val workdir: String? = null,
-    val attachToSession: String? = null,
+    val attachToSession: Boolean? = null,
     val failureDeliver: String? = null,
     val jitterSeconds: Int? = null,
     val wrapResponse: Boolean? = null,
@@ -127,6 +130,8 @@ internal data class ScheduledTask(
 ) {
     val paused get() = state == "paused"
     val isRunning get() = state.equals("running", ignoreCase = true) || liveRunning == true
+    val hasActiveLiveExecution get() = liveRunning == true && !liveExecutionId.isNullOrBlank()
+    val canCancelLiveExecution get() = isRunning && !liveExecutionId.isNullOrBlank()
     val terminal get() = state == "completed" || state == "error"
     val canResumeError get() = state == "error" && (schedule.kind == "cron" || schedule.kind == "interval")
     val stateLabel get() =
@@ -140,16 +145,22 @@ internal data class ScheduledTask(
         }
 
     companion object {
-        private fun decodeLiveRunning(json: JSONObject): Boolean? {
-            if (!json.has("live_execution")) return null
-            if (json.isNull("live_execution")) return false
-            val live = json.optJSONObject("live_execution") ?: return null
+        private fun decodeLiveExecution(json: JSONObject): Pair<Boolean?, String?> {
+            if (!json.has("live_execution")) return null to null
+            if (json.isNull("live_execution")) return false to null
+            val live = json.optJSONObject("live_execution") ?: return null to null
             val status = live.text("status").trim().lowercase()
-            return if (status.isEmpty()) {
-                live.length() > 0
-            } else {
-                status in setOf("running", "claimed")
-            }
+            val running =
+                if (status.isEmpty()) {
+                    live.length() > 0
+                } else {
+                    status in setOf("running", "claimed")
+                }
+            val execId =
+                (live.opt("id") as? String)?.trim()?.takeIf {
+                    it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl)
+                }
+            return running to execId
         }
 
         private fun decodeDeliver(json: JSONObject): String? {
@@ -250,7 +261,7 @@ internal data class ScheduledTask(
                 (json.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
             val repeat = decodeRepeat(json)
             val catchUp = json.opt("catch_up") as? Boolean
-            val graceMinutes = json.nativeInteger("grace_minutes")?.takeIf { it in 1L..1440L }?.toInt()
+            val graceMinutes = json.nativeInteger("grace_minutes")?.takeIf { it in 0L..1440L }?.toInt()
             val jitterSeconds = json.nativeInteger("jitter_seconds")?.takeIf { it in 0L..86_400L }?.toInt()
             val skills = decodeStringList(json, "skills")
             val skill = (json.opt("skill") as? String)?.trim()?.takeIf(String::isNotEmpty)
@@ -265,6 +276,9 @@ internal data class ScheduledTask(
                             .ifEmpty { null }
                     else -> null
                 }
+            val (liveRunning, liveExecutionId) = decodeLiveExecution(json)
+            val hasExplicitEnabled = json.has("enabled") && json.opt("enabled") is Boolean
+            val hasExplicitState = json.has("state") && (json.opt("state") as? String)?.isNotBlank() == true
             return ScheduledTask(
                 id = id,
                 name = json.getString("name"),
@@ -280,7 +294,10 @@ internal data class ScheduledTask(
                 profile = json.text("profile").ifEmpty { null },
                 timezone = json.text("timezone").ifEmpty { json.optJSONObject("schedule")?.text("timezone").orEmpty() }.ifEmpty { null },
                 deliver = decodeDeliver(json),
-                liveRunning = decodeLiveRunning(json),
+                liveRunning = liveRunning,
+                liveExecutionId = liveExecutionId,
+                hasExplicitEnabled = hasExplicitEnabled,
+                hasExplicitState = hasExplicitState,
                 model = model,
                 provider = provider,
                 reasoningEffort = reasoningEffort,
@@ -299,7 +316,7 @@ internal data class ScheduledTask(
                 originSummary = decodeOriginSummary(json),
                 enabledToolsets = decodeOptionalStringList(json, "enabled_toolsets"),
                 workdir = (json.opt("workdir") as? String)?.trim()?.takeIf(String::isNotEmpty),
-                attachToSession = (json.opt("attach_to_session") as? String)?.trim()?.takeIf(String::isNotEmpty),
+                attachToSession = json.opt("attach_to_session") as? Boolean,
                 failureDeliver = (json.opt("failure_deliver") as? String)?.trim()?.takeIf(String::isNotEmpty),
                 jitterSeconds = jitterSeconds,
                 wrapResponse = json.opt("wrap_response") as? Boolean,

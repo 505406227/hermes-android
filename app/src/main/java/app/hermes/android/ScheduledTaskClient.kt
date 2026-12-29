@@ -109,6 +109,10 @@ internal class ScheduledJobMissingException(
     message: String = "此 Bot 的任务列表中已找不到该任务",
 ) : ApiException(message, 404)
 
+internal class ScheduledTaskPausedException(
+    message: String = "该任务当前已暂停，请先确认启用后再立即执行",
+) : ApiException(message, 409, maybeAccepted = false)
+
 internal data class CronCreateWithReasoningResult(
     val task: ScheduledTask,
     val reasoningApplied: Boolean,
@@ -312,7 +316,7 @@ internal class ScheduledTaskClient(
         }
         if (fields.has("grace_minutes") && !fields.isNull("grace_minutes")) {
             val grace = fields.nativeInteger("grace_minutes") ?: throw IllegalArgumentException("补跑宽限分钟数必须为整数")
-            require(grace in 1L..1440L) { "补跑宽限分钟数须在 1 至 1440 之间" }
+            require(grace in 0L..1440L) { "补跑宽限分钟数须在 0 至 1440 之间" }
         }
         if (fields.has("jitter_seconds") && !fields.isNull("jitter_seconds")) {
             val jitter = fields.nativeInteger("jitter_seconds") ?: throw IllegalArgumentException("随机抖动秒数必须为整数")
@@ -368,7 +372,10 @@ internal class ScheduledTaskClient(
                 }
             }
         }
-        for (textKey in listOf("skill", "workdir", "attach_to_session", "interpreter", "paused_reason")) {
+        if (fields.has("attach_to_session") && !fields.isNull("attach_to_session")) {
+            require(fields.opt("attach_to_session") is Boolean) { "attach_to_session 必须为布尔值" }
+        }
+        for (textKey in listOf("skill", "workdir", "interpreter", "paused_reason")) {
             if (fields.has(textKey) && !fields.isNull(textKey)) {
                 val text = (fields.opt(textKey) as? String)?.trim().orEmpty()
                 require(text.isNotEmpty() && text.length <= 1024 && text.none(Char::isISOControl)) { "$textKey 格式无效" }
@@ -453,7 +460,19 @@ internal class ScheduledTaskClient(
         }
         val rows = listForOwner(guarded = true)
         val job = rows.singleOrNull { it.pausedDraft?.id == ticket.draft } ?: throw ScheduledTargetChanged()
-        if (job.id != ticket.jobId || job.deliver != deliver || rows.any { it.id != job.id && it.name.equals(job.id, ignoreCase = true) }) {
+        val expectedFailure =
+            normalizeCronDeliverSelection(expected.failureDeliver)?.let {
+                if (isExplicitLocalCronDeliver(it)) CRON_DELIVER_LOCAL else it
+            }
+        val actualFailure =
+            normalizeCronDeliverSelection(job.failureDeliver)?.let {
+                if (isExplicitLocalCronDeliver(it)) CRON_DELIVER_LOCAL else it
+            }
+        if (job.id != ticket.jobId ||
+            job.deliver != deliver ||
+            actualFailure != expectedFailure ||
+            rows.any { it.id != job.id && it.name.equals(job.id, ignoreCase = true) }
+        ) {
             throw ScheduledTargetChanged()
         }
         if (pausedTarget(ticket.draft).installId != ticket.install) throw ScheduledTargetChanged()
@@ -504,7 +523,14 @@ internal class ScheduledTaskClient(
                 postFields.put(key, validated.get(key))
             }
         }
-        if (followUpFields.length() > 0) {
+        val allowLocalFailureFollowUp =
+            paused != null &&
+                allowItemWrites &&
+                followUpFields.length() == 1 &&
+                followUpFields.has("failure_deliver") &&
+                !followUpFields.isNull("failure_deliver") &&
+                isExplicitLocalCronDeliver(followUpFields.opt("failure_deliver") as? String)
+        if (followUpFields.length() > 0 && !allowLocalFailureFollowUp) {
             if (paused != null) {
                 throw ApiException("暂存草稿暂不支持高级监控或思考等级字段", 400)
             }
@@ -539,6 +565,27 @@ internal class ScheduledTaskClient(
             }
         verifyReturnedDeliver(requestedDeliver, created)
         listedIds = listedIds + created.id
+        if (allowLocalFailureFollowUp) {
+            try {
+                editDirect(created.id, followUpFields)
+                val readback =
+                    listForOwner(guarded = true).singleOrNull { it.id == created.id }
+                        ?: throw ApiException("暂存草稿已保存，但未能读回核实失败投递设置", 502, maybeAccepted = true)
+                if (!readback.paused || readback.enabled || !isExplicitLocalCronDeliver(readback.failureDeliver)) {
+                    throw ApiException("暂存草稿已保存，但失败投递设置或暂停状态不符，请先核对任务", 502, maybeAccepted = true)
+                }
+                return readback
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiException) {
+                throw ScheduledCreateRetryForbidden(
+                    code = error.httpCode,
+                    savedId = created.id,
+                    followUpFailed = true,
+                    failedFields = listOf("failure_deliver"),
+                )
+            }
+        }
         if (paused == null && followUpFields.length() > 0 && allowItemWrites) {
             return try {
                 editDirect(created.id, followUpFields)
@@ -673,11 +720,18 @@ internal class ScheduledTaskClient(
 
     private fun rejectSingleItemWrite(): Nothing = throw ApiException(CRON_ITEM_WRITE_RESTRICTED_NOTICE, 403)
 
-    private suspend fun writableJob(id: String): HttpUrl {
+    private suspend fun writableTask(
+        id: String,
+        guarded: Boolean = writeGuard != null,
+    ): Pair<HttpUrl, ScheduledTask> {
         checkProfile()
         if (!allowItemWrites) rejectSingleItemWrite()
-        return listedJob(id, refresh = true)
+        val url = job(id)
+        val live = listForOwner(guarded = guarded).firstOrNull { it.id == id } ?: throw ScheduledJobMissingException()
+        return url to live
     }
+
+    private suspend fun writableJob(id: String): HttpUrl = writableTask(id).first
 
     suspend fun edit(
         id: String,
@@ -693,7 +747,8 @@ internal class ScheduledTaskClient(
             } else {
                 null
             }
-        val hasFailureDeliverUpdate = validated.has("failure_deliver") && !validated.isNull("failure_deliver")
+        val hasFailureDeliverKey = validated.has("failure_deliver")
+        val hasFailureDeliverUpdate = hasFailureDeliverKey && !validated.isNull("failure_deliver")
         val requestedFailureDeliver =
             if (hasFailureDeliverUpdate) {
                 normalizeCronDeliverSelection(validated.opt("failure_deliver") as? String)
@@ -706,10 +761,40 @@ internal class ScheduledTaskClient(
         if (requestedFailureDeliver != null && requestedFailureDeliver.startsWith("room:", ignoreCase = true)) {
             ensureDeliverTargetAllowed(requestedFailureDeliver)
         }
-        val url = writableJob(id)
+        val (url, beforeTask) = writableTask(id)
+        val safePausedFailureEdit =
+            beforeTask.pausedDraft != null &&
+                beforeTask.paused &&
+                !beforeTask.enabled &&
+                activation != null &&
+                validated.length() == 1 &&
+                hasFailureDeliverKey &&
+                (validated.isNull("failure_deliver") || isExplicitLocalCronDeliver(requestedFailureDeliver))
+        val preValidatedTicket =
+            if (safePausedFailureEdit) {
+                activation.requireMatchingTicket(this, beforeTask)
+            } else {
+                null
+            }
         val updated = request(url, "PUT", JSONObject().put("updates", validated)) { checkedJob(JSONObject(it), id) }
         if (hasDeliverUpdate) {
             verifyReturnedDeliver(requestedDeliver, updated)
+        }
+        if (safePausedFailureEdit) {
+            val readback =
+                listForOwner(guarded = true).singleOrNull { it.id == id }
+                    ?: throw ApiException("编辑后未能读回暂停任务，请刷新核对", 502, maybeAccepted = true)
+            val failureMatches =
+                if (validated.isNull("failure_deliver")) {
+                    readback.failureDeliver == null
+                } else {
+                    isExplicitLocalCronDeliver(readback.failureDeliver)
+                }
+            if (!failureMatches || !readback.paused || readback.enabled) {
+                throw ApiException("暂停任务的失败投递或状态与预期不符，请刷新核对", 502, maybeAccepted = true)
+            }
+            activation.updateSafePausedEdit(this, beforeTask, readback, preValidatedTicket)
+            return readback
         }
         return updated
     }
@@ -742,9 +827,13 @@ internal class ScheduledTaskClient(
     suspend fun act(
         id: String,
         action: TaskAction,
+        allowPausedTrigger: Boolean = false,
     ): ScheduledTask {
-        val url = writableJob(id).newBuilder().addPathSegment(action.path).build()
-        return request(url, "POST") { checkedJob(JSONObject(it), id) }
+        val (url, liveJob) = writableTask(id)
+        if (action == TaskAction.TRIGGER && (liveJob.paused || !liveJob.scheduleEnabled) && !allowPausedTrigger) {
+            throw ScheduledTaskPausedException()
+        }
+        return request(url.newBuilder().addPathSegment(action.path).build(), "POST") { checkedJob(JSONObject(it), id) }
     }
 
     /**
@@ -752,18 +841,36 @@ internal class ScheduledTaskClient(
      * When enabled, refreshes the target Bot's job list before sending `POST /api/cron/jobs/{id}/cancel?profile=...`
      * and validates exact `job_id == id` and Boolean `cancelled` without ever auto-retrying on uncertainty.
      */
-    suspend fun cancelRun(id: String): CronCancelOutcome {
+    suspend fun cancelRun(
+        id: String,
+        expectedExecutionId: String? = null,
+    ): CronCancelOutcome {
         checkProfile()
         if (!allowItemWrites) return CronCancelOutcome.Rejected(CRON_ITEM_WRITE_RESTRICTED_NOTICE)
-        val url =
+        val targetRunId =
+            if (expectedExecutionId != null) {
+                expectedExecutionId.trim().takeIf(String::isNotEmpty)
+                    ?: return CronCancelOutcome.Rejected("缺少待取消的运行标识，已停止取消")
+            } else {
+                null
+            }
+        val (url, liveJob) =
             try {
-                writableJob(id).newBuilder().addPathSegment("cancel").build()
+                checkRequestOwner()
+                val (taskUrl, fresh) = writableTask(id, guarded = true)
+                taskUrl.newBuilder().addPathSegment("cancel").build() to fresh
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
                 if (error.httpCode == 401) throw error
                 return CronCancelOutcome.Rejected(error.message.orEmpty().ifBlank { "无法核实该任务归属，已停止取消" })
             }
+        if (!liveJob.canCancelLiveExecution) {
+            return CronCancelOutcome.NotRunning
+        }
+        if (targetRunId != null && liveJob.liveExecutionId != targetRunId) {
+            return CronCancelOutcome.Rejected("当前运行已变更为新的执行记录，已取消本次操作，请刷新后核对")
+        }
         return try {
             requestStrict(url, method = "POST") { raw ->
                 val reply = StrictJsonReader(raw).read() as? JSONObject ?: throw JSONException("cancel response must be object")
@@ -774,6 +881,20 @@ internal class ScheduledTaskClient(
                 val cancelledFlag = reply.opt("cancelled") as? Boolean
                 if (returnedJobId != id || cancelledFlag == null) {
                     throw JSONException("cancel response missing exact job_id or boolean cancelled")
+                }
+                val expectedReceiptId = targetRunId ?: liveJob.liveExecutionId
+                val returnedExecId =
+                    (reply.opt("execution_id") as? String)?.trim()?.takeIf {
+                        it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl)
+                    }
+                if (expectedReceiptId != null && returnedExecId != expectedReceiptId) {
+                    val reason =
+                        if (returnedExecId == null) {
+                            "服务端未返回本次运行标识，无法确认是否已停止目标运行，请刷新查看。"
+                        } else {
+                            "服务端返回了另一条运行标识，无法确认原运行状态，请刷新查看。"
+                        }
+                    return@requestStrict CronCancelOutcome.Uncertain(reason)
                 }
                 if (cancelledFlag) CronCancelOutcome.Cancelled else CronCancelOutcome.NotRunning
             }
@@ -1065,9 +1186,14 @@ internal class ScheduledTaskClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        continuation.resumeWith(
-                            Result.failure(if (e is NativeWriteGuardAbortedException) taskOwnerChanged() else taskNetworkError(write)),
-                        )
+                        val failure =
+                            when (e) {
+                                is NativeWriteGuardAbortedException -> taskOwnerChanged()
+                                is DeferredServiceReadIOException -> e.deferred
+                                is AuthRefreshBackoffIOException -> e.toApiException()
+                                else -> taskNetworkError(write)
+                            }
+                        continuation.resumeWith(Result.failure(failure))
                     }
 
                     override fun onResponse(
@@ -1185,9 +1311,14 @@ internal class ScheduledTaskClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        continuation.resumeWith(
-                            Result.failure(if (e is NativeWriteGuardAbortedException) taskOwnerChanged() else taskNetworkError(write)),
-                        )
+                        val failure =
+                            when (e) {
+                                is NativeWriteGuardAbortedException -> taskOwnerChanged()
+                                is DeferredServiceReadIOException -> e.deferred
+                                is AuthRefreshBackoffIOException -> e.toApiException()
+                                else -> taskNetworkError(write)
+                            }
+                        continuation.resumeWith(Result.failure(failure))
                     }
 
                     override fun onResponse(

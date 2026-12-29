@@ -13,16 +13,19 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -783,5 +786,135 @@ class NetworkBackoffBatch3B2aTest {
             }
             httpsClient.dispatcher.executorService.shutdown()
             httpsClient.connectionPool.evictAll()
+        }
+
+    @Test(timeout = 10_000L)
+    fun wave2EnqueueClientsUnwrapDeferredReadAndRefreshBackoff() =
+        runBlocking {
+            val origin = "https://synthetic.invalid/".toHttpUrl()
+            val deferred = ServiceReadDeferred(ServiceIssue.SERVER, 12_345L)
+            val backoff = AuthRefreshBackoffException(429, 30_000L, "Hermes 暂时无法续期登录，请稍后重试")
+            val cases =
+                listOf(
+                    "deferred" to DeferredServiceReadIOException(deferred),
+                    "backoff" to AuthRefreshBackoffIOException(backoff),
+                )
+            for ((label, thrown) in cases) {
+                val http =
+                    OkHttpClient
+                        .Builder()
+                        .addInterceptor { throw thrown }
+                        .build()
+                val clients =
+                    listOf<Pair<String, suspend () -> Any?>>(
+                        "GatewayConnectionClient" to { GatewayConnectionClient(origin, http).listConnections() },
+                        "GitClient" to { GitClient(origin, http).getDefaultWorkspace() },
+                        "KanbanClient" to {
+                            KanbanClient(origin, http, "acct-1", GatewayCapabilityCache()).loadBoard("eng")
+                        },
+                        "LocalModelsClient" to { LocalModelsClient(origin, http).fetchHardware() },
+                        "ScheduledTaskClient" to { ScheduledTaskClient(origin, http, "default").list() },
+                        "VaultAndConfigClient" to {
+                            VaultAndConfigClient(
+                                origin,
+                                http,
+                                rpc = { _, _, _ -> error("unused") },
+                            ).listEnvVars()
+                        },
+                    )
+                for ((name, invoke) in clients) {
+                    val outcome = runCatching { invoke() }
+                    val err =
+                        outcome.exceptionOrNull()
+                            ?: (outcome.getOrNull() as? CachedProbeResult.TransientFailure)?.error
+                    if (label == "deferred") {
+                        assertTrue("$name ($label) got $err", err === deferred)
+                    } else {
+                        assertTrue(
+                            "$name ($label) expected AuthRefreshBackoffApiException, got $err",
+                            err is AuthRefreshBackoffApiException,
+                        )
+                        val mapped = err as AuthRefreshBackoffApiException
+                        assertTrue("$name ($label) backoff mismatch", mapped.backoff === backoff)
+                        assertEquals("$name ($label) httpCode", 429, mapped.httpCode)
+                        assertTrue("$name ($label) retryable", mapped.retryable)
+                    }
+                    assertFalse("$name must not map $label to maybeAccepted", (err as? ApiException)?.maybeAccepted == true)
+                }
+                http.dispatcher.executorService.shutdown()
+                http.connectionPool.evictAll()
+            }
+        }
+
+    @Test(timeout = 10_000L)
+    fun scheduledTaskClientMapsRefreshBackoffInRequestStrictAndPreservesSavedIdOnFollowUp() =
+        runBlocking {
+            val origin = "https://synthetic.invalid/".toHttpUrl()
+            val backoff = AuthRefreshBackoffException(503, 15_000L, "Hermes 暂时无法续期登录，请稍后重试")
+            val strictHttp =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { throw AuthRefreshBackoffIOException(backoff) }
+                    .build()
+            val strictErr = runCatching { ScheduledTaskClient(origin, strictHttp, "default").blueprints() }.exceptionOrNull()
+            assertTrue("expected AuthRefreshBackoffApiException, got $strictErr", strictErr is AuthRefreshBackoffApiException)
+            assertEquals(503, (strictErr as AuthRefreshBackoffApiException).httpCode)
+            assertFalse(strictErr.maybeAccepted)
+            strictHttp.dispatcher.executorService.shutdown()
+            strictHttp.connectionPool.evictAll()
+
+            val savedId = "aabbccddeeff"
+            val postCount = AtomicInteger(0)
+            val putCount = AtomicInteger(0)
+            val followUpHttp =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        if (req.method == "POST") {
+                            postCount.incrementAndGet()
+                            val created =
+                                JSONObject()
+                                    .put("id", savedId)
+                                    .put("profile", "default")
+                                    .put("name", "backup")
+                                    .put("prompt", "run backup")
+                                    .put("enabled", true)
+                                    .put("state", "scheduled")
+                                    .put("schedule", JSONObject().put("kind", "cron").put("expr", "*/15 9-17 * * 1-5"))
+                                    .put("deliver", "local")
+                                    .toString()
+                            okhttp3.Response
+                                .Builder()
+                                .request(req)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(created.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        } else {
+                            if (req.method == "PUT") putCount.incrementAndGet()
+                            throw AuthRefreshBackoffIOException(backoff)
+                        }
+                    }.build()
+            val createErr =
+                runCatching {
+                    ScheduledTaskClient(origin, followUpHttp, "default").create(
+                        JSONObject()
+                            .put("name", "backup")
+                            .put("prompt", "run backup")
+                            .put("schedule", "every 30m")
+                            .put("deliver", "local")
+                            .put("jitter_seconds", 15),
+                    )
+                }.exceptionOrNull()
+            assertEquals(1, postCount.get())
+            assertEquals(1, putCount.get())
+            assertTrue("expected ScheduledCreateRetryForbidden, got $createErr", createErr is ScheduledCreateRetryForbidden)
+            val forbidden = createErr as ScheduledCreateRetryForbidden
+            assertEquals(savedId, forbidden.savedId)
+            assertTrue(forbidden.followUpFailed)
+            followUpHttp.dispatcher.executorService.shutdown()
+            followUpHttp.connectionPool.evictAll()
         }
 }

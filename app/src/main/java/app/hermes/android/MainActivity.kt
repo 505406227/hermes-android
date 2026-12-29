@@ -3031,6 +3031,7 @@ internal fun Root(
     val minimal = usageMode == UsageMode.Minimal
     val compactChat = !minimal && compactChatWindow()
     val scheduleNavigation = remember(accountKey, state.authGeneration) { ScheduleNavigation() }
+    val scheduledDrafts = remember(accountKey) { ScheduledDraftStore(ctx.accountPreferences("scheduledDrafts", accountKey)) }
     val navigation =
         rememberMobileNavigation(
             accountKey,
@@ -12225,6 +12226,7 @@ internal fun Root(
                                             onBack = closePane,
                                             onUnauthorized = { handle401(uiAuth) },
                                             cache = workspaces.forProfile(splitCronProfile),
+                                            drafts = scheduledDrafts,
                                             executionBot = splitCronProfile,
                                             onInquiry = { openScheduledInquiry(it, uiAuth, null) },
                                             cacheForProfile = workspaces::forProfile,
@@ -15547,10 +15549,7 @@ internal fun Root(
                                         { handle401(pageAuth) },
                                         scheduleNavigation = scheduleNavigation,
                                         cache = scheduleCache,
-                                        drafts =
-                                            remember(
-                                                accountKey,
-                                            ) { ScheduledDraftStore(ctx.accountPreferences("scheduledDrafts", accountKey)) },
+                                        drafts = scheduledDrafts,
                                         initialPrompt = page.prompt,
                                         executionBot = profile,
                                         initialTaskId = page.taskId,

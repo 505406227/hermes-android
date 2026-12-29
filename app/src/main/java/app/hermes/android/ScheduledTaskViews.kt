@@ -287,6 +287,7 @@ internal fun ScheduledTaskDetail(
     waiting: Boolean,
     onEdit: () -> Unit,
     onAction: (TaskAction) -> Unit,
+    onTriggerConfirmed: ((allowPausedTrigger: Boolean) -> Unit)? = null,
     onDelete: ((ScheduledTask) -> Unit)? = null,
     canCancelRun: Boolean = false,
     onCancelRun: ((ScheduledTask) -> Unit)? = null,
@@ -312,10 +313,10 @@ internal fun ScheduledTaskDetail(
 ) {
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    var confirmRun by remember(job.id) { mutableStateOf(false) }
+    var confirmRun by remember(job.id, job.paused, job.scheduleEnabled) { mutableStateOf(false) }
     var confirmResume by remember(job, ownerBotProfile, enabled, allowItemWrites) { mutableStateOf(false) }
     var confirmDelete by remember(job.id) { mutableStateOf(false) }
-    var confirmCancel by remember(job.id) { mutableStateOf(false) }
+    var confirmCancelRunId by remember(job.id) { mutableStateOf<String?>(null) }
     val expandedReplies = remember(job.id, ownerBotProfile) { mutableStateMapOf<String, String>() }
     val loadingReplies = remember(job.id, ownerBotProfile) { mutableStateMapOf<String, Boolean>() }
     val replyErrors = remember(job.id, ownerBotProfile) { mutableStateMapOf<String, String>() }
@@ -425,7 +426,7 @@ internal fun ScheduledTaskDetail(
                     job.workdir?.takeIf(String::isNotBlank)?.let { add("工作目录：$it") }
                     job.contextFrom.takeIf(List<String>::isNotEmpty)?.let { add("上下文来源：${it.joinToString(", ")}") }
                     job.enabledToolsets?.let { add("工具集：${if (it.isEmpty()) "无工具" else it.joinToString(", ")}") }
-                    job.attachToSession?.takeIf(String::isNotBlank)?.let { add("关联会话：$it") }
+                    job.attachToSession?.let { add("附加到会话：${if (it) "是" else "否"}") }
                 }
             if (techDetails.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -501,10 +502,10 @@ internal fun ScheduledTaskDetail(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (canCancelRun && onCancelRun != null && job.isRunning) {
+                if (canCancelRun && onCancelRun != null && job.canCancelLiveExecution) {
                     HermesButton(
                         text = "取消本次运行",
-                        onClick = { confirmCancel = true },
+                        onClick = { confirmCancelRunId = job.liveExecutionId },
                         style = HermesButtonStyle.Danger,
                         enabled = effectiveWriteEnabled,
                         leadingIcon = AppIconName.Stop,
@@ -528,7 +529,13 @@ internal fun ScheduledTaskDetail(
                         }
                     HermesButton(
                         text = triggerLabel,
-                        onClick = { if (job.scheduleEnabled) onAction(TaskAction.TRIGGER) else confirmRun = true },
+                        onClick = {
+                            if (job.scheduleEnabled) {
+                                onTriggerConfirmed?.invoke(false) ?: onAction(TaskAction.TRIGGER)
+                            } else {
+                                confirmRun = true
+                            }
+                        },
                         style = HermesButtonStyle.Primary,
                         enabled = effectiveWriteEnabled && !waiting && !job.isRunning,
                         maxLines = 3,
@@ -853,7 +860,7 @@ internal fun ScheduledTaskDetail(
                             text = "启用并立即执行",
                             onClick = {
                                 confirmRun = false
-                                onAction(TaskAction.TRIGGER)
+                                onTriggerConfirmed?.invoke(true) ?: onAction(TaskAction.TRIGGER)
                             },
                             style = HermesButtonStyle.Primary,
                             maxLines = Int.MAX_VALUE,
@@ -884,7 +891,7 @@ internal fun ScheduledTaskDetail(
                             text = "启用并立即执行",
                             onClick = {
                                 confirmRun = false
-                                onAction(TaskAction.TRIGGER)
+                                onTriggerConfirmed?.invoke(true) ?: onAction(TaskAction.TRIGGER)
                             },
                             style = HermesButtonStyle.Primary,
                             maxLines = 2,
@@ -941,18 +948,27 @@ internal fun ScheduledTaskDetail(
         )
     }
 
-    if (confirmCancel && canCancelRun && onCancelRun != null && !writeLockedByPending) {
+    val lockedCancelRunId = confirmCancelRunId
+    if (lockedCancelRunId != null && canCancelRun && onCancelRun != null && !writeLockedByPending) {
+        val runStillMatches = job.liveExecutionId == lockedCancelRunId
         HermesConfirmDialog(
             title = "取消本次运行？",
-            confirmLabel = "确认取消",
+            confirmLabel = if (runStillMatches) "发送取消请求" else "知道了",
             cancelLabel = "继续运行",
-            impact = "之后仍会按计划执行。",
-            destructive = true,
+            impact =
+                if (runStillMatches) {
+                    "将请求停止此任务当前正在进行的一次运行。以后的计划不变。若期间切换为新运行，请刷新后再核对。"
+                } else {
+                    "运行记录已变化，当前确认已失效，未发送取消请求。"
+                },
+            destructive = runStillMatches,
             onConfirm = {
-                confirmCancel = false
-                onCancelRun(job)
+                confirmCancelRunId = null
+                if (runStillMatches) {
+                    onCancelRun(job.copy(liveExecutionId = lockedCancelRunId))
+                }
             },
-            onDismiss = { confirmCancel = false },
+            onDismiss = { confirmCancelRunId = null },
         )
     }
 }

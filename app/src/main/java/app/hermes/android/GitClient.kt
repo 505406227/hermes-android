@@ -794,11 +794,12 @@ internal class GitClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
+                        when (e) {
+                            is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
+                            is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
+                            is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
+                            else -> continuation.resumeWith(Result.failure(classifyGitTransportFailure(e, isWrite)))
                         }
-                        continuation.resumeWith(Result.failure(classifyGitTransportFailure(e, isWrite)))
                     }
 
                     override fun onResponse(

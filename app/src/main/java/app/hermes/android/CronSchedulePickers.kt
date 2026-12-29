@@ -519,6 +519,7 @@ internal fun buildCronTaskPayload(
     allowReasoningEffortWrite: Boolean = true,
     extendedOptions: CronExtendedFieldsInput? = null,
     replacePreservedSchedule: Boolean = false,
+    clearRepeat: Boolean = false,
 ): JSONObject {
     val scriptOnly = extendedOptions?.noAgent == true && !extendedOptions.script.isNullOrBlank()
     require(original != null || input.prompt.isNotBlank() || scriptOnly) { "请填写任务内容或脚本命令" }
@@ -580,6 +581,12 @@ internal fun buildCronTaskPayload(
     val originalZone = cleanOriginalTimezone?.takeIf(::isValidIanaTimezone)?.let(ZoneId::of) ?: zone
     val preserveOriginal = original?.schedule?.preserveOriginal == true
     val originalParsed = original?.let { parseCronScheduleInput(it.schedule, originalZone) }
+    val hasRawSchedule = !extendedOptions?.rawScheduleExpr.isNullOrBlank()
+    val effectivelyPreserved =
+        original != null &&
+            (preserveOriginal || originalParsed == null) &&
+            !replacePreservedSchedule &&
+            !hasRawSchedule
 
     val cleanModel = advancedOptions?.model?.trim()?.takeIf(String::isNotEmpty)
     if (cleanModel != null) {
@@ -591,15 +598,29 @@ internal fun buildCronTaskPayload(
             "服务商名称格式无效"
         }
     }
-    val isRecurring = !preserveOriginal && input.schedule?.kind != CronScheduleKind.ONCE
-    val cleanRepeat = if (isRecurring) advancedOptions?.repeat else null
+    val isRecurring =
+        if (hasRawSchedule) {
+            effectiveScheduleIsRecurring(true, extendedOptions?.rawScheduleExpr.orEmpty(), CronScheduleKind.ONCE)
+        } else if (original != null && input.schedule == null) {
+            original.schedule.kind != "once"
+        } else {
+            !effectivelyPreserved && input.schedule?.kind != CronScheduleKind.ONCE
+        }
+    val cleanRepeat = if (isRecurring && (hasRawSchedule || !effectivelyPreserved)) advancedOptions?.repeat else null
     if (cleanRepeat != null) {
         require(cleanRepeat >= 1) { "重复次数须为正整数" }
     }
-    val cleanCatchUp = advancedOptions?.catchUp
-    val cleanGrace = if (cleanCatchUp != false) advancedOptions?.graceMinutes else null
+    val rawUsesCronClock =
+        !hasRawSchedule ||
+            effectiveScheduleUsesCronClock(
+                useRawSchedule = true,
+                rawScheduleExpr = extendedOptions?.rawScheduleExpr.orEmpty(),
+                visualKind = CronScheduleKind.ONCE,
+            )
+    val cleanCatchUp = if (!effectivelyPreserved && rawUsesCronClock) advancedOptions?.catchUp else null
+    val cleanGrace = if (!effectivelyPreserved && rawUsesCronClock && cleanCatchUp != true) advancedOptions?.graceMinutes else null
     if (cleanGrace != null) {
-        require(cleanGrace in 1..1440) { "宽限时间须在 1 至 1440 分钟之间" }
+        require(cleanGrace in 0..1440) { "宽限时间须在 0 至 1440 分钟之间" }
     }
     val cleanReasoning =
         if (allowReasoningEffortWrite) {
@@ -615,7 +636,6 @@ internal fun buildCronTaskPayload(
         if (original?.name != cleanName) put("name", cleanName)
         if (original?.prompt != input.prompt) put("prompt", input.prompt)
 
-        val hasRawSchedule = !extendedOptions?.rawScheduleExpr.isNullOrBlank()
         val shouldWriteSchedule =
             !hasRawSchedule &&
                 when {
@@ -636,28 +656,78 @@ internal fun buildCronTaskPayload(
         if (deliverChanged && cleanDeliver != null) {
             put("deliver", cleanDeliver)
         }
-        if (cleanModel != null && cleanModel != originalAdvancedOptions?.model?.trim()?.takeIf(String::isNotEmpty)) {
-            put("model", cleanModel)
+        val canClear = original != null && advancedOptions != null
+        val origModel = originalAdvancedOptions?.model?.trim()?.takeIf(String::isNotEmpty)
+        val origProvider = originalAdvancedOptions?.provider?.trim()?.takeIf(String::isNotEmpty)
+        if (cleanModel != null && cleanProvider != null) {
+            if (cleanModel != origModel || cleanProvider != origProvider) {
+                put("model", cleanModel)
+                put("provider", cleanProvider)
+            }
+        } else if (cleanModel != null || cleanProvider != null) {
+            require(cleanModel != null && cleanProvider != null) { "指定定时任务模型时必须同时指定 provider" }
+        } else if (canClear && (!original.model.isNullOrBlank() || !original.provider.isNullOrBlank())) {
+            put("model", JSONObject.NULL)
+            put("provider", JSONObject.NULL)
         }
-        if (cleanProvider != null && cleanProvider != originalAdvancedOptions?.provider?.trim()?.takeIf(String::isNotEmpty)) {
-            put("provider", cleanProvider)
+        if (cleanRepeat != null) {
+            if (cleanRepeat != originalAdvancedOptions?.repeat) {
+                put("repeat", cleanRepeat)
+            }
+        } else if (clearRepeat && canClear && isRecurring && original.repeat != null) {
+            put("repeat", JSONObject.NULL)
         }
-        if (cleanRepeat != null && cleanRepeat != originalAdvancedOptions?.repeat) {
-            put("repeat", cleanRepeat)
-        }
-        if (cleanCatchUp != null && cleanCatchUp != originalAdvancedOptions?.catchUp) {
+        val turningOffCatchUp = cleanCatchUp == false && cleanGrace == 0
+        if (cleanCatchUp != null &&
+            (
+                cleanCatchUp != originalAdvancedOptions?.catchUp ||
+                    (turningOffCatchUp && original != null && originalAdvancedOptions?.graceMinutes != 0)
+            )
+        ) {
             put("catch_up", cleanCatchUp)
         }
-        if (cleanGrace != null && cleanGrace != originalAdvancedOptions?.graceMinutes) {
-            put("grace_minutes", cleanGrace)
+        // Per upstream cron/missed_runs.py: catch_up=true means unlimited catch-up;
+        // catch_up=false + grace_minutes=N (1..1440) means time-limited catch-up;
+        // catch_up=false + grace_minutes=0 explicitly disables catch-up (null inherits server default).
+        if (cleanCatchUp == true) {
+            if (canClear && !effectivelyPreserved && original.graceMinutes != null) {
+                put("grace_minutes", JSONObject.NULL)
+            }
+        } else if (cleanGrace != null) {
+            if (cleanGrace != originalAdvancedOptions?.graceMinutes) {
+                put("grace_minutes", cleanGrace)
+            }
+        } else if (turningOffCatchUp && (original == null || originalAdvancedOptions?.graceMinutes != 0)) {
+            put("grace_minutes", 0)
         }
-        if (cleanReasoning != null && cleanReasoning != originalAdvancedOptions?.reasoningEffort?.trim()?.takeIf(String::isNotEmpty)) {
-            put("reasoning_effort", cleanReasoning)
+        if (cleanReasoning != null) {
+            if (cleanReasoning != originalAdvancedOptions?.reasoningEffort?.trim()?.takeIf(String::isNotEmpty)) {
+                put("reasoning_effort", cleanReasoning)
+            }
+        } else if (allowReasoningEffortWrite && canClear && !original.reasoningEffort.isNullOrBlank()) {
+            put("reasoning_effort", JSONObject.NULL)
         }
         applyCronExtendedFieldsToPayload(this, original, extendedOptions, creating = original == null)
         require(original != null || has("schedule")) { "请选择执行时间" }
     }
 }
+
+internal fun cronMissedRunWithinLimit(
+    catchUp: Boolean?,
+    graceMinutes: Int?,
+    missedAgeSeconds: Long,
+): Boolean {
+    if (missedAgeSeconds < 0L) return false
+    if (catchUp == true) return true
+    val limitMinutes = graceMinutes ?: return false
+    if (limitMinutes <= 0) return false
+    return missedAgeSeconds <= limitMinutes.toLong() * 60L
+}
+
+internal fun cronRepeatAllowsNextRun(
+    repeatLimit: Int?,
+    completedRuns: Int,
+): Boolean = repeatLimit == null || completedRuns < repeatLimit
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

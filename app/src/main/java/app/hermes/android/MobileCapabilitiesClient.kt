@@ -120,7 +120,7 @@ internal class MobileCapabilitiesClient(
             .newCall(request)
             .awaitResponse(onFailure = { capabilityUnavailable() }) { response ->
                 try {
-                    if (response.code != 200) throw capabilityHttpError(response.code)
+                    if (response.code != 200) throw capabilityHttpError(response.code, response.header("Retry-After"))
                     val json = response.readCapabilityJson()
                     if (identity() != owner) throw ApiException("登录状态已更改")
                     if (profile != null && json is JSONObject && json.has("profile") && json.opt("profile") != profile) {
@@ -172,11 +172,16 @@ internal fun readCapabilityRpcFrame(text: String): JSONObject {
 
 private fun capabilityTooLarge() = ApiException("服务器返回的能力数据超过 1 MiB，暂时无法读取", 503, retryable = true)
 
-private fun capabilityHttpError(code: Int): ApiException =
+private fun capabilityHttpError(
+    code: Int,
+    retryAfter: String? = null,
+): ApiException =
     when (code) {
         401 -> ApiException("登录已过期，请重新登录", 401)
         403 -> ApiException("当前账号无权查看此能力", 403)
         404, 405 -> ApiException("服务器暂不支持此项", code)
+        429 -> ApiException("请求过于频繁，请稍后重试", 429, retryable = true, retryAfterHeader = retryAfter)
+        503 -> ApiException("网络或服务器暂不可用，请稍后重试", 503, retryable = true, retryAfterHeader = retryAfter)
         else -> capabilityUnavailable()
     }
 

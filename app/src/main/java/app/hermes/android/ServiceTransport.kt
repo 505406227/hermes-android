@@ -199,6 +199,25 @@ internal class AuthRefreshBackoffIOException(
     val backoff: AuthRefreshBackoffException,
 ) : IOException(backoff.message, backoff)
 
+/**
+ * Business-boundary exception for login refresh 429/503 cooldowns.
+ * Subclasses ApiException so screen/cache catch blocks treat it as a known transient pause
+ * (never auth-revoked 401, never maybeAccepted=true).
+ */
+internal class AuthRefreshBackoffApiException(
+    val backoff: AuthRefreshBackoffException,
+) : ApiException(
+        message = backoff.message?.takeIf(String::isNotBlank) ?: "Hermes 暂时无法续期登录，请稍后重试",
+        httpCode = backoff.httpCode,
+        retryable = true,
+        maybeAccepted = false,
+    ) {
+    val retryAfterMs: Long?
+        get() = backoff.retryAfterMs
+}
+
+internal fun AuthRefreshBackoffIOException.toApiException(): AuthRefreshBackoffApiException = AuthRefreshBackoffApiException(backoff)
+
 internal class RenewedAuthenticationRejectedException : IOException("服务器未接受续期后的登录，请重新登录。")
 
 internal class GatewayGrantExpired : IOException("gateway grant expired")

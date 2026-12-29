@@ -107,14 +107,14 @@ internal fun canCancelScheduledRun(
     allowItemWrites: Boolean,
     supportsCancelRun: Boolean,
     hasCancelHandler: Boolean,
-): Boolean = allowItemWrites && supportsCancelRun && hasCancelHandler && job.isRunning
+): Boolean = allowItemWrites && supportsCancelRun && hasCancelHandler && job.canCancelLiveExecution
 
 internal fun mergeScheduledTaskDetail(
     existing: ScheduledTask?,
     incoming: ScheduledTask,
 ): ScheduledTask =
     if (incoming.liveRunning == null && existing?.liveRunning != null) {
-        incoming.copy(liveRunning = existing.liveRunning)
+        incoming.copy(liveRunning = existing.liveRunning, liveExecutionId = existing.liveExecutionId)
     } else {
         incoming
     }
@@ -186,13 +186,37 @@ internal enum class ScheduledOperation(
     DELETE("删除任务", "请先查看任务是否已删除"),
 }
 
+internal fun isBlueprintInstantiateUnresolved(
+    postAttempted: Boolean,
+    error: ApiException,
+): Boolean {
+    if (!postAttempted) return false
+    if (error is AuthRefreshBackoffApiException ||
+        error is ServiceReadDeferred ||
+        error is ScheduledTargetChanged ||
+        error is ScheduledDraftConflict ||
+        error is ScheduledTaskPausedException
+    ) {
+        return false
+    }
+    if (!error.maybeAccepted && error.httpCode in setOf(400, 401, 403, 404, 405, 422, 429)) return false
+    return error.maybeAccepted ||
+        error.httpCode == 409 ||
+        error.httpCode == 424 ||
+        error.httpCode in 500..599 ||
+        error.httpCode in setOf(0, 408)
+}
+
 internal fun scheduledFailure(
     error: ApiException,
     operation: ScheduledOperation? = null,
 ): String =
     when {
         error is CronActivationProblem -> error.message.orEmpty()
-        error is ScheduledTargetChanged || error is ScheduledDraftConflict -> error.message.orEmpty()
+        error is ScheduledTargetChanged || error is ScheduledDraftConflict || error is ScheduledTaskPausedException ->
+            error.message.orEmpty()
+        error is AuthRefreshBackoffApiException || error is ServiceReadDeferred ->
+            error.message.orEmpty().ifBlank { "服务暂时冷却中，请稍后重试" }
         error is ScheduledCreateRetryForbidden && error.followUpFailed && error.savedId != null ->
             "计划已创建并启用，但部分高级选项未能保存，请进入详情核对"
         error is ScheduledCreateRetryForbidden && error.savedId != null -> "任务已保存，请检查定时设置"
@@ -707,16 +731,24 @@ internal fun ScheduledTasksScreen(
                         loaded = true
                         recheckList = false
                         if (refreshed.none { it.id == id }) {
-                            waitingForRun.remove("${activeClient.profile}:$id")
-                            store.clearPendingAction(activeClient.profile, id)
-                            pendingActionRevision++
-                            writeCheck = null
-                            pendingOperation = null
-                            missing = true
-                            verified = false
-                            detail = null
-                            notice = "此任务已不在列表中。"
-                            readError = ""
+                            val pending = store.pendingAction(activeClient.profile, id)
+                            if (pending == null || pending.operation == ScheduledOperation.DELETE) {
+                                waitingForRun.remove("${activeClient.profile}:$id")
+                                store.clearPendingAction(activeClient.profile, id)
+                                pendingActionRevision++
+                                writeCheck = null
+                                pendingOperation = null
+                                missing = true
+                                verified = false
+                                detail = null
+                                notice = "此任务已不在列表中。"
+                                readError = ""
+                            } else {
+                                verified = false
+                                detail = null
+                                notice = "任务暂未出现在列表中，但仍有未核对的「${pending.operation.action}」操作，已保留锁定，请稍后刷新核对。"
+                                readError = ""
+                            }
                             return
                         }
                     }
@@ -797,6 +829,7 @@ internal fun ScheduledTasksScreen(
                 }
                 readError =
                     when {
+                        error is AuthRefreshBackoffApiException || error is ServiceReadDeferred -> scheduledFailure(error)
                         id != null && error.httpCode == 404 -> "服务器上已找不到此任务"
                         cache != null && id == null && !loaded && error.httpCode in listOf(0, 408, 429, 502, 503, 504) ->
                             "连接后下拉刷新"
@@ -900,9 +933,10 @@ internal fun ScheduledTasksScreen(
             if (error.httpCode == 401) onUnauthorized()
             if (error.httpCode in setOf(401, 403, 404)) detailHistory = null
             detailHistoryError =
-                when (error.httpCode) {
-                    401 -> "请重新登录"
-                    403 -> "当前无法查看此任务的运行历史"
+                when {
+                    error is AuthRefreshBackoffApiException || error is ServiceReadDeferred -> scheduledFailure(error)
+                    error.httpCode == 401 -> "请重新登录"
+                    error.httpCode == 403 -> "当前无法查看此任务的运行历史"
                     else -> "暂时无法读取运行历史，请刷新重试"
                 }
         } finally {
@@ -1036,7 +1070,9 @@ internal fun ScheduledTasksScreen(
                     }
                     detail = null
                 }
-                val unresolved = error.maybeAccepted || error.httpCode == 409 && error !is ScheduledTargetChanged
+                val unresolved =
+                    error.maybeAccepted ||
+                        (error.httpCode == 409 && error !is ScheduledTargetChanged && error !is ScheduledTaskPausedException)
                 if (creation != null) {
                     if (unresolved || !creation.reject()) {
                         editing = false
@@ -1049,6 +1085,10 @@ internal fun ScheduledTasksScreen(
                 }
                 if (actionReceipt != null) {
                     when {
+                        error is ScheduledTaskPausedException -> {
+                            store.clearPendingAction(effectiveOwner, actionReceipt.jobId)
+                            waitingForRun.remove("$effectiveOwner:${actionReceipt.jobId}")
+                        }
                         error.httpCode == 409 && run -> {
                             store.updatePendingAction(actionReceipt.copy(uncertain = false))
                             waitingForRun["$effectiveOwner:${actionReceipt.jobId}"] = actionReceipt.baselineLastRun
@@ -1072,6 +1112,10 @@ internal fun ScheduledTasksScreen(
                     effectiveCache?.expireJob(selected)
                     recheckList = selected != null
                     confirmingWrite = true
+                    revision++
+                } else if (error is ScheduledTaskPausedException) {
+                    effectiveCache?.expireJob(selected)
+                    recheckList = selected != null
                     revision++
                 } else {
                     selected?.let { scheduleNavigation.verified(effectiveOwner, it) }
@@ -1114,13 +1158,14 @@ internal fun ScheduledTasksScreen(
         writing = true
         scheduleNavigation.markPending(cancelOwner, job.id)
         notice = ""
+        val expectedExecutionId = job.liveExecutionId?.trim()?.takeIf(String::isNotEmpty)
         scope.launch {
             try {
                 val outcome =
                     if (cancelOwner == client.profile && onCancelRun != null) {
-                        onCancelRun(job)
+                        onCancelRun(job.copy(liveExecutionId = expectedExecutionId))
                     } else {
-                        activeClient.cancelRun(job.id)
+                        activeClient.cancelRun(job.id, expectedExecutionId = expectedExecutionId)
                     }
                 val feedback = cronCancelFeedback(outcome)
                 if (feedback.markUnsupported) cancelUnsupported = true
@@ -1131,7 +1176,12 @@ internal fun ScheduledTasksScreen(
                     store.clearPendingAction(cancelOwner, job.id)
                 }
                 pendingActionRevision++
-                notice = feedback.message
+                notice =
+                    if (outcome == CronCancelOutcome.Cancelled && feedback.message.isBlank()) {
+                        "已发送停止请求，正在刷新确认本次运行状态。若期间已切换为新运行，请核对当前记录。"
+                    } else {
+                        feedback.message
+                    }
                 if (feedback.shouldRefresh) {
                     activeCache?.expireJob(job.id)
                     recheckList = true
@@ -1457,25 +1507,35 @@ internal fun ScheduledTasksScreen(
                                 blueprintRevision++
                                 return@instantiate
                             }
-                            val reserved = store.reserveBlueprint(ownerProf, blueprintKey, requested.title, values)
-                            if (reserved == null) {
-                                notice = "未能保存本机防重记录，本次未提交。"
-                                return@instantiate
-                            }
-                            blueprintRevision++
                             writing = true
                             notice = ""
                             val effectiveCache = if (ownerProf == client.profile) cache else cacheForProfile?.invoke(ownerProf)
                             scope.launch {
+                                var reserved: PendingBlueprintSubmission? = null
                                 var postAttempted = false
                                 try {
-                                    if (createClient.blueprints().exactBlueprint(blueprintKey) != requested || !blueprintAllowed()) {
+                                    val refreshed = createClient.blueprints().exactBlueprint(blueprintKey)
+                                    currentCoroutineContext().ensureActive()
+                                    if (refreshed != requested || !blueprintAllowed()) {
                                         throw ApiException("模板或权限已变化。请刷新后重新选择。", 409)
                                     }
+                                    if (store.pendingBlueprintMatch(ownerProf, blueprintKey, values) != null) {
+                                        notice = "已有相同模板创建等待核对，本次未提交。"
+                                        blueprintRevision++
+                                        return@launch
+                                    }
+                                    val currentReserved = store.reserveBlueprint(ownerProf, blueprintKey, requested.title, values)
+                                    if (currentReserved == null) {
+                                        notice = "未能保存本机防重记录，本次未提交。"
+                                        return@launch
+                                    }
+                                    reserved = currentReserved
+                                    blueprintRevision++
+                                    currentCoroutineContext().ensureActive()
                                     postAttempted = true
                                     val row = createClient.instantiateBlueprint(blueprintKey, values)
                                     currentCoroutineContext().ensureActive()
-                                    store.recordBlueprintCreated(reserved, row.id, partial = false)
+                                    store.recordBlueprintCreated(currentReserved, row.id, partial = false)
                                     blueprintRevision++
                                     confirmingWrite = true
                                     effectiveCache?.expireJob(row.id)
@@ -1487,10 +1547,19 @@ internal fun ScheduledTasksScreen(
                                     editing = false
                                     writeCheck = ScheduledWriteCheck(row, expectedEnabled = true, run = false, ownerProfile = ownerProf)
                                     revision++
+                                } catch (cancelled: CancellationException) {
+                                    if (reserved != null && !postAttempted) {
+                                        store.releaseBlueprint(reserved)
+                                        blueprintRevision++
+                                    }
+                                    throw cancelled
                                 } catch (error: ScheduledCreateRetryForbidden) {
                                     currentCoroutineContext().ensureActive()
                                     if (error.httpCode == 401) onUnauthorized()
-                                    error.savedId?.let { store.recordBlueprintCreated(reserved, it, partial = true) }
+                                    val currentReserved = reserved
+                                    if (currentReserved != null) {
+                                        error.savedId?.let { store.recordBlueprintCreated(currentReserved, it, partial = true) }
+                                    }
                                     blueprintRevision++
                                     editing = false
                                     verified = false
@@ -1501,17 +1570,12 @@ internal fun ScheduledTasksScreen(
                                 } catch (error: ApiException) {
                                     currentCoroutineContext().ensureActive()
                                     if (error.httpCode == 401) onUnauthorized()
-                                    val unresolved =
-                                        postAttempted &&
-                                            (
-                                                error.maybeAccepted ||
-                                                    error.httpCode == 409 ||
-                                                    error.httpCode in 500..599 ||
-                                                    error.httpCode in setOf(0, 408)
-                                            )
+                                    val unresolved = isBlueprintInstantiateUnresolved(postAttempted, error)
                                     if (!unresolved) {
-                                        store.releaseBlueprint(reserved)
-                                        blueprintRevision++
+                                        reserved?.let {
+                                            store.releaseBlueprint(it)
+                                            blueprintRevision++
+                                        }
                                     } else {
                                         editing = false
                                         verified = false
@@ -1784,6 +1848,13 @@ internal fun ScheduledTasksScreen(
                                     expectedEnabled = expectedEnabled,
                                 ) {
                                     activeClient.act(active.id, action)
+                                }
+                            }
+                        },
+                        onTriggerConfirmed = { allowPaused ->
+                            if (itemWritesAllowed && activePendingAction == null) {
+                                change(run = true) {
+                                    activeClient.act(active.id, TaskAction.TRIGGER, allowPausedTrigger = allowPaused)
                                 }
                             }
                         },

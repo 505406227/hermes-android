@@ -826,19 +826,21 @@ internal class LocalModelsClient(
                             call: Call,
                             e: IOException,
                         ) {
-                            if (e is NativeWriteGuardAbortedException) {
-                                continuation.resumeWith(Result.failure(e.originalCause))
-                                return
+                            when (e) {
+                                is NativeWriteGuardAbortedException -> continuation.resumeWith(Result.failure(e.originalCause))
+                                is DeferredServiceReadIOException -> continuation.resumeWith(Result.failure(e.deferred))
+                                is AuthRefreshBackoffIOException -> continuation.resumeWith(Result.failure(e.toApiException()))
+                                else ->
+                                    continuation.resumeWith(
+                                        Result.failure(
+                                            ApiException(
+                                                message = "无法连接本地模型服务",
+                                                retryable = readOnly,
+                                                maybeAccepted = !readOnly,
+                                            ),
+                                        ),
+                                    )
                             }
-                            continuation.resumeWith(
-                                Result.failure(
-                                    ApiException(
-                                        message = "无法连接本地模型服务",
-                                        retryable = readOnly,
-                                        maybeAccepted = !readOnly,
-                                    ),
-                                ),
-                            )
                         }
 
                         override fun onResponse(

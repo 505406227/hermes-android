@@ -242,7 +242,7 @@ class PausedCronTest {
                         .put(
                             "repeat",
                             JSONObject().put("times", 3).put("completed", 0),
-                        ).put("catch_up", true)
+                        ).put("catch_up", false)
                         .put("grace_minutes", 60)
 
                 fun replies(
@@ -262,7 +262,7 @@ class PausedCronTest {
                         "provider" to "other",
                         "repeat" to 2,
                         "repeat" to JSONObject().put("times", 3).put("completed", 1),
-                        "catch_up" to false,
+                        "catch_up" to true,
                         "grace_minutes" to 90,
                         "enabled" to true,
                     )
@@ -401,7 +401,11 @@ class PausedCronTest {
             )
         assertTrue(slot.edit(form))
         val route = PausedCronTarget(client, slot.draftId, "rose", install)
-        val fields = JSONObject(input.toString()).put("timezone", "Asia/Shanghai")
+        val fields =
+            JSONObject(input.toString())
+                .put("timezone", "Asia/Shanghai")
+                .put("catch_up", false)
+                .put("grace_minutes", 0)
         assertTrue(slot.reserve("rose", route, fields))
         val hidden =
             form.copy(
@@ -451,6 +455,92 @@ class PausedCronTest {
         )
         assertFalse(second.reserve("rose"))
     }
+
+    @Test fun allThreeCatchUpModesReserveReopenAndSubmitPausedMondayDraftOnce() =
+        runBlocking {
+            val modes =
+                listOf(
+                    Triple(false, false, false to 0),
+                    Triple(true, false, false to 15),
+                    Triple(true, true, true to null),
+                )
+            for ((enabled, unlimited, expectedWire) in modes) {
+                val (expectedCatchUp, expectedGrace) = expectedWire
+                MockWebServer().use { server ->
+                    server.start(InetAddress.getLoopbackAddress(), 0)
+                    val api = client(server)
+                    val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+                    val store = ScheduledDraftStore(prefs)
+                    val slot = store.open("rose", false, null)
+                    val form =
+                        ScheduledDraft(
+                            target = "rose",
+                            title = "Monday Brief",
+                            prompt = "Summarize weekly plan",
+                            kind = CronScheduleKind.WEEKLY,
+                            date = LocalDate.of(2034, 5, 8),
+                            time = LocalTime.of(9, 0),
+                            weekdays = setOf(1),
+                            catchUp = enabled,
+                            catchUpUnlimited = unlimited,
+                            grace = 15,
+                            deliver = "local",
+                            pausedInstall = install,
+                        )
+                    assertTrue(slot.edit(form))
+
+                    val (editorCatchUp, editorGrace) =
+                        resolveEditorCatchUpFields(
+                            original = null,
+                            preserveUnedited = false,
+                            usesCronClock = true,
+                            catchUpEnabled = enabled,
+                            catchUpUnlimited = unlimited,
+                            catchUpTouched = true,
+                            graceMinutes = 15,
+                        )
+                    assertEquals(expectedCatchUp, editorCatchUp)
+                    assertEquals(expectedGrace, editorGrace)
+                    val payload =
+                        buildCronTaskPayload(
+                            original = null,
+                            input =
+                                CronTaskWriteInput(
+                                    name = "Monday Brief",
+                                    prompt = "Summarize weekly plan",
+                                    schedule = CronScheduleInput(CronScheduleKind.WEEKLY, hour = 9, minute = 0, weekdays = setOf(1)),
+                                    deliver = "local",
+                                ),
+                            advancedOptions = CronAdvancedOptionsInput(catchUp = editorCatchUp, graceMinutes = editorGrace),
+                        )
+                    assertEquals(ScheduledCreation.from(form.creationFields()), ScheduledCreation.from(payload))
+
+                    val targetObj = PausedCronTarget(api, slot.draftId, "rose", install)
+                    assertTrue("Reserve must succeed for mode=$expectedWire", slot.reserve("rose", targetObj, payload))
+
+                    // Reopen from persisted prefs: duplicate reserve blocked, single paused POST matches receipt.
+                    val reopened = ScheduledDraftStore(prefs).open("rose", false, null)
+                    assertTrue(reopened.submitted)
+                    assertFalse(reopened.reserve("rose", targetObj, payload))
+
+                    val receipt =
+                        JSONObject(job)
+                            .put("name", "Monday Brief")
+                            .put("prompt", "Summarize weekly plan")
+                            .put("schedule", JSONObject().put("kind", "cron").put("expr", "0 9 * * 1"))
+                            .put("catch_up", expectedCatchUp)
+                            .apply {
+                                if (expectedGrace != null) put("grace_minutes", expectedGrace)
+                                put("paused_draft", JSONObject().put("id", slot.draftId.toString()).put("digest", "a".repeat(64)))
+                            }
+                    server.enqueue(json(receipt.toString()))
+                    val created = api.createPaused(payload, targetObj)
+                    assertEquals(expectedCatchUp, created.catchUp)
+                    assertEquals(expectedGrace, created.graceMinutes)
+                    assertEquals(1, server.requestCount)
+                }
+            }
+        }
 
     @Test fun draftIdAndPausedChoicePersistAcrossReopenButCannotTransferOrBecomeAnOrdinaryWrite() {
         val store = ScheduledDraftStore()

@@ -76,7 +76,14 @@ internal interface GatewayConnectionActions {
 
     suspend fun testConnection(connectionId: String): Result<GatewayProbeResult>
 
-    suspend fun switchConnection(connection: SavedGatewayConnection): Result<Unit>
+    fun beginSwitch(): Long = 0L
+
+    fun isSwitchCurrent(ticket: Long): Boolean = true
+
+    suspend fun switchConnection(
+        connection: SavedGatewayConnection,
+        expectedSwitchSeq: Long? = null,
+    ): Result<Unit>
 
     suspend fun startOAuth(connectionId: String): Result<GatewayOAuthStartResult>
 
@@ -99,6 +106,7 @@ internal interface GatewayConnectionActions {
     suspend fun connectCloudAgent(
         agentId: String,
         accountId: String?,
+        expectedSwitchSeq: Long? = null,
     ): Result<CloudAgentConnectResult>
 }
 
@@ -110,6 +118,7 @@ internal fun GatewayConnectionScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenOAuthUrl: ((GatewayOAuthStartResult) -> Unit)? = null,
+    isLocalPhone: Boolean? = null,
 ) {
     SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
@@ -202,6 +211,7 @@ internal fun GatewayConnectionScreen(
                     activeConnectionId = state.activeConnectionId,
                     probes = state.probes,
                     probingIds = state.probingIds,
+                    isLocalPhone = isLocalPhone,
                     onTest = { conn ->
                         actionError = null
                         scope.launch {
@@ -216,8 +226,11 @@ internal fun GatewayConnectionScreen(
                     },
                     onSwitch = { conn ->
                         actionError = null
+                        val ticket = actions.beginSwitch()
                         scope.launch {
-                            actions.switchConnection(conn).onFailure { actionError = it.message ?: "切换服务器失败" }
+                            actions.switchConnection(conn, ticket).onFailure {
+                                if (actions.isSwitchCurrent(ticket)) actionError = it.message ?: "切换服务器失败"
+                            }
                         }
                     },
                     onEdit = { conn ->
@@ -282,8 +295,11 @@ internal fun GatewayConnectionScreen(
                     },
                     onConnect = { id, accountId ->
                         actionError = null
+                        val ticket = actions.beginSwitch()
                         scope.launch {
-                            actions.connectCloudAgent(id, accountId).onFailure { actionError = it.message ?: "连接云端实例失败" }
+                            actions.connectCloudAgent(id, accountId, ticket).onFailure {
+                                if (actions.isSwitchCurrent(ticket)) actionError = it.message ?: "连接云端实例失败"
+                            }
                         }
                     },
                 )
@@ -471,6 +487,7 @@ private fun SavedGatewaysSection(
     activeConnectionId: String?,
     probes: Map<String, GatewayProbeResult>,
     probingIds: Set<String>,
+    isLocalPhone: Boolean? = null,
     onTest: (SavedGatewayConnection) -> Unit,
     onSetPrimary: (SavedGatewayConnection) -> Unit,
     onSwitch: (SavedGatewayConnection) -> Unit,
@@ -532,10 +549,25 @@ private fun SavedGatewaysSection(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val localScopeLabel =
+                            when (isLocalPhone) {
+                                true -> "手机本机运行时"
+                                false -> "远端主机本机网关"
+                                null -> "当前主机本机网关"
+                            }
                         val subtitle =
                             when {
-                                conn.kind == GatewayConnectionKind.SSH && conn.ssh != null ->
-                                    "ssh://${conn.ssh.displayTarget}"
+                                conn.kind == GatewayConnectionKind.LOCAL ->
+                                    if (!conn.url.isNullOrBlank()) "$localScopeLabel · ${conn.url}" else localScopeLabel
+                                conn.kind == GatewayConnectionKind.SSH && conn.ssh != null -> {
+                                    val sshScope =
+                                        when (isLocalPhone) {
+                                            true -> "经手机建立 SSH 隧道"
+                                            false -> "通过当前主机建立 SSH 隧道"
+                                            null -> "SSH 隧道"
+                                        }
+                                    "$sshScope · ssh://${conn.ssh.displayTarget}"
+                                }
                                 !conn.url.isNullOrBlank() -> conn.url
                                 else -> conn.kind.label
                             }
@@ -556,7 +588,20 @@ private fun SavedGatewaysSection(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    HermesTonalBadge(text = conn.kind.label, tone = HermesBadgeTone.Secondary, tabular = false)
+                    HermesTonalBadge(
+                        text =
+                            if (conn.kind == GatewayConnectionKind.LOCAL) {
+                                when (isLocalPhone) {
+                                    true -> "手机本机运行时"
+                                    false -> "远端主机本机网关"
+                                    null -> conn.kind.label
+                                }
+                            } else {
+                                conn.kind.label
+                            },
+                        tone = HermesBadgeTone.Secondary,
+                        tabular = false,
+                    )
                     if (conn.isPrimary) {
                         HermesTonalBadge(text = "主服务器", tone = HermesBadgeTone.Primary, tabular = false)
                     }

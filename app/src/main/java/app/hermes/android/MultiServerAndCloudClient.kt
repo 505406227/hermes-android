@@ -617,7 +617,7 @@ internal class MultiServerAndCloudClient(
         val safeId = validateCloudAgentId(agentId)
         val url = cloudAgentEndpoint(safeId, "connect", account)
         val parsed = executeStrictJson(url, "POST", "{}", cloudSkippedResponseKeys, beforeSend)
-        return projectCloudAgentConnect(safeId, parsed)
+        return projectCloudAgentConnect(safeId, parsed, accountId = account?.trim()?.takeIf { it.isNotEmpty() })
     }
 
     /**
@@ -794,8 +794,16 @@ private fun readCloudMachines(
         for (index in 0 until rows.length()) {
             val row = rows.optJSONObject(index) ?: invalidCloudData()
             val id = row.cloudId("id") ?: invalidCloudData()
+            if (!cloudAgentIdPattern.matches(id) || id == "." || id == "..") invalidCloudData()
             if (!seen.add(id)) invalidCloudData()
-            if (account != null && row.has("accountId") && row.opt("accountId") != account.id) invalidCloudData()
+            if (account != null &&
+                (
+                    (row.has("accountId") && row.opt("accountId") != account.id) ||
+                        (row.has("account_id") && row.opt("account_id") != account.id)
+                )
+            ) {
+                invalidCloudData()
+            }
             val name = sanitizeFreeTextHostPaths((row.opt("name") as? String).orEmpty()).ifBlank { id }.take(120)
             val status = (row.opt("status") as? String)?.trim()?.ifBlank { "unknown" }?.take(40) ?: "unknown"
             val rawUrl = (row.opt("dashboardUrl") as? String) ?: (row.opt("dashboard_url") as? String)

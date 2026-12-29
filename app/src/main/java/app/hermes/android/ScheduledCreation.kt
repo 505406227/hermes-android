@@ -67,6 +67,53 @@ internal data class ScheduledCreation(
 internal val CronScheduleKind.usesCronClock: Boolean
     get() = this != CronScheduleKind.INTERVAL && this != CronScheduleKind.ONCE
 
+/** Single source of truth for whether a visual or raw schedule uses a wall-clock cron expression. */
+internal fun effectiveScheduleUsesCronClock(
+    useRawSchedule: Boolean,
+    rawScheduleExpr: String,
+    visualKind: CronScheduleKind,
+): Boolean {
+    if (!useRawSchedule) return visualKind.usesCronClock
+    val trimmed = rawScheduleExpr.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.startsWith("@")) {
+        return trimmed.lowercase() in setOf("@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly")
+    }
+    if (Regex("""^(?:every|in)\s+[1-9][0-9]*\s*[smhdw]$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
+        return false
+    }
+    if (taskInstant(trimmed) != null) return false
+    return trimmed.split(Regex("\\s+")).size == 5
+}
+
+/** Single source of truth for whether a visual or raw schedule can repeat across runs. */
+internal fun effectiveScheduleIsRecurring(
+    useRawSchedule: Boolean,
+    rawScheduleExpr: String,
+    visualKind: CronScheduleKind,
+): Boolean {
+    if (!useRawSchedule) return visualKind != CronScheduleKind.ONCE
+    val trimmed = rawScheduleExpr.trim()
+    if (trimmed.isEmpty()) return false
+    if (effectiveScheduleUsesCronClock(true, trimmed, visualKind)) return true
+    return Regex("""^every\s+[1-9][0-9]*\s*[smhdw]$""", RegexOption.IGNORE_CASE).matches(trimmed)
+}
+
+/** Single source of truth for cron catch_up and grace_minutes wire semantics across drafts, editor, and payloads. */
+internal fun resolveCronCatchUpAndGrace(
+    usesCronClock: Boolean,
+    catchUpEnabled: Boolean,
+    catchUpUnlimited: Boolean,
+    graceMinutes: Int,
+): Pair<Boolean?, Int?> {
+    if (!usesCronClock) return null to null
+    return when {
+        catchUpEnabled && catchUpUnlimited -> true to null
+        catchUpEnabled -> false to graceMinutes.coerceIn(1, 1440)
+        else -> false to 0
+    }
+}
+
 /** Rebuild an older persisted submission without applying today's date or phone zone to it. */
 internal fun ScheduledDraft.creationFields(): JSONObject {
     val input =
@@ -81,6 +128,16 @@ internal fun ScheduledDraft.creationFields(): JSONObject {
         )
     val zone = (timezone ?: phoneZone)?.let(ZoneId::of) ?: ZoneId.systemDefault()
     val cleanScript = script?.trim()?.takeIf(String::isNotEmpty)
+    val hasRaw = !rawScheduleExpr.isNullOrBlank()
+    val activeUsesCronClock = effectiveScheduleUsesCronClock(hasRaw, rawScheduleExpr.orEmpty(), kind)
+    val isRecurring = effectiveScheduleIsRecurring(hasRaw, rawScheduleExpr.orEmpty(), kind)
+    val (catchUpWire, graceWire) =
+        resolveCronCatchUpAndGrace(
+            usesCronClock = activeUsesCronClock,
+            catchUpEnabled = catchUp,
+            catchUpUnlimited = catchUpUnlimited,
+            graceMinutes = grace,
+        )
     return JSONObject().apply {
         put("name", title.trim().ifEmpty { taskNameFromPrompt(prompt.ifBlank { cleanScript.orEmpty() }) })
         put("prompt", prompt)
@@ -93,11 +150,9 @@ internal fun ScheduledDraft.creationFields(): JSONObject {
         put("deliver", deliver)
         put("model", model)
         put("provider", provider)
-        if (kind != CronScheduleKind.ONCE) put("repeat", repeat.toIntOrNull())
-        if (kind.usesCronClock && catchUp) {
-            put("catch_up", true)
-            put("grace_minutes", grace)
-        }
+        if (isRecurring) put("repeat", repeat.toIntOrNull())
+        if (catchUpWire != null) put("catch_up", catchUpWire)
+        if (graceWire != null) put("grace_minutes", graceWire)
         if (cleanScript != null) put("script", cleanScript)
         if (noAgent) put("no_agent", true)
     }

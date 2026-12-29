@@ -66,9 +66,20 @@ internal class CronActivationTicket(
     override fun toString() = "CronActivationTicket(redacted)"
 }
 
+private fun normalizedFailureDeliver(raw: String?): String? =
+    normalizeCronDeliverSelection(raw)?.let { if (isExplicitLocalCronDeliver(it)) CRON_DELIVER_LOCAL else it }
+
 private fun ScheduledTask.activationFingerprint(): String? {
     val receipt = pausedDraft ?: return null
-    if (!receipt.plain || taskInstant(receipt.created) == null || schedule.preserveOriginal || reasoningEffort != null) return null
+    val normalizedFailure = normalizedFailureDeliver(failureDeliver)
+    if (!receipt.plain ||
+        taskInstant(receipt.created) == null ||
+        schedule.preserveOriginal ||
+        reasoningEffort != null ||
+        (normalizedFailure != null && normalizedFailure != CRON_DELIVER_LOCAL)
+    ) {
+        return null
+    }
     val fields =
         listOf(
             profile,
@@ -88,6 +99,7 @@ private fun ScheduledTask.activationFingerprint(): String? {
             catchUp,
             graceMinutes,
             deliver,
+            normalizedFailure,
         )
     return phoneTextDigest(JSONArray(fields).toString())
 }
@@ -115,6 +127,7 @@ internal class CronActivationReview(
             displayed.catchUp == task.catchUp &&
             displayed.graceMinutes == task.graceMinutes &&
             displayed.deliver == task.deliver &&
+            normalizedFailureDeliver(displayed.failureDeliver) == normalizedFailureDeliver(task.failureDeliver) &&
             displayed.paused &&
             !displayed.enabled &&
             !displayed.isRunning
@@ -141,6 +154,78 @@ internal class PausedCronActivation(
                 // revive spent approval or replace a previous installation.
                 if (previous == null && !prefs.commitOrRestore(mapOf(ticket.key to ticket.value))) {
                     throw CronActivationProblem("已保存暂停任务，但未能保留启用凭据，请先核对原计划。", maybeAccepted = true)
+                }
+            }
+        }
+    }
+
+    /** Validates the local paused-draft ticket strictly before issuing a local-only failure_deliver edit. */
+    fun requireMatchingTicket(
+        client: ScheduledTaskClient,
+        before: ScheduledTask,
+    ): CronActivationTicket {
+        if (before.profile != client.profile || !jobIdPattern.matches(before.id)) changed()
+        val oldTicket = ticket(client.profile, before.id)
+        if (!oldTicket.matches(before)) changed()
+        return oldTicket
+    }
+
+    /** Re-seals a paused-draft ticket strictly after verified readback of a local-only failure_deliver edit. */
+    suspend fun updateSafePausedEdit(
+        client: ScheduledTaskClient,
+        before: ScheduledTask,
+        after: ScheduledTask,
+        expectedTicket: CronActivationTicket? = null,
+    ) {
+        fun postWriteChanged(): Nothing = throw CronActivationProblem("编辑已提交，但未能核实暂停任务凭据，请刷新核对。", maybeAccepted = true)
+
+        if (before.profile != client.profile || after.profile != client.profile || before.id != after.id) postWriteChanged()
+        val oldTicket =
+            try {
+                expectedTicket ?: ticket(client.profile, before.id)
+            } catch (_: CronActivationProblem) {
+                postWriteChanged()
+            }
+        if (oldTicket.profile != before.profile || oldTicket.jobId != before.id || !oldTicket.matches(before)) postWriteChanged()
+        val beforeReceipt = before.pausedDraft ?: postWriteChanged()
+        val afterReceipt = after.pausedDraft ?: postWriteChanged()
+        val afterFailure = normalizedFailureDeliver(after.failureDeliver)
+        if (!afterReceipt.pristine ||
+            !afterReceipt.unchanged ||
+            !afterReceipt.plain ||
+            (afterFailure != null && afterFailure != CRON_DELIVER_LOCAL) ||
+            afterReceipt.id != beforeReceipt.id ||
+            afterReceipt.digest != beforeReceipt.digest ||
+            afterReceipt.created != beforeReceipt.created ||
+            afterReceipt.install != beforeReceipt.install ||
+            after.name != before.name ||
+            after.prompt != before.prompt ||
+            after.schedule != before.schedule ||
+            after.timezone != before.timezone ||
+            after.model != before.model ||
+            after.provider != before.provider ||
+            after.repeat != before.repeat ||
+            after.catchUp != before.catchUp ||
+            after.graceMinutes != before.graceMinutes ||
+            after.deliver != before.deliver
+        ) {
+            postWriteChanged()
+        }
+        val newFingerprint = after.activationFingerprint() ?: postWriteChanged()
+        val nextTicket =
+            CronActivationTicket(
+                oldTicket.profile,
+                oldTicket.jobId,
+                oldTicket.install,
+                oldTicket.draft,
+                newFingerprint,
+                UUID.randomUUID(),
+            )
+        withContext(Dispatchers.IO) {
+            synchronized(prefs) {
+                if (prefs.getString(oldTicket.key, null) != oldTicket.value) postWriteChanged()
+                if (!prefs.commitOrRestore(mapOf(nextTicket.key to nextTicket.value))) {
+                    throw CronActivationProblem("未能更新暂停任务的启用凭据，请先核对原计划。", maybeAccepted = true)
                 }
             }
         }
@@ -376,6 +461,15 @@ private fun CronActivationTicket.verifyJob(
     ) {
         changed()
     }
+    val expectedFailure = normalizedFailureDeliver(task.failureDeliver)
+    val actualFailure =
+        if (!row.has("failure_deliver") || row.isNull("failure_deliver")) {
+            null
+        } else {
+            val rawFailure = row.opt("failure_deliver") as? String ?: changed()
+            normalizedFailureDeliver(rawFailure)
+        }
+    if (actualFailure != expectedFailure) changed()
     if (active) {
         if (row.opt("state") != "scheduled" || taskInstant(row.nativeText("next_run_at")) == null) changed()
     } else if (row.opt("state") != "paused" || !row.isNull("next_run_at") || row.opt("paused_at") != task.pausedDraft?.created) {

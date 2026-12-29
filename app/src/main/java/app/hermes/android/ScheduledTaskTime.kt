@@ -99,9 +99,12 @@ internal data class TaskSchedule(
                     }
                     else -> Triple(spec?.text("expr").orEmpty(), setOf("kind", "display", "expr"), false)
                 }
+            val unsupportedSchedule =
+                kind == "cron" && value.isNotBlank() && parseCronScheduleExpression(kind, value, ZoneId.of("UTC")) == null
             val preserve =
                 job.optBoolean("schedule_form_locked") ||
                     malformed ||
+                    unsupportedSchedule ||
                     spec?.keys()?.asSequence()?.any { it !in fields } == true
             return TaskSchedule(kind, value, display, preserve)
         }
@@ -531,14 +534,11 @@ internal fun applyCronExtendedFieldsToPayload(
             if (workdir != original?.workdir) payload.put("workdir", workdir)
         }
     }
-    val attachToSession = extended.attachToSession?.trim()
+    val attachToSession = extended.attachToSession
     if (attachToSession != null) {
-        if (attachToSession.isEmpty()) {
-            if (!creating && !original?.attachToSession.isNullOrBlank()) payload.put("attach_to_session", JSONObject.NULL)
-        } else {
-            require(attachToSession.length <= 256 && attachToSession.none(Char::isISOControl)) { "关联会话 ID 格式无效" }
-            if (attachToSession != original?.attachToSession) payload.put("attach_to_session", attachToSession)
-        }
+        if (attachToSession != original?.attachToSession) payload.put("attach_to_session", attachToSession)
+    } else if (!creating && original?.attachToSession != null) {
+        payload.put("attach_to_session", JSONObject.NULL)
     }
     val wrapResponse = extended.wrapResponse
     if (wrapResponse != null && wrapResponse != original?.wrapResponse) {
@@ -615,7 +615,7 @@ internal fun buildCronWritePayload(
     }
     val cleanGrace = advanced?.graceMinutes
     if (cleanGrace != null) {
-        require(cleanGrace in 1..1440) { "补跑宽限分钟数须在 1 至 1440 之间" }
+        require(cleanGrace in 0..1440) { "补跑宽限分钟数须在 0 至 1440 之间" }
     }
     val cleanReasoning = advanced?.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanReasoning != null) {
