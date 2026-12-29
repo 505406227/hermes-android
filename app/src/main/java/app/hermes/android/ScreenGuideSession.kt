@@ -132,12 +132,16 @@ internal class ScreenGuideSession(
     private val notice = GuideNotice(service, ::pause, ::resume, ::stop)
     private val reader = ScreenGuideReader(service, this, ::covered)
     private val views = LinkedHashMap<PhoneCallScope, PhoneComputerView>()
+    private val pauseWaiters = mutableListOf<() -> Unit>()
     private val appIds = mutableMapOf<String, Int>()
     private var apps: List<PhoneAssistTarget>? = null
     private var homePackages: Set<String> = emptySet()
     private var access: PhoneComputerAccess? = null
     private var lease: (() -> Boolean)? = null
+
+    @Volatile
     private var closed = false
+
     private val paused: Boolean get() = service.touchYield.isPaused
     private var nextCapture = 0L
     private var acting = false
@@ -209,6 +213,14 @@ internal class ScreenGuideSession(
         return service.touchYield.resume()
     }
 
+    private fun drainPauseWaiters() {
+        val snapshot =
+            synchronized(pauseWaiters) {
+                pauseWaiters.toList().also { pauseWaiters.clear() }
+            }
+        snapshot.forEach { it() }
+    }
+
     internal fun onTouchYieldStateChanged(state: TouchYieldState) {
         if (closed || !state.active) return
         if (state.paused) {
@@ -216,6 +228,7 @@ internal class ScreenGuideSession(
             // paused_by_user without disrupting unrelated non-screen tasks or session progress.
             views.clear()
             notice.update(paused = true, watching = false, active = false, pauseReason = state.pauseReason)
+            drainPauseWaiters()
         } else {
             notice.update(paused = false, watching = false, active = false, pauseReason = null)
             sync()
@@ -226,6 +239,7 @@ internal class ScreenGuideSession(
         if (closed) return
         closed = true
         service.touchYield.onSessionStopped()
+        drainPauseWaiters()
         revoke()
         notice.close()
     }
@@ -903,42 +917,74 @@ internal class ScreenGuideSession(
         packageName: String? = null,
         bounds: TouchYieldBounds? = null,
     ): Boolean {
-        if (paused) return false
-        val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds)
+        if (paused || closed) return false
+        val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds, gesture.toOutsidePlan())
         val settled = AtomicBoolean(false)
+        var registeredWaiter: (() -> Unit)? = null
 
-        fun settle(cancelled: Boolean) {
-            if (!settled.compareAndSet(false, true)) return
+        fun settle(cancelled: Boolean): Boolean {
+            if (!settled.compareAndSet(false, true)) return false
             if (cancelled) service.touchYield.cancelAction(token) else service.touchYield.finishAction(token)
+            return true
         }
         return try {
             withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine { cont ->
+                    val contResumed = AtomicBoolean(false)
+
+                    fun tryResume(value: Boolean) {
+                        if (contResumed.compareAndSet(false, true) && cont.isActive) {
+                            cont.resume(value)
+                        }
+                    }
+
+                    val waiter: () -> Unit = {
+                        settle(cancelled = true)
+                        tryResume(false)
+                    }
+                    registeredWaiter = waiter
+                    synchronized(pauseWaiters) { pauseWaiters.add(waiter) }
+                    cont.invokeOnCancellation {
+                        synchronized(pauseWaiters) { pauseWaiters.remove(waiter) }
+                        settle(cancelled = true)
+                    }
+                    if (paused || closed) {
+                        synchronized(pauseWaiters) { pauseWaiters.remove(waiter) }
+                        waiter()
+                        return@suspendCancellableCoroutine
+                    }
                     val ok =
                         service.dispatchGesture(
                             gesture,
                             object : AccessibilityService.GestureResultCallback() {
                                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                                    settle(cancelled = false)
-                                    if (cont.isActive) cont.resume(true)
+                                    if (paused || closed) {
+                                        settle(cancelled = true)
+                                        tryResume(false)
+                                        return
+                                    }
+                                    val didSettle = settle(cancelled = false)
+                                    tryResume(didSettle && !paused && !closed)
                                 }
 
                                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                                    settle(cancelled = true)
-                                    service.touchYield.onGestureCancelled()
-                                    if (cont.isActive) cont.resume(false)
+                                    val didSettle = settle(cancelled = true)
+                                    if (shouldForwardGestureCancelled(didSettle, paused, closed)) {
+                                        service.touchYield.onGestureCancelled()
+                                    }
+                                    tryResume(false)
                                 }
                             },
                             null,
                         )
                     if (!ok) {
                         settle(cancelled = true)
-                        if (cont.isActive) cont.resume(false)
+                        tryResume(false)
                     }
-                    cont.invokeOnCancellation { settle(cancelled = true) }
                 }
             } ?: false
         } finally {
+            registeredWaiter?.let { waiter -> synchronized(pauseWaiters) { pauseWaiters.remove(waiter) } }
             settle(cancelled = true)
         }
     }

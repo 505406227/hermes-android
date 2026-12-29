@@ -209,4 +209,239 @@ class TouchYieldMonitorTest {
         assertEquals(SemanticInteractionKind.TextChange, semanticInteractionKindForEvent(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED))
         assertNull(semanticInteractionKindForEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED))
     }
+
+    @Test
+    fun computeGestureOutsidePlanCountsDistinctDownTransitions() {
+        assertEquals(GestureOutsidePlan(0, 0L), computeGestureOutsidePlan(emptyList()))
+        assertEquals(GestureOutsidePlan(1, 0L), computeGestureOutsidePlan(listOf(0L to 320L)))
+        assertEquals(GestureOutsidePlan(1, 0L), computeGestureOutsidePlan(listOf(0L to 500L, 0L to 500L)))
+        assertEquals(GestureOutsidePlan(1, 0L), computeGestureOutsidePlan(listOf(0L to 100L, 40L to 80L)))
+        assertEquals(GestureOutsidePlan(1, 100L), computeGestureOutsidePlan(listOf(150L to 200L, 100L to 200L)))
+        assertEquals(GestureOutsidePlan(2, 100L), computeGestureOutsidePlan(listOf(100L to 50L, 0L to 50L)))
+        assertEquals(GestureOutsidePlan(2, 50L), computeGestureOutsidePlan(listOf(0L to 50L, 50L to 50L)))
+        assertEquals(GestureOutsidePlan(1, 0L), computeGestureOutsidePlan(listOf(-10L to 0L)))
+        assertEquals(
+            GestureOutsidePlan(1, 0L),
+            computeGestureOutsidePlanFromTimings(
+                listOf(
+                    GestureStrokeTiming(startTimeMs = 0L, durationMs = 200L, willContinue = true),
+                    GestureStrokeTiming(startTimeMs = 200L, durationMs = 520L, willContinue = false),
+                ),
+            ),
+        )
+        assertEquals(
+            GestureOutsidePlan(1, 0L),
+            computeGestureOutsidePlanFromTimings(
+                listOf(
+                    GestureStrokeTiming(startTimeMs = 0L, durationMs = 100L, willContinue = true),
+                    GestureStrokeTiming(startTimeMs = 50L, durationMs = 50L, willContinue = false),
+                    GestureStrokeTiming(startTimeMs = 100L, durationMs = 200L, willContinue = false),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun singleStrokeGestureConsumesExactlyOneEchoAndZeroesPostFinishBlindZone() {
+        val clock = FakeClock(1_000L)
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read))
+        controller.onSessionStarted()
+
+        val swipePlan = computeGestureOutsidePlan(listOf(0L to 900L))
+        val token = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", TouchYieldBounds(0, 0, 500, 900), swipePlan)
+
+        // Pure Agent down echo at +30ms is consumed without pausing.
+        clock.nowMs += 30L
+        assertFalse(controller.onOutsideTouch())
+        assertFalse(controller.isPaused)
+
+        // Second touch mid-gesture at +250ms immediately pauses with UserTouch.
+        clock.nowMs += 220L
+        assertTrue(controller.onOutsideTouch())
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+
+        // Resume and verify 0ms post-gesture blind zone after echo consumption.
+        assertTrue(controller.resume())
+        val token2 = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", TouchYieldBounds(0, 0, 500, 900), swipePlan)
+        clock.nowMs += 30L
+        assertFalse(controller.onOutsideTouch())
+        assertFalse(controller.isPaused)
+
+        clock.nowMs += 870L
+        controller.finishAction(token2)
+        clock.nowMs += 10L
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+
+        // Suppress unused variable warning while ensuring canceling stale token is safe.
+        controller.cancelAction(token)
+    }
+
+    @Test
+    fun userTapBeforeAgentEchoAndSameMillisecondSecondTouchPauseImmediately() {
+        val clock = FakeClock(2_000L)
+        val ledger = ScreenActionLedger(clockMs = clock::read)
+        val controller = TouchYieldController(ledger)
+        controller.onSessionStarted()
+
+        val plan = computeGestureOutsidePlan(listOf(0L to 320L))
+        controller.beginAction(ScreenActionKind.Gesture, "com.example.app", outsidePlan = plan)
+        assertTrue(ledger.shouldSuppressOutsideTouch())
+        assertTrue(ledger.shouldSuppressOutsideTouch())
+
+        // User taps at +10ms before Agent echo arrives at +30ms -> consumes the single echo.
+        clock.nowMs += 10L
+        assertFalse(controller.onOutsideTouch())
+        assertFalse(controller.isPaused)
+
+        // Agent's own echo at +30ms finds zero echoes remaining and immediately pauses.
+        clock.nowMs += 20L
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+
+        assertTrue(controller.resume())
+        controller.beginAction(ScreenActionKind.Gesture, "com.example.app", outsidePlan = plan)
+        clock.nowMs += 25L
+        assertFalse(controller.onOutsideTouch())
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+    }
+
+    @Test
+    fun sequentialDoubleTapAllowsTwoEchoesThenPausesOnThirdAndHandlesMidTapInterruption() {
+        val clock = FakeClock(3_000L)
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read))
+        controller.onSessionStarted()
+
+        val doubleTap = computeGestureOutsidePlan(listOf(0L to 50L, 110L to 50L))
+        assertEquals(GestureOutsidePlan(2, 110L), doubleTap)
+
+        val token = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", outsidePlan = doubleTap)
+        clock.nowMs += 30L
+        assertFalse(controller.onOutsideTouch())
+        clock.nowMs += 110L
+        assertFalse(controller.onOutsideTouch())
+        assertFalse(controller.isPaused)
+
+        // Both echoes consumed: 3rd touch inside gesture or +10ms post-finish pauses immediately.
+        clock.nowMs += 10L
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        controller.cancelAction(token)
+
+        assertTrue(controller.resume())
+        val token2 = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", outsidePlan = doubleTap)
+        clock.nowMs += 30L
+        assertFalse(controller.onOutsideTouch())
+        // User taps between tap 1 and tap 2 at +60ms; tap 2 echo at +140ms pauses immediately.
+        clock.nowMs += 30L
+        assertFalse(controller.onOutsideTouch())
+        clock.nowMs += 80L
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        controller.cancelAction(token2)
+
+        assertTrue(controller.resume())
+        val token3 = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", outsidePlan = doubleTap)
+        clock.nowMs += 30L
+        assertFalse(controller.onOutsideTouch())
+        clock.nowMs += 110L
+        assertFalse(controller.onOutsideTouch())
+        clock.nowMs += 20L
+        controller.finishAction(token3)
+        clock.nowMs += 10L
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+    }
+
+    @Test
+    fun emptyPlanDroppedEchoExpiryAndExplicitZeroFinishNeverResurrectOutsideWindow() {
+        val clock = FakeClock(4_000L)
+        val ledger = ScreenActionLedger(clockMs = clock::read)
+        val controller = TouchYieldController(ledger)
+        controller.onSessionStarted()
+
+        val emptyToken = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", outsidePlan = GestureOutsidePlan(0, 0L))
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        controller.cancelAction(emptyToken)
+
+        assertTrue(controller.resume())
+        val droppedToken = controller.beginAction(ScreenActionKind.Gesture, "com.example.app", TouchYieldBounds(0, 0, 200, 200))
+        clock.nowMs += ScreenActionLedger.OUTSIDE_DOWN_ECHO_WINDOW_MS
+        assertTrue(ledger.shouldSuppressOutsideTouch())
+        clock.nowMs += 1L
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertTrue(ledger.shouldSuppressSemantic(SemanticInteractionKind.Scroll, "com.example.app", TouchYieldBounds(0, 0, 200, 200)))
+
+        clock.nowMs += 470L
+        controller.finishAction(droppedToken)
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+
+        assertTrue(controller.resume())
+        val zeroFinishToken = controller.beginAction(ScreenActionKind.Gesture, "com.example.app")
+        controller.finishAction(zeroFinishToken, outsideEchoWindowMs = 0L)
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+    }
+
+    @Test
+    fun consumingOutsideEchoPreservesInFlightSemanticEchoSuppression() {
+        val clock = FakeClock(6_000L)
+        val ledger = ScreenActionLedger(clockMs = clock::read)
+        val bounds = TouchYieldBounds(10, 20, 300, 600)
+        val token = ledger.begin(ScreenActionKind.Gesture, "com.example.app", bounds, GestureOutsidePlan(1, 0L))
+
+        clock.nowMs += 30L
+        assertTrue(ledger.consumeOutsideTouchEcho())
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertFalse(ledger.consumeOutsideTouchEcho())
+        assertTrue(ledger.shouldSuppressSemantic(SemanticInteractionKind.Scroll, "com.example.app", bounds))
+        assertTrue(ledger.shouldSuppressSemantic(SemanticInteractionKind.Click, "com.example.app", bounds))
+        assertFalse(ledger.shouldSuppressSemantic(SemanticInteractionKind.TextChange, "com.example.app", bounds))
+
+        ledger.finish(token)
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        clock.nowMs += ScreenActionKind.Gesture.semanticEchoWindowMs
+        assertTrue(ledger.shouldSuppressSemantic(SemanticInteractionKind.Scroll, "com.example.app", bounds))
+        clock.nowMs += 1L
+        assertFalse(ledger.shouldSuppressSemantic(SemanticInteractionKind.Scroll, "com.example.app", bounds))
+    }
+
+    @Test
+    fun explicitPositiveFinishDoesNotResurrectExpiredOutsideEchoWindow() {
+        val clock = FakeClock(7_000L)
+        val ledger = ScreenActionLedger(clockMs = clock::read)
+        val controller = TouchYieldController(ledger)
+        controller.onSessionStarted()
+
+        val activeToken = controller.beginAction(ScreenActionKind.Gesture, "com.example.app")
+        controller.finishAction(activeToken, outsideEchoWindowMs = 200L)
+        clock.nowMs += 200L
+        assertTrue(ledger.shouldSuppressOutsideTouch())
+        clock.nowMs += 1L
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+
+        val expiredToken = controller.beginAction(ScreenActionKind.Gesture, "com.example.app")
+        clock.nowMs += ScreenActionLedger.OUTSIDE_DOWN_ECHO_WINDOW_MS + 1L
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        controller.finishAction(expiredToken, outsideEchoWindowMs = 200L)
+        assertFalse(ledger.shouldSuppressOutsideTouch())
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+    }
+
+    @Test
+    fun staleGestureCancelledIsGatedOnFirstSettlementAndActiveState() {
+        assertTrue(shouldForwardGestureCancelled(didSettle = true, paused = false, closed = false))
+        assertFalse(shouldForwardGestureCancelled(didSettle = false, paused = false, closed = false))
+        assertFalse(shouldForwardGestureCancelled(didSettle = true, paused = true, closed = false))
+        assertFalse(shouldForwardGestureCancelled(didSettle = true, paused = false, closed = true))
+        assertFalse(shouldForwardGestureCancelled(didSettle = false, paused = true, closed = true))
+    }
 }

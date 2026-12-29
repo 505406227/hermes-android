@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Looper
@@ -77,14 +78,88 @@ internal fun pausedByUserFailure(reason: GuidePauseReason?): JSONObject =
     computerFailure("paused_by_user", "Screen control is paused. Resume explicitly to continue.")
         .apply { if (reason != null) put("reason", reason.wireName) }
 
+internal data class GestureOutsidePlan(
+    val expectedDownCount: Int,
+    val maxDownStartDelayMs: Long,
+)
+
+internal data class GestureStrokeTiming(
+    val startTimeMs: Long,
+    val durationMs: Long,
+    val willContinue: Boolean = false,
+)
+
+internal fun computeGestureOutsidePlan(strokes: List<Pair<Long, Long>>): GestureOutsidePlan =
+    computeGestureOutsidePlanFromTimings(
+        strokes.map { (startTimeMs, durationMs) ->
+            GestureStrokeTiming(startTimeMs = startTimeMs, durationMs = durationMs)
+        },
+    )
+
+internal fun computeGestureOutsidePlanFromTimings(strokes: List<GestureStrokeTiming>): GestureOutsidePlan {
+    if (strokes.isEmpty()) return GestureOutsidePlan(expectedDownCount = 0, maxDownStartDelayMs = 0L)
+    val sorted =
+        strokes
+            .map { stroke ->
+                val start = stroke.startTimeMs.coerceAtLeast(0L)
+                Triple(start, start + stroke.durationMs.coerceAtLeast(1L), stroke.willContinue)
+            }.sortedWith(compareBy<Triple<Long, Long, Boolean>> { it.first }.thenBy { it.second })
+    var expectedDownCount = 1
+    var curEnd = sorted[0].second
+    var curWillContinue = sorted[0].third
+    var maxDownStartDelayMs = sorted[0].first
+    for (index in 1 until sorted.size) {
+        val (nextStart, nextEnd, nextWillContinue) = sorted[index]
+        val continuesPrevious = curWillContinue && nextStart == curEnd
+        if (nextStart < curEnd || continuesPrevious) {
+            if (nextEnd > curEnd) {
+                curEnd = nextEnd
+                curWillContinue = nextWillContinue
+            } else if (nextEnd == curEnd) {
+                curWillContinue = curWillContinue || nextWillContinue
+            }
+        } else {
+            expectedDownCount++
+            maxDownStartDelayMs = maxOf(maxDownStartDelayMs, nextStart)
+            curEnd = nextEnd
+            curWillContinue = nextWillContinue
+        }
+    }
+    return GestureOutsidePlan(expectedDownCount = expectedDownCount, maxDownStartDelayMs = maxDownStartDelayMs)
+}
+
+internal fun shouldForwardGestureCancelled(
+    didSettle: Boolean,
+    paused: Boolean,
+    closed: Boolean,
+): Boolean = didSettle && !paused && !closed
+
+internal fun GestureDescription.toOutsidePlan(): GestureOutsidePlan =
+    computeGestureOutsidePlanFromTimings(
+        List(strokeCount) { index ->
+            val stroke = getStroke(index)
+            GestureStrokeTiming(
+                startTimeMs = stroke.startTime,
+                durationMs = stroke.duration,
+                willContinue = stroke.willContinue(),
+            )
+        },
+    )
+
 /**
  * Bounded ledger of Agent-initiated screen actions used to suppress self-echo events without
  * swallowing concurrent user touches longer than necessary.
  *
+ * Outside-touch echoes use a public-SDK pigeonhole budget: `FLAG_WATCH_OUTSIDE_TOUCH` fires
+ * once per `ACTION_DOWN` (`0 -> 1` active pointers), so each dispatched `Gesture` budgets only
+ * [GestureOutsidePlan.expectedDownCount] consumable echoes inside
+ * `[maxDownStartDelayMs + OUTSIDE_DOWN_ECHO_WINDOW_MS]` and zeros the window immediately once
+ * those echoes are consumed (or after an unconsumed echo window expires).
+ *
  * Known platform limits (pending Phase IV real-OEM calibration):
  * - On Android 12+ (`API 31+`), `MotionEvent.ACTION_OUTSIDE` delivers zeroed coordinates
  *   (`FLAG_ZERO_COORDS`) on `FLAG_NOT_TOUCHABLE` overlays, so outside-touch echo filtering
- *   cannot match coordinates and relies solely on the bounded `Gesture` window plus
+ *   cannot match coordinates and relies solely on the consumable `Gesture` echo budget plus
  *   `GestureResultCallback.onCancelled()`.
  * - Semantic event latencies (`TYPE_VIEW_CLICKED`, `TYPE_VIEW_SCROLLED`, `TYPE_VIEW_TEXT_CHANGED`)
  *   vary across OEM skins (Pixel, One UI, HyperOS, ColorOS, OriginOS).
@@ -101,6 +176,7 @@ internal class ScreenActionLedger(
         var inFlight: Boolean,
         var semanticExpiresAtMs: Long,
         var outsideExpiresAtMs: Long,
+        var remainingOutsideEchoes: Int,
     )
 
     private val lock = Any()
@@ -111,6 +187,7 @@ internal class ScreenActionLedger(
         kind: ScreenActionKind,
         packageName: String?,
         bounds: TouchYieldBounds? = null,
+        outsidePlan: GestureOutsidePlan? = null,
     ): Long =
         synchronized(lock) {
             val now = clockMs()
@@ -119,7 +196,19 @@ internal class ScreenActionLedger(
                 entries.removeFirst()
             }
             val token = nextToken++
-            val outsideWindow = if (kind == ScreenActionKind.Gesture) DEFAULT_IN_FLIGHT_MAX_MS else 0L
+            val remainingOutsideEchoes =
+                if (kind == ScreenActionKind.Gesture) {
+                    (outsidePlan?.expectedDownCount ?: 1).coerceAtLeast(0)
+                } else {
+                    0
+                }
+            val outsideExpiresAtMs =
+                if (remainingOutsideEchoes > 0) {
+                    val maxDelay = (outsidePlan?.maxDownStartDelayMs ?: 0L).coerceAtLeast(0L)
+                    now + maxDelay + OUTSIDE_DOWN_ECHO_WINDOW_MS
+                } else {
+                    now
+                }
             entries.addLast(
                 Entry(
                     token = token,
@@ -128,7 +217,8 @@ internal class ScreenActionLedger(
                     bounds = bounds?.takeIf(TouchYieldBounds::valid),
                     inFlight = true,
                     semanticExpiresAtMs = now + DEFAULT_IN_FLIGHT_MAX_MS,
-                    outsideExpiresAtMs = now + outsideWindow,
+                    outsideExpiresAtMs = outsideExpiresAtMs,
+                    remainingOutsideEchoes = remainingOutsideEchoes,
                 ),
             )
             token
@@ -145,9 +235,27 @@ internal class ScreenActionLedger(
             if (!entry.inFlight) return
             entry.inFlight = false
             val semWindow = (semanticEchoWindowMs ?: entry.kind.semanticEchoWindowMs).coerceAtLeast(0L)
-            val outWindow = (outsideEchoWindowMs ?: entry.kind.outsideTouchEchoWindowMs).coerceAtLeast(0L)
             entry.semanticExpiresAtMs = now + semWindow
-            entry.outsideExpiresAtMs = if (outWindow > 0L) now + outWindow else now
+            when {
+                entry.remainingOutsideEchoes <= 0 -> {
+                    entry.remainingOutsideEchoes = 0
+                    entry.outsideExpiresAtMs = now
+                }
+                outsideEchoWindowMs != null && outsideEchoWindowMs <= 0L -> {
+                    entry.remainingOutsideEchoes = 0
+                    entry.outsideExpiresAtMs = now
+                }
+                now > entry.outsideExpiresAtMs -> {
+                    entry.remainingOutsideEchoes = 0
+                    entry.outsideExpiresAtMs = now
+                }
+                outsideEchoWindowMs != null -> {
+                    entry.outsideExpiresAtMs = now + outsideEchoWindowMs
+                }
+                else -> {
+                    entry.outsideExpiresAtMs = minOf(entry.outsideExpiresAtMs, now + entry.kind.outsideTouchEchoWindowMs)
+                }
+            }
             pruneExpiredLocked(now)
         }
     }
@@ -174,7 +282,24 @@ internal class ScreenActionLedger(
         synchronized(lock) {
             val now = clockMs()
             pruneExpiredLocked(now)
-            entries.any { it.kind == ScreenActionKind.Gesture && now <= it.outsideExpiresAtMs }
+            entries.any { it.kind == ScreenActionKind.Gesture && it.remainingOutsideEchoes > 0 && now <= it.outsideExpiresAtMs }
+        }
+
+    fun consumeOutsideTouchEcho(): Boolean =
+        synchronized(lock) {
+            val now = clockMs()
+            pruneExpiredLocked(now)
+            val entry =
+                entries.firstOrNull {
+                    it.kind == ScreenActionKind.Gesture && it.remainingOutsideEchoes > 0 && now <= it.outsideExpiresAtMs
+                } ?: return false
+            entry.remainingOutsideEchoes--
+            if (entry.remainingOutsideEchoes <= 0) {
+                entry.remainingOutsideEchoes = 0
+                entry.outsideExpiresAtMs = now
+            }
+            pruneExpiredLocked(now)
+            true
         }
 
     fun shouldSuppressSemantic(
@@ -215,7 +340,9 @@ internal class ScreenActionLedger(
         val iter = entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
-            if (now > entry.semanticExpiresAtMs && now > entry.outsideExpiresAtMs) {
+            val semanticAlive = now <= entry.semanticExpiresAtMs
+            val outsideAlive = entry.remainingOutsideEchoes > 0 && now <= entry.outsideExpiresAtMs
+            if (!semanticAlive && !outsideAlive) {
                 iter.remove()
             }
         }
@@ -224,6 +351,7 @@ internal class ScreenActionLedger(
     companion object {
         const val MAX_ENTRIES = 12
         const val DEFAULT_IN_FLIGHT_MAX_MS = 2_000L
+        const val OUTSIDE_DOWN_ECHO_WINDOW_MS = 180L
     }
 }
 
@@ -239,6 +367,7 @@ internal class TouchYieldController(
     private val ledger: ScreenActionLedger = ScreenActionLedger(),
     private val onStateChanged: (TouchYieldState) -> Unit = {},
 ) {
+    @Volatile
     private var current = TouchYieldState()
 
     val state: TouchYieldState get() = current
@@ -273,7 +402,7 @@ internal class TouchYieldController(
 
     fun onOutsideTouch(): Boolean {
         if (!current.monitorEnabled) return false
-        if (ledger.shouldSuppressOutsideTouch()) return false
+        if (ledger.consumeOutsideTouchEcho()) return false
         return pause(GuidePauseReason.UserTouch)
     }
 
@@ -296,7 +425,8 @@ internal class TouchYieldController(
         kind: ScreenActionKind,
         packageName: String?,
         bounds: TouchYieldBounds? = null,
-    ): Long = ledger.begin(kind, packageName, bounds)
+        outsidePlan: GestureOutsidePlan? = null,
+    ): Long = ledger.begin(kind, packageName, bounds, outsidePlan)
 
     fun finishAction(
         token: Long,
