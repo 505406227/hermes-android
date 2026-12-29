@@ -71,6 +71,7 @@ private enum class SharingOperation(
     val stopLabel: String,
 ) {
     Pair("取消配对"),
+    ResetCorrupted("取消重置"),
     ListenGrants("暂停接收"),
     ListCalendars("取消读取"),
     Verify("取消核对"),
@@ -238,6 +239,7 @@ internal fun MobileSharingControls(
     val legacy = remember(account, profile) { MobileRegistration(context, account.storage, profile, true) }
     var showPrevious by remember { mutableStateOf(false) }
     var confirmWithdraw by remember(account, profile) { mutableStateOf(false) }
+    var confirmResetCorrupted by remember(account, profile) { mutableStateOf(false) }
     var dismissReceiptTarget by remember(account, profile) { mutableStateOf<PendingReceiptDismissTarget?>(null) }
     var unverifiableReceipts by remember(account, profile) { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
@@ -338,6 +340,7 @@ internal fun MobileSharingControls(
         replacing = null
         showPrevious = false
         confirmWithdraw = false
+        confirmResetCorrupted = false
         dismissReceiptTarget = null
         if (hadJob) includeLocation = false
         calendars = emptyList()
@@ -363,7 +366,33 @@ internal fun MobileSharingControls(
         remember(pairedSubject, activeBgSubject) {
             pairedSubject != null && activeBgSubject?.matches(pairedSubject) == true
         }
-    val needsExplicitRepair = registration.retired || registration.withdrawn
+    val recoverySubject =
+        remember(account, profile, pairRevision, regRevision) {
+            val regPrefs = context.applicationContext.accountPreferences("calendar_registration", account.storage.identity)
+            val deviceId =
+                registration.activeDeviceId
+                    ?: registration.deviceId
+                    ?: regPrefs.getString("current:$profile", null)?.takeIf(String::isNotBlank)
+            deviceId?.let {
+                MobileGrantSubject(
+                    serverOrigin =
+                        account.api.origin
+                            .toString()
+                            .removeSuffix("/"),
+                    accountIdentity = account.storage.identity,
+                    deviceId = it,
+                    botProfile = profile,
+                )
+            }
+        }
+    val hasCorruptedGrantStore =
+        remember(recoverySubject, grantRevision) {
+            recoverySubject != null && grantStore.isUnreadable(recoverySubject)
+        }
+    val needsExplicitRepair =
+        registration.retired ||
+            registration.withdrawn ||
+            (pairedSubject != null && grantStore.isRetired(pairedSubject))
 
     fun syncFolderChangeToGrants(
         removedTreeUri: String? = null,
@@ -377,7 +406,12 @@ internal fun MobileSharingControls(
             if (removedTreeUri != null && removedTreeUri in updated.dataScope.fileRoots) {
                 val nextRoots = updated.dataScope.fileRoots - removedTreeUri
                 if (nextRoots.isEmpty()) {
-                    grantCoordinator.revokeGrant(subject, updated.grantId)
+                    runCatching { grantCoordinator.revokeGrant(subject, updated.grantId) }
+                        .onFailure { err ->
+                            folderStatus =
+                                "目录权限已更新，但未能同步撤回手机文件授权：" +
+                                (err.message ?: "请检查授权状态后重试")
+                        }
                     continue
                 }
                 updated = updated.copy(dataScope = updated.dataScope.copy(fileRoots = nextRoots))
@@ -386,7 +420,12 @@ internal fun MobileSharingControls(
             if (updated.dataScope.fileRoots.none { it in writableRoots }) {
                 val readOnlyOps = updated.allowedOperations.filterNot { it.isMutating }.toSet()
                 if (readOnlyOps.isEmpty()) {
-                    grantCoordinator.revokeGrant(subject, updated.grantId)
+                    runCatching { grantCoordinator.revokeGrant(subject, updated.grantId) }
+                        .onFailure { err ->
+                            folderStatus =
+                                "目录权限已更新，但未能同步撤回手机文件授权：" +
+                                (err.message ?: "请检查授权状态后重试")
+                        }
                     continue
                 }
                 updated = updated.copy(allowedOperations = readOnlyOps)
@@ -532,8 +571,8 @@ internal fun MobileSharingControls(
     // This read-only check cannot grant permission, register a device or touch the calendar or location.
     // Never gate withdrawal or verification of earlier requests on the result.
     val probeBlocked =
-        remember(account, profile, regRevision, pairRevision, job) {
-            registration.withdrawalPending || receipts.hasPending
+        remember(account, profile, regRevision, pairRevision, hasCorruptedGrantStore, job) {
+            registration.withdrawalPending || (receipts.hasPending && !hasCorruptedGrantStore)
         }
     LaunchedEffect(account, profile, lifecycle, attempt, job, probeBlocked) {
         if (job != null || probeBlocked) return@LaunchedEffect
@@ -651,6 +690,7 @@ internal fun MobileSharingControls(
         status =
             when (action) {
                 SharingOperation.Pair -> "正在与服务器配对本机…"
+                SharingOperation.ResetCorrupted -> "正在重置已损坏的授权记录并重新配对…"
                 SharingOperation.CleanupTemporary -> "正在确认临时登记撤销…"
                 SharingOperation.RetryWithdrawal -> "正在确认服务器撤销…"
                 SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> "正在撤销此 Bot 的手机授权…"
@@ -710,6 +750,13 @@ internal fun MobileSharingControls(
                         session.pairDeviceForGrants()
                         pairRevision++
                         status = "本机已配对，当前权限为空。可按需开启日历、提醒、位置或文件夹权限。"
+                        return@launch
+                    }
+                    if (action == SharingOperation.ResetCorrupted) {
+                        session.resetCorruptedSubjectForEmptyPairing()
+                        pairRevision++
+                        grantRevision++
+                        status = "已重置此 Bot 的损坏授权记录并完成空权限配对，请按需重新开启。"
                         return@launch
                     }
                     if (action == SharingOperation.Verify) {
@@ -772,6 +819,7 @@ internal fun MobileSharingControls(
                 } catch (_: MissingMobileBinding) {
                     status =
                         when (action) {
+                            SharingOperation.ResetCorrupted -> "已尝试停用本机状态，但缺少原设备密钥，无法确认服务器空权限配对，请检查后重试。"
                             SharingOperation.CleanupTemporary -> "缺少原设备密钥，无法确认临时登记是否已在服务器撤销；原有共享文件夹未受影响。"
                             SharingOperation.RetryWithdrawal -> "缺少原设备密钥，无法确认服务器撤销，请在服务器检查。"
                             else -> "本机授权与目录已停用，但缺少原设备密钥，无法确认服务器登记，请在服务器检查。"
@@ -798,13 +846,22 @@ internal fun MobileSharingControls(
                                     else -> "网络未连接或服务器未响应，服务器撤销状态未知。联网后可重试确认。"
                                 }
                             action == SharingOperation.Withdraw ->
-                                when (sharingAvailabilityFailure(error)) {
-                                    SharingAvailability.LoginRequired ->
+                                when {
+                                    error is UnreadableMobileGrantStoreException ->
+                                        "本机已停用并已尝试撤销，但原授权记录已损坏；请手动重置授权记录后重新配对。"
+                                    sharingAvailabilityFailure(error) == SharingAvailability.LoginRequired ->
                                         "本机授权与目录已停用；登录已失效，请重新登录后重试确认服务器撤销。"
-                                    SharingAvailability.Denied ->
+                                    sharingAvailabilityFailure(error) == SharingAvailability.Denied ->
                                         "本机授权与目录已停用；当前账号无权操作服务器登记，服务器状态未确认。"
                                     else ->
                                         "本机授权与目录已立即停用，但网络未连接或服务器未响应，服务器撤销状态未知。联网后可重试确认。"
+                                }
+                            action == SharingOperation.ResetCorrupted ->
+                                when (val fail = sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.Offline -> "已尝试停用损坏授权；网络未连接或服务器未响应，空权限配对未完成，联网后可重试。"
+                                    SharingAvailability.LoginRequired -> "已尝试停用损坏授权；登录已失效，请重新登录后重试空权限配对。"
+                                    SharingAvailability.Denied -> "已尝试停用损坏授权；当前账号无权操作服务器登记，请检查权限后重试。"
+                                    else -> fail.problem ?: (error.message ?: "重置或配对未完成，请检查网络和状态后重试。")
                                 }
                             action == SharingOperation.Pair ->
                                 when (val fail = sharingAvailabilityFailure(error)) {
@@ -827,6 +884,10 @@ internal fun MobileSharingControls(
                 } finally {
                     unconfirmedAction = ledger.unconfirmed
                     folderRefreshRevision++
+                    if (action == SharingOperation.ResetCorrupted) {
+                        pairRevision++
+                        grantRevision++
+                    }
                     if (job === launchedJob) {
                         activeScope = null
                         job = null
@@ -871,6 +932,7 @@ internal fun MobileSharingControls(
             registration.temporaryCleanupPending -> "临时登记待确认撤销 · 原有共享文件夹未受影响"
             registration.permanentWithdrawalPending -> "撤销待服务器确认 · 本机已立即停用，不会自动恢复"
             registration.withdrawalPending -> "当前私聊正在使用临时登记"
+            hasCorruptedGrantStore -> "授权记录已损坏 · 需手动重置并重新配对（权限从空开始）"
             registration.retired -> "已停用 · 需手动重新配对（权限从空开始）"
             registration.withdrawn -> "已永久撤销 · 需手动重新配对（权限从空开始）"
             registration.incompletePairing -> "配对未完成 · 服务器状态未确认"
@@ -901,7 +963,10 @@ internal fun MobileSharingControls(
         }
     val cardTone =
         when {
-            registration.withdrawalPending || registration.retired || registration.incompletePairing -> HermesBadgeTone.Warning
+            registration.withdrawalPending ||
+                hasCorruptedGrantStore ||
+                registration.retired ||
+                registration.incompletePairing -> HermesBadgeTone.Warning
             availability == SharingAvailability.Offline ||
                 availability == SharingAvailability.LoginRequired ||
                 availability == SharingAvailability.Denied -> HermesBadgeTone.Warning
@@ -1014,6 +1079,18 @@ internal fun MobileSharingControls(
                     }
                 else -> Text("当前私聊正在使用临时登记", style = MaterialTheme.typography.bodySmall)
             }
+        } else if (hasCorruptedGrantStore) {
+            if (availability == SharingAvailability.Ready) {
+                OutlinedButton(onClick = { confirmResetCorrupted = true }) {
+                    Text("重置损坏授权并重新配对（权限从空开始）")
+                }
+            } else {
+                Text(
+                    "授权记录已损坏，本机权限已全部停用。连接器就绪后可手动重置并重新配对。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } else if (!receipts.hasPending && availability?.readable == true) {
             if (needsExplicitRepair) {
                 if (availability == SharingAvailability.Ready) {
@@ -1095,7 +1172,7 @@ internal fun MobileSharingControls(
                 }
             }
         }
-        if (!receipts.hasPending && !registration.withdrawalPending) {
+        if ((!receipts.hasPending || hasCorruptedGrantStore) && !registration.withdrawalPending) {
             if (availability == null) HermesShimmerList(count = 2, lines = 2)
             availability?.problem?.let { Text(it) }
             if (availability != null) {
@@ -1104,7 +1181,7 @@ internal fun MobileSharingControls(
                     attempt++
                 }) { Text(if (availability == SharingAvailability.Offline) "手动重连" else "重新检查连接") }
             }
-            if (!needsExplicitRepair && unconfirmedAction == null) {
+            if (!hasCorruptedGrantStore && !receipts.hasPending && !needsExplicitRepair && unconfirmedAction == null) {
                 MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) { scope ->
                     val subjectNow = currentSubject()
                     val requiredCap = scope.requiredCapability()
@@ -1163,7 +1240,11 @@ internal fun MobileSharingControls(
         ) {
             OutlinedButton(
                 enabled =
-                    folderAttempt == null && verifiedProfile?.current == true && !needsExplicitRepair && !registration.withdrawalPending,
+                    folderAttempt == null &&
+                        verifiedProfile?.current == true &&
+                        !hasCorruptedGrantStore &&
+                        !needsExplicitRepair &&
+                        !registration.withdrawalPending,
                 onClick = {
                     val access = verifiedProfile ?: return@OutlinedButton
                     val original = MobileProfileSessions.capture(folderSiteKey, folderOwner, profile)
@@ -1433,6 +1514,45 @@ internal fun MobileSharingControls(
             onDismiss = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
         )
     }
+    if (confirmResetCorrupted) {
+        val pendingNote =
+            if (pendingReceiptIds.isNotEmpty()) {
+                "\n• 同时作废 ${pendingReceiptIds.size} 条旧待核回执，未确认操作不会重做或重发"
+            } else {
+                ""
+            }
+        val folderNote =
+            if (grantedFolders.isNotEmpty()) {
+                "\n• 不影响已单独管理的 ${grantedFolders.size} 个共享文件夹"
+            } else {
+                ""
+            }
+        SettingsConfirmDialog(
+            title = "重置 $profile 的已损坏授权记录？",
+            confirmLabel = "确认重置并配对",
+            cancelLabel = "取消",
+            destructive = true,
+            properties = secureProps,
+            body = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "${account.api.origin.host} · $profile\n\n" +
+                            "• 仅重置当前服务器上的「$profile」在本机的已损坏授权记录\n" +
+                            "• 立即停止此 Bot 当前所有进行中请求，不会恢复旧授权" +
+                            pendingNote +
+                            "\n• 向服务器重新完成空权限配对，所有手机权限从空开始" +
+                            folderNote +
+                            "\n• 不影响其他 Bot、其他账号或其他服务器；若配对失败可稍后重试",
+                    )
+                }
+            },
+            onConfirm = {
+                confirmResetCorrupted = false
+                start(SharingOperation.ResetCorrupted)
+            },
+            onDismiss = { confirmResetCorrupted = false },
+        )
+    }
     if (confirmWithdraw) {
         val folderNote =
             if (grantedFolders.isNotEmpty()) "\n• 同时收回此 Bot 的 ${grantedFolders.size} 个共享文件夹（不影响其他 Bot 或账号）" else ""
@@ -1504,8 +1624,13 @@ internal fun MobileSharingControls(
                         receiptId = target.receiptId,
                         expectedDeviceId = target.deviceId,
                     )
+                var tombstoneWarning = ""
                 if (dismissed) {
-                    grantStore.recordRevokedRequests(subject, listOf(target.receiptId))
+                    val tombstoneError =
+                        runCatching { grantStore.recordRevokedRequests(subject, listOf(target.receiptId)) }.exceptionOrNull()
+                    if (tombstoneError != null) {
+                        tombstoneWarning = "（注意：本机授权记录已损坏，未持久化该回执的作废标记，请先重置授权并重新配对。）"
+                    }
                     val matchingBinding =
                         runCatching { existingMobileBinding(account.storage, profile, previous = false) }
                             .getOrNull()
@@ -1521,9 +1646,10 @@ internal fun MobileSharingControls(
                     val remaining = registration.pendingReceiptIds()
                     status =
                         if (remaining.isNotEmpty()) {
-                            "已关闭回执 ${target.receiptId} 的提示（未视为成功，不会重做或重发）；另有 ${remaining.size} 条待核回执已保留。"
+                            "已关闭回执 ${target.receiptId} 的提示（未视为成功，不会重做或重发）；" +
+                                "另有 ${remaining.size} 条待核回执已保留。$tombstoneWarning"
                         } else {
-                            "已关闭回执 ${target.receiptId} 的提示（未视为成功，不会重做或重发）。"
+                            "已关闭回执 ${target.receiptId} 的提示（未视为成功，不会重做或重发）。$tombstoneWarning"
                         }
                     if (remaining.isEmpty()) attempt++
                 }

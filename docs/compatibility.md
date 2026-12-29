@@ -50,6 +50,13 @@
 | 模型列表与预期不同 | 先核对所选 Bot 的模型商和模型权限。客户端优先读取 [`model.options`](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/tui_gateway/methods_complete.py#L333-L358)，必要时按权限使用 [HTTP 目录](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/web_routers/models.py#L175-L206)。站点未发送[变化通知](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/tui_gateway/contracts/events.py#L974-L975)时，可关闭再打开列表。 |
 | 文字可用，语音、日历或位置不可用 | 分别核对 Bot 的[语音配置](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/hermes_cli/web_routers/audio.py#L582-L625)、手机授权与站点所需的[移动连接器](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/plugin-catalog/hermes-mobile-app-connector.yaml)。基础文字聊天无需额外安装移动连接器。 |
 
+## 远端部署核对清单
+
+| 功能 | 如何核实 |
+| --- | --- |
+| Bot、资料和聊天 | `runtime.describe` 只说明连接初始实例的运行信息。用 `profiles.describe(name)` 核对目标 Bot 的名称和配置，再确认新建及重开的会话都由该 Bot 处理。 |
+| 群聊 | 确认 `gateway.ready.payload.session_authority == true`，再检查 `groups.capabilities` 返回的可用功能和当前账号的群组权限。 |
+
 ## 在本地验证
 
 按 [构建说明](local-gateway.md#从源码构建) 配好环境后运行 `./gradlew :app:testDebugUnitTest --tests '*ModelCatalogRefreshTest'`。该测试使用本机一次性证书、回环 HTTPS 和模拟的 WebSocket 对端，覆盖模型列表、连接回收、迟到通知和跨 Bot 隔离。设备测试 `ModelCatalogDeviceTest` 覆盖打开、收起、重复打开和更新期间保留搜索条件。测试无需服务器账号和模型密钥。

@@ -4,6 +4,44 @@
 
 [复跑、导出与独立验收](verification.md) · [共享控件与分工建议](dispatch.md)
 
+## 目录体量与分层索引
+
+全目录共 **49 个文件、`9,025,967` B（`8.61 MiB`）**。日常阅读只需打开本页与目标领域的单个 `facts/<域>.jsonl`，**勿整目录加载**。因 `scripts/feature_audit/matrix_facts.py` 直接读取 `facts/*.jsonl` 与 `runs/*.jsonl` 顶层文件，本轮不移动、不删改任何原始记录或历史失败。
+
+| 分层 | 规模 | 状态定位 | 日常阅读建议 |
+| --- | --- | --- | --- |
+| 文档（`README.md`、`verification.md`、`dispatch.md`） | 3 文件 / `21.3 KiB` | 规则与索引 | 日常必读入口 |
+| **现行结构化事实 `facts/*.jsonl`** | 36 文件 / `7.17 MiB`（`5,095` 条，`incomplete: 0`，`438` 条含 `gap` 备注） | 动作级源码、网络、恢复与引导基线 | 按需单读对应领域文件 |
+| **历史执行记录 `runs/*.jsonl`（已被新版替代）** | 10 文件 / `1.42 MiB`（`2,165` 条：`2,063` pass / **`93` fail** / `5` untested / `4` na） | 全部来自 `04fa925` / `1.0.8-debug (47)` 整合期历史基线，**不代表当前 `v1.1.2 (53)` 验收状态** | 仅追溯历史构建 47/93 失败用例或跑 `matrix_facts.py` 时读取；跳过 `runtime.jsonl`（`1.00 MiB` / 86 条历史 fail） |
+
+### 外部引用（改动路径前须核对）
+
+- `scripts/feature_audit/matrix_facts.py`：直接 glob `docs/feature-audit/facts/*.jsonl` 与 `docs/feature-audit/runs/*.jsonl`。
+- `docs/network/availability.md`：引用 `facts/network-core.jsonl` 与 `runs/network-core.jsonl`。
+- `docs/network/model-availability.md`：引用 `facts/models.jsonl` 与 `runs/models.jsonl`。
+- `docs/feature-coverage.md`、`docs/handoff.md`、`docs/design-system/README.md`：引用本索引页 `docs/feature-audit/README.md`。
+
+### `facts/` 按体积与待查 `gap` 速查
+
+- **大文件（> 250 KiB，勿批量通读）**：`models.jsonl`（`1.13 MiB` / 925 行，1 gap）、`composer.jsonl`（`682 KiB` / 566 行，9 gap）、`navigation.jsonl`（`626 KiB` / 494 行，4 gap）、`reader.jsonl`（`604 KiB` / 499 行，0 gap）、`routing.jsonl`（`539 KiB` / 422 行，0 gap）、`files.jsonl`（`535 KiB` / 262 行，10 gap）、`targets.jsonl`（`428 KiB` / 392 行，4 gap）、`activation.jsonl`（`411 KiB` / 380 行，1 gap）、`origins.jsonl`（`333 KiB` / 246 行，3 gap）、`network-core.jsonl`（`292 KiB` / 253 行，11 gap）。
+- **高 `gap` 集中文件（排查待补证据优先看）**：`git-writes.jsonl`（45/45）、`prompt-library.jsonl`（42/71）、`scheduled-tasks.jsonl`（36/39）、`agent-exchange.jsonl`（34/49）、`approval-policy.jsonl`（30/45）、`remaining-27-tasks.jsonl`（28/28）、`ongoing-and-bubbles.jsonl`（28/28）、`device-contacts-location.jsonl`（23/25）、`phone-calendar.jsonl`（22/39）、`grant-controls.jsonl`（21/33）、`result-notifications.jsonl`（21/21）、`device-storage.jsonl`（18/25）、`phone-reminders.jsonl`（13/35）、`device-health.jsonl`（12/12）、`guidance.jsonl`（10/20）、`workspace-widget.jsonl`（9/9）。
+- **小型公共事实（< 15 KiB，0 gap，除 `runtime.jsonl` 2 gap）**：`common-refresh.jsonl`、`common-copy.jsonl`、`runtime.jsonl`、`common-reader-state.jsonl`、`common-reader-actions.jsonl`、`common-reader-receipts.jsonl`、`common-reader-open.jsonl`、`common-menu.jsonl`、`common-reader-export.jsonl`。
+
+### `runs/` 历史批次清单（构建 `47` / `93` 条失败记录，只读保留）
+
+| 文件 | 体积 | 行数 | pass / fail / untested / na | 备注 |
+| --- | ---: | ---: | --- | --- |
+| `runtime.jsonl` | `1.00 MiB` | 1,495 | 1,404 / **86** / 5 / 0 | 历史最大文件（`emulator` / `hermes` / `integration` / `unit`） |
+| `targets.jsonl` | `115.5 KiB` | 185 | 184 / **1** / 0 / 0 | `TK04.process.readonly` 历史单测记录 |
+| `composer.jsonl` | `106.1 KiB` | 160 | 158 / **2** / 0 / 0 | `CH02.admission.unconfirmed`、`CH10.btw.*` |
+| `models.jsonl` | `54.1 KiB` | 79 | 79 / 0 / 0 / 0 | 历史单测记录 |
+| `network-core.jsonl` | `43.2 KiB` | 73 | 73 / 0 / 0 / 0 | 历史单测记录 |
+| `reader.jsonl` | `34.1 KiB` | 54 | 54 / 0 / 0 / 0 | 历史单测记录 |
+| `activation.jsonl` | `31.1 KiB` | 50 | 48 / **2** / 0 / 0 | `AC02.health.status.stopped`、`AC03.catalog.minimax_intl` |
+| `routing.jsonl` | `17.8 KiB` | 26 | 24 / **2** / 0 / 0 | `CH04.template.place`、`CH04.template.writeError` |
+| `origins.jsonl` | `13.5 KiB` | 24 | 20 / 0 / 0 / 4 | `04fa925` 首启与关于 1–2 轮 |
+| `navigation.jsonl` | `11.4 KiB` | 19 | 19 / 0 / 0 / 0 | `04fa925` 主壳历史记录 |
+
 ## 实施人员先做什么
 
 1. 从真实界面、系统回调、接收事件或后台调度一路查到结果。给**每个独立动作**写一条 `facts/<负责人>.jsonl`。只写自己负责的文件。UTF-8，每行一个 JSON 对象。沿用下例的字段，缺证据时可省略相应字段并写 `gap`。这种记录会进入待查表。

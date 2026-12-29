@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.IBinder
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -26,9 +27,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.Closeable
@@ -37,11 +41,18 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal const val CONNECTOR_BG_CHANNEL_ID = "hermes_mobile_connector_bg"
 internal const val CONNECTOR_BG_NOTIFICATION_ID = 710_391
+internal const val DEFAULT_MAX_CONNECTOR_CONCURRENCY = 1
+internal const val CONNECTOR_FGS_QUOTA_WINDOW_MS = 24L * 60L * 60L * 1_000L
+private const val CONNECTOR_BG_LOG_TAG = "HermesConnectorBg"
+private const val CONNECTOR_FGS_QUOTA_PREFS = "hermes_mobile_connector_fgs_quota_v1"
+private const val CONNECTOR_FGS_QUOTA_KEY = "datasync_exhausted_v1"
+private const val MAX_CONNECTOR_FGS_QUOTA_JSON_CHARS = 1_024
 private const val MAX_FOREGROUND_HANDOFF_QUEUE = 64
 internal const val ACTION_CONNECTOR_BG_START = "app.hermes.android.ACTION_CONNECTOR_BG_START"
 internal const val ACTION_CONNECTOR_BG_STOP = "app.hermes.android.ACTION_CONNECTOR_BG_STOP"
@@ -351,11 +362,17 @@ internal class ConnectorBackgroundRuntime(
     private val clockWallMs: () -> Long = System::currentTimeMillis,
     private val basePollIntervalMs: Long = 2_000L,
     private val maxPollIntervalMs: Long = 30_000L,
+    private val maxConcurrentRequests: Int = DEFAULT_MAX_CONNECTOR_CONCURRENCY,
     private val onStatusChanged: (ConnectorBackgroundEligibility) -> Unit = {},
     private val onShouldStopSelf: () -> Unit = {},
 ) : Closeable {
+    init {
+        require(maxConcurrentRequests >= 1) { "maxConcurrentRequests must be >= 1" }
+    }
+
     private val stateLock = Any()
     private val syncMutex = Mutex()
+    private val dispatchSemaphore = Semaphore(maxConcurrentRequests)
     private val started = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
@@ -380,6 +397,8 @@ internal class ConnectorBackgroundRuntime(
 
     val inFlightCount: Int
         get() = inFlightJobs.size
+
+    internal fun snapshotInFlightAndClaimedIds(): Set<String> = (inFlightJobs.keys + claimedBatchIds).toSet()
 
     fun isBoundTo(candidate: ConnectorBackgroundBinding): Boolean = isSameConnectorBinding(binding, candidate)
 
@@ -490,8 +509,10 @@ internal class ConnectorBackgroundRuntime(
             } finally {
                 MobileConnectorBackgroundRegistry.endPendingClaim(binding.subject)
             }
-        tokenRejectedOnce = false
-        synchronized(stateLock) { retryNotBeforeMs = 0L }
+        synchronized(stateLock) {
+            tokenRejectedOnce = false
+            retryNotBeforeMs = 0L
+        }
         if (stopped.get() ||
             !binding.current ||
             stopFenceEpoch.get() != claimEpoch ||
@@ -507,60 +528,81 @@ internal class ConnectorBackgroundRuntime(
             if (cap != null) claimedBatchCapabilities[req.id] = cap else claimedBatchCapabilities.remove(req.id)
         }
 
-        var processed = 0
-        for (request in claimed) {
-            if (stopped.get() ||
-                !binding.current ||
-                stopFenceEpoch.get() != claimEpoch ||
-                binding.sessionEpochProvider() != claimSessionEpoch
-            ) {
-                fenceRemainingBatch()
-                break
-            }
-            val nowUnlocked = binding.phoneLock.unlocked()
-            val liveEligibility = currentEligibility(nowUnlocked)
-            if (!liveEligibility.canRunNow) {
-                val validInFlight =
-                    inFlightJobs.keys.filterTo(hashSetOf()) {
-                        binding.coordinator.hasValidActiveRequest(binding.subject, it, clockWallMs(), screenUnlocked = nowUnlocked)
-                    }
-                if (validInFlight.isEmpty()) {
-                    fenceRemainingBatch()
-                    stopAndSyncIfNarrowed(liveEligibility)
-                } else {
-                    synchronized(stateLock) {
-                        deferredStopAfterIdle = true
-                        deferredWireSync = true
-                    }
-                    fenceRemainingBatch(excludeIds = validInFlight)
-                }
-                break
-            }
-            if (request.profile != binding.subject.botProfile || request.deviceId != binding.deviceId) {
-                claimedBatchIds.remove(request.id)
-                claimedBatchCapabilities.remove(request.id)
-                continue
-            }
-            if (request.isExpiredAt(clockWallMs())) {
-                claimedBatchIds.remove(request.id)
-                claimedBatchCapabilities.remove(request.id)
-                continue
-            }
-            if (binding.coordinator.isRequestRevoked(binding.subject, request.id) ||
-                !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
-            ) {
-                claimedBatchIds.remove(request.id)
-                claimedBatchCapabilities.remove(request.id)
-                continue
-            }
-            val requiredCapability = connectorOperationCapability(request.operation)
-            if (requiredCapability == null || requiredCapability !in liveEligibility.eligibleCapabilities) {
-                claimedBatchIds.remove(request.id)
-                claimedBatchCapabilities.remove(request.id)
-                val now = clockWallMs()
-                if (requiredCapability != null &&
-                    hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now, request.operation)
+        val processed = AtomicInteger(0)
+        val batchJobs = mutableListOf<Job>()
+        try {
+            for (request in claimed) {
+                if (stopped.get() ||
+                    !binding.current ||
+                    stopFenceEpoch.get() != claimEpoch ||
+                    binding.sessionEpochProvider() != claimSessionEpoch
                 ) {
+                    fenceRemainingBatch()
+                    break
+                }
+                val nowUnlocked = binding.phoneLock.unlocked()
+                val liveEligibility = currentEligibility(nowUnlocked)
+                if (!liveEligibility.canRunNow) {
+                    val validInFlight =
+                        inFlightJobs.keys.filterTo(hashSetOf()) {
+                            binding.coordinator.hasValidActiveRequest(binding.subject, it, clockWallMs(), screenUnlocked = nowUnlocked)
+                        }
+                    if (validInFlight.isEmpty()) {
+                        fenceRemainingBatch()
+                        stopAndSyncIfNarrowed(liveEligibility)
+                    } else {
+                        synchronized(stateLock) {
+                            deferredStopAfterIdle = true
+                            deferredWireSync = true
+                        }
+                        fenceRemainingBatch(excludeIds = validInFlight)
+                    }
+                    break
+                }
+                if (request.profile != binding.subject.botProfile || request.deviceId != binding.deviceId) {
+                    claimedBatchIds.remove(request.id)
+                    claimedBatchCapabilities.remove(request.id)
+                    continue
+                }
+                if (request.isExpiredAt(clockWallMs())) {
+                    claimedBatchIds.remove(request.id)
+                    claimedBatchCapabilities.remove(request.id)
+                    continue
+                }
+                if (binding.coordinator.isRequestRevoked(binding.subject, request.id) ||
+                    !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+                ) {
+                    claimedBatchIds.remove(request.id)
+                    claimedBatchCapabilities.remove(request.id)
+                    continue
+                }
+                val requiredCapability = connectorOperationCapability(request.operation)
+                if (requiredCapability == null || requiredCapability !in liveEligibility.eligibleCapabilities) {
+                    claimedBatchIds.remove(request.id)
+                    claimedBatchCapabilities.remove(request.id)
+                    val now = clockWallMs()
+                    if (requiredCapability != null &&
+                        hasForegroundPermittingGrant(binding.store, binding.subject, requiredCapability, now, request.operation)
+                    ) {
+                        val evicted =
+                            MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                                subject = binding.subject,
+                                request = request,
+                                claimedSessionEpoch = claimSessionEpoch,
+                                currentSessionEpochProvider = binding.sessionEpochProvider,
+                            )
+                        if (evicted != null) {
+                            binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
+                        }
+                    } else {
+                        binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), now)
+                    }
+                    continue
+                }
+                if (requiresForegroundConfirmation(binding.store, binding.subject, request.operation, clockWallMs())) {
+                    claimedBatchIds.remove(request.id)
+                    claimedBatchCapabilities.remove(request.id)
+                    val now = clockWallMs()
                     val evicted =
                         MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
                             subject = binding.subject,
@@ -571,84 +613,133 @@ internal class ConnectorBackgroundRuntime(
                     if (evicted != null) {
                         binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
                     }
-                } else {
-                    binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), now)
+                    continue
                 }
-                continue
-            }
-            if (requiresForegroundConfirmation(binding.store, binding.subject, request.operation, clockWallMs())) {
-                claimedBatchIds.remove(request.id)
-                claimedBatchCapabilities.remove(request.id)
-                val now = clockWallMs()
-                val evicted =
-                    MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
-                        subject = binding.subject,
-                        request = request,
-                        claimedSessionEpoch = claimSessionEpoch,
-                        currentSessionEpochProvider = binding.sessionEpochProvider,
-                    )
-                if (evicted != null) {
-                    binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
-                }
-                continue
-            }
-            val job =
-                scope.launch(start = CoroutineStart.LAZY) {
-                    try {
-                        if (!stopped.get() && binding.current && binding.sessionEpochProvider() == claimSessionEpoch) {
-                            val execResult = binding.transport.executeAndSubmit(request, nowUnlocked, claimSessionEpoch)
-                            val invalidated =
-                                stopped.get() || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch
-                            val supersededLease =
-                                !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
-                            if ((execResult is ConnectorBackgroundExecResult.SkippedRevoked && (!supersededLease || invalidated)) ||
-                                (execResult !is ConnectorBackgroundExecResult.Completed && invalidated)
-                            ) {
+                if (inFlightJobs.containsKey(request.id)) continue
+                lateinit var job: Job
+                job =
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            dispatchSemaphore.withPermit {
+                                val execNow = clockWallMs()
+                                val sessionValid =
+                                    !stopped.get() && binding.current && binding.sessionEpochProvider() == claimSessionEpoch
+                                if (!sessionValid) {
+                                    binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), execNow)
+                                    return@withPermit
+                                }
+                                if (request.isExpiredAt(execNow) ||
+                                    binding.coordinator.isRequestRevoked(binding.subject, request.id) ||
+                                    !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+                                ) {
+                                    return@withPermit
+                                }
+                                val execUnlocked = binding.phoneLock.unlocked()
+                                val execEligibility = currentEligibility(execUnlocked)
+                                val hasValidOnce =
+                                    binding.coordinator.hasValidActiveRequest(binding.subject, request.id, execNow, execUnlocked)
+                                if (requiredCapability !in execEligibility.eligibleCapabilities && !hasValidOnce) {
+                                    if (hasForegroundPermittingGrant(
+                                            binding.store,
+                                            binding.subject,
+                                            requiredCapability,
+                                            execNow,
+                                            request.operation,
+                                        )
+                                    ) {
+                                        val evicted =
+                                            MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                                                subject = binding.subject,
+                                                request = request,
+                                                claimedSessionEpoch = claimSessionEpoch,
+                                                currentSessionEpochProvider = binding.sessionEpochProvider,
+                                            )
+                                        if (evicted != null) {
+                                            binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), execNow)
+                                        }
+                                    } else {
+                                        binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), execNow)
+                                    }
+                                    return@withPermit
+                                }
+                                if (!hasValidOnce &&
+                                    requiresForegroundConfirmation(binding.store, binding.subject, request.operation, execNow)
+                                ) {
+                                    val evicted =
+                                        MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                                            subject = binding.subject,
+                                            request = request,
+                                            claimedSessionEpoch = claimSessionEpoch,
+                                            currentSessionEpochProvider = binding.sessionEpochProvider,
+                                        )
+                                    if (evicted != null) {
+                                        binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), execNow)
+                                    }
+                                    return@withPermit
+                                }
+                                val execResult = binding.transport.executeAndSubmit(request, execUnlocked, claimSessionEpoch)
+                                val invalidated =
+                                    stopped.get() || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch
+                                val supersededLease =
+                                    !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+                                if ((execResult is ConnectorBackgroundExecResult.SkippedRevoked && (!supersededLease || invalidated)) ||
+                                    (execResult !is ConnectorBackgroundExecResult.Completed && invalidated)
+                                ) {
+                                    binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
+                                } else if (execResult is ConnectorBackgroundExecResult.Completed) {
+                                    processed.incrementAndGet()
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            if (stopped.get() || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
                                 binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
                             }
-                        } else {
+                            throw cancelled
+                        } catch (_: MobileDeviceTokenRequiredException) {
                             binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
+                            binding.onAuthExpired()
+                            stopInternal()
+                        } catch (_: Exception) {
+                            // Only fence when stopping/epoch-changed; never fence normal retryable errors while active.
+                            if (stopped.get() || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                                binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
+                            }
+                        } finally {
+                            inFlightJobs.remove(request.id, job)
+                            claimedBatchIds.remove(request.id)
+                            claimedBatchCapabilities.remove(request.id)
                         }
-                    } catch (cancelled: CancellationException) {
-                        if (stopped.get() || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
-                            binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
-                        }
-                        throw cancelled
-                    } catch (_: MobileDeviceTokenRequiredException) {
-                        binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
-                        binding.onAuthExpired()
-                        stopInternal()
-                    } catch (_: Exception) {
-                        // Only fence when stopping/epoch-changed; never fence normal retryable errors while active.
-                        if (stopped.get() || !binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
-                            binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
-                        }
-                    } finally {
-                        claimedBatchIds.remove(request.id)
-                        claimedBatchCapabilities.remove(request.id)
                     }
+                val existing = inFlightJobs.putIfAbsent(request.id, job)
+                if (existing != null) {
+                    job.cancel()
+                    continue
                 }
-            inFlightJobs[request.id] = job
-            try {
                 if (!stopped.get() &&
                     binding.current &&
                     stopFenceEpoch.get() == claimEpoch &&
                     binding.sessionEpochProvider() == claimSessionEpoch
                 ) {
+                    batchJobs += job
                     job.start()
-                    job.join()
-                    if (!job.isCancelled) processed++
+                    if (maxConcurrentRequests == 1) {
+                        job.join()
+                    }
                 } else {
+                    inFlightJobs.remove(request.id, job)
                     job.cancel()
                     fenceRemainingBatch()
+                    break
                 }
-            } finally {
-                inFlightJobs.remove(request.id, job)
             }
+            batchJobs.joinAll()
+        } catch (cancelled: CancellationException) {
+            batchJobs.forEach { it.cancel() }
+            throw cancelled
         }
 
         flushDeferredWireSyncIfIdle()
-        return processed
+        return processed.get()
     }
 
     private fun recordRetryAfter(waitMs: Long?) {
@@ -1138,6 +1229,227 @@ internal class ConnectorBindingMetadataStore(
     companion object {
         fun forContext(context: Context): ConnectorBindingMetadataStore =
             ConnectorBindingMetadataStore(SharedPreferencesConnectorBindingMetadataStorage(context))
+    }
+}
+
+/**
+ * Persists Android 14+ `dataSync` foreground service 24-hour rolling quota exhaustion so callers
+ * avoid restarting an exhausted FGS (preventing `RemoteServiceException`) and automatically clear
+ * the flag once the 24-hour rolling window rolls over.
+ */
+internal data class ConnectorFgsQuotaState(
+    val exhaustedAtWallMs: Long,
+    val expiresAtWallMs: Long,
+    val fgsType: Int = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+) {
+    init {
+        require(exhaustedAtWallMs > 0L) { "exhaustedAtWallMs must be positive" }
+        require(expiresAtWallMs > exhaustedAtWallMs) { "expiresAtWallMs must exceed exhaustedAtWallMs" }
+        require(expiresAtWallMs - exhaustedAtWallMs <= CONNECTOR_FGS_QUOTA_WINDOW_MS) {
+            "expiresAtWallMs must not exceed the 24h rolling quota window"
+        }
+    }
+
+    fun isExhaustedAt(nowWallMs: Long): Boolean = nowWallMs in exhaustedAtWallMs until expiresAtWallMs
+
+    fun remainingMs(nowWallMs: Long): Long = if (isExhaustedAt(nowWallMs)) expiresAtWallMs - nowWallMs else 0L
+
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("exhausted_at_ms", exhaustedAtWallMs)
+            .put("expires_at_ms", expiresAtWallMs)
+            .put("fgs_type", fgsType)
+
+    companion object {
+        fun fromJson(json: JSONObject): ConnectorFgsQuotaState? =
+            runCatching {
+                ConnectorFgsQuotaState(
+                    exhaustedAtWallMs = json.getLong("exhausted_at_ms"),
+                    expiresAtWallMs = json.getLong("expires_at_ms"),
+                    fgsType = json.optInt("fgs_type", ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC),
+                )
+            }.getOrNull()
+    }
+}
+
+internal interface ConnectorFgsQuotaStorage {
+    fun read(): String?
+
+    fun write(serialized: String): Boolean
+
+    fun clear(): Boolean
+
+    fun clearAsync(): Boolean = clear()
+}
+
+internal class InMemoryConnectorFgsQuotaStorage : ConnectorFgsQuotaStorage {
+    private val ref = AtomicReference<String?>(null)
+
+    override fun read(): String? = ref.get()
+
+    override fun write(serialized: String): Boolean {
+        ref.set(serialized)
+        return true
+    }
+
+    override fun clear(): Boolean {
+        ref.set(null)
+        return true
+    }
+}
+
+internal class SharedPreferencesConnectorFgsQuotaStorage(
+    context: Context,
+) : ConnectorFgsQuotaStorage {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(CONNECTOR_FGS_QUOTA_PREFS, Context.MODE_PRIVATE)
+
+    override fun read(): String? = prefs.getString(CONNECTOR_FGS_QUOTA_KEY, null)
+
+    override fun write(serialized: String): Boolean = prefs.edit().putString(CONNECTOR_FGS_QUOTA_KEY, serialized).commit()
+
+    override fun clear(): Boolean = prefs.edit().remove(CONNECTOR_FGS_QUOTA_KEY).commit()
+
+    override fun clearAsync(): Boolean {
+        prefs.edit().remove(CONNECTOR_FGS_QUOTA_KEY).apply()
+        return true
+    }
+}
+
+internal class ConnectorFgsQuotaStore(
+    private val storage: ConnectorFgsQuotaStorage,
+) {
+    private val lock = if (storage is SharedPreferencesConnectorFgsQuotaStorage) Companion else storage
+
+    fun markExhausted(
+        nowWallMs: Long,
+        fgsType: Int = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        windowMs: Long = CONNECTOR_FGS_QUOTA_WINDOW_MS,
+    ): ConnectorFgsQuotaState? =
+        synchronized(lock) {
+            val safeStart = nowWallMs.coerceAtLeast(1L)
+            val boundedWindow = windowMs.coerceIn(1L, CONNECTOR_FGS_QUOTA_WINDOW_MS)
+            val state =
+                ConnectorFgsQuotaState(
+                    exhaustedAtWallMs = safeStart,
+                    expiresAtWallMs = safeStart + boundedWindow,
+                    fgsType = fgsType,
+                )
+            val persisted = runCatching { storage.write(state.toJson().toString()) }.getOrDefault(false)
+            if (persisted) state else null
+        }
+
+    fun activeState(nowWallMs: Long): ConnectorFgsQuotaState? =
+        synchronized(lock) {
+            val raw = storage.read()?.takeIf { it.isNotBlank() } ?: return@synchronized null
+            if (raw.length > MAX_CONNECTOR_FGS_QUOTA_JSON_CHARS) {
+                runCatching { storage.clearAsync() }
+                return@synchronized null
+            }
+            val parsed = runCatching { JSONObject(raw) }.getOrNull()?.let(ConnectorFgsQuotaState::fromJson)
+            if (parsed == null || !parsed.isExhaustedAt(nowWallMs)) {
+                runCatching { storage.clearAsync() }
+                return@synchronized null
+            }
+            parsed
+        }
+
+    fun isExhausted(nowWallMs: Long): Boolean = activeState(nowWallMs) != null
+
+    fun clear(): Boolean = synchronized(lock) { storage.clear() }
+
+    companion object {
+        fun forContext(context: Context): ConnectorFgsQuotaStore =
+            ConnectorFgsQuotaStore(SharedPreferencesConnectorFgsQuotaStorage(context))
+    }
+}
+
+internal data class ConnectorFgsTimeoutOutcome(
+    val quotaState: ConnectorFgsQuotaState?,
+    val fencedInFlightIds: Set<String>,
+    val fallbackWorkName: String?,
+    val relayFallbackRequested: Boolean,
+)
+
+internal fun enqueueConnectorFgsFallback(
+    binding: ConnectorBackgroundBinding?,
+    scheduler: RelayWorkScheduler,
+    clockWallMs: () -> Long = System::currentTimeMillis,
+    relayFallback: () -> Unit = {},
+): Pair<String?, Boolean> {
+    if (binding == null || !binding.current) return null to false
+    val eligibility =
+        evaluateConnectorBackgroundEligibility(
+            store = binding.store,
+            subject = binding.subject,
+            screenUnlocked = binding.phoneLock.unlocked(),
+            nowWallMs = clockWallMs(),
+            availableCalendarIds = binding.availableCalendarIds(),
+            calendarAliasResolver = binding.calendarAliasResolver,
+            writableCalendarIds = binding.writableCalendarIds(),
+        )
+    if (!eligibility.canRunNow) return null to false
+    val workName = connectorWakeWorkName(binding.deviceId)
+    val workEnqueued =
+        runCatching {
+            scheduler.enqueueConnectorWake(
+                uniqueWorkName = workName,
+                request = buildConnectorWakeWorkRequest(binding.deviceId, binding.subject.botProfile),
+            )
+            true
+        }.getOrDefault(false)
+    val relayRequested =
+        runCatching {
+            relayFallback()
+            true
+        }.getOrDefault(false)
+    return (if (workEnqueued) workName else null) to relayRequested
+}
+
+internal fun handleConnectorFgsTimeout(
+    fgsType: Int,
+    runtime: ConnectorBackgroundRuntime?,
+    targetSubject: MobileGrantSubject?,
+    binding: ConnectorBackgroundBinding?,
+    quotaStore: ConnectorFgsQuotaStore,
+    scheduler: RelayWorkScheduler,
+    clockWallMs: () -> Long = System::currentTimeMillis,
+    relayFallback: () -> Unit = {},
+    onDetachAndInvalidate: (ConnectorBackgroundRuntime?, MobileGrantSubject?) -> Unit = { rt, subject ->
+        MobileConnectorBackgroundRegistry.detachRuntimeIf(rt)
+        MobileConnectorBackgroundRegistry.invalidateStartIntents(subject)
+    },
+    onStopForeground: () -> Unit = {},
+    onStopSelf: () -> Unit = {},
+): ConnectorFgsTimeoutOutcome {
+    val fencedIds = runtime?.snapshotInFlightAndClaimedIds().orEmpty()
+    val quotaState =
+        if (fgsType == ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) {
+            quotaStore.markExhausted(clockWallMs(), fgsType)
+        } else {
+            null
+        }
+    return try {
+        // Closing the runtime fences all claimed & in-flight request IDs as revoked tombstones so
+        // the WorkManager/relay fallback never auto-resends unknown or already-dispatched work.
+        runtime?.close()
+        onDetachAndInvalidate(runtime, targetSubject ?: binding?.subject)
+        runCatching { onStopForeground() }
+        val (workName, relayRequested) =
+            enqueueConnectorFgsFallback(
+                binding = binding,
+                scheduler = scheduler,
+                clockWallMs = clockWallMs,
+                relayFallback = relayFallback,
+            )
+        ConnectorFgsTimeoutOutcome(
+            quotaState = quotaState,
+            fencedInFlightIds = fencedIds,
+            fallbackWorkName = workName,
+            relayFallbackRequested = relayRequested,
+        )
+    } finally {
+        runCatching { onStopSelf() }
     }
 }
 
@@ -1767,6 +2079,24 @@ class MobileConnectorBackgroundService : Service() {
                 expectedDeviceId = startDevice?.takeIf { it.isNotBlank() },
                 expectedProfile = startProfile?.takeIf { it.isNotBlank() },
             )
+        if (ConnectorFgsQuotaStore.forContext(applicationContext).isExhausted(System.currentTimeMillis())) {
+            // startIfEligible is the primary gate blocking startForegroundService during the 24h dataSync
+            // cooldown. If a late or direct startForegroundService intent still arrives here, do NOT
+            // attempt an exhausted dataSync (or undeclared FGS type) promotion; log safely, hand off to
+            // the WorkManager/relay fallback, and stop immediately.
+            Log.w(
+                CONNECTOR_BG_LOG_TAG,
+                "dataSync FGS quota exhausted; skipping foreground promotion " +
+                    "(startedAsForeground=$startedAsForeground) and handing off to fallback",
+            )
+            enqueueConnectorFgsFallback(
+                binding = binding,
+                scheduler = AndroidWorkManagerScheduler(applicationContext),
+                relayFallback = { RelayJobs.request(applicationContext, urgent = false) },
+            )
+            shutdownSelf(startedAsForeground = false)
+            return START_NOT_STICKY
+        }
         val (latestSeq, latestTarget) = MobileConnectorBackgroundRegistry.latestStartState()
         val startAllowed =
             shouldApplyConnectorBgStart(
@@ -1910,12 +2240,52 @@ class MobileConnectorBackgroundService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int) {
+        // Android 14 (API 34) timeout callback; persist quota state and hand off without auto-resending in-flight work.
+        handleFgsTimeout(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
     override fun onTimeout(
         startId: Int,
         fgsType: Int,
     ) {
-        // Android 15+ (targetSdk 35/36) enforces a 6-hour dataSync FGS timeout; stop immediately to avoid RemoteServiceException.
-        shutdownSelf(startedAsForeground = false)
+        // Android 15+ (API 35+) enforces a 6-hour dataSync FGS timeout per 24-hour rolling window.
+        handleFgsTimeout(fgsType)
+    }
+
+    private fun handleFgsTimeout(fgsType: Int) {
+        val (oldRuntime, oldSubject) =
+            synchronized(serviceLock) {
+                val existing = runtime
+                val subject = activeSubject
+                runtime = null
+                activeSubject = null
+                activeGeneration = 0L
+                activeStopToken = null
+                existing to subject
+            }
+        val binding =
+            MobileConnectorBackgroundRegistry.currentBinding()?.takeIf { oldSubject == null || it.subject.matches(oldSubject) }
+                ?: MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(
+                    context = applicationContext,
+                    expectedDeviceId = oldSubject?.deviceId,
+                    expectedProfile = oldSubject?.botProfile,
+                )
+        val outcome =
+            handleConnectorFgsTimeout(
+                fgsType = fgsType,
+                runtime = oldRuntime,
+                targetSubject = oldSubject,
+                binding = binding,
+                quotaStore = ConnectorFgsQuotaStore.forContext(applicationContext),
+                scheduler = AndroidWorkManagerScheduler(applicationContext),
+                relayFallback = { RelayJobs.request(applicationContext, urgent = false) },
+                onStopForeground = { stopForeground(STOP_FOREGROUND_REMOVE) },
+                onStopSelf = { stopSelf() },
+            )
+        if (fgsType == ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC && outcome.quotaState == null) {
+            Log.w(CONNECTOR_BG_LOG_TAG, "Failed to persist dataSync FGS quota exhaustion state during onTimeout")
+        }
     }
 
     private fun shutdownSelf(
@@ -1938,6 +2308,8 @@ class MobileConnectorBackgroundService : Service() {
                 activeStopToken = null
                 existing
             }
+        // Only non-exhausted early exits pass startedAsForeground=true to satisfy Android 14+
+        // startForegroundService contracts; exhausted dataSync paths pass false above.
         if (startedAsForeground) {
             try {
                 promoteForeground(
@@ -2077,13 +2449,22 @@ class MobileConnectorBackgroundService : Service() {
             context: Context,
             expectedSubject: MobileGrantSubject? = null,
         ): Boolean {
+            val app = context.applicationContext
             val binding =
                 MobileConnectorBackgroundRegistry.restoreOrCurrentBinding(
-                    context = context.applicationContext,
+                    context = app,
                     expectedDeviceId = expectedSubject?.deviceId,
                     expectedProfile = expectedSubject?.botProfile,
                 ) ?: return false
             if (expectedSubject != null && !binding.subject.matches(expectedSubject)) return false
+            if (ConnectorFgsQuotaStore.forContext(app).isExhausted(System.currentTimeMillis())) {
+                enqueueConnectorFgsFallback(
+                    binding = binding,
+                    scheduler = AndroidWorkManagerScheduler(app),
+                    relayFallback = { RelayJobs.request(app, urgent = false) },
+                )
+                return false
+            }
             val eligibility =
                 evaluateConnectorBackgroundEligibility(
                     store = binding.store,

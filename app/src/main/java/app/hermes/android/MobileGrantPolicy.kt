@@ -198,7 +198,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = false,
-                backgroundNote = "离开应用后可按授权范围响应日历请求；后台连接服务受 Android dataSync 6 小时单次上限约束。",
+                backgroundNote = "离开应用后可按授权范围响应日历请求；后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
                 lockScreenNote = "需先开启后台执行；锁屏期间仅按上述最小日历范围响应，撤权后立即停止。",
             )
         MobileCapability.REMINDERS ->
@@ -206,7 +206,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = false,
-                backgroundNote = "离开应用后可响应本应用私有提醒与闹钟请求；后台连接服务受 Android dataSync 6 小时单次上限约束。",
+                backgroundNote = "离开应用后可响应本应用私有提醒与闹钟请求；后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
                 lockScreenNote = "需先开启后台执行；锁屏期间按本应用提醒范围响应，撤权后立即停止。",
             )
         MobileCapability.CONTACTS ->
@@ -214,7 +214,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = true,
-                backgroundNote = "联系人属敏感个人数据，离开应用后仅返回已勾选字段；受 Android dataSync 6 小时单次上限约束。",
+                backgroundNote = "联系人属敏感个人数据，离开应用后仅返回已勾选字段；后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
                 lockScreenNote = "需先开启后台执行；允许锁屏查询联系人属高敏感设置，请确认后再开启。",
             )
         MobileCapability.HEALTH ->
@@ -222,7 +222,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = true,
-                backgroundNote = "后台读取健康汇总需另授 Health Connect 后台读取权限；写入通常受系统前台限制，且后台服务受 dataSync 6 小时上限约束。",
+                backgroundNote = "后台读取健康汇总需另授 Health Connect 后台读取权限；写入通常受系统前台限制，且后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
                 lockScreenNote = "需先开启后台执行并授予 Health Connect 后台读取权限；健康数据属高敏感信息，请谨慎开启。",
             )
         MobileCapability.LOCATION ->
@@ -1526,6 +1526,7 @@ internal class MobileGrantRuntime private constructor() {
     val revokedRequests = ConcurrentHashMap<String, Long>()
     val latestRequestLeases = ConcurrentHashMap<String, String>()
     val stopEpochs = ConcurrentHashMap<String, AtomicLong>()
+    val lastSubjectGenerations = ConcurrentHashMap<String, Long>()
     val sessionCaps = ConcurrentHashMap<String, MobileSessionScopeCap>()
     val nextCapGeneration = AtomicLong(1L)
     val ledgerLock = Any()
@@ -2088,11 +2089,24 @@ internal class MobileExecutionCoordinator(
         nowWallMs: Long = clockWallMs(),
     ): Int {
         val targetCapability = store.grantById(subject, grantId)?.capability
-        store.revokeGrant(subject, grantId, nowWallMs)
-        return cancelMatching(nowWallMs) { handle ->
-            handle.subject.matches(subject) &&
-                (handle.grantId == grantId || (handle.grantId == null && targetCapability != null && handle.capability == targetCapability))
+        var failure: Throwable? = null
+        try {
+            store.revokeGrant(subject, grantId, nowWallMs)
+        } catch (error: Throwable) {
+            failure = error
         }
+        val unreadable = failure is UnreadableMobileGrantStoreException || store.isUnreadable(subject)
+        val (cancelled, fenceFailure) =
+            cancelMatchingBestEffort(nowWallMs) { handle ->
+                handle.subject.matches(subject) &&
+                    (
+                        unreadable ||
+                            handle.grantId == grantId ||
+                            (handle.grantId == null && targetCapability != null && handle.capability == targetCapability)
+                    )
+            }
+        (failure ?: fenceFailure)?.let { throw it }
+        return cancelled
     }
 
     fun revokeCapability(
@@ -2100,10 +2114,19 @@ internal class MobileExecutionCoordinator(
         capability: MobileCapability,
         nowWallMs: Long = clockWallMs(),
     ): Int {
-        store.revokeCapability(subject, capability, nowWallMs)
-        return cancelMatching(nowWallMs) { handle ->
-            handle.subject.matches(subject) && handle.capability == capability
+        var failure: Throwable? = null
+        try {
+            store.revokeCapability(subject, capability, nowWallMs)
+        } catch (error: Throwable) {
+            failure = error
         }
+        val unreadable = failure is UnreadableMobileGrantStoreException || store.isUnreadable(subject)
+        val (cancelled, fenceFailure) =
+            cancelMatchingBestEffort(nowWallMs) { handle ->
+                handle.subject.matches(subject) && (unreadable || handle.capability == capability)
+            }
+        (failure ?: fenceFailure)?.let { throw it }
+        return cancelled
     }
 
     fun revokeTask(
@@ -2111,11 +2134,76 @@ internal class MobileExecutionCoordinator(
         taskId: String,
         nowWallMs: Long = clockWallMs(),
     ): Int {
-        val revokedIds = store.revokeTask(subject, taskId, nowWallMs)
-        return cancelMatching(nowWallMs) { handle ->
-            handle.subject.matches(subject) &&
-                (handle.grantId in revokedIds || (handle.taskId != null && handle.taskId == taskId))
+        var failure: Throwable? = null
+        val revokedIds =
+            try {
+                store.revokeTask(subject, taskId, nowWallMs)
+            } catch (error: Throwable) {
+                failure = error
+                emptySet()
+            }
+        val unreadable = failure is UnreadableMobileGrantStoreException || store.isUnreadable(subject)
+        val (cancelled, fenceFailure) =
+            cancelMatchingBestEffort(nowWallMs) { handle ->
+                handle.subject.matches(subject) &&
+                    (unreadable || handle.grantId in revokedIds || (handle.taskId != null && handle.taskId == taskId))
+            }
+        (failure ?: fenceFailure)?.let { throw it }
+        return cancelled
+    }
+
+    internal fun resetCorruptedSubjectForEmptyPairing(
+        subject: MobileGrantSubject,
+        revokedRequestIds: Collection<String> = emptySet(),
+        nowWallMs: Long = clockWallMs(),
+    ): Long {
+        check(store.canResetCorruptedSubject(subject)) {
+            "仅允许重置已损坏的授权记录，不会重置健康授权"
         }
+        val (cancelledIds, _) = cancelHandlesOnly(nowWallMs) { it.subject.matches(subject) }
+        val keyPrefix = "${subject.storageKey()}\u0000"
+        val inMemoryIds =
+            revokedRequests.entries
+                .filter { (key, ts) ->
+                    key.startsWith(keyPrefix) && nowWallMs - ts <= REVOKED_REQUEST_TOMBSTONE_TTL_MS
+                }.map { it.key.removePrefix(keyPrefix) }
+        val allRevokedIds =
+            buildSet {
+                revokedRequestIds.filter(String::isNotBlank).forEach(::add)
+                cancelledIds.filter(String::isNotBlank).forEach(::add)
+                inMemoryIds.filter(String::isNotBlank).forEach(::add)
+            }
+        for (id in allRevokedIds) {
+            revokedRequests[requestFenceKey(subject, id)] = nowWallMs
+        }
+        return store.resetCorruptedSubjectForEmptyPairing(
+            subject = subject,
+            revokedRequestIds = allRevokedIds,
+            nowWallMs = nowWallMs,
+        )
+    }
+
+    /**
+     * Fences pending receipt IDs in memory and always executes subject revocation/cancellation
+     * even when persisting tombstones fails (e.g., corrupted store). Returns the first failure.
+     */
+    internal fun fenceAndRevokeSubjectForWithdrawal(
+        subject: MobileGrantSubject,
+        pendingRequestIds: Collection<String> = emptySet(),
+        nowWallMs: Long = clockWallMs(),
+    ): Throwable? {
+        var firstFailure: Throwable? = null
+        val cleanPending = pendingRequestIds.filter(String::isNotBlank)
+        for (id in cleanPending) {
+            revokedRequests[requestFenceKey(subject, id)] = nowWallMs
+        }
+        if (cleanPending.isNotEmpty()) {
+            runCatching { store.recordRevokedRequests(subject, cleanPending, nowWallMs) }
+                .onFailure { firstFailure = it }
+        }
+        runCatching { revokeSubject(subject, nowWallMs) }
+            .onFailure { if (firstFailure == null) firstFailure = it }
+        return firstFailure
     }
 
     internal fun retireSubject(
@@ -2133,13 +2221,27 @@ internal class MobileExecutionCoordinator(
         subject: MobileGrantSubject,
         nowWallMs: Long = clockWallMs(),
     ): Int {
-        store.revokeSubject(subject, nowWallMs)
-        return cancelMatching(nowWallMs) { it.subject.matches(subject) }
+        var failure: Throwable? = null
+        try {
+            store.revokeSubject(subject, nowWallMs)
+        } catch (error: Throwable) {
+            failure = error
+        }
+        val (cancelled, fenceFailure) = cancelMatchingBestEffort(nowWallMs) { it.subject.matches(subject) }
+        (failure ?: fenceFailure)?.let { throw it }
+        return cancelled
     }
 
     fun revokeAll(nowWallMs: Long = clockWallMs()): Int {
-        store.revokeAll(nowWallMs)
-        return cancelMatching(nowWallMs) { true }
+        var failure: Throwable? = null
+        try {
+            store.revokeAll(nowWallMs)
+        } catch (error: Throwable) {
+            failure = error
+        }
+        val (cancelled, fenceFailure) = cancelMatchingBestEffort(nowWallMs) { true }
+        (failure ?: fenceFailure)?.let { throw it }
+        return cancelled
     }
 
     internal fun activateSessionScopeCap(
@@ -2178,24 +2280,24 @@ internal class MobileExecutionCoordinator(
 
     fun activeCount(): Int = active.size
 
-    private fun cancelMatching(
+    private fun cancelHandlesOnly(
         nowWallMs: Long,
         predicate: (MobileExecutionHandle) -> Boolean,
-    ): Int {
+    ): Pair<List<String>, Map<MobileGrantSubject, List<String>>> {
         val matched =
             buildMap {
                 active.values.filter(predicate).forEach { put(it.entryId, it) }
                 pendingDeliveries.values.filter(predicate).forEach { put(it.entryId, it) }
             }.values
         val bySubject = linkedMapOf<MobileGrantSubject, MutableList<String>>()
-        var cancelledCount = 0
+        val cancelledIds = mutableListOf<String>()
         for (handle in matched) {
             handle.cancelled.set(true)
             bySubject.getOrPut(handle.subject) { mutableListOf() }.add(handle.requestId)
             val removedActive = active.remove(handle.entryId, handle)
             val removedDelivery = pendingDeliveries.remove(handle.entryId, handle)
             if (removedActive || removedDelivery) {
-                cancelledCount++
+                cancelledIds.add(handle.requestId)
                 updateEntry(handle.entryId) {
                     if (it.status.terminal) {
                         it
@@ -2210,9 +2312,34 @@ internal class MobileExecutionCoordinator(
                 runCatching { handle.onCancel() }
             }
         }
+        return cancelledIds to bySubject
+    }
+
+    private fun cancelMatchingBestEffort(
+        nowWallMs: Long,
+        predicate: (MobileExecutionHandle) -> Boolean,
+    ): Pair<Int, Throwable?> {
+        val (cancelledIds, bySubject) = cancelHandlesOnly(nowWallMs, predicate)
+        var firstFailure: Throwable? = null
         bySubject.forEach { (subject, requestIds) ->
-            recordRevokedFence(subject, requestIds, nowWallMs)
+            for (id in requestIds) {
+                revokedRequests[requestFenceKey(subject, id)] = nowWallMs
+            }
+            if (revokedRequests.size > MAX_REVOKED_REQUEST_TOMBSTONES * 2) {
+                revokedRequests.entries.removeIf { nowWallMs - it.value > REVOKED_REQUEST_TOMBSTONE_TTL_MS }
+            }
+            runCatching { store.recordRevokedRequests(subject, requestIds, nowWallMs) }
+                .onFailure { if (firstFailure == null) firstFailure = it }
         }
+        return cancelledIds.size to firstFailure
+    }
+
+    private fun cancelMatching(
+        nowWallMs: Long,
+        predicate: (MobileExecutionHandle) -> Boolean,
+    ): Int {
+        val (cancelledCount, firstFailure) = cancelMatchingBestEffort(nowWallMs, predicate)
+        firstFailure?.let { throw it }
         return cancelledCount
     }
 

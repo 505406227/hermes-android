@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -1962,6 +1963,82 @@ class NativeTurnTest {
                         )
                     }.exceptionOrNull()
                 assertSame(deferred, caughtDeferred)
+            } finally {
+                link.close()
+            }
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun silentRunningTurnReconcilesReadOnlyAfter300SecondsWithoutResending() =
+        runTest {
+            val running =
+                JSONObject()
+                    .put("status", "running")
+                    .put("admission_id", "adm-silent")
+                    .put("execution_generation", 7L)
+                    .put("ref", JSONObject().put("session_id", "session-1"))
+            val frames = mutableListOf<JSONObject>()
+            val pollTimes = mutableListOf<Long>()
+            val link =
+                scriptedAuthorityConnection(
+                    submitReply = running,
+                    receiptReply = running,
+                    checkReply = running,
+                    timeoutMs = 30_000L,
+                    resume = false,
+                    frames = frames,
+                    delayCheck = { reply ->
+                        pollTimes += testScheduler.currentTime
+                        reply()
+                    },
+                )
+            val live = LiveTurn()
+            var saved = NativeCheckpoint("epoch-1", 0L)
+            val reader = NativeTurnStream(saved).also { it.silentClockMs = { testScheduler.currentTime } }
+            live.native = reader
+            try {
+                val attached = attachNative(link, "session-1", "sub-silent")
+                val receiptReady = CompletableDeferred<Unit>()
+                val readerJob =
+                    launch {
+                        reader.read(
+                            link,
+                            attached,
+                            live,
+                            "长期运行任务",
+                            "sub-silent",
+                            false,
+                            saved,
+                            onReceipt = { receiptReady.complete(Unit) },
+                        ) {
+                            saved = it
+                            true
+                        }
+                    }
+                // submitPrompt hops through Dispatchers.IO; wait until the receipt enters the select loop.
+                var waited = 0
+                while (!receiptReady.isCompleted && waited < 500) {
+                    testScheduler.runCurrent()
+                    if (!receiptReady.isCompleted) Thread.sleep(10L)
+                    waited++
+                }
+                assertTrue("prompt.submit receipt did not arrive in time", receiptReady.isCompleted)
+                testScheduler.runCurrent()
+                testScheduler.advanceTimeBy(314_999L)
+                testScheduler.runCurrent()
+                assertFalse(readerJob.isCompleted)
+                assertEquals(listOf(45_000L, 105_000L, 195_000L), pollTimes)
+                assertEquals("仍在执行，暂未收到新输出。", reader.receiptHint)
+                assertEquals(1, frames.count { it.getString("method") == "prompt.submit" })
+
+                testScheduler.advanceTimeBy(1L)
+                testScheduler.runCurrent()
+                assertFalse(readerJob.isCompleted)
+                assertEquals(listOf(45_000L, 105_000L, 195_000L, 315_000L), pollTimes)
+                assertEquals(1, frames.count { it.getString("method") == "prompt.submit" })
+                readerJob.cancel()
+                readerJob.join()
             } finally {
                 link.close()
             }

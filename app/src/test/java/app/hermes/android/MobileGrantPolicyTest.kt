@@ -2916,4 +2916,21 @@ class MobileGrantPolicyTest {
         assertEquals(errorMsg, readItem.detail)
         assertTrue(readItem.state != RuntimePermissionState.GRANTED)
     }
+
+    @Test
+    fun dataSyncBackgroundNotesDescribeRolling24Hour6HourQuotaNotSingleRunCap() {
+        val dataSyncCapabilities =
+            listOf(
+                MobileCapability.CALENDAR,
+                MobileCapability.REMINDERS,
+                MobileCapability.CONTACTS,
+                MobileCapability.HEALTH,
+            )
+        for (capability in dataSyncCapabilities) {
+            val note = backgroundPolicyFor(capability).backgroundNote
+            assertTrue("Expected 24-hour rolling quota copy for $capability: $note", note.contains("24 小时滚动窗口内累计 6 小时"))
+            assertTrue("Expected Android 14+ dataSync label for $capability: $note", note.contains("Android 14+ dataSync"))
+            assertFalse("Must not say single-run 6h cap for $capability: $note", note.contains("6 小时单次上限"))
+        }
+    }
 }

@@ -5,9 +5,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -476,9 +478,36 @@ internal fun retryableNativeFailure(error: Exception): Boolean =
         (error is ApiException && error.retryable) ||
         (error is NativeGatewayRpcException && error.code == 5001)
 
+internal const val SILENT_RUNNING_LIVENESS_INITIAL_MS = 45_000L
+internal const val SILENT_RUNNING_LIVENESS_MAX_MS = 120_000L
+
+private val silentRunningLivenessScheduleMs =
+    longArrayOf(
+        SILENT_RUNNING_LIVENESS_INITIAL_MS,
+        60_000L,
+        90_000L,
+        SILENT_RUNNING_LIVENESS_MAX_MS,
+    )
+
+internal fun nextSilentLivenessDelayMs(attempt: Int): Long =
+    silentRunningLivenessScheduleMs[attempt.coerceIn(0, silentRunningLivenessScheduleMs.lastIndex)]
+
 internal class NativeTurnStream(
     initial: NativeCheckpoint,
 ) {
+    private sealed interface LoopSignal {
+        data class Frame(
+            val params: JSONObject,
+        ) : LoopSignal
+
+        data class CheckReceipt(
+            val manual: Boolean,
+            val silent: Boolean,
+        ) : LoopSignal
+    }
+
+    internal var silentClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+
     // Only until admission. Both variants use the same sensor readings and prompt settings.
     var ordinaryPhonePreview: PhonePromptPreview? = null
     var ordinaryPhonePromptFingerprint: String? = null
@@ -575,7 +604,7 @@ internal class NativeTurnStream(
         now: Long = System.currentTimeMillis(),
     ) {
         if (turn.finished || connection == null || admissionId.isBlank()) return
-        if (now - maxOf(turn.lastEventAt, turn.startedAt, lastReceiptCheck) < 45_000L) return
+        if (now - maxOf(turn.lastEventAt, turn.startedAt, lastReceiptCheck) < SILENT_RUNNING_LIVENESS_INITIAL_MS) return
         lastReceiptCheck = now
         checkReceipt.trySend(false)
     }
@@ -617,6 +646,7 @@ internal class NativeTurnStream(
         bodyBoundary = true
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun read(
         connection: NativeGatewayConnection,
         attached: NativeAttachment,
@@ -849,31 +879,56 @@ internal class NativeTurnStream(
         onReceipt(receipt)
         recoveryAction = if (pendingHold == null) null else NativeRecoveryAction.Reconnect
         val budget = NativeReconnectBudget.startLive(onLive)
+        var silentCheckAttempt = 0
+        var lastSilentBaselineMs = silentClockMs()
         while (true) {
-            val params =
-                select {
-                    connection.events.onReceiveCatching { it.getOrNull() ?: throw NativeReconnectNeeded() }
+            val intervalMs = nextSilentLivenessDelayMs(silentCheckAttempt)
+            val remainingMs = (lastSilentBaselineMs + intervalMs - silentClockMs()).coerceAtLeast(1L)
+            val signal =
+                select<LoopSignal> {
+                    connection.events.onReceiveCatching {
+                        LoopSignal.Frame(it.getOrNull() ?: throw NativeReconnectNeeded())
+                    }
                     checkReceipt.onReceive { manual ->
                         if (manual && pendingHold != null) notice = pendingHold.recheck(connection)
-                        null
+                        LoopSignal.CheckReceipt(manual = manual, silent = false)
+                    }
+                    onTimeout(remainingMs) {
+                        LoopSignal.CheckReceipt(manual = false, silent = true)
                     }
                 }
-            if (params == null) {
+            if (signal is LoopSignal.CheckReceipt) {
+                if (signal.silent) {
+                    lastReceiptCheck = System.currentTimeMillis()
+                }
                 // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
                 budget?.checkingReceipt()
                 val confirmed = getReceipt(includeResult = true)
                 onReceipt(confirmed)
-                if (receiptHint != null) {
+                val status = confirmed.clean("status")
+                val validTerminal =
+                    status == "terminal" &&
+                        !confirmed.hasReceiptError() &&
+                        confirmed.clean("admission_id") == admissionId &&
+                        confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId &&
+                        (generation == null || !confirmed.has("execution_generation") || confirmed.executionGeneration() == generation)
+                if ((receiptHint != null || (signal.silent && pendingHold == null)) && !validTerminal) {
                     receiptHint =
                         when {
                             confirmed.hasReceiptError() ||
                                 confirmed.clean("admission_id") != admissionId ||
                                 confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
                                 confirmed.has("execution_generation") &&
-                                confirmed.executionGeneration() != generation ->
+                                confirmed.executionGeneration() != generation ||
+                                status == "unknown" ->
                                 "进度暂未确认。请稍后核对。"
-                            confirmed.clean("status") == "queued" -> "消息仍在排队。"
-                            confirmed.clean("status") == "started" -> "Hermes 已开始执行。还没有最终结果。"
+                            status == "queued" -> "消息仍在排队。"
+                            status == "started" || status == "running" ->
+                                if (signal.silent) {
+                                    "仍在执行，暂未收到新输出。"
+                                } else {
+                                    "Hermes 已开始执行。还没有最终结果。"
+                                }
                             else -> "还没有最终结果。"
                         }
                 }
@@ -886,12 +941,10 @@ internal class NativeTurnStream(
                     ) {
                         throw NativeTurnUnconfirmed()
                     }
-                    if (confirmed.clean("status") in setOf("started", "queued")) throw NativeReconnectNeeded()
+                    if (status in setOf("started", "queued")) throw NativeReconnectNeeded()
                 }
-                if (confirmed.clean("status") == "terminal" &&
-                    confirmed.clean("admission_id") == admissionId &&
-                    confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId
-                ) {
+                if (validTerminal) {
+                    receiptHint = null
                     val completion =
                         if (pendingHold == null) {
                             replay(connection, attached, turn, onSubagentEvent, onReplayTruncated)
@@ -904,10 +957,23 @@ internal class NativeTurnStream(
                     return completeFromReceipt(turn, attached.sessionId, confirmed, receiptEpoch)
                 }
                 budget?.receiptChecked()
+                lastSilentBaselineMs = silentClockMs()
+                if (signal.silent) {
+                    silentCheckAttempt = (silentCheckAttempt + 1).coerceAtMost(silentRunningLivenessScheduleMs.lastIndex)
+                }
                 continue
             }
+            val params = (signal as LoopSignal.Frame).params
             if (params.opt("method") == "clarify") {
-                if (held == null) params.nativeReverseClarification()?.let { acceptClarification(connection, attached.sessionId, turn, it) }
+                if (held == null) {
+                    params.nativeReverseClarification()?.let { request ->
+                        acceptClarification(connection, attached.sessionId, turn, request)
+                        if (request.sessionId == attached.sessionId) {
+                            silentCheckAttempt = 0
+                            lastSilentBaselineMs = silentClockMs()
+                        }
+                    }
+                }
                 continue
             }
             val event = NativeEvent.read(params)
@@ -916,7 +982,22 @@ internal class NativeTurnStream(
             ) {
                 throw NativeReconnectNeeded()
             }
-            apply(turn, attached.sessionId, event, onSubagentEvent)?.let { return it }
+            val previousSeq = sequence
+            apply(turn, attached.sessionId, event, onSubagentEvent)?.let {
+                receiptHint = null
+                return it
+            }
+            val progressedThisTurn =
+                event.sessionId == attached.sessionId &&
+                    sequence > previousSeq &&
+                    (
+                        event.admissionId == admissionId ||
+                            (event.type in nativePromptEventTypes && event.payload.executionGeneration() == generation)
+                    )
+            if (progressedThisTurn) {
+                silentCheckAttempt = 0
+                lastSilentBaselineMs = silentClockMs()
+            }
         }
     }
 
@@ -1111,6 +1192,7 @@ internal class NativeTurnStream(
             event.type == "message.complete" &&
             event.payload.clean("outcome") == "cancelled"
         ) {
+            receiptHint = null
             return complete(turn, event.payload, System.currentTimeMillis())
         }
         val execution = event.generation ?: return null
@@ -1135,6 +1217,7 @@ internal class NativeTurnStream(
         val payload = event.payload
         val now = System.currentTimeMillis()
         turn.lastEventAt = now
+        if (receiptHint != null) receiptHint = null
         when (event.type) {
             "message.start" -> payload.startDelegationNotice()?.let { delegationNotice = it }
             "reasoning.delta" -> {

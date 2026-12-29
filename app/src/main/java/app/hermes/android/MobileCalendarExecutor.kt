@@ -1,10 +1,12 @@
 package app.hermes.android
 
 import android.Manifest
+import android.content.ContentProviderOperation
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.provider.CalendarContract
 import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
@@ -325,6 +327,288 @@ internal data class MobileCalendarCreateInput(
     val reminderMinutes: List<Int> = emptyList(),
 )
 
+internal enum class CalendarRecurrenceScope {
+    SINGLE_INSTANCE,
+    THIS_AND_FOLLOWING,
+    ALL_EVENTS,
+}
+
+internal const val CALENDAR_REMINDER_METHOD_ALERT = Reminders.METHOD_ALERT
+
+internal sealed interface CalendarBatchOperation {
+    data class InsertEvent(
+        val calendarId: Long,
+        val title: String,
+        val notes: String?,
+        val location: String?,
+        val dtStartMs: Long,
+        val dtEndMs: Long?,
+        val allDay: Boolean,
+        val eventTimezone: String,
+        val rrule: String?,
+        val duration: String?,
+    ) : CalendarBatchOperation
+
+    data class UpdateEvent(
+        val eventId: Long,
+        val calendarId: Long? = null,
+        val title: String? = null,
+        val notes: String? = null,
+        val clearNotes: Boolean = false,
+        val location: String? = null,
+        val clearLocation: Boolean = false,
+        val allDay: Boolean? = null,
+        val eventTimezone: String? = null,
+        val dtStartMs: Long? = null,
+        val dtEndMs: Long? = null,
+        val clearDtEnd: Boolean = false,
+        val rrule: String? = null,
+        val clearRrule: Boolean = false,
+        val duration: String? = null,
+        val clearDuration: Boolean = false,
+    ) : CalendarBatchOperation {
+        val hasFieldChanges: Boolean
+            get() =
+                calendarId != null ||
+                    title != null ||
+                    notes != null ||
+                    clearNotes ||
+                    location != null ||
+                    clearLocation ||
+                    allDay != null ||
+                    eventTimezone != null ||
+                    dtStartMs != null ||
+                    dtEndMs != null ||
+                    clearDtEnd ||
+                    rrule != null ||
+                    clearRrule ||
+                    duration != null ||
+                    clearDuration
+    }
+
+    data class DeleteAlertReminders(
+        val eventId: Long,
+    ) : CalendarBatchOperation
+
+    data class InsertAlertReminder(
+        val eventId: Long?,
+        val eventBackRefIndex: Int?,
+        val minutes: Int,
+        val method: Int,
+    ) : CalendarBatchOperation
+}
+
+internal fun resolveCalendarEventZone(
+    rawTimezone: String?,
+    fallbackZone: ZoneId,
+): ZoneId {
+    val trimmed = rawTimezone?.trim().orEmpty()
+    if (trimmed.isEmpty()) return fallbackZone
+    return runCatching { ZoneId.of(trimmed) }.getOrElse { fallbackZone }
+}
+
+internal fun validateRecurringScope(
+    existing: MobileCalendarEventRecord,
+    recurrenceScope: CalendarRecurrenceScope?,
+    instanceStart: Instant?,
+    masterOnlyBackend: Boolean,
+) {
+    if (existing.rrule.isNullOrBlank()) return
+    if (recurrenceScope == null) {
+        throw IllegalArgumentException(
+            "Recurring event '${existing.id}' requires an explicit recurrenceScope " +
+                "(ALL_EVENTS, SINGLE_INSTANCE, or THIS_AND_FOLLOWING) to avoid overwriting the entire series",
+        )
+    }
+    if (recurrenceScope != CalendarRecurrenceScope.ALL_EVENTS) {
+        require(instanceStart != null) {
+            "instanceStart is required when recurrenceScope is $recurrenceScope"
+        }
+        if (masterOnlyBackend) {
+            throw UnsupportedOperationException(
+                "Recurring scope $recurrenceScope is not yet supported by AndroidCalendarProviderBackend; " +
+                    "use ALL_EVENTS to modify the entire series",
+            )
+        }
+    }
+}
+
+internal fun formatCalendarProviderDuration(
+    dtStartMs: Long,
+    dtEndMs: Long,
+    allDay: Boolean,
+): String {
+    val seconds = maxOf(60L, (dtEndMs - dtStartMs) / 1000L)
+    return if (allDay) {
+        val days = maxOf(1L, seconds / 86_400L)
+        "P${days}D"
+    } else {
+        "PT${seconds}S"
+    }
+}
+
+internal fun buildCalendarCreateOperations(
+    input: MobileCalendarCreateInput,
+    calendarId: Long,
+): List<CalendarBatchOperation> {
+    val (dtStartMs, dtEndMs) =
+        if (input.allDay) {
+            toCalendarProviderAllDayRange(input.start, input.end, input.timezone)
+        } else {
+            input.start.toEpochMilli() to input.end.toEpochMilli()
+        }
+    val hasRrule = !input.rrule.isNullOrEmpty()
+    val eventOp =
+        CalendarBatchOperation.InsertEvent(
+            calendarId = calendarId,
+            title = input.title,
+            notes = input.notes,
+            location = input.location,
+            dtStartMs = dtStartMs,
+            dtEndMs = if (hasRrule) null else dtEndMs,
+            allDay = input.allDay,
+            eventTimezone = if (input.allDay) "UTC" else input.timezone.id,
+            rrule = input.rrule?.takeIf { it.isNotEmpty() },
+            duration = if (hasRrule) formatCalendarProviderDuration(dtStartMs, dtEndMs, input.allDay) else null,
+        )
+    val reminderOps =
+        input.reminderMinutes
+            .distinct()
+            .sorted()
+            .map { minutes ->
+                CalendarBatchOperation.InsertAlertReminder(
+                    eventId = null,
+                    eventBackRefIndex = 0,
+                    minutes = minutes,
+                    method = CALENDAR_REMINDER_METHOD_ALERT,
+                )
+            }
+    return listOf(eventOp) + reminderOps
+}
+
+internal fun buildCalendarUpdateOperations(
+    input: MobileCalendarUpdateInput,
+    existing: MobileCalendarEventRecord,
+    eventId: Long,
+    fallbackZone: ZoneId,
+): List<CalendarBatchOperation> {
+    val nextAllDay = input.allDay ?: existing.allDay
+    val nextZone = input.timezone ?: resolveCalendarEventZone(existing.timezone, fallbackZone)
+    val nextStart = input.start ?: existing.start
+    val nextEnd = input.end ?: existing.end
+    val nextRrule =
+        when {
+            input.clearRrule -> null
+            input.rrule != null -> input.rrule
+            else -> existing.rrule
+        }
+    val timeChanged =
+        input.start != null ||
+            input.end != null ||
+            input.allDay != null ||
+            input.rrule != null ||
+            input.clearRrule
+    val (dtStartMs, dtEndMs) =
+        if (timeChanged) {
+            if (nextAllDay) {
+                if (existing.allDay && input.start == null && input.end == null) {
+                    val existingZone = resolveCalendarEventZone(existing.timezone, fallbackZone)
+                    toCalendarProviderAllDayRange(existing.start, existing.end, existingZone)
+                } else if (existing.allDay && input.start == null && input.end != null) {
+                    val existingZone = resolveCalendarEventZone(existing.timezone, fallbackZone)
+                    val (existingStartUtcMs, _) =
+                        toCalendarProviderAllDayRange(existing.start, existing.end, existingZone)
+                    val startDate =
+                        Instant
+                            .ofEpochMilli(existingStartUtcMs)
+                            .atZone(ZoneOffset.UTC)
+                            .toLocalDate()
+                    val endZoned = nextEnd.atZone(nextZone)
+                    val exclusiveEndDate =
+                        if (endZoned.toLocalTime() == LocalTime.MIDNIGHT && endZoned.toLocalDate().isAfter(startDate)) {
+                            endZoned.toLocalDate()
+                        } else {
+                            maxOf(startDate.plusDays(1), endZoned.toLocalDate().plusDays(1))
+                        }
+                    val endUtcMs =
+                        exclusiveEndDate
+                            .atStartOfDay(ZoneOffset.UTC)
+                            .toInstant()
+                            .toEpochMilli()
+                    existingStartUtcMs to endUtcMs
+                } else {
+                    toCalendarProviderAllDayRange(nextStart, nextEnd, nextZone)
+                }
+            } else {
+                nextStart.toEpochMilli() to nextEnd.toEpochMilli()
+            }
+        } else {
+            null to null
+        }
+    val hasRrule = !nextRrule.isNullOrEmpty()
+    val eventOp =
+        CalendarBatchOperation.UpdateEvent(
+            eventId = eventId,
+            calendarId = input.calendarId?.toLongOrNull(),
+            title = input.title,
+            notes = input.notes,
+            clearNotes = input.clearNotes,
+            location = input.location,
+            clearLocation = input.clearLocation,
+            allDay = if (input.allDay != null) nextAllDay else null,
+            eventTimezone =
+                if (input.allDay != null || input.timezone != null) {
+                    if (nextAllDay) "UTC" else nextZone.id
+                } else {
+                    null
+                },
+            dtStartMs = dtStartMs,
+            dtEndMs = if (timeChanged && !hasRrule) dtEndMs else null,
+            clearDtEnd = timeChanged && hasRrule,
+            rrule = if (timeChanged && hasRrule) nextRrule else null,
+            clearRrule = timeChanged && !hasRrule,
+            duration =
+                if (timeChanged && hasRrule && dtStartMs != null && dtEndMs != null) {
+                    formatCalendarProviderDuration(dtStartMs, dtEndMs, nextAllDay)
+                } else {
+                    null
+                },
+            clearDuration = timeChanged && !hasRrule,
+        )
+    return buildList {
+        if (eventOp.hasFieldChanges) add(eventOp)
+        if (input.reminderMinutes != null) {
+            add(CalendarBatchOperation.DeleteAlertReminders(eventId))
+            for (minutes in input.reminderMinutes.distinct().sorted()) {
+                add(
+                    CalendarBatchOperation.InsertAlertReminder(
+                        eventId = eventId,
+                        eventBackRefIndex = null,
+                        minutes = minutes,
+                        method = CALENDAR_REMINDER_METHOD_ALERT,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+internal fun <R> executeCalendarBatchWithOrdering(
+    operations: List<CalendarBatchOperation>,
+    beforeCommit: () -> Unit,
+    applyBatch: (List<CalendarBatchOperation>) -> R,
+    didCommit: (R) -> Boolean,
+    onCommitted: () -> Unit,
+): R? {
+    if (operations.isEmpty()) return null
+    beforeCommit()
+    val result = applyBatch(operations)
+    if (didCommit(result)) {
+        onCommitted()
+    }
+    return result
+}
+
 internal data class MobileCalendarUpdateInput(
     val eventId: String,
     val title: String? = null,
@@ -340,6 +624,8 @@ internal data class MobileCalendarUpdateInput(
     val rrule: String? = null,
     val clearRrule: Boolean = false,
     val reminderMinutes: List<Int>? = null,
+    val recurrenceScope: CalendarRecurrenceScope? = null,
+    val instanceStart: Instant? = null,
 )
 
 internal data class CalendarConflictPair(
@@ -430,6 +716,19 @@ internal interface CalendarProviderBackend {
         val deleted = deleteEvent(eventId, beforeCommit)
         if (deleted) onCommitted()
         return deleted
+    }
+
+    fun deleteEvent(
+        eventId: String,
+        recurrenceScope: CalendarRecurrenceScope?,
+        instanceStart: Instant?,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
+    ): Boolean {
+        if (recurrenceScope != null && recurrenceScope != CalendarRecurrenceScope.ALL_EVENTS) {
+            throw UnsupportedOperationException("Recurring delete scope $recurrenceScope is not supported by this backend")
+        }
+        return deleteEvent(eventId, beforeCommit, onCommitted)
     }
 }
 
@@ -715,6 +1014,7 @@ internal class MobileCalendarExecutor(
         input.reminderMinutes?.forEach { minutes ->
             require(minutes in 0..40_320) { "Reminder minutes out of range: $minutes" }
         }
+        validateRecurringScope(existing, input.recurrenceScope, input.instanceStart, masterOnlyBackend = false)
         return backend.updateEvent(input, beforeCommit, onCommitted)
     }
 
@@ -723,6 +1023,8 @@ internal class MobileCalendarExecutor(
         writableCalendarIds: Set<String>,
         beforeCommit: () -> Unit = {},
         onCommitted: () -> Unit = {},
+        recurrenceScope: CalendarRecurrenceScope? = null,
+        instanceStart: Instant? = null,
     ): Boolean {
         check(backend.hasWritePermission()) { "Calendar write permission not granted" }
         require(eventId.isNotBlank()) { "eventId is required" }
@@ -731,7 +1033,8 @@ internal class MobileCalendarExecutor(
         require(existing.calendarId in effectiveWritable) {
             "Calendar ${existing.calendarId} is not shared for deletion"
         }
-        return backend.deleteEvent(eventId, beforeCommit, onCommitted)
+        validateRecurringScope(existing, recurrenceScope, instanceStart, masterOnlyBackend = false)
+        return backend.deleteEvent(eventId, recurrenceScope, instanceStart, beforeCommit, onCommitted)
     }
 
     /** Finds all overlapping non-canceled busy event pairs. */
@@ -945,6 +1248,7 @@ internal fun normalizeCalendarInstanceTime(
 
 internal class AndroidCalendarProviderBackend(
     context: Context,
+    private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
 ) : CalendarProviderBackend {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
@@ -1101,7 +1405,7 @@ internal class AndroidCalendarProviderBackend(
             resolver.query(uri, projection, null, null, null)?.use { cursor ->
                 if (!cursor.moveToFirst() || cursor.getInt(12) != 0) return@use null
                 val allDay = cursor.getInt(7) != 0
-                val localZone = ZoneId.systemDefault()
+                val eventZone = resolveCalendarEventZone(cursor.getString(8), zoneProvider())
                 val rawStartMs = cursor.getLong(5)
                 val rawEndMs =
                     if (!cursor.isNull(6)) {
@@ -1110,8 +1414,8 @@ internal class AndroidCalendarProviderBackend(
                         val durationMs = parseCalendarProviderDurationMillis(cursor.getString(13)) ?: 0L
                         rawStartMs + durationMs
                     }
-                val startMs = normalizeCalendarInstanceTime(rawStartMs, allDay, localZone)
-                val endMs = normalizeCalendarInstanceTime(rawEndMs, allDay, localZone)
+                val startMs = normalizeCalendarInstanceTime(rawStartMs, allDay, eventZone)
+                val endMs = normalizeCalendarInstanceTime(rawEndMs, allDay, eventZone)
                 MobileCalendarEventRecord(
                     id = cursor.getLong(0).toString(),
                     calendarId = cursor.getLong(1).toString(),
@@ -1121,7 +1425,7 @@ internal class AndroidCalendarProviderBackend(
                     allDay = allDay,
                     notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
                     location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
-                    timezone = cursor.getString(8).orEmpty().ifBlank { localZone.id },
+                    timezone = eventZone.id,
                     rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
                     reminderMinutes = queryEventReminders(numericId),
                     availability = mapAvailability(cursor.getInt(10)),
@@ -1144,37 +1448,24 @@ internal class AndroidCalendarProviderBackend(
     ): MobileCalendarEventRecord {
         check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
         val calId = requireNotNull(input.calendarId?.toLongOrNull()) { "Numeric calendarId required" }
-        val (dtStartMs, dtEndMs) =
-            if (input.allDay) {
-                toCalendarProviderAllDayRange(input.start, input.end, input.timezone)
-            } else {
-                input.start.toEpochMilli() to input.end.toEpochMilli()
-            }
-        val values =
-            ContentValues().apply {
-                put(Events.CALENDAR_ID, calId)
-                put(Events.TITLE, input.title)
-                if (input.notes != null) put(Events.DESCRIPTION, input.notes)
-                if (input.location != null) put(Events.EVENT_LOCATION, input.location)
-                put(Events.DTSTART, dtStartMs)
-                put(Events.ALL_DAY, if (input.allDay) 1 else 0)
-                put(Events.EVENT_TIMEZONE, if (input.allDay) "UTC" else input.timezone.id)
-                if (!input.rrule.isNullOrEmpty()) {
-                    put(Events.RRULE, input.rrule)
-                    put(Events.DURATION, formatProviderDuration(dtStartMs, dtEndMs, input.allDay))
-                } else {
-                    put(Events.DTEND, dtEndMs)
-                }
-            }
-        beforeCommit()
-        val uri =
-            wrapCalendarPermission {
-                checkNotNull(resolver.insert(Events.CONTENT_URI, values)) { "Failed to insert event" }
-            }
-        onCommitted()
+        val batchOps = buildCalendarCreateOperations(input, calId)
+        val results =
+            checkNotNull(
+                executeCalendarBatchWithOrdering(
+                    operations = batchOps,
+                    beforeCommit = beforeCommit,
+                    applyBatch = { ops ->
+                        wrapCalendarPermission {
+                            resolver.applyBatch(CalendarContract.AUTHORITY, toAndroidBatchOperations(ops))
+                        }
+                    },
+                    didCommit = { it.firstOrNull()?.uri != null },
+                    onCommitted = onCommitted,
+                ),
+            ) { "Failed to insert event" }
+        val uri = checkNotNull(results.firstOrNull()?.uri) { "Failed to insert event" }
         val eventId = ContentUris.parseId(uri)
         check(eventId > 0L) { "Invalid inserted event id" }
-        wrapCalendarPermission { replaceEventReminders(eventId, input.reminderMinutes) }
         val created = checkNotNull(getEventById(eventId.toString())) { "Failed to read back created event" }
         check(created.calendarId == calId.toString() && created.title == input.title) {
             "Created event verification mismatch"
@@ -1197,77 +1488,24 @@ internal class AndroidCalendarProviderBackend(
         check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
         val eventId = requireNotNull(input.eventId.toLongOrNull()) { "Numeric eventId required" }
         val existing = requireNotNull(getEventById(input.eventId)) { "Event not found" }
-        val nextAllDay = input.allDay ?: existing.allDay
-        val nextZone =
-            input.timezone
-                ?: runCatching { ZoneId.of(existing.timezone) }.getOrElse { ZoneId.systemDefault() }
-        val values =
-            ContentValues().apply {
-                input.title?.let { put(Events.TITLE, it) }
-                when {
-                    input.clearNotes -> putNull(Events.DESCRIPTION)
-                    input.notes != null -> put(Events.DESCRIPTION, input.notes)
-                }
-                when {
-                    input.clearLocation -> putNull(Events.EVENT_LOCATION)
-                    input.location != null -> put(Events.EVENT_LOCATION, input.location)
-                }
-                input.calendarId?.toLongOrNull()?.let { put(Events.CALENDAR_ID, it) }
-                if (input.allDay != null) {
-                    put(Events.ALL_DAY, if (nextAllDay) 1 else 0)
-                }
-                if (input.allDay != null || input.timezone != null) {
-                    put(Events.EVENT_TIMEZONE, if (nextAllDay) "UTC" else nextZone.id)
-                }
-                val nextStart = input.start ?: existing.start
-                val nextEnd = input.end ?: existing.end
-                val nextRrule =
-                    when {
-                        input.clearRrule -> null
-                        input.rrule != null -> input.rrule
-                        else -> existing.rrule
+        validateRecurringScope(existing, input.recurrenceScope, input.instanceStart, masterOnlyBackend = true)
+        val batchOps = buildCalendarUpdateOperations(input, existing, eventId, zoneProvider())
+        val hasEventUpdate = batchOps.firstOrNull() is CalendarBatchOperation.UpdateEvent
+        val results =
+            executeCalendarBatchWithOrdering(
+                operations = batchOps,
+                beforeCommit = beforeCommit,
+                applyBatch = { ops ->
+                    wrapCalendarPermission {
+                        resolver.applyBatch(CalendarContract.AUTHORITY, toAndroidBatchOperations(ops))
                     }
-                val timeChanged =
-                    input.start != null ||
-                        input.end != null ||
-                        input.allDay != null ||
-                        input.rrule != null ||
-                        input.clearRrule
-                if (timeChanged) {
-                    val (dtStartMs, dtEndMs) =
-                        if (nextAllDay) {
-                            toCalendarProviderAllDayRange(nextStart, nextEnd, nextZone)
-                        } else {
-                            nextStart.toEpochMilli() to nextEnd.toEpochMilli()
-                        }
-                    put(Events.DTSTART, dtStartMs)
-                    if (!nextRrule.isNullOrEmpty()) {
-                        put(Events.RRULE, nextRrule)
-                        putNull(Events.DTEND)
-                        put(Events.DURATION, formatProviderDuration(dtStartMs, dtEndMs, nextAllDay))
-                    } else {
-                        putNull(Events.RRULE)
-                        putNull(Events.DURATION)
-                        put(Events.DTEND, dtEndMs)
-                    }
-                }
-            }
-        var committed = false
-        if (values.size() > 0) {
-            beforeCommit()
-            val uri = ContentUris.withAppendedId(Events.CONTENT_URI, eventId)
-            val updatedRows = wrapCalendarPermission { resolver.update(uri, values, null, null) }
-            if (updatedRows > 0) {
-                committed = true
-                onCommitted()
-            }
-            check(updatedRows > 0) { "Calendar provider did not update event $eventId" }
-        }
-        if (input.reminderMinutes != null) {
-            if (!committed) beforeCommit()
-            wrapCalendarPermission { replaceEventReminders(eventId, input.reminderMinutes) }
-            if (!committed) {
-                onCommitted()
+                },
+                didCommit = { res -> !hasEventUpdate || (res.firstOrNull()?.count ?: 0) > 0 },
+                onCommitted = onCommitted,
+            )
+        if (hasEventUpdate) {
+            check((results?.firstOrNull()?.count ?: 0) > 0) {
+                "Calendar provider did not update event $eventId"
             }
         }
         return checkNotNull(getEventById(input.eventId)) { "Failed to read back updated event" }
@@ -1284,15 +1522,107 @@ internal class AndroidCalendarProviderBackend(
         eventId: String,
         beforeCommit: () -> Unit,
         onCommitted: () -> Unit,
+    ): Boolean = deleteEvent(eventId, null, null, beforeCommit, onCommitted)
+
+    override fun deleteEvent(
+        eventId: String,
+        recurrenceScope: CalendarRecurrenceScope?,
+        instanceStart: Instant?,
+        beforeCommit: () -> Unit,
+        onCommitted: () -> Unit,
     ): Boolean =
         wrapCalendarPermission {
             check(hasWritePermission()) { "WRITE_CALENDAR not granted" }
             val numericId = eventId.toLongOrNull() ?: return@wrapCalendarPermission false
+            val existing = getEventById(eventId) ?: return@wrapCalendarPermission false
+            validateRecurringScope(existing, recurrenceScope, instanceStart, masterOnlyBackend = true)
             beforeCommit()
             val uri = ContentUris.withAppendedId(Events.CONTENT_URI, numericId)
             val deleted = resolver.delete(uri, null, null) > 0
             if (deleted) onCommitted()
             deleted
+        }
+
+    private fun toAndroidBatchOperations(operations: List<CalendarBatchOperation>): ArrayList<ContentProviderOperation> =
+        ArrayList(operations.map(::toAndroidBatchOperation))
+
+    private fun toAndroidBatchOperation(operation: CalendarBatchOperation): ContentProviderOperation =
+        when (operation) {
+            is CalendarBatchOperation.InsertEvent -> {
+                val values =
+                    ContentValues().apply {
+                        put(Events.CALENDAR_ID, operation.calendarId)
+                        put(Events.TITLE, operation.title)
+                        if (operation.notes != null) put(Events.DESCRIPTION, operation.notes)
+                        if (operation.location != null) put(Events.EVENT_LOCATION, operation.location)
+                        put(Events.DTSTART, operation.dtStartMs)
+                        if (operation.dtEndMs != null) put(Events.DTEND, operation.dtEndMs)
+                        put(Events.ALL_DAY, if (operation.allDay) 1 else 0)
+                        put(Events.EVENT_TIMEZONE, operation.eventTimezone)
+                        if (!operation.rrule.isNullOrEmpty()) put(Events.RRULE, operation.rrule)
+                        if (!operation.duration.isNullOrEmpty()) put(Events.DURATION, operation.duration)
+                    }
+                ContentProviderOperation
+                    .newInsert(Events.CONTENT_URI)
+                    .withValues(values)
+                    .build()
+            }
+            is CalendarBatchOperation.UpdateEvent -> {
+                val values =
+                    ContentValues().apply {
+                        operation.calendarId?.let { put(Events.CALENDAR_ID, it) }
+                        operation.title?.let { put(Events.TITLE, it) }
+                        when {
+                            operation.clearNotes -> putNull(Events.DESCRIPTION)
+                            operation.notes != null -> put(Events.DESCRIPTION, operation.notes)
+                        }
+                        when {
+                            operation.clearLocation -> putNull(Events.EVENT_LOCATION)
+                            operation.location != null -> put(Events.EVENT_LOCATION, operation.location)
+                        }
+                        operation.allDay?.let { put(Events.ALL_DAY, if (it) 1 else 0) }
+                        operation.eventTimezone?.let { put(Events.EVENT_TIMEZONE, it) }
+                        operation.dtStartMs?.let { put(Events.DTSTART, it) }
+                        when {
+                            operation.clearDtEnd -> putNull(Events.DTEND)
+                            operation.dtEndMs != null -> put(Events.DTEND, operation.dtEndMs)
+                        }
+                        when {
+                            operation.clearRrule -> putNull(Events.RRULE)
+                            operation.rrule != null -> put(Events.RRULE, operation.rrule)
+                        }
+                        when {
+                            operation.clearDuration -> putNull(Events.DURATION)
+                            operation.duration != null -> put(Events.DURATION, operation.duration)
+                        }
+                    }
+                val uri = ContentUris.withAppendedId(Events.CONTENT_URI, operation.eventId)
+                ContentProviderOperation
+                    .newUpdate(uri)
+                    .withValues(values)
+                    .withExpectedCount(1)
+                    .build()
+            }
+            is CalendarBatchOperation.DeleteAlertReminders ->
+                ContentProviderOperation
+                    .newDelete(Reminders.CONTENT_URI)
+                    .withSelection(
+                        "${Reminders.EVENT_ID} = ? AND ${Reminders.METHOD} = ?",
+                        arrayOf(operation.eventId.toString(), Reminders.METHOD_ALERT.toString()),
+                    ).build()
+            is CalendarBatchOperation.InsertAlertReminder -> {
+                val builder =
+                    ContentProviderOperation
+                        .newInsert(Reminders.CONTENT_URI)
+                        .withValue(Reminders.MINUTES, operation.minutes)
+                        .withValue(Reminders.METHOD, operation.method)
+                if (operation.eventBackRefIndex != null) {
+                    builder.withValueBackReference(Reminders.EVENT_ID, operation.eventBackRefIndex)
+                } else {
+                    builder.withValue(Reminders.EVENT_ID, checkNotNull(operation.eventId))
+                }
+                builder.build()
+            }
         }
 
     private inline fun <T> wrapCalendarPermission(block: () -> T): T =
@@ -1307,8 +1637,8 @@ internal class AndroidCalendarProviderBackend(
             .query(
                 Reminders.CONTENT_URI,
                 arrayOf(Reminders.MINUTES),
-                "${Reminders.EVENT_ID} = ?",
-                arrayOf(eventId.toString()),
+                "${Reminders.EVENT_ID} = ? AND ${Reminders.METHOD} = ?",
+                arrayOf(eventId.toString(), Reminders.METHOD_ALERT.toString()),
                 "${Reminders.MINUTES} ASC",
             )?.use { cursor ->
                 buildList {
@@ -1318,36 +1648,6 @@ internal class AndroidCalendarProviderBackend(
                     }
                 }.distinct()
             }.orEmpty()
-
-    private fun replaceEventReminders(
-        eventId: Long,
-        minutesList: List<Int>,
-    ) {
-        resolver.delete(Reminders.CONTENT_URI, "${Reminders.EVENT_ID} = ?", arrayOf(eventId.toString()))
-        for (minutes in minutesList.distinct().sorted()) {
-            val values =
-                ContentValues().apply {
-                    put(Reminders.EVENT_ID, eventId)
-                    put(Reminders.MINUTES, minutes)
-                    put(Reminders.METHOD, Reminders.METHOD_ALERT)
-                }
-            resolver.insert(Reminders.CONTENT_URI, values)
-        }
-    }
-
-    private fun formatProviderDuration(
-        dtStartMs: Long,
-        dtEndMs: Long,
-        allDay: Boolean,
-    ): String {
-        val seconds = maxOf(60L, (dtEndMs - dtStartMs) / 1000L)
-        return if (allDay) {
-            val days = maxOf(1L, seconds / 86_400L)
-            "P${days}D"
-        } else {
-            "PT${seconds}S"
-        }
-    }
 
     private fun mapAvailability(value: Int): String =
         when (value) {

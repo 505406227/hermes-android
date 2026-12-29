@@ -277,6 +277,15 @@ private val visibleCapabilitiesOrder =
 
 private fun defaultOperationsFor(capability: MobileCapability): List<MobileOperationType> = supportedOperationsFor(capability)
 
+private fun revokeFailureMessage(error: Throwable): String =
+    when (error) {
+        is UnreadableMobileGrantStoreException ->
+            "手机授权记录已损坏，未能持久化撤销；本机进行中的请求已尝试停止，请前往「手机共享」页手动重置并重新配对。"
+        else ->
+            error.message?.takeIf(String::isNotBlank)?.let { "撤销未完成：$it" }
+                ?: "撤销未完成，请检查存储状态后重试。"
+    }
+
 private enum class LedgerFilter(
     val label: String,
 ) {
@@ -363,6 +372,7 @@ internal fun MobileGrantPolicyOverview(
     }
 
     val currentNow = nowWallMs()
+    val storeUnreadable = remember(subject, revision) { store.isUnreadable(subject) }
     val activeGrants =
         remember(subject, revision, currentNow) {
             store.activeGrantsFor(subject, currentNow)
@@ -511,6 +521,13 @@ internal fun MobileGrantPolicyOverview(
             }
         }
 
+        if (storeUnreadable) {
+            SettingsNoticeCard(
+                text = "当前 Bot 的手机授权记录已损坏，所有授权已自动停用。请前往「手机共享」页手动重置并重新配对（权限将从空开始）。",
+                tone = HermesBadgeTone.Warning,
+            )
+        }
+
         when (connectorAvailability) {
             SharingAvailability.ReadOnly ->
                 SettingsNoticeCard(
@@ -529,22 +546,24 @@ internal fun MobileGrantPolicyOverview(
         }
 
         // Unified zero-extra-window inline switch for screen & UI control (synced across V2 + local subject).
-        SettingsSegmentedGroup {
-            InlinePhoneControlSwitchRow(
-                profile = subject.botProfile,
-                profileLabel = botDisplayName,
-                store = store,
-                coordinator = coordinator,
-                primarySubjectOverride = subject,
-                allSubjectsOverride = allScreenSubjects,
-                index = 0,
-                count = 1,
-                leadingIcon = app.hermes.android.designsystem.HermesIcon.Pointer,
-                onPolicyChanged = {
-                    revision++
-                    onPolicyChanged()
-                },
-            )
+        if (!storeUnreadable) {
+            SettingsSegmentedGroup {
+                InlinePhoneControlSwitchRow(
+                    profile = subject.botProfile,
+                    profileLabel = botDisplayName,
+                    store = store,
+                    coordinator = coordinator,
+                    primarySubjectOverride = subject,
+                    allSubjectsOverride = allScreenSubjects,
+                    index = 0,
+                    count = 1,
+                    leadingIcon = app.hermes.android.designsystem.HermesIcon.Pointer,
+                    onPolicyChanged = {
+                        revision++
+                        onPolicyChanged()
+                    },
+                )
+            }
         }
 
         // Card 1: 已授权（N）
@@ -648,7 +667,7 @@ internal fun MobileGrantPolicyOverview(
         }
 
         // Card 2: 可授权能力
-        if (availableCapabilities.isNotEmpty()) {
+        if (!storeUnreadable && availableCapabilities.isNotEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().testTag("mobile-grants-available-section"),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -679,10 +698,18 @@ internal fun MobileGrantPolicyOverview(
                 onStopEntry = { entryId -> coordinator.stopExecution(entryId, nowWallMs()) },
                 onRevokeEntryGrant = { entry ->
                     val now = nowWallMs()
-                    if (entry.grantId != null) {
-                        coordinator.revokeGrant(subject, entry.grantId, now)
-                    } else {
-                        coordinator.revokeCapability(subject, entry.capability, now)
+                    val revokeError =
+                        runCatching {
+                            if (entry.grantId != null) {
+                                coordinator.revokeGrant(subject, entry.grantId, now)
+                            } else {
+                                coordinator.revokeCapability(subject, entry.capability, now)
+                            }
+                        }.exceptionOrNull()
+                    if (revokeError != null) {
+                        changeIssue = revokeFailureMessage(revokeError)
+                        revision++
+                        return@MobileExecutionLedgerSection
                     }
                     if (entry.capability == MobileCapability.FILES) {
                         val remaining = selectEffectiveFilesGrantForSync(store, subject, now)
@@ -715,7 +742,12 @@ internal fun MobileGrantPolicyOverview(
                         if (confirmRevokeAll) {
                             confirmRevokeAll = false
                             val now = nowWallMs()
-                            coordinator.revokeSubject(subject, now)
+                            val revokeError = runCatching { coordinator.revokeSubject(subject, now) }.exceptionOrNull()
+                            if (revokeError != null) {
+                                changeIssue = revokeFailureMessage(revokeError)
+                                revision++
+                                return@HermesButton
+                            }
                             val syncRes = syncPhoneFolderWithFilesGrant(context, subject, null)
                             if (syncRes.isFailure) {
                                 changeIssue = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
@@ -831,10 +863,20 @@ internal fun MobileGrantPolicyOverview(
             onRevoke = {
                 val now = nowWallMs()
                 val revokeId = commitState.committedGrantId ?: targetGrant?.grantId
-                if (revokeId != null) {
-                    coordinator.revokeGrant(subject, revokeId, now)
-                } else {
-                    coordinator.revokeCapability(subject, capability, now)
+                val revokeError =
+                    runCatching {
+                        if (revokeId != null) {
+                            coordinator.revokeGrant(subject, revokeId, now)
+                        } else {
+                            coordinator.revokeCapability(subject, capability, now)
+                        }
+                    }.exceptionOrNull()
+                if (revokeError != null) {
+                    val message = revokeFailureMessage(revokeError)
+                    commitState = commitState.copy(lastError = message)
+                    changeIssue = message
+                    revision++
+                    return@MobileGrantEditorDialog
                 }
                 if (capability == MobileCapability.FILES) {
                     val remaining = selectEffectiveFilesGrantForSync(store, subject, now)

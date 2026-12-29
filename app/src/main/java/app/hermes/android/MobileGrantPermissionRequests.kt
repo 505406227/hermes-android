@@ -126,6 +126,9 @@ internal data class MobileGrantOsPermissionSnapshot(
     val healthConnectGrantedPermissions: Set<String> = emptySet(),
     val healthConnectPermissionsLoaded: Boolean = false,
     val healthConnectLoadError: String? = null,
+    val localConnectedHealthSources: List<String> = emptyList(),
+    val localConnectedHealthSourcesLoaded: Boolean = false,
+    val localConnectedHealthSourcesError: String? = null,
     val rationalePermissions: Set<String> = emptySet(),
     val requestedPermissions: Set<String> = emptySet(),
 )
@@ -171,6 +174,114 @@ internal fun formatSafFolderLabel(raw: String): String {
         candidate.isEmpty() -> "授权文件夹"
         candidate.equals("primary", ignoreCase = true) -> "内部存储"
         else -> candidate
+    }
+}
+
+internal fun formatLocalHealthSourceLabels(
+    sources: List<String>,
+    labelResolver: (String) -> String? = { null },
+): List<String> =
+    sources
+        .mapNotNull { pkg ->
+            val trimmed = pkg.trim()
+            if (trimmed.isEmpty()) {
+                null
+            } else {
+                labelResolver(trimmed)?.trim()?.takeIf(String::isNotEmpty) ?: trimmed
+            }
+        }.distinct()
+        .sorted()
+
+internal data class HealthConnectUiProbeState(
+    val grantedPermissions: Set<String> = emptySet(),
+    val permissionsLoaded: Boolean = false,
+    val loadError: String? = null,
+    val localConnectedSources: List<String> = emptyList(),
+    val localConnectedSourcesLoaded: Boolean = false,
+    val localConnectedSourcesError: String? = null,
+)
+
+/**
+ * Queries Health Connect permission status and local-only connected source packages for UI display.
+ * Returned source names MUST stay on-device and never be forwarded to the remote Agent.
+ */
+internal suspend fun readHealthConnectUiState(
+    sdkStatusProvider: () -> Int,
+    grantedPermissionsProvider: suspend () -> Set<String>,
+    localSourcesProvider: suspend () -> List<String>,
+    labelResolver: (String) -> String? = { null },
+): HealthConnectUiProbeState {
+    val status =
+        try {
+            sdkStatusProvider()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            val message = "无法检测 Health Connect 状态，请稍后重试或前往系统设置查看。"
+            return HealthConnectUiProbeState(
+                permissionsLoaded = false,
+                loadError = message,
+                localConnectedSourcesLoaded = false,
+                localConnectedSourcesError = message,
+            )
+        }
+    if (status != HealthConnectClient.SDK_AVAILABLE) {
+        return HealthConnectUiProbeState(
+            grantedPermissions = emptySet(),
+            permissionsLoaded = true,
+            loadError = null,
+            localConnectedSources = emptyList(),
+            localConnectedSourcesLoaded = true,
+            localConnectedSourcesError = null,
+        )
+    }
+    val granted =
+        try {
+            grantedPermissionsProvider()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            val message = "读取 Health Connect 权限状态失败，未按已加载处理，请返回重试或前往 Health Connect 查看。"
+            return HealthConnectUiProbeState(
+                permissionsLoaded = false,
+                loadError = message,
+                localConnectedSourcesLoaded = false,
+                localConnectedSourcesError = message,
+            )
+        }
+    val hasReadableMetric =
+        HEALTH_ANDROID_SUPPORTED_METRICS.any { HealthConnectPermissionCatalog.hasReadPermissionForMetric(it, granted) }
+    if (!hasReadableMetric) {
+        return HealthConnectUiProbeState(
+            grantedPermissions = granted,
+            permissionsLoaded = true,
+            loadError = null,
+            localConnectedSources = emptyList(),
+            localConnectedSourcesLoaded = true,
+            localConnectedSourcesError = null,
+        )
+    }
+    return try {
+        val rawSources = localSourcesProvider()
+        HealthConnectUiProbeState(
+            grantedPermissions = granted,
+            permissionsLoaded = true,
+            loadError = null,
+            localConnectedSources = formatLocalHealthSourceLabels(rawSources, labelResolver),
+            localConnectedSourcesLoaded = true,
+            localConnectedSourcesError = null,
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        HealthConnectUiProbeState(
+            grantedPermissions = granted,
+            permissionsLoaded = true,
+            loadError = null,
+            localConnectedSources = emptyList(),
+            localConnectedSourcesLoaded = false,
+            localConnectedSourcesError = "读取本机健康数据来源失败，请返回重试或前往 Health Connect 查看。",
+        )
     }
 }
 
@@ -957,6 +1068,61 @@ private fun evaluateHealthPermissions(
                 ),
             )
         }
+
+        val hasReadableGrant =
+            HEALTH_ANDROID_SUPPORTED_METRICS.any {
+                HealthConnectPermissionCatalog.hasReadPermissionForMetric(it, snapshot.healthConnectGrantedPermissions)
+            }
+        val sourceLabels = snapshot.localConnectedHealthSources.filter(String::isNotBlank)
+        val connectedState =
+            when {
+                snapshot.healthConnectPermissionsLoaded &&
+                    snapshot.localConnectedHealthSourcesLoaded &&
+                    sourceLabels.isNotEmpty() -> RuntimePermissionState.GRANTED
+                else -> RuntimePermissionState.NOT_REQUESTED
+            }
+        val connectedStatusLabel =
+            when {
+                !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
+                !snapshot.healthConnectPermissionsLoaded -> "正在检查"
+                snapshot.localConnectedHealthSourcesError != null -> "读取失败"
+                !snapshot.localConnectedHealthSourcesLoaded -> "正在检查"
+                sourceLabels.isNotEmpty() -> "${sourceLabels.size} 个来源"
+                !hasReadableGrant -> "未授权读取"
+                else -> "暂无来源"
+            }
+        val connectedDetail =
+            when {
+                !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null ->
+                    snapshot.healthConnectLoadError
+                !snapshot.healthConnectPermissionsLoaded ->
+                    "正在检查本机已授权指标近 30 天的数据来源（仅本机展示，不会发给 Bot）。"
+                snapshot.localConnectedHealthSourcesError != null ->
+                    snapshot.localConnectedHealthSourcesError
+                !snapshot.localConnectedHealthSourcesLoaded ->
+                    "正在读取本机已授权指标近 30 天的数据来源（仅本机展示，不会发给 Bot）。"
+                sourceLabels.isNotEmpty() ->
+                    "近 30 天本机来源：${sourceLabels.joinToString("、")}（仅本机展示，不会发给 Bot）。"
+                !hasReadableGrant ->
+                    "授予健康读取权限后，可在本机查看近 30 天的数据来源（仅本机展示，不会发给 Bot）。"
+                else ->
+                    "已授权指标近 30 天暂未检测到来源应用，可点击下方管理已连接应用（仅本机展示，不会发给 Bot）。"
+            }
+        add(
+            GrantPermissionItem(
+                id = "health.connected_apps",
+                title = "已连接的健康应用",
+                state = connectedState,
+                statusLabel = connectedStatusLabel,
+                detail = connectedDetail,
+                actionLabel = "连接健康应用",
+                action =
+                    GrantPermissionActionKind.OpenSystemSettings(
+                        SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS),
+                    ),
+                requiredForSelectedConfig = false,
+            ),
+        )
     }
 }
 
@@ -1124,6 +1290,9 @@ internal fun readAndroidGrantOsPermissionSnapshot(
     healthGrantedPermissions: Set<String> = emptySet(),
     healthPermissionsLoaded: Boolean = false,
     healthLoadError: String? = null,
+    localConnectedHealthSources: List<String> = emptyList(),
+    localConnectedHealthSourcesLoaded: Boolean = false,
+    localConnectedHealthSourcesError: String? = null,
 ): MobileGrantOsPermissionSnapshot {
     val app = context.applicationContext
 
@@ -1219,6 +1388,9 @@ internal fun readAndroidGrantOsPermissionSnapshot(
         healthConnectGrantedPermissions = healthGrantedPermissions,
         healthConnectPermissionsLoaded = healthPermissionsLoaded,
         healthConnectLoadError = healthLoadError,
+        localConnectedHealthSources = localConnectedHealthSources,
+        localConnectedHealthSourcesLoaded = localConnectedHealthSourcesLoaded,
+        localConnectedHealthSourcesError = localConnectedHealthSourcesError,
         rationalePermissions = rationales,
         requestedPermissions = requestedHistory,
     )
@@ -1255,6 +1427,9 @@ internal fun rememberMobileGrantPermissionController(
     var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
     var healthLoaded by remember { mutableStateOf(false) }
     var healthLoadError by remember { mutableStateOf<String?>(null) }
+    var healthSources by remember { mutableStateOf<List<String>>(emptyList()) }
+    var healthSourcesLoaded by remember { mutableStateOf(false) }
+    var healthSourcesError by remember { mutableStateOf<String?>(null) }
     var pendingRuntimeRequested by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingHealthRequested by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -1371,6 +1546,9 @@ internal fun rememberMobileGrantPermissionController(
             healthGranted = grantedSet
             healthLoaded = true
             healthLoadError = null
+            healthSources = emptyList()
+            healthSourcesLoaded = false
+            healthSourcesError = null
             val missing = asked - grantedSet
             recordPromptHistory(context, addKeys = missing, clearKeys = grantedSet)
             lastNotice =
@@ -1396,55 +1574,58 @@ internal fun rememberMobileGrantPermissionController(
 
     LaunchedEffect(context, probeHealthConnect, refreshTick, snapshotOverride) {
         if (snapshotOverride != null || !probeHealthConnect) return@LaunchedEffect
-        val status =
-            try {
-                HealthConnectClient.getSdkStatus(context.applicationContext)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                val message = "无法检测 Health Connect 状态，请稍后重试或前往系统设置查看。"
-                healthLoaded = false
-                healthLoadError = message
-                lastNotice = message
-                return@LaunchedEffect
-            }
-        if (status != HealthConnectClient.SDK_AVAILABLE) {
-            healthGranted = emptySet()
-            healthLoaded = true
-            healthLoadError = null
-            return@LaunchedEffect
-        }
-        val fetched =
+        val app = context.applicationContext
+        val probeState =
             withContext(Dispatchers.IO) {
-                try {
-                    HealthConnectClient.getOrCreate(context.applicationContext).permissionController.getGrantedPermissions()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
+                readHealthConnectUiState(
+                    sdkStatusProvider = { HealthConnectClient.getSdkStatus(app) },
+                    grantedPermissionsProvider = {
+                        HealthConnectClient.getOrCreate(app).permissionController.getGrantedPermissions()
+                    },
+                    localSourcesProvider = {
+                        readLocalConnectedHealthSources(AndroidHealthConnectBackend(app))
+                    },
+                    labelResolver = { pkg ->
+                        runCatching {
+                            val pm = app.packageManager
+                            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                        }.getOrNull()
+                    },
+                )
             }
-        if (fetched != null) {
-            healthGranted = fetched
-            healthLoaded = true
-            healthLoadError = null
-        } else {
-            val message = "读取 Health Connect 权限状态失败，未按已加载处理，请返回重试或前往 Health Connect 查看。"
-            healthLoaded = false
-            healthLoadError = message
-            lastNotice = message
+        healthGranted = probeState.grantedPermissions
+        healthLoaded = probeState.permissionsLoaded
+        healthLoadError = probeState.loadError
+        healthSources = probeState.localConnectedSources
+        healthSourcesLoaded = probeState.localConnectedSourcesLoaded
+        healthSourcesError = probeState.localConnectedSourcesError
+        if (probeState.loadError != null) {
+            lastNotice = probeState.loadError
         }
     }
 
     val liveSnapshot =
         snapshotOverride
-            ?: remember(context, activity, refreshTick, healthGranted, healthLoaded, healthLoadError) {
+            ?: remember(
+                context,
+                activity,
+                refreshTick,
+                healthGranted,
+                healthLoaded,
+                healthLoadError,
+                healthSources,
+                healthSourcesLoaded,
+                healthSourcesError,
+            ) {
                 readAndroidGrantOsPermissionSnapshot(
                     context = context,
                     activity = activity,
                     healthGrantedPermissions = healthGranted,
                     healthPermissionsLoaded = healthLoaded,
                     healthLoadError = healthLoadError,
+                    localConnectedHealthSources = healthSources,
+                    localConnectedHealthSourcesLoaded = healthSourcesLoaded,
+                    localConnectedHealthSourcesError = healthSourcesError,
                 )
             }
 

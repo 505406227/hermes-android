@@ -506,4 +506,334 @@ class MobileCalendarExecutorTest {
         } catch (_: IllegalArgumentException) {
         }
     }
+
+    @Test
+    fun atomicBatchOperationsAndOnCommittedOrderingHoldForCreateAndUpdate() {
+        val eventsLog = mutableListOf<String>()
+        val createInput =
+            MobileCalendarCreateInput(
+                title = "Sprint Sync",
+                start = Instant.parse("2026-05-18T02:00:00Z"),
+                end = Instant.parse("2026-05-18T03:00:00Z"),
+                calendarId = "1",
+                timezone = shanghai,
+                reminderMinutes = listOf(30, 10, 10),
+            )
+        val createOps = buildCalendarCreateOperations(createInput, calendarId = 1L)
+        assertEquals(3, createOps.size)
+        assertTrue(createOps[0] is CalendarBatchOperation.InsertEvent)
+        val firstReminder = createOps[1] as CalendarBatchOperation.InsertAlertReminder
+        val secondReminder = createOps[2] as CalendarBatchOperation.InsertAlertReminder
+        assertEquals(0, firstReminder.eventBackRefIndex)
+        assertEquals(10, firstReminder.minutes)
+        assertEquals(CALENDAR_REMINDER_METHOD_ALERT, firstReminder.method)
+        assertEquals(30, secondReminder.minutes)
+
+        // Successful batch calls beforeCommit -> applyBatch -> onCommitted in strict order.
+        executeCalendarBatchWithOrdering(
+            operations = createOps,
+            beforeCommit = { eventsLog.add("before") },
+            applyBatch = {
+                eventsLog.add("batch:${it.size}")
+                true
+            },
+            didCommit = { it },
+            onCommitted = { eventsLog.add("committed") },
+        )
+        assertEquals(listOf("before", "batch:3", "committed"), eventsLog)
+
+        // Failing beforeCommit skips applyBatch and onCommitted.
+        val beforeFailLog = mutableListOf<String>()
+        try {
+            executeCalendarBatchWithOrdering(
+                operations = createOps,
+                beforeCommit = {
+                    beforeFailLog.add("before")
+                    throw IllegalStateException("revoked")
+                },
+                applyBatch = {
+                    beforeFailLog.add("batch")
+                    true
+                },
+                didCommit = { it },
+                onCommitted = { beforeFailLog.add("committed") },
+            )
+            fail("Expected beforeCommit failure")
+        } catch (_: IllegalStateException) {
+        }
+        assertEquals(listOf("before"), beforeFailLog)
+
+        // Failing applyBatch never invokes onCommitted.
+        val batchFailLog = mutableListOf<String>()
+        try {
+            executeCalendarBatchWithOrdering(
+                operations = createOps,
+                beforeCommit = { batchFailLog.add("before") },
+                applyBatch = {
+                    batchFailLog.add("batch")
+                    throw RuntimeException("atomic failure")
+                },
+                didCommit = { true },
+                onCommitted = { batchFailLog.add("committed") },
+            )
+            fail("Expected applyBatch failure")
+        } catch (_: RuntimeException) {
+        }
+        assertEquals(listOf("before", "batch"), batchFailLog)
+
+        // Zero committed rows never invokes onCommitted.
+        val zeroCommitLog = mutableListOf<String>()
+        executeCalendarBatchWithOrdering(
+            operations = createOps,
+            beforeCommit = { zeroCommitLog.add("before") },
+            applyBatch = {
+                zeroCommitLog.add("batch")
+                false
+            },
+            didCommit = { it },
+            onCommitted = { zeroCommitLog.add("committed") },
+        )
+        assertEquals(listOf("before", "batch"), zeroCommitLog)
+    }
+
+    @Test
+    fun updateReminderBatchTargetsOnlyAlertRemindersAndLeavesNonAlertUntouched() {
+        val existing =
+            MobileCalendarEventRecord(
+                id = "42",
+                calendarId = "1",
+                title = "Release Check",
+                start = Instant.parse("2026-05-19T02:00:00Z"),
+                end = Instant.parse("2026-05-19T03:00:00Z"),
+                timezone = shanghai.id,
+                reminderMinutes = listOf(15),
+            )
+        // Updating title + reminders packs event update + alert-only delete + new alert inserts into one atomic batch.
+        val opsWithReminders =
+            buildCalendarUpdateOperations(
+                input =
+                    MobileCalendarUpdateInput(
+                        eventId = "42",
+                        title = "Release Check v2",
+                        reminderMinutes = listOf(60, 5),
+                    ),
+                existing = existing,
+                eventId = 42L,
+                fallbackZone = shanghai,
+            )
+        assertEquals(4, opsWithReminders.size)
+        assertTrue(opsWithReminders[0] is CalendarBatchOperation.UpdateEvent)
+        val deleteOp = opsWithReminders[1] as CalendarBatchOperation.DeleteAlertReminders
+        assertEquals(42L, deleteOp.eventId)
+        val insert5 = opsWithReminders[2] as CalendarBatchOperation.InsertAlertReminder
+        val insert60 = opsWithReminders[3] as CalendarBatchOperation.InsertAlertReminder
+        assertEquals(42L, insert5.eventId)
+        assertEquals(5, insert5.minutes)
+        assertEquals(CALENDAR_REMINDER_METHOD_ALERT, insert5.method)
+        assertEquals(60, insert60.minutes)
+        assertEquals(CALENDAR_REMINDER_METHOD_ALERT, insert60.method)
+
+        // Omitting reminderMinutes omits all reminder operations.
+        val titleOnlyOps =
+            buildCalendarUpdateOperations(
+                input = MobileCalendarUpdateInput(eventId = "42", title = "Title Only"),
+                existing = existing,
+                eventId = 42L,
+                fallbackZone = shanghai,
+            )
+        assertEquals(1, titleOnlyOps.size)
+        assertTrue(titleOnlyOps[0] is CalendarBatchOperation.UpdateEvent)
+
+        // Clearing reminderMinutes deletes only METHOD_ALERT rows (simulated with email/alarm/default preserved).
+        val clearReminderOps =
+            buildCalendarUpdateOperations(
+                input = MobileCalendarUpdateInput(eventId = "42", reminderMinutes = emptyList()),
+                existing = existing,
+                eventId = 42L,
+                fallbackZone = shanghai,
+            )
+        assertEquals(listOf(CalendarBatchOperation.DeleteAlertReminders(42L)), clearReminderOps)
+        val storedRows = mutableListOf(0 to 10, 1 to 15, 2 to 1440, 4 to 30) // (method, minutes)
+        for (op in clearReminderOps) {
+            if (op is CalendarBatchOperation.DeleteAlertReminders) {
+                storedRows.removeAll { it.first == CALENDAR_REMINDER_METHOD_ALERT }
+            }
+        }
+        assertEquals(listOf(0 to 10, 2 to 1440, 4 to 30), storedRows)
+    }
+
+    @Test
+    fun recurringEventMutationsRequireExplicitScopeAndBlockSilentMasterOverwrite() {
+        val backend = FakeCalendarBackend()
+        val seriesStart = Instant.parse("2026-05-20T01:00:00Z")
+        backend.events["rec-1"] =
+            MobileCalendarEventRecord(
+                id = "rec-1",
+                calendarId = "1",
+                title = "Weekly Standup",
+                start = seriesStart,
+                end = seriesStart.plus(Duration.ofMinutes(30)),
+                timezone = shanghai.id,
+                rrule = "FREQ=WEEKLY;BYDAY=WE",
+            )
+        val executor = MobileCalendarExecutor(backend, zoneProvider = { shanghai })
+        var committed = 0
+
+        // Missing recurrenceScope on update refuses silent master overwrite.
+        try {
+            executor.updateEvent(
+                input = MobileCalendarUpdateInput(eventId = "rec-1", title = "Changed"),
+                writableCalendarIds = setOf("1"),
+                onCommitted = { committed++ },
+            )
+            fail("Expected missing recurrenceScope rejection on update")
+        } catch (_: IllegalArgumentException) {
+        }
+        assertEquals("Weekly Standup", backend.events["rec-1"]?.title)
+        assertEquals(0, committed)
+
+        // Missing recurrenceScope on delete refuses silent master delete.
+        try {
+            executor.deleteEvent("rec-1", writableCalendarIds = setOf("1"), onCommitted = { committed++ })
+            fail("Expected missing recurrenceScope rejection on delete")
+        } catch (_: IllegalArgumentException) {
+        }
+        assertTrue(backend.events.containsKey("rec-1"))
+        assertEquals(0, committed)
+
+        // SINGLE_INSTANCE and THIS_AND_FOLLOWING require instanceStart.
+        for (scope in listOf(CalendarRecurrenceScope.SINGLE_INSTANCE, CalendarRecurrenceScope.THIS_AND_FOLLOWING)) {
+            try {
+                executor.updateEvent(
+                    MobileCalendarUpdateInput(eventId = "rec-1", title = "One", recurrenceScope = scope),
+                    writableCalendarIds = setOf("1"),
+                )
+                fail("Expected missing instanceStart rejection for $scope")
+            } catch (_: IllegalArgumentException) {
+            }
+            try {
+                validateRecurringScope(
+                    existing = requireNotNull(backend.events["rec-1"]),
+                    recurrenceScope = scope,
+                    instanceStart = seriesStart,
+                    masterOnlyBackend = true,
+                )
+                fail("Expected UnsupportedOperationException for master-only backend on $scope")
+            } catch (_: UnsupportedOperationException) {
+            }
+            try {
+                executor.deleteEvent(
+                    eventId = "rec-1",
+                    writableCalendarIds = setOf("1"),
+                    recurrenceScope = scope,
+                    instanceStart = seriesStart,
+                )
+                fail("Expected UnsupportedOperationException for default delete backend on $scope")
+            } catch (_: UnsupportedOperationException) {
+            }
+        }
+
+        // Explicit ALL_EVENTS proceeds cleanly.
+        val updated =
+            executor.updateEvent(
+                MobileCalendarUpdateInput(
+                    eventId = "rec-1",
+                    title = "Weekly Standup (All)",
+                    recurrenceScope = CalendarRecurrenceScope.ALL_EVENTS,
+                ),
+                writableCalendarIds = setOf("1"),
+                onCommitted = { committed++ },
+            )
+        assertEquals("Weekly Standup (All)", updated.title)
+        assertEquals(1, committed)
+        assertTrue(
+            executor.deleteEvent(
+                eventId = "rec-1",
+                writableCalendarIds = setOf("1"),
+                onCommitted = { committed++ },
+                recurrenceScope = CalendarRecurrenceScope.ALL_EVENTS,
+            ),
+        )
+        assertEquals(2, committed)
+        assertNull(backend.events["rec-1"])
+    }
+
+    @Test
+    fun resolveCalendarEventZonePrefersEventTimezoneAndPreservesAllDayAcrossTimezones() {
+        val tokyo = ZoneId.of("Asia/Tokyo")
+        val newYork = ZoneId.of("America/New_York")
+        assertEquals(newYork, resolveCalendarEventZone("America/New_York", tokyo))
+        assertEquals(ZoneId.of("UTC"), resolveCalendarEventZone("UTC", tokyo))
+        assertEquals(tokyo, resolveCalendarEventZone("", tokyo))
+        assertEquals(tokyo, resolveCalendarEventZone(null, tokyo))
+        assertEquals(tokyo, resolveCalendarEventZone("Not/A_Zone", tokyo))
+
+        // All-day event stored in UTC keeps exact UTC midnight day on rrule update (no 1-day shift under +09:00/+08:00).
+        val allDayUtc =
+            MobileCalendarEventRecord(
+                id = "allday-1",
+                calendarId = "1",
+                title = "Holiday",
+                start = Instant.parse("2026-05-10T00:00:00Z"),
+                end = Instant.parse("2026-05-11T00:00:00Z"),
+                allDay = true,
+                timezone = "UTC",
+            )
+        val ops =
+            buildCalendarUpdateOperations(
+                input =
+                    MobileCalendarUpdateInput(
+                        eventId = "allday-1",
+                        rrule = "FREQ=YEARLY",
+                        timezone = shanghai,
+                    ),
+                existing = allDayUtc,
+                eventId = 1L,
+                fallbackZone = shanghai,
+            )
+        val updateOp = ops.single() as CalendarBatchOperation.UpdateEvent
+        assertEquals(Instant.parse("2026-05-10T00:00:00Z").toEpochMilli(), updateOp.dtStartMs)
+        assertEquals("P1D", updateOp.duration)
+        assertEquals("UTC", updateOp.eventTimezone)
+        assertTrue(updateOp.clearDtEnd)
+
+        // All-day event stored with blank timezone normalized under fallback zone round-trips cleanly without shifting.
+        val allDayFallback =
+            MobileCalendarEventRecord(
+                id = "allday-2",
+                calendarId = "1",
+                title = "Local Holiday",
+                start = Instant.parse("2026-05-09T16:00:00Z"),
+                end = Instant.parse("2026-05-10T16:00:00Z"),
+                allDay = true,
+                timezone = shanghai.id,
+            )
+        val fallbackOps =
+            buildCalendarUpdateOperations(
+                input = MobileCalendarUpdateInput(eventId = "allday-2", rrule = "FREQ=YEARLY"),
+                existing = allDayFallback,
+                eventId = 2L,
+                fallbackZone = tokyo,
+            )
+        val fallbackUpdate = fallbackOps.single() as CalendarBatchOperation.UpdateEvent
+        assertEquals(Instant.parse("2026-05-10T00:00:00Z").toEpochMilli(), fallbackUpdate.dtStartMs)
+        assertEquals("P1D", fallbackUpdate.duration)
+
+        // Updating only end + timezone on an all-day event keeps existing.start in existing.timezone (no day shift).
+        val endOnlyOps =
+            buildCalendarUpdateOperations(
+                input =
+                    MobileCalendarUpdateInput(
+                        eventId = "allday-2",
+                        end = Instant.parse("2026-05-12T04:00:00Z"), // 2026-05-12 00:00 -04:00
+                        timezone = newYork,
+                    ),
+                existing = allDayFallback,
+                eventId = 2L,
+                fallbackZone = tokyo,
+            )
+        val endOnlyUpdate = endOnlyOps.single() as CalendarBatchOperation.UpdateEvent
+        assertEquals(Instant.parse("2026-05-10T00:00:00Z").toEpochMilli(), endOnlyUpdate.dtStartMs)
+        assertEquals(Instant.parse("2026-05-12T00:00:00Z").toEpochMilli(), endOnlyUpdate.dtEndMs)
+    }
 }

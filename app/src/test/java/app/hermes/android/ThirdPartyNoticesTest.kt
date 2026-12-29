@@ -241,11 +241,18 @@ class ThirdPartyNoticesTest {
         assertEquals(expectedMit, licenseText)
 
         val readme = File(repoRoot, "README.md").readText(Charsets.UTF_8)
-        val readmeLines = readme.lines()
-        assertEquals("> 这是个人自用的非官方客户端，由 AI 辅助开发。", readmeLines[4])
-        assertEquals("本项目的原创部分采用 [MIT 许可证](LICENSE)。", readmeLines.last { it.isNotBlank() })
+        assertTrue("README must declare unofficial client status", readme.contains("非官方"))
+        assertTrue("README must declare independent development", readme.contains("独立开发"))
+        assertTrue("README must disclaim affiliation and endorsement", readme.contains("无隶属关系") && readme.contains("背书"))
         assertTrue("README must preserve Nous attribution", readme.contains("Nous Research"))
+        assertTrue("README must preserve Hermes Agent credit", readme.contains("Hermes Agent"))
+        assertTrue(
+            "README must link the official mobile client on Google Play",
+            readme.contains("https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"),
+        )
         assertTrue("README must preserve THIRD_PARTY_NOTICES.md", readme.contains("THIRD_PARTY_NOTICES.md"))
+        assertTrue("README must link docs/compatibility.md", readme.contains("docs/compatibility.md"))
+        assertTrue("README must declare MIT license linked to root LICENSE", readme.contains("MIT") && readme.contains("(LICENSE)"))
         val linkRegex = Regex("""\[[^\]]+]\(([^)]+)\)""")
         for (match in linkRegex.findAll(readme)) {
             val target = match.groupValues[1].trim()

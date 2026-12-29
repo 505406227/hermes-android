@@ -407,6 +407,94 @@ internal class MobileSharingSession(
     }
 
     /**
+     * Explicit, user-confirmed recovery strictly for a Bot whose mobile grant record is corrupted.
+     * Resets only this subject to an empty retired record (bumping generation and tombstoning old
+     * receipts/active handles), then verifies an empty registration with the server. Remains
+     * retryable if empty pairing fails.
+     */
+    suspend fun resetCorruptedSubjectForEmptyPairing(): MobileGrantSubject {
+        var paired: MobileGrantSubject? = null
+        receiver.use {
+            require(!listening)
+            val enrollment = MobileRegistration(context, account.storage, profile, false, originalProfile)
+            check(!enrollment.withdrawalPending) { "上次撤销尚未确认完成，请先处理撤销状态。" }
+            val regPrefs = context.applicationContext.accountPreferences("calendar_registration", account.storage.identity)
+            val storedDeviceId =
+                enrollment.activeDeviceId
+                    ?: enrollment.deviceId
+                    ?: regPrefs.getString("current:$profile", null)?.takeIf(String::isNotBlank)
+                    ?: throw MissingMobileBinding()
+            val serverOrigin =
+                account.api.origin
+                    .toString()
+                    .removeSuffix("/")
+            val subject =
+                MobileGrantSubject(
+                    serverOrigin = serverOrigin,
+                    accountIdentity = account.storage.identity,
+                    deviceId = storedDeviceId,
+                    botProfile = profile,
+                )
+            val liveStore = grantStore ?: MobileGrantStore.forContext(context)
+            val liveCoordinator = grantCoordinator ?: MobileExecutionCoordinator(liveStore)
+            val pendingIds = withContext(Dispatchers.IO) { enrollment.pendingReceiptIds() }
+            val resetGeneration =
+                withContext(Dispatchers.IO) {
+                    checkAccess()
+                    liveCoordinator.resetCorruptedSubjectForEmptyPairing(
+                        subject = subject,
+                        revokedRequestIds = pendingIds,
+                        nowWallMs = clockWallMs(),
+                    )
+                }
+            if (originalProfile.current) context.stopMobileProfile(account, profile)
+            val client = account.api.mobileConnector(profile, ::checkAccess)
+            checkAccess()
+            val setupInfo = client.setupV2()
+            if (!supportsMobileActions(setupInfo)) {
+                throw MobileSetupProblem("当前连接器版本不支持自主授权配对", SharingAvailability.ReadOnly)
+            }
+            checkProfile()
+            checkAccess()
+            val binding =
+                withContext(Dispatchers.IO) {
+                    val existing = existingMobileBinding(account.storage, profile, previous = false)
+                    currentCoroutineContext().ensureActive()
+                    checkAccess()
+                    if (existing.id != storedDeviceId) throw MissingMobileBinding()
+                    existing
+                }
+            activeSubject = subject
+            withContext(Dispatchers.IO) {
+                checkAccess()
+                enrollment.prepare(binding.id, withdrawing = false, resetting = true)
+            }
+            val emptyWire = ConnectorWireRegistration.empty()
+            checkAccess()
+            client.clearSyncedFingerprint(binding.id)
+            client.register(binding, emptyWire)
+            checkAccess()
+            withContext(Dispatchers.IO) {
+                checkAccess()
+                enrollment.acknowledge(binding.id, withdrawn = false) {
+                    liveStore.pairedEmpty(subject, resetGeneration)
+                }
+            }
+            checkAccess()
+            attachBackgroundConnectorBinding(
+                subject = subject,
+                binding = binding,
+                client = client,
+                store = liveStore,
+                coordinator = liveCoordinator,
+                enrollment = enrollment,
+            )
+            paired = subject
+        }
+        return checkNotNull(paired)
+    }
+
+    /**
      * Synchronizes policy updates edited outside an active foreground poll loop (e.g., Settings)
      * with both the V2 connector (`PUT /devices/{id}`) and `MobileConnectorBackgroundService`.
      * Never unpauses a manually paused registration, never re-registers withdrawn/retired state,
@@ -535,14 +623,14 @@ internal class MobileSharingSession(
                         botProfile = profile,
                     )
                 }
-            if (subject != null) {
-                activeSubject = subject
-                val pendingIds = withContext(Dispatchers.IO) { enrollment.pendingReceiptIds() }
-                if (pendingIds.isNotEmpty()) {
-                    liveStore?.recordRevokedRequests(subject, pendingIds)
+            val grantCleanupError =
+                if (subject != null) {
+                    activeSubject = subject
+                    val pendingIds = withContext(Dispatchers.IO) { enrollment.pendingReceiptIds() }
+                    liveCoordinator?.fenceAndRevokeSubjectForWithdrawal(subject, pendingIds, clockWallMs())
+                } else {
+                    null
                 }
-                liveCoordinator?.revokeSubject(subject)
-            }
             if (originalProfile.current) context.stopMobileProfile(account, profile)
             val folderCleanupError =
                 withContext(Dispatchers.IO) {
@@ -550,6 +638,7 @@ internal class MobileSharingSession(
                 }
             if (storedDeviceId == null || enrollment.withdrawn) {
                 if (folderCleanupError != null) throw folderCleanupError
+                if (grantCleanupError != null) throw grantCleanupError
                 return@use
             }
             // Mark local withdrawal BEFORE reading Keystore so missing credentials still exit "registered" immediately.
@@ -568,6 +657,7 @@ internal class MobileSharingSession(
             client.unpairV2(binding)
             withContext(Dispatchers.IO) { enrollment.acknowledge(binding.id, withdrawn = true) }
             if (folderCleanupError != null) throw folderCleanupError
+            if (grantCleanupError != null) throw grantCleanupError
             checkAccess()
             return@use
         }
