@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -546,7 +547,11 @@ internal fun NousLoginScreen(
                             password = it
                             error = null
                         },
-                        modifier = Modifier.fillMaxWidth().testTag("login-password"),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("login-password")
+                                .then(if (!passwordVisible) Modifier.semantics { password() } else Modifier),
                         label = { Text(hermesString(AppStringKey.START_PASSWORD)) },
                         singleLine = true,
                         enabled = !pending,

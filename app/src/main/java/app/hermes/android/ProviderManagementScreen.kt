@@ -1712,7 +1712,9 @@ private fun AddCredentialPoolDialog(
         OutlinedTextField(
             apiKey,
             { apiKey = it },
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .then(if (!showKey) Modifier.semantics { password() } else Modifier),
             label = { Text("API 密钥") },
             singleLine = true,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),

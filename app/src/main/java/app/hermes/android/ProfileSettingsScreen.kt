@@ -52,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -1446,7 +1447,11 @@ internal fun SettingsServerExpandableCard(
                                         },
                                 )
                             },
-                            modifier = Modifier.fillMaxWidth().testTag("site-signin-password"),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .testTag("site-signin-password")
+                                    .then(if (!showPassword) Modifier.semantics { password() } else Modifier),
                             shape = RoundedCornerShape(16.dp),
                         )
                         HermesButton(

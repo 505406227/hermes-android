@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -22,7 +20,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -369,9 +368,9 @@ internal fun RelayEnrollmentDialog(
     enroll: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val code = remember(target, scope) { TextFieldState() }
+    var code by remember(target, scope) { mutableStateOf("") }
     var showDetails by remember { mutableStateOf(false) }
-    val trimmedCode = code.text.toString().trim()
+    val trimmedCode = code.trim()
     val validCode = relayCode.matches(trimmedCode)
     val stackVertically = LocalDensity.current.fontScale >= 1.5f
     AlertDialog(
@@ -396,9 +395,11 @@ internal fun RelayEnrollmentDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
                 )
-                OutlinedSecureTextField(
-                    state = code,
-                    textObfuscationMode = TextObfuscationMode.Hidden,
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     isError = trimmedCode.isNotEmpty() && !validCode,
                     supportingText = {
@@ -462,9 +463,9 @@ internal fun RelayEnrollmentDialog(
         },
         confirmButton = {
             val confirmAction: () -> Unit = {
-                val current = code.text.toString().trim()
+                val current = code.trim()
                 if (relayCode.matches(current)) {
-                    code.edit { replace(0, length, "") }
+                    code = ""
                     enroll(current)
                 }
             }

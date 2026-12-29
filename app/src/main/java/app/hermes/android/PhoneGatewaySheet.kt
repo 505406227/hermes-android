@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -34,7 +32,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,6 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -510,10 +508,12 @@ internal fun PhoneGatewaySheet(
     var form by remember { mutableStateOf(PhoneSetupForm()) }
     val services = rememberPublicServices()
     // Deliberately excluded from saved instance state, drafts, logs and account exports.
-    val secret = remember { TextFieldState() }
-    val key = secret.text.toString().trim()
+    var secret by remember { mutableStateOf("") }
+    val key = secret.trim()
 
-    fun eraseInput() = secret.edit { replace(0, length, "") }
+    fun eraseInput() {
+        secret = ""
+    }
 
     fun updateForm(next: PhoneSetupForm) {
         form = next
@@ -1072,8 +1072,13 @@ internal fun PhoneGatewaySheet(
                                     problem = null
                                 }
                             }
-                            OutlinedSecureTextField(
-                                state = secret,
+                            OutlinedTextField(
+                                value = secret,
+                                onValueChange = {
+                                    secret = it
+                                    problem = null
+                                },
+                                singleLine = true,
                                 label = {
                                     Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
                                 },
@@ -1090,7 +1095,7 @@ internal fun PhoneGatewaySheet(
                                         null
                                     },
                                 shape = fieldShape,
-                                textObfuscationMode = TextObfuscationMode.Hidden,
+                                visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() },
                                 keyboardOptions =
                                     KeyboardOptions(
@@ -1166,7 +1171,7 @@ internal fun PhoneGatewaySheet(
                                         problem != "closed" &&
                                         problem != "changed" &&
                                         authTab == displayedTab &&
-                                        secret.text.toString().trim() == key &&
+                                        secret.trim() == key &&
                                         form.matchesCatalog(displayed, selected, settings)
                                 },
                                 discover = {
@@ -1634,8 +1639,8 @@ internal fun PhoneLocalSetupPreview(
     val cardShape = RoundedCornerShape(16.dp)
     val fieldShape = RoundedCornerShape(14.dp)
     val services = rememberPublicServices()
-    val secret = remember { TextFieldState() }
-    val key = secret.text.toString().trim()
+    var secret by remember { mutableStateOf("") }
+    val key = secret.trim()
     var form by remember { mutableStateOf(initialForm) }
     var authTab by remember { mutableIntStateOf(initialAuthTab) }
     val endpoint = PhoneProtocol.endpoint(form.base)
@@ -1725,13 +1730,15 @@ internal fun PhoneLocalSetupPreview(
                         },
                         customize = { form = form.toggleDetails() },
                     )
-                    OutlinedSecureTextField(
-                        state = secret,
+                    OutlinedTextField(
+                        value = secret,
+                        onValueChange = { secret = it },
+                        singleLine = true,
                         label = {
                             Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
                         },
                         shape = fieldShape,
-                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth().testTag("local-key").semantics { password() },
                         keyboardOptions =
                             KeyboardOptions(
