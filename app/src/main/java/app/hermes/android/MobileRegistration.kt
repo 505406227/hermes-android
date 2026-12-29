@@ -37,6 +37,9 @@ internal class MobileRegistration internal constructor(
     val activeDeviceId: String? get() = prefs.getString(key, null)?.takeIf { registered }
     val withdrawn: Boolean get() = prefs.getString("$key:state", null) == "withdrawn"
     val withdrawalPending: Boolean get() = prefs.getString("$key:state", null) in setOf("withdrawal", "temporary")
+    val permanentWithdrawalPending: Boolean get() = prefs.getString("$key:state", null) == "withdrawal"
+    val temporaryCleanupPending: Boolean
+        get() = !previous && prefs.getString("$key:state", null) == "temporary" && !hasActiveTemporaryOwner()
     val hasPendingReceipts: Boolean get() = !previous && prefs.contains("$key:pending")
 
     fun pendingReceiptIds(): List<String> =
@@ -93,6 +96,9 @@ internal class MobileRegistration internal constructor(
             throw MissingMobileBinding()
         }
         check(withdrawing || !withdrawalPending)
+        if (withdrawing) {
+            releaseAnyTemporaryOwner(prefs, key)
+        }
         val nextState =
             when {
                 withdrawing -> "withdrawal"
@@ -117,11 +123,69 @@ internal class MobileRegistration internal constructor(
     }
 
     /** Mark before publishing a write scope. Process death can never silently restore it. */
-    fun temporary(id: String) =
+    fun temporary(
+        id: String,
+        holderToken: String? = null,
+    ) = synchronized(prefs) {
+        check(original?.current != false)
+        check(!previous && deviceId == id && prefs.getString("$key:state", null) == "registration")
+        if (holderToken != null) {
+            recordTemporaryOwner(prefs, key, TemporaryHolder(id, holderToken))
+        }
+        try {
+            persist(id, "temporary")
+        } catch (failure: Throwable) {
+            if (holderToken != null) {
+                removeTemporaryOwnerIfMatches(prefs, key, holderToken)
+            }
+            throw failure
+        }
+    }
+
+    fun releaseTemporaryOwner(holderToken: String?) {
+        if (holderToken == null) return
+        val removed = removeTemporaryOwnerIfMatches(prefs, key, holderToken)
+        if (removed) notifyChanged()
+    }
+
+    fun isHeldByTemporaryOwner(holderToken: String?): Boolean {
+        if (previous || holderToken == null) return false
+        val state = prefs.getString("$key:state", null)
+        val id = prefs.getString(key, null) ?: return false
+        return state == "temporary" && currentTemporaryOwner(prefs, key)?.let { it.deviceId == id && it.token == holderToken } == true
+    }
+
+    fun hasActiveTemporaryOwner(): Boolean {
+        if (previous) return false
+        val state = prefs.getString("$key:state", null)
+        val id = prefs.getString(key, null) ?: return false
+        return state == "temporary" && currentTemporaryOwner(prefs, key)?.deviceId == id
+    }
+
+    fun isWithdrawalPendingForHolder(holderToken: String?): Boolean =
+        when (prefs.getString("$key:state", null)) {
+            "withdrawal" -> true
+            "temporary" -> !isHeldByTemporaryOwner(holderToken)
+            else -> false
+        }
+
+    /** Clears a temporary registration back to unpaired without touching permanent withdrawal or folder grants. */
+    fun clearTemporary(id: String) =
         synchronized(prefs) {
             check(original?.current != false)
-            check(!previous && deviceId == id && prefs.getString("$key:state", null) == "registration")
-            persist(id, "temporary")
+            check(!previous && prefs.getString(key, null) == id && prefs.getString("$key:state", null) == "temporary")
+            releaseAnyTemporaryOwner(prefs, key)
+            val updates =
+                mutableMapOf<String, Any?>(
+                    "$key:state" to null,
+                    "$key:paused" to null,
+                    "$key:stop_epoch" to sessionEpoch + 1L,
+                )
+            if (!hasPendingReceipts) {
+                updates[key] = null
+            }
+            check(prefs.commitOrRestore(updates))
+            notifyChanged()
         }
 
     fun setPaused(value: Boolean) =
@@ -143,7 +207,11 @@ internal class MobileRegistration internal constructor(
             check(!previous)
             val ids = pendingReceiptIds()
             if (ids.isEmpty()) return@synchronized emptyList()
-            check(prefs.commitOrRestore(mapOf("$key:pending" to null)))
+            val updates = mutableMapOf<String, Any?>("$key:pending" to null)
+            if (prefs.getString("$key:state", null) == null) {
+                updates[key] = null
+            }
+            check(prefs.commitOrRestore(updates))
             notifyChanged()
             ids
         }
@@ -169,8 +237,71 @@ internal class MobileRegistration internal constructor(
     }
 
     internal companion object {
+        private data class TemporaryHolder(
+            val deviceId: String,
+            val token: String,
+        )
+
+        private val holderLock = Any()
+        private val activeTemporaryHolders = java.util.WeakHashMap<SharedPreferences, MutableMap<String, TemporaryHolder>>()
         private val changes = MutableStateFlow(0L)
         val revision: StateFlow<Long> = changes.asStateFlow()
+
+        private fun recordTemporaryOwner(
+            prefs: SharedPreferences,
+            key: String,
+            holder: TemporaryHolder,
+        ) = synchronized(holderLock) {
+            activeTemporaryHolders.getOrPut(prefs) { mutableMapOf() }[key] = holder
+        }
+
+        private fun currentTemporaryOwner(
+            prefs: SharedPreferences,
+            key: String,
+        ): TemporaryHolder? = synchronized(holderLock) { activeTemporaryHolders[prefs]?.get(key) }
+
+        private fun removeTemporaryOwnerIfMatches(
+            prefs: SharedPreferences,
+            key: String,
+            token: String,
+        ): Boolean =
+            synchronized(holderLock) {
+                val map = activeTemporaryHolders[prefs] ?: return@synchronized false
+                val existing = map[key] ?: return@synchronized false
+                if (existing.token != token) return@synchronized false
+                map.remove(key)
+                if (map.isEmpty()) activeTemporaryHolders.remove(prefs)
+                true
+            }
+
+        private fun releaseAnyTemporaryOwner(
+            prefs: SharedPreferences,
+            key: String,
+        ) = synchronized(holderLock) {
+            val map = activeTemporaryHolders[prefs] ?: return@synchronized
+            map.remove(key)
+            if (map.isEmpty()) activeTemporaryHolders.remove(prefs)
+        }
+
+        fun releaseTemporaryOwnerByToken(token: String?) {
+            if (token == null) return
+            var removed = false
+            synchronized(holderLock) {
+                val outer = activeTemporaryHolders.entries.iterator()
+                while (outer.hasNext()) {
+                    val map = outer.next().value
+                    val inner = map.entries.iterator()
+                    while (inner.hasNext()) {
+                        if (inner.next().value.token == token) {
+                            inner.remove()
+                            removed = true
+                        }
+                    }
+                    if (map.isEmpty()) outer.remove()
+                }
+            }
+            if (removed) notifyChanged()
+        }
 
         fun notifyChanged() {
             changes.value = changes.value + 1L

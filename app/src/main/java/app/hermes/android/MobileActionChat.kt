@@ -47,6 +47,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -388,6 +389,7 @@ internal class MobileActionChat(
     ) {
         val consent = MobileActionConsent()
         val finished = CompletableDeferred<Unit>()
+        val temporaryHolderToken = UUID.randomUUID().toString()
         var entered by mutableStateOf(false)
         var status by mutableStateOf<String?>(null)
         var registeredAt by mutableStateOf<Long?>(null)
@@ -456,6 +458,7 @@ internal class MobileActionChat(
         if (explicitUserStop) {
             request.explicitlyStopped = true
         }
+        MobileRegistration.releaseTemporaryOwnerByToken(request.temporaryHolderToken)
         // Close first. A concurrent response or positive button click cannot revive a revoked window.
         request.window.close()
         request.consent.stop()
@@ -697,14 +700,17 @@ internal fun rememberMobileActionChat(
     }
     LaunchedEffect(request, registrationRevision, grantRevision) {
         val subject = currentSubject()
+        val holderToken = request.temporaryHolderToken.takeUnless { request.persistentRegistration }
         val revokedByGrants =
             request.persistentRegistration &&
                 !isChatGrantSessionAlive(grantStore, grantCoordinator, subject, screenUnlocked = phone.unlocked())
+        val deniedCapability = isCapabilityExplicitlyDenied(grantStore, subject, request.scope.requiredCapability())
         val revokedByWindow = request.entered && !request.window.isActive(SystemClock.elapsedRealtime())
         if (registration.retired ||
             registration.withdrawn ||
-            registration.withdrawalPending ||
-            (request.persistentRegistration && registration.paused) ||
+            registration.isWithdrawalPendingForHolder(holderToken) ||
+            registration.paused ||
+            deniedCapability ||
             revokedByGrants ||
             revokedByWindow
         ) {
@@ -797,15 +803,20 @@ internal fun rememberMobileActionChat(
         val effects = MobileEffectLedger(context, account.storage, profile)
         val activeWindow = deliveryWindow.get()
         var failure: String? = null
+        val holderToken = request.temporaryHolderToken.takeUnless { request.persistentRegistration }
         try {
             // Do not publish a device until the exact conversation and stop control are both on screen.
             val visible =
                 withTimeoutOrNull(4_000L) { snapshotFlow { request.entered }.first { it } } == true
             check(visible && request.window.remaining(SystemClock.elapsedRealtime()) > 0L)
-            check(!registration.withdrawalPending && !registration.retired && !registration.withdrawn && effects.unconfirmed == null)
-            if (request.persistentRegistration && registration.paused) {
-                registration.setPaused(false)
-            }
+            check(
+                !registration.isWithdrawalPendingForHolder(holderToken) &&
+                    !registration.retired &&
+                    !registration.withdrawn &&
+                    !registration.paused &&
+                    effects.unconfirmed == null,
+            )
+            check(!isCapabilityExplicitlyDenied(grantStore, currentSubject(), request.scope.requiredCapability()))
             val session =
                 MobileSharingSession(
                     context = context,
@@ -829,6 +840,7 @@ internal fun rememberMobileActionChat(
                     allowBackground = request.window.policy.allowBackground,
                     allowScreenLocked = request.window.policy.allowScreenLocked,
                     wasExplicitlyStopped = { request.explicitlyStopped },
+                    temporaryHolderToken = holderToken,
                     inForegroundActive = {
                         deliveryWindow.get() == activeWindow &&
                             lifecycle.currentState == Lifecycle.State.RESUMED
@@ -897,15 +909,19 @@ internal fun rememberMobileActionChat(
                         }
                 }
         } finally {
+            MobileRegistration.releaseTemporaryOwnerByToken(request.temporaryHolderToken)
             controller.stop(request)
             request.finished.complete(Unit)
             if (dashboard.account === account && controller.current == null) {
                 val message =
                     when {
                         effects.unconfirmed != null -> "操作或回执未确认，请先在手机核对，勿重复创建。"
-                        registration.withdrawalPending -> "本机已停止接收；服务器撤销尚未确认，请到手机授权页面重试。"
+                        registration.permanentWithdrawalPending -> "本机已停止接收；服务器撤销尚未确认，请到手机授权页面重试。"
+                        registration.temporaryCleanupPending -> "本机已停止接收；临时登记尚未确认撤销，请到手机授权页面重试。"
                         failure != null -> failure
                         registration.withdrawn -> "已停止接收并撤销临时登记。"
+                        !request.persistentRegistration && !registration.registered && !registration.withdrawalPending ->
+                            "已停止接收并撤销临时登记。"
                         request.persistentRegistration && registration.paused -> "已暂停接收，授权设置已保留，可随时恢复。"
                         request.persistentRegistration -> "已暂离前台，授权设置仍按配置生效。"
                         else -> "已停止接收。"

@@ -2595,7 +2595,7 @@ private fun SidebarFilterBar(
             }
         }
         if (bots.size >= 2) {
-            items(bots, key = { "filter:${it.profile}" }) { bot ->
+            items(bots, key = { "filter:bot:${it.profile}" }) { bot ->
                 HermesFilterChip(
                     label = bot.label.ifBlank { bot.profile },
                     selected = selectedProfile == bot.profile,

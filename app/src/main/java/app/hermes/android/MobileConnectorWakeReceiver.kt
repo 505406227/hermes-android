@@ -251,6 +251,7 @@ internal object MobileConnectorWakeHandler {
             binding.coordinator.recordRevokedFence(binding.subject, claimed.map { it.id }, clockWallMs())
             return ConnectorWakeRunResult.SkippedIneligible
         }
+        claimed.forEach { binding.coordinator.registerClaimedLease(binding.subject, it.id, it.lease, clockWallMs()) }
 
         val remainingIds = claimed.mapTo(linkedSetOf()) { it.id }
         var handled = 0
@@ -278,6 +279,12 @@ internal object MobileConnectorWakeHandler {
                 continue
             }
             if (request.isExpiredAt(clockWallMs())) {
+                remainingIds.remove(request.id)
+                continue
+            }
+            if (binding.coordinator.isRequestRevoked(binding.subject, request.id) ||
+                !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+            ) {
                 remainingIds.remove(request.id)
                 continue
             }
@@ -318,17 +325,25 @@ internal object MobileConnectorWakeHandler {
                 }
                 continue
             }
-            if (binding.coordinator.isRequestRevoked(binding.subject, request.id)) {
-                remainingIds.remove(request.id)
-                continue
-            }
             try {
                 val outcome = binding.transport.executeAndSubmit(request, nowUnlocked, claimSessionEpoch)
-                remainingIds.remove(request.id)
-                if (outcome is ConnectorBackgroundExecResult.Completed) {
-                    handled++
+                val invalidated = !binding.current || binding.sessionEpochProvider() != claimSessionEpoch
+                val supersededLease = !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+                when {
+                    outcome is ConnectorBackgroundExecResult.Completed -> {
+                        remainingIds.remove(request.id)
+                        handled++
+                    }
+                    outcome is ConnectorBackgroundExecResult.SkippedRevoked -> {
+                        if (!supersededLease || invalidated) {
+                            binding.coordinator.recordRevokedFence(binding.subject, listOf(request.id), clockWallMs())
+                        }
+                        remainingIds.remove(request.id)
+                    }
+                    invalidated -> Unit
+                    else -> remainingIds.remove(request.id)
                 }
-                if (!binding.current || binding.sessionEpochProvider() != claimSessionEpoch) {
+                if (invalidated) {
                     binding.coordinator.recordRevokedFence(binding.subject, remainingIds, clockWallMs())
                     break
                 }

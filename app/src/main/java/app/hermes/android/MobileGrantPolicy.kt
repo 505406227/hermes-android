@@ -1338,6 +1338,18 @@ internal data class MobileExecutionLedgerEntry(
     val error: String? = null,
 )
 
+internal fun isCapabilityExplicitlyDenied(
+    store: MobileGrantStore?,
+    subject: MobileGrantSubject?,
+    capability: MobileCapability,
+    nowWallMs: Long = System.currentTimeMillis(),
+): Boolean =
+    store != null &&
+        subject != null &&
+        store.activeGrantsFor(subject, nowWallMs).any {
+            it.capability == capability && it.duration == MobileGrantDuration.DENY && !it.isRevoked
+        }
+
 internal class MobileExecutionHandle internal constructor(
     val entryId: String,
     val requestId: String,
@@ -1353,6 +1365,7 @@ internal class MobileExecutionHandle internal constructor(
     val capturedCapabilityGeneration: Long,
     val capturedSessionCapGeneration: Long = 0L,
     val requestExpiresAtWallMs: Long? = null,
+    val requestLease: String? = null,
     internal val onCancel: () -> Unit,
 ) {
     internal val cancelled = AtomicBoolean(false)
@@ -1378,6 +1391,7 @@ internal class MobileGrantRuntime private constructor() {
     val active = ConcurrentHashMap<String, MobileExecutionHandle>()
     val pendingDeliveries = ConcurrentHashMap<String, MobileExecutionHandle>()
     val revokedRequests = ConcurrentHashMap<String, Long>()
+    val latestRequestLeases = ConcurrentHashMap<String, String>()
     val stopEpochs = ConcurrentHashMap<String, AtomicLong>()
     val sessionCaps = ConcurrentHashMap<String, MobileSessionScopeCap>()
     val nextCapGeneration = AtomicLong(1L)
@@ -1408,6 +1422,7 @@ internal class MobileExecutionCoordinator(
     private val active = store.runtime.active
     private val pendingDeliveries = store.runtime.pendingDeliveries
     private val revokedRequests = store.runtime.revokedRequests
+    private val latestRequestLeases = store.runtime.latestRequestLeases
     private val ledgerLock = store.runtime.ledgerLock
     private val ledgerEntries = store.runtime.ledgerEntries
     private val _ledgerFlow = store.runtime.ledger
@@ -1417,6 +1432,78 @@ internal class MobileExecutionCoordinator(
         subject: MobileGrantSubject,
         requestId: String,
     ): String = "${subject.storageKey()}\u0000$requestId"
+
+    /** Records the latest server-issued lease for [requestId] and cancels any in-flight handle with an older lease. */
+    fun registerClaimedLease(
+        subject: MobileGrantSubject,
+        requestId: String,
+        lease: String,
+        nowWallMs: Long = clockWallMs(),
+    ) {
+        if (lease.isBlank()) return
+        val key = requestFenceKey(subject, requestId)
+        latestRequestLeases[key] = lease
+        if (latestRequestLeases.size > MAX_REVOKED_REQUEST_TOMBSTONES * 4) {
+            val activeKeys =
+                buildSet {
+                    active.values.forEach { add(requestFenceKey(it.subject, it.requestId)) }
+                    pendingDeliveries.values.forEach { add(requestFenceKey(it.subject, it.requestId)) }
+                }
+            latestRequestLeases.entries.removeIf { it.key !in activeKeys && it.key != key }
+        }
+        val toCancel =
+            active.entries.filter { (_, handle) ->
+                handle.subject.matches(subject) &&
+                    handle.requestId == requestId &&
+                    handle.requestLease != null &&
+                    handle.requestLease != lease
+            }
+        for ((entryId, handle) in toCancel) {
+            handle.cancelled.set(true)
+            val removed = active.remove(entryId, handle)
+            updateEntry(entryId) {
+                if (it.status.terminal) {
+                    it
+                } else {
+                    it.copy(
+                        status = MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                        finishedAtWallMs = nowWallMs,
+                        error = "请求租约已更新，已取消旧租约执行",
+                    )
+                }
+            }
+            if (removed) runCatching { handle.onCancel() }
+        }
+        val staleDeliveries =
+            pendingDeliveries.entries.filter { (_, handle) ->
+                handle.subject.matches(subject) &&
+                    handle.requestId == requestId &&
+                    handle.requestLease != null &&
+                    handle.requestLease != lease
+            }
+        for ((entryId, handle) in staleDeliveries) {
+            handle.cancelled.set(true)
+            pendingDeliveries.remove(entryId, handle)
+        }
+    }
+
+    fun registerLeaseIfAbsent(
+        subject: MobileGrantSubject,
+        requestId: String,
+        lease: String,
+    ) {
+        if (lease.isBlank()) return
+        latestRequestLeases.putIfAbsent(requestFenceKey(subject, requestId), lease)
+    }
+
+    fun isCurrentLease(
+        subject: MobileGrantSubject,
+        requestId: String,
+        lease: String,
+    ): Boolean {
+        val current = latestRequestLeases[requestFenceKey(subject, requestId)] ?: return true
+        return current == lease
+    }
 
     fun isRequestRevoked(
         subject: MobileGrantSubject,
@@ -1534,8 +1621,21 @@ internal class MobileExecutionCoordinator(
         expectedCapabilityGeneration: Long? = null,
         expectedGrant: MobileCapabilityGrant? = null,
         requestExpiresAtWallMs: Long? = null,
+        requestLease: String? = null,
         onCancel: () -> Unit = {},
     ): MobileExecutionHandle? {
+        if (requestLease != null && !isCurrentLease(request.subject, request.requestId, requestLease)) {
+            recordStandalone(
+                request = request,
+                grantId = grant?.grantId,
+                autonomous = autonomous,
+                scopeSummary = scopeSummary,
+                status = MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                summary = "",
+                error = "请求租约已更新，拒绝执行旧租约",
+            )
+            return null
+        }
         if (isRequestRevoked(request.subject, request.requestId, request.nowWallMs)) {
             recordStandalone(
                 request = request,
@@ -1596,6 +1696,7 @@ internal class MobileExecutionCoordinator(
                 capturedCapabilityGeneration = capGen,
                 capturedSessionCapGeneration = store.activeSessionScopeCap(request.subject)?.generation ?: 0L,
                 requestExpiresAtWallMs = requestExpiresAtWallMs,
+                requestLease = requestLease,
                 onCancel = onCancel,
             )
         active[entryId] = handle
@@ -1638,6 +1739,7 @@ internal class MobileExecutionCoordinator(
     ): Boolean {
         if (handle.cancelled.get() || store.isRetired(handle.subject)) return false
         if (handle.requestExpiresAtWallMs != null && nowWallMs >= handle.requestExpiresAtWallMs) return false
+        if (handle.requestLease != null && !isCurrentLease(handle.subject, handle.requestId, handle.requestLease)) return false
         if (isRequestRevoked(handle.subject, handle.requestId, nowWallMs)) return false
         if (store.subjectGenerationFor(handle.subject) != handle.capturedSubjectGeneration) return false
         if (store.capabilityGenerationFor(handle.subject, handle.capability) != handle.capturedCapabilityGeneration) {

@@ -10,6 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.time.Instant
@@ -148,6 +149,44 @@ internal class MobileConnectorRequestException(
     message: String,
     retryAfterMs: Long? = null,
 ) : MobileConnectorProtocolException(httpCode, message, retryAfterMs)
+
+/** HTTP 200 response payload failed protocol schema validation (missing/mistyped fields). */
+internal class MobileConnectorMalformedResponseException(
+    message: String,
+    cause: Throwable? = null,
+) : MobileConnectorProtocolException(0, message, cause = cause)
+
+internal inline fun <T> parseConnectorProtocolResponse(
+    context: String,
+    block: () -> T,
+): T =
+    try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (protocol: MobileConnectorProtocolException) {
+        throw protocol
+    } catch (error: JSONException) {
+        throw MobileConnectorMalformedResponseException(
+            "连接器响应格式无效（$context）：${error.message ?: "JSON 字段缺失或类型错误"}",
+            error,
+        )
+    } catch (error: IllegalArgumentException) {
+        throw MobileConnectorMalformedResponseException(
+            "连接器响应格式无效（$context）：${error.message ?: "字段值无效"}",
+            error,
+        )
+    } catch (error: ClassCastException) {
+        throw MobileConnectorMalformedResponseException(
+            "连接器响应格式无效（$context）：${error.message ?: "字段类型不匹配"}",
+            error,
+        )
+    } catch (error: NullPointerException) {
+        throw MobileConnectorMalformedResponseException(
+            "连接器响应格式无效（$context）：${error.message ?: "缺少必需字段"}",
+            error,
+        )
+    }
 
 internal data class MobileSetupInfo(
     val protocolVersion: Int,
@@ -432,7 +471,9 @@ internal class MobileConnectorProtocolV2(
                 path = "devices/${registration.deviceId}",
                 body = registration.toJson(),
             )
-        require(response.optString("status") == "registered") { "Unexpected device registration status" }
+        parseConnectorProtocolResponse("PUT devices/${registration.deviceId}") {
+            require(response.optString("status") == "registered") { "Unexpected device registration status" }
+        }
     }
 
     /**
@@ -479,47 +520,49 @@ internal class MobileConnectorProtocolV2(
                 body = JSONObject(),
                 deviceToken = binding.token,
             )
-        val rows = response.getJSONArray("requests")
-        require(rows.length() <= MOBILE_CONNECTOR_MAX_CLAIM_BATCH) {
-            "Connector returned more than $MOBILE_CONNECTOR_MAX_CLAIM_BATCH claimed requests"
+        return parseConnectorProtocolResponse("POST devices/${binding.id}/pending") {
+            val rows = response.getJSONArray("requests")
+            require(rows.length() <= MOBILE_CONNECTOR_MAX_CLAIM_BATCH) {
+                "Connector returned more than $MOBILE_CONNECTOR_MAX_CLAIM_BATCH claimed requests"
+            }
+            val seen = mutableSetOf<String>()
+            List(rows.length()) { idx ->
+                val row = rows.getJSONObject(idx)
+                val id = row.getString("id")
+                val rowProfile = row.getString("profile")
+                val rowDevice = row.getString("device_id")
+                val status = row.getString("status")
+                val lease = row.getString("lease")
+                val operation = row.getString("operation")
+                val createdAt = (row.get("created_at") as Number).toDouble()
+                val expiresAt = (row.get("expires_at") as Number).toDouble()
+                val claimedAt =
+                    (row.opt("claimed_at") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+                        ?: claimStartSec
+                require(rowProfile == profile && rowDevice == binding.id && status == "running") {
+                    "Claimed request metadata mismatch"
+                }
+                require(createdAt.isFinite() && expiresAt.isFinite() && createdAt >= 0.0 && expiresAt > createdAt) {
+                    "Invalid claimed request timestamps"
+                }
+                require(v2RequestIdRegex.matches(id) && seen.add(id) && v2LeaseRegex.matches(lease)) {
+                    "Invalid claimed request id or lease"
+                }
+                require(row.isNull("result")) { "Claimed request must not carry a prior result" }
+                MobileClaimedRequest(
+                    id = id,
+                    profile = rowProfile,
+                    deviceId = rowDevice,
+                    operation = operation,
+                    arguments = row.getJSONObject("arguments"),
+                    status = status,
+                    createdAt = createdAt,
+                    expiresAt = expiresAt,
+                    lease = lease,
+                    claimedAt = claimedAt,
+                )
+            }.sortedBy { it.expiresAt }
         }
-        val seen = mutableSetOf<String>()
-        return List(rows.length()) { idx ->
-            val row = rows.getJSONObject(idx)
-            val id = row.getString("id")
-            val rowProfile = row.getString("profile")
-            val rowDevice = row.getString("device_id")
-            val status = row.getString("status")
-            val lease = row.getString("lease")
-            val operation = row.getString("operation")
-            val createdAt = (row.get("created_at") as Number).toDouble()
-            val expiresAt = (row.get("expires_at") as Number).toDouble()
-            val claimedAt =
-                (row.opt("claimed_at") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
-                    ?: claimStartSec
-            require(rowProfile == profile && rowDevice == binding.id && status == "running") {
-                "Claimed request metadata mismatch"
-            }
-            require(createdAt.isFinite() && expiresAt.isFinite() && createdAt >= 0.0 && expiresAt > createdAt) {
-                "Invalid claimed request timestamps"
-            }
-            require(v2RequestIdRegex.matches(id) && seen.add(id) && v2LeaseRegex.matches(lease)) {
-                "Invalid claimed request id or lease"
-            }
-            require(row.isNull("result")) { "Claimed request must not carry a prior result" }
-            MobileClaimedRequest(
-                id = id,
-                profile = rowProfile,
-                deviceId = rowDevice,
-                operation = operation,
-                arguments = row.getJSONObject("arguments"),
-                status = status,
-                createdAt = createdAt,
-                expiresAt = expiresAt,
-                lease = lease,
-                claimedAt = claimedAt,
-            )
-        }.sortedBy { it.expiresAt }
     }
 
     suspend fun submitResult(
@@ -582,7 +625,9 @@ internal class MobileConnectorProtocolV2(
                     if (guardAborted.get()) throw NativeWriteGuardAbortedException(failure)
                     throw failure
                 }
-            return verifyCompletedRecord(parseRequestRecord(raw), binding, original, resultJson)
+            return parseConnectorProtocolResponse("POST $path") {
+                verifyCompletedRecord(parseRequestRecord(raw), binding, original, resultJson)
+            }
         }
 
         fun waiting(record: MobileRequestRecord): Boolean =
@@ -635,10 +680,11 @@ internal class MobileConnectorProtocolV2(
     suspend fun getRequest(requestId: String): MobileRequestRecord {
         require(v2RequestIdRegex.matches(requestId)) { "Invalid request_id" }
         val raw = send(method = "GET", path = "requests/$requestId")
-        return parseRequestRecord(raw)
+        return parseConnectorProtocolResponse("GET requests/$requestId") { parseRequestRecord(raw) }
     }
 
-    suspend fun getPairStatus(): MobilePushPairStatus = parsePairStatus(send(method = "GET", path = "pair"))
+    suspend fun getPairStatus(): MobilePushPairStatus =
+        parseConnectorProtocolResponse("GET pair") { parsePairStatus(send(method = "GET", path = "pair")) }
 
     suspend fun pairPush(
         relayUrl: String,
@@ -654,18 +700,21 @@ internal class MobileConnectorProtocolV2(
                     }
                 }
         val raw = send(method = "POST", path = "pair", body = body)
-        return parsePairResult(raw)
+        return parseConnectorProtocolResponse("POST pair") { parsePairResult(raw) }
     }
 
-    suspend fun unpairPush(): MobilePushPairStatus = parsePairStatus(send(method = "DELETE", path = "pair"))
+    suspend fun unpairPush(): MobilePushPairStatus =
+        parseConnectorProtocolResponse("DELETE pair") { parsePairStatus(send(method = "DELETE", path = "pair")) }
 
     suspend fun getSilentSessions(): List<String> {
         val raw = send(method = "GET", path = "sessions/silent")
-        val array = raw.getJSONArray("silent")
-        return List(array.length()) { index ->
-            val id = array.opt(index)
-            require(id is String && id.isNotBlank()) { "Invalid silent session id" }
-            id
+        return parseConnectorProtocolResponse("GET sessions/silent") {
+            val array = raw.getJSONArray("silent")
+            List(array.length()) { index ->
+                val id = array.opt(index)
+                require(id is String && id.isNotBlank()) { "Invalid silent session id" }
+                id
+            }
         }
     }
 
@@ -829,7 +878,7 @@ internal class MobileConnectorProtocolV2(
                 throw mapHttpError(res.code, deviceToken != null, readDetailSafe(res), retryMs)
             }
             check.verify()
-            res.readCapabilityJson() as JSONObject
+            parseConnectorProtocolResponse("$method $path") { res.readCapabilityJson() as JSONObject }
         }
     }
 

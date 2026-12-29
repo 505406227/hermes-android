@@ -75,6 +75,8 @@ private enum class SharingOperation(
     ListCalendars("取消读取"),
     Verify("取消核对"),
     Listen("暂停接收"),
+    CleanupTemporary("停止等待"),
+    RetryWithdrawal("停止等待"),
     Withdraw("停止等待"),
     WithdrawLegacy("停止等待"),
 }
@@ -103,6 +105,7 @@ internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
         error is MobileSetupProblem -> error.availability
         error is MobileDeviceTokenRequiredException -> SharingAvailability.LoginRequired
         error is MobileDeviceTokenRejectedException -> SharingAvailability.Denied
+        error is MobileConnectorMalformedResponseException -> SharingAvailability.Incompatible
         error is MobileConnectorProtocolException && error.httpCode == 401 -> SharingAvailability.LoginRequired
         error is MobileConnectorProtocolException && error.httpCode == 403 -> SharingAvailability.Denied
         error is MobileConnectorProtocolException && error.httpCode in listOf(404, 405, 501) ->
@@ -230,12 +233,14 @@ internal fun MobileSharingControls(
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
     val unconfirmed = "有共享结果尚未收到服务器回执。手机未保留结果内容，可先核对回执，绝不会代你重做操作。"
 
-    fun idleStatus(): String? =
-        when {
-            registration.withdrawalPending -> checkNotNull(registration.status)
+    fun idleStatus(): String? {
+        val regStatus = registration.status
+        return when {
+            registration.withdrawalPending && regStatus != null -> regStatus
             receipts.hasPending -> unconfirmed
-            else -> registration.status ?: legacy.status
+            else -> regStatus ?: legacy.status
         }
+    }
 
     var status by remember { mutableStateOf(idleStatus()) }
     var operation by remember { mutableStateOf(SharingOperation.ListCalendars) }
@@ -251,6 +256,14 @@ internal fun MobileSharingControls(
     var userStopped by remember(account, profile) { mutableStateOf(false) }
     var pairRevision by remember(account, profile) { mutableStateOf(0) }
     var grantRevision by remember(account, profile) { mutableIntStateOf(0) }
+    var folderRefreshRevision by remember(account, profile) { mutableIntStateOf(0) }
+
+    LaunchedEffect(account, profile, folderRefreshRevision) {
+        if (folderRefreshRevision == 0) return@LaunchedEffect
+        runCatching { withContext(Dispatchers.IO) { folderManager.listFolders(folderOwner, profile) } }
+            .getOrNull()
+            ?.let { grantedFolders = it }
+    }
 
     DisposableEffect(grantStore, account, profile) {
         val sub = grantStore.addListener { grantRevision++ }
@@ -290,7 +303,11 @@ internal fun MobileSharingControls(
                 }
             }
         }
-        job?.cancel()
+        val stoppingJob = job
+        val hadJob = stoppingJob != null
+        job = null
+        activeScope = null
+        stoppingJob?.cancel()
         pending = null
         pendingForegroundAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
         pendingForegroundAction = null
@@ -299,10 +316,9 @@ internal fun MobileSharingControls(
         replacing = null
         showPrevious = false
         confirmWithdraw = false
-        if (activeScope != null) includeLocation = false
-        activeScope = null
+        if (hadJob) includeLocation = false
         calendars = emptyList()
-        if (job != null) status = idleStatus()
+        if (hadJob) status = idleStatus()
     }
 
     val pairedSubject = remember(account, profile, pairRevision, regRevision) { currentSubject() }
@@ -461,8 +477,12 @@ internal fun MobileSharingControls(
 
     // This read-only check cannot grant permission, register a device or touch the calendar or location.
     // Never gate withdrawal or verification of earlier requests on the result.
-    LaunchedEffect(account, profile, lifecycle, attempt, job) {
-        if (job != null || receipts.hasPending || registration.withdrawalPending) return@LaunchedEffect
+    val probeBlocked =
+        remember(account, profile, regRevision, pairRevision, job) {
+            registration.withdrawalPending || receipts.hasPending
+        }
+    LaunchedEffect(account, profile, lifecycle, attempt, job, probeBlocked) {
+        if (job != null || probeBlocked) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val session = MobileSharingSession(context, account, profile, null, source, phone = phoneLock)
             val result = probeMobileSharingV2(session::checkAvailabilityV2)
@@ -470,7 +490,14 @@ internal fun MobileSharingControls(
             if (job == null && lifecycle.currentState == Lifecycle.State.RESUMED) {
                 availability = result
                 verifiedProfile = session.verifiedProfile?.takeIf { result.readable && it.current }
-                if (status != null && SharingAvailability.entries.any { it.problem == status }) status = idleStatus()
+                if (status != null &&
+                    (
+                        SharingAvailability.entries.any { it.problem == status } ||
+                            status == "上次临时登记尚未确认撤销，请先撤销。手机不会继续执行请求。"
+                    )
+                ) {
+                    status = idleStatus()
+                }
                 if (!result.readable) {
                     calendars = emptyList()
                     includeLocation = false
@@ -483,7 +510,8 @@ internal fun MobileSharingControls(
         if (job != null || availability?.readable != true || registration.withdrawalPending || receipts.hasPending) return
         operation = SharingOperation.ListCalendars
         status = null
-        job =
+        var launchedJob: Job? = null
+        launchedJob =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     calendars = withContext(Dispatchers.IO) { source.calendars() }
@@ -493,10 +521,13 @@ internal fun MobileSharingControls(
                 } catch (_: Exception) {
                     status = "日历暂时无法读取"
                 } finally {
-                    job = null
+                    if (job === launchedJob) {
+                        job = null
+                    }
                 }
             }
-        job?.start()
+        job = launchedJob
+        launchedJob.start()
     }
 
     val permission =
@@ -526,6 +557,25 @@ internal fun MobileSharingControls(
     ) {
         if (job != null || lifecycle.currentState != Lifecycle.State.RESUMED) return
         require((action == SharingOperation.Listen) == (selection != null))
+        val subjectNow = currentSubject()
+        if ((action == SharingOperation.Listen || action == SharingOperation.ListenGrants) && subjectNow != null && registration.paused) {
+            status = "当前已暂停此 Bot 的接收；请先点击「恢复接收」后再开始。"
+            return
+        }
+        if (action == SharingOperation.Listen && selection != null && subjectNow != null) {
+            val deniedCap =
+                when {
+                    selection.calendar != null && isCapabilityExplicitlyDenied(grantStore, subjectNow, MobileCapability.CALENDAR) ->
+                        MobileCapability.CALENDAR
+                    selection.location && isCapabilityExplicitlyDenied(grantStore, subjectNow, MobileCapability.LOCATION) ->
+                        MobileCapability.LOCATION
+                    else -> null
+                }
+            if (deniedCap != null) {
+                status = "已为该 Bot 设置拒绝「${deniedCap.label}」请求；如需使用，请先在下方手机授权规则中主动修改。"
+                return
+            }
+        }
         val activeWindow = deliveryWindow.get()
         val selected = selection?.calendar
         val flow =
@@ -547,16 +597,16 @@ internal fun MobileSharingControls(
         status =
             when (action) {
                 SharingOperation.Pair -> "正在与服务器配对本机…"
+                SharingOperation.CleanupTemporary -> "正在确认临时登记撤销…"
+                SharingOperation.RetryWithdrawal -> "正在确认服务器撤销…"
                 SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> "正在撤销此 Bot 的手机授权…"
                 else -> null
             }
-        job =
+        var launchedJob: Job? = null
+        launchedJob =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     chat?.stopAndWait(profile)
-                    if ((action == SharingOperation.Listen || action == SharingOperation.ListenGrants) && registration.paused) {
-                        registration.setPaused(false)
-                    }
                     val livePolicy = resolveActionWindowPolicy(grantStore, currentSubject())
                     val session =
                         MobileSharingSession(
@@ -613,6 +663,18 @@ internal fun MobileSharingControls(
                         status = idleStatus()
                         return@launch
                     }
+                    if (action == SharingOperation.CleanupTemporary) {
+                        session.cleanupTemporaryRegistration()
+                        pairRevision++
+                        status = "已确认临时登记撤销，原有共享文件夹不受影响。"
+                        return@launch
+                    }
+                    if (action == SharingOperation.RetryWithdrawal) {
+                        session.retryServerWithdrawalConfirmation()
+                        pairRevision++
+                        status = "已确认服务器撤销。"
+                        return@launch
+                    }
                     session.run({ status = it }, withdrawPrevious) { review ->
                         val request = MobileConsent(review, requireNotNull(selected).name)
                         pending = request
@@ -633,11 +695,28 @@ internal fun MobileSharingControls(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: MissingMobileBinding) {
-                    status = "本机授权与目录已停用，但缺少原设备密钥，无法确认服务器登记，请在服务器检查。"
+                    status =
+                        when (action) {
+                            SharingOperation.CleanupTemporary -> "缺少原设备密钥，无法确认临时登记是否已在服务器撤销；原有共享文件夹未受影响。"
+                            SharingOperation.RetryWithdrawal -> "缺少原设备密钥，无法确认服务器撤销，请在服务器检查。"
+                            else -> "本机授权与目录已停用，但缺少原设备密钥，无法确认服务器登记，请在服务器检查。"
+                        }
                 } catch (error: Exception) {
                     status =
                         when {
                             action == SharingOperation.Verify -> "暂时无法核对上次结果，请检查网络后重试，或核对手机后关闭提示。"
+                            action == SharingOperation.CleanupTemporary ->
+                                when (sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.LoginRequired -> "登录已失效，请重新登录后重试确认临时登记撤销；原有共享文件夹未受影响。"
+                                    SharingAvailability.Denied -> "当前账号无权操作服务器登记，临时登记状态未确认；原有共享文件夹未受影响。"
+                                    else -> "网络未连接或服务器未响应，临时登记尚未确认撤销；原有共享文件夹未受影响，联网后可重试。"
+                                }
+                            action == SharingOperation.RetryWithdrawal ->
+                                when (sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.LoginRequired -> "登录已失效，请重新登录后重试确认服务器撤销。"
+                                    SharingAvailability.Denied -> "当前账号无权操作服务器登记，服务器撤销状态未确认。"
+                                    else -> "网络未连接或服务器未响应，服务器撤销状态未知。联网后可重试确认。"
+                                }
                             action == SharingOperation.Withdraw ->
                                 when (sharingAvailabilityFailure(error)) {
                                     SharingAvailability.LoginRequired ->
@@ -653,7 +732,7 @@ internal fun MobileSharingControls(
                                     SharingAvailability.LoginRequired -> "登录已失效，请重新登录后再配对。"
                                     else -> fail.problem ?: "配对未完成，请检查网络和权限后重试。"
                                 }
-                            withdrawPrevious && legacy.withdrawalPending -> checkNotNull(legacy.status)
+                            withdrawPrevious && legacy.withdrawalPending -> legacy.status ?: "未能确认旧版共享是否已撤销，请重试。"
                             registration.withdrawalPending || receipts.hasPending -> idleStatus()
                             error.message == "已有共享任务正在处理" -> "另一个页面正在处理手机共享，请先停止该操作后再试。"
                             error is MobileSetupProblem -> error.explanation.ifBlank { error.availability.problem ?: "当前无法启用手机共享。" }
@@ -666,17 +745,39 @@ internal fun MobileSharingControls(
                                 }
                         }
                 } finally {
-                    grantedFolders = withContext(Dispatchers.IO) { folderManager.listFolders(folderOwner, profile) }
                     unconfirmedAction = ledger.unconfirmed
-                    activeScope = null
-                    job = null
+                    folderRefreshRevision++
+                    if (job === launchedJob) {
+                        activeScope = null
+                        job = null
+                    }
                 }
             }
-        job?.start()
+        job = launchedJob
+        launchedJob.start()
     }
 
     fun listen(calendar: DeviceCalendar?) {
         if (availability?.readable != true || registration.withdrawalPending || receipts.hasPending || needsExplicitRepair) return
+        val subjectNow = currentSubject()
+        if (subjectNow != null && registration.paused) {
+            status = "当前已暂停此 Bot 的接收；请先点击「恢复接收」后再开始。"
+            return
+        }
+        if (subjectNow != null) {
+            val deniedCap =
+                when {
+                    calendar != null && isCapabilityExplicitlyDenied(grantStore, subjectNow, MobileCapability.CALENDAR) ->
+                        MobileCapability.CALENDAR
+                    includeLocation && isCapabilityExplicitlyDenied(grantStore, subjectNow, MobileCapability.LOCATION) ->
+                        MobileCapability.LOCATION
+                    else -> null
+                }
+            if (deniedCap != null) {
+                status = "已为该 Bot 设置拒绝「${deniedCap.label}」请求；如需使用，请先在下方手机授权规则中主动修改。"
+                return
+            }
+        }
         val next = SharingScope(calendar, includeLocation)
         if (registration.deviceId == null || registration.withdrawn) {
             start(SharingOperation.Listen, next)
@@ -687,7 +788,9 @@ internal fun MobileSharingControls(
 
     val stateSummary =
         when {
-            registration.withdrawalPending -> "撤销待服务器确认 · 本机已立即停用，不会自动恢复"
+            registration.temporaryCleanupPending -> "临时登记待确认撤销 · 原有共享文件夹未受影响"
+            registration.permanentWithdrawalPending -> "撤销待服务器确认 · 本机已立即停用，不会自动恢复"
+            registration.withdrawalPending -> "当前私聊正在使用临时登记"
             registration.retired -> "已停用 · 需手动重新配对（权限从空开始）"
             registration.withdrawn -> "已永久撤销 · 需手动重新配对（权限从空开始）"
             registration.incompletePairing -> "配对未完成 · 服务器状态未确认"
@@ -771,8 +874,16 @@ internal fun MobileSharingControls(
             }
         }
         if (registration.withdrawalPending) {
-            OutlinedButton(onClick = { start(SharingOperation.Withdraw) }) {
-                Text("重试确认服务端撤销")
+            when {
+                registration.temporaryCleanupPending ->
+                    OutlinedButton(onClick = { start(SharingOperation.CleanupTemporary) }) {
+                        Text("重试确认临时登记撤销")
+                    }
+                registration.permanentWithdrawalPending ->
+                    OutlinedButton(onClick = { start(SharingOperation.RetryWithdrawal) }) {
+                        Text("重试确认服务端撤销")
+                    }
+                else -> Text("当前私聊正在使用临时登记", style = MaterialTheme.typography.bodySmall)
             }
         } else if (!receipts.hasPending && availability?.readable == true) {
             if (needsExplicitRepair) {
@@ -864,14 +975,24 @@ internal fun MobileSharingControls(
                 }) { Text(if (availability == SharingAvailability.Offline) "手动重连" else "重新检查连接") }
             }
             if (!needsExplicitRepair && unconfirmedAction == null) {
-                MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) {
+                MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) { scope ->
+                    val subjectNow = currentSubject()
+                    val requiredCap = scope.requiredCapability()
+                    if (isCapabilityExplicitlyDenied(grantStore, subjectNow, requiredCap)) {
+                        actionStatus = "已为该 Bot 设置拒绝「${requiredCap.label}」请求；如需使用，请先在下方手机授权规则中主动修改。"
+                        return@MobileActionControls
+                    }
+                    if (subjectNow != null && registration.paused) {
+                        actionStatus = "当前已暂停此 Bot 的接收；请先点击「恢复接收」后再进入私聊。"
+                        return@MobileActionControls
+                    }
                     val plans =
                         listOfNotNull(
                             chat?.prepare(account, profile),
                             chat?.prepare(account, profile, newChat = true),
                         )
                     if (availability == SharingAvailability.Ready && plans.isNotEmpty()) {
-                        selection = ChatSelection(plans, it)
+                        selection = ChatSelection(plans, scope)
                         actionStatus = null
                     } else {
                         actionStatus = "请先核对 Bot 权限和私聊草稿，再重新选择。"
@@ -1041,7 +1162,17 @@ internal fun MobileSharingControls(
             },
             onConfirm = {
                 selection = null
-                val resolvedPolicy = resolveActionWindowPolicy(grantStore, currentSubject())
+                val subjectNow = currentSubject()
+                val requiredCap = choice.scope.requiredCapability()
+                if (isCapabilityExplicitlyDenied(grantStore, subjectNow, requiredCap)) {
+                    actionStatus = "已为该 Bot 设置拒绝「${requiredCap.label}」请求；如需使用，请先在下方手机授权规则中主动修改。"
+                    return@SettingsConfirmDialog
+                }
+                if (subjectNow != null && registration.paused) {
+                    actionStatus = "当前已暂停此 Bot 的接收；请先点击「恢复接收」后再进入私聊。"
+                    return@SettingsConfirmDialog
+                }
+                val resolvedPolicy = resolveActionWindowPolicy(grantStore, subjectNow)
                 val persistentMode = hasPersistentGrant || resolvedPolicy.isIndefinite
                 if (plan == null ||
                     availability != SharingAvailability.Ready ||

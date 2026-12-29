@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -360,12 +361,9 @@ class ListeningService : Service() {
         val generation = intent?.listeningGeneration()
         if (generation == null || !ListeningQueue.acceptsGeneration(generation)) {
             if (intent?.action != PAUSE && !foreground) {
-                startForeground(
-                    NOTIFICATION,
-                    notification(false),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                )
-                stopForeground(STOP_FOREGROUND_DETACH)
+                if (tryStartForeground(playing = false)) {
+                    stopForeground(STOP_FOREGROUND_DETACH)
+                }
             }
             if (!started || !ownsQueue(owner)) finishPlayback()
             return START_NOT_STICKY
@@ -383,11 +381,11 @@ class ListeningService : Service() {
             return START_NOT_STICKY
         }
         if (intent.action == RESUME) ListeningQueue.resumeCurrent(id)
-        startForeground(
-            NOTIFICATION,
-            notification(ListeningQueue.playing),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
+        if (!tryStartForeground(ListeningQueue.playing)) {
+            ListeningQueue.fail("系统暂不允许后台朗读，请回到应用后重试")
+            finishPlayback()
+            return START_NOT_STICKY
+        }
         foreground = true
         when {
             current == null || !ListeningQueue.playing || !ListeningQueue.allowed(current.source) -> finishPlayback()
@@ -621,11 +619,11 @@ class ListeningService : Service() {
             }
             watchLocalSpeech(owner, id, item, if (ListeningQueue.requiresHeadphones) 60_000L else 30_000L)
             if (!sameItem || item.position == 0) {
-                startForeground(
-                    NOTIFICATION,
-                    notification(true),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                )
+                if (!tryStartForeground(playing = true)) {
+                    ListeningQueue.fail("系统暂不允许后台朗读，请回到应用后重试")
+                    finishPlayback()
+                    return
+                }
             }
         } catch (_: RuntimeException) {
             ListeningQueue.fail("系统语音暂不可用", systemVoice = true)
@@ -655,11 +653,11 @@ class ListeningService : Service() {
         val expectedUtterance = "server-${++sequence}"
         utterance = expectedUtterance
         if (!sameItem || item.position == 0) {
-            startForeground(
-                NOTIFICATION,
-                notification(true),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
+            if (!tryStartForeground(playing = true)) {
+                ListeningQueue.fail("系统暂不允许后台朗读，请回到应用后重试")
+                finishPlayback()
+                return
+            }
         }
         serverSynthJob =
             serviceScope.launch {
@@ -837,12 +835,11 @@ class ListeningService : Service() {
         if (!ready) releaseEngine() else runCatching { engine?.stop() }.onFailure { releaseEngine() }
         abandonFocus()
         if (foreground) {
-            startForeground(
-                NOTIFICATION,
-                notification(false),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-            stopForeground(STOP_FOREGROUND_DETACH)
+            if (tryStartForeground(playing = false)) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
             foreground = false
         }
         handler.removeCallbacks(expirePause)
@@ -862,6 +859,22 @@ class ListeningService : Service() {
         notifications.cancel(NOTIFICATION)
         stopSelf()
     }
+
+    private fun tryStartForeground(playing: Boolean): Boolean =
+        try {
+            startForeground(
+                NOTIFICATION,
+                notification(playing),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+            true
+        } catch (_: ForegroundServiceStartNotAllowedException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
 
     private fun abandonFocus() {
         if (focused) audio.abandonAudioFocusRequest(focus)

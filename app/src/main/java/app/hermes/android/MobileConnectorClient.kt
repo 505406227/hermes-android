@@ -339,21 +339,24 @@ internal class MobileConnectorClient(
 
     suspend fun claim(binding: MobileBinding): List<MobileTask> {
         checkPoll(binding)
-        val rows = send("devices/${binding.id}/pending", token = binding.token).getJSONArray("requests")
-        require(rows.length() <= 4)
-        val seen = mutableSetOf<String>()
-        return List(rows.length()) {
-            val row = rows.getJSONObject(it)
-            require(row.get("profile") == profile && row.get("device_id") == binding.id && row.get("status") == "running")
-            val id = row.get("id") as String
-            val lease = row.get("lease") as String
-            val created = (row.get("created_at") as Number).toDouble()
-            val expires = (row.get("expires_at") as Number).toDouble()
-            require(created.isFinite() && expires.isFinite() && created >= 0 && expires > created)
-            require(mobileId.matches(id) && seen.add(id) && mobileLease.matches(lease))
-            require(row.get("result") == JSONObject.NULL)
-            MobileTask(id, lease, row.get("operation") as String, row.getJSONObject("arguments"), expires)
-        }.sortedBy { it.expiresAt }
+        val response = send("devices/${binding.id}/pending", token = binding.token)
+        return parseConnectorProtocolResponse("POST devices/${binding.id}/pending") {
+            val rows = response.getJSONArray("requests")
+            require(rows.length() <= 4)
+            val seen = mutableSetOf<String>()
+            List(rows.length()) {
+                val row = rows.getJSONObject(it)
+                require(row.get("profile") == profile && row.get("device_id") == binding.id && row.get("status") == "running")
+                val id = row.get("id") as String
+                val lease = row.get("lease") as String
+                val created = (row.get("created_at") as Number).toDouble()
+                val expires = (row.get("expires_at") as Number).toDouble()
+                require(created.isFinite() && expires.isFinite() && created >= 0 && expires > created)
+                require(mobileId.matches(id) && seen.add(id) && mobileLease.matches(lease))
+                require(row.get("result") == JSONObject.NULL)
+                MobileTask(id, lease, row.get("operation") as String, row.getJSONObject("arguments"), expires)
+            }.sortedBy { it.expiresAt }
+        }
     }
 
     suspend fun complete(

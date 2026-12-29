@@ -27,6 +27,8 @@ internal class MobileActionScope(
 ) {
     val grant = if (calendar == null) MobileActionGrant.Reminders else MobileActionGrant.Calendar
     val label = calendar?.let { "仅申请向「${it.label}」添加日程" } ?: "仅管理本应用为此 Bot 设置的应用提醒与倒计时"
+
+    fun requiredCapability(): MobileCapability = if (calendar != null) MobileCapability.CALENDAR else MobileCapability.REMINDERS
 }
 
 internal sealed interface MobileAction {

@@ -6,8 +6,11 @@ import android.content.ContextWrapper
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -16,11 +19,21 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +42,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.net.InetAddress
+import java.net.Proxy
 import java.util.UUID
 
 /** No installed account, device registration, calendar, alarm or runtime permission is required. */
@@ -588,5 +603,367 @@ class MobileActionDeviceTest {
         }
         ui.onNodeWithText("暂停 · 持续生效").assertDoesNotExist()
         ui.runOnIdle { assertNull(controller.current) }
+    }
+
+    @Test fun unpairedTemporaryPrivateChatStaysAliveWhileHeldAndReleasesToCleanupPendingOnStop() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val identity = "account-" + UUID.randomUUID().toString().padEnd(43, 'u')
+        val scope = AccountStorageScope.registered(identity)
+        val origin = "https://actions-temp.invalid/".toHttpUrl()
+        val api = Api(app, origin)
+        val owner = DashboardAccount(api, scope, "acct-u")
+        val chat = SessionState("editor-u").also { it.botProfile = "demo" }
+        val grant = PhoneProfileAccess()
+        val binding = MobileBinding("fixture-temp", "t".repeat(40))
+
+        fun enrollment() = MobileRegistration(app, scope, "demo", false)
+        val controller =
+            MobileActionChat(owner, { true }) { profile, _ ->
+                MobileChatPlan(owner, profile, grant, "当前私聊", { true }) {
+                    MobileChatDestination(chat) { true }
+                }
+            }
+        try {
+            assertNull(enrollment().activeDeviceId)
+            val selected = requireNotNull(controller.prepare(owner, "demo"))
+            assertTrue(
+                controller.start(
+                    plan = selected,
+                    scope = MobileActionScope(),
+                    persistentRegistration = false,
+                ),
+            )
+            val request = requireNotNull(controller.current)
+            enrollment().prepare(binding.id, withdrawing = false)
+            enrollment().temporary(binding.id, request.temporaryHolderToken)
+
+            // Held temporary owner is NOT treated as pending withdrawal; simulated cold start IS blocked.
+            assertFalse(enrollment().isWithdrawalPendingForHolder(request.temporaryHolderToken))
+            assertTrue(enrollment().isWithdrawalPendingForHolder(null))
+            assertFalse(enrollment().temporaryCleanupPending)
+
+            ui.setContent {
+                HermesTheme { controller.Banner(chat, visible = true) }
+            }
+            ui.onNodeWithText("demo · 手机能力接收中").assertExists()
+            ui.onNodeWithContentDescription("停止 demo 的手机操作接收").performClick()
+            ui.runOnIdle {
+                assertNull(controller.current)
+                assertTrue(enrollment().temporaryCleanupPending)
+                assertTrue(enrollment().isWithdrawalPendingForHolder(request.temporaryHolderToken))
+                enrollment().clearTemporary(binding.id)
+                assertNull(enrollment().deviceId)
+                assertFalse(enrollment().withdrawn)
+                assertFalse(enrollment().withdrawalPending)
+            }
+        } finally {
+            val key = UUID.nameUUIDFromBytes(identity.encodeToByteArray())
+            for (feature in listOf("calendar_registration", "mobile_effects")) {
+                app.deleteSharedPreferences(accountPreferenceName(feature, key))
+            }
+        }
+    }
+
+    private fun localHttpsTestServer(
+        app: Context,
+        dispatcher: Dispatcher,
+    ): LocalHttpsFixture {
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val client =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .proxy(Proxy.NO_PROXY)
+                .build()
+        val server = MockWebServer()
+        server.useHttps(serverKeys.sslSocketFactory(), false)
+        server.dispatcher = dispatcher
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val origin = "https://127.0.0.1:${server.port}/".toHttpUrl()
+        val identity = NativeAccountIdentity(UUID.randomUUID().toString(), "test")
+        val creds =
+            object : NativeCredentialStore {
+                private var value: NativeCredentials? =
+                    NativeCredentials(
+                        accessToken = UUID.randomUUID().toString(),
+                        refreshToken = UUID.randomUUID().toString(),
+                        expiresAtSeconds = System.currentTimeMillis() / 1000 + 3600L,
+                        userId = identity.userId,
+                        provider = identity.provider,
+                    )
+
+                override fun read(): NativeCredentials? = value
+
+                override fun write(credentials: NativeCredentials?) {
+                    value = credentials
+                }
+            }
+        val api = Api(origin, client, HermesNativeAuth(origin, client, creds))
+        val scope = AccountStorageScope.forAccount(origin, identity)
+        val account = DashboardAccount(api, scope, identity.userId)
+        return LocalHttpsFixture(app, server, client, api, origin, scope, account)
+    }
+
+    private class LocalHttpsFixture(
+        private val app: Context,
+        val server: MockWebServer,
+        val client: OkHttpClient,
+        val api: Api,
+        val origin: HttpUrl,
+        val scope: AccountStorageScope,
+        val account: DashboardAccount,
+    ) : AutoCloseable {
+        override fun close() {
+            api.deactivate()
+            runCatching { server.shutdown() }
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+            val key = UUID.nameUUIDFromBytes(scope.identity.encodeToByteArray())
+            for (feature in listOf("calendar_registration", "mobile_effects")) {
+                app.deleteSharedPreferences(accountPreferenceName(feature, key))
+            }
+        }
+    }
+
+    @Test fun sharingPanelPauseImmediatelyClearsProcessingStateAndIgnoresStaleJobCleanup() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl?.encodedPath.orEmpty()
+                    return when {
+                        path.endsWith("/setup") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"protocol_version":2,"plugin_version":"2.0.4","state":"ready","profiles":["demo"]}""")
+                        path.endsWith("/api/profiles") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"profiles":[{"name":"demo"}]}""")
+                        path.endsWith("/api/profiles/active") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"current":"demo","active":"demo"}""")
+                        path.contains("/devices/") && request.method == "PUT" ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"status":"registered"}""")
+                        path.endsWith("/pending") -> {
+                            Thread.sleep(250L)
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"requests":[]}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+        val grantStore = MobileGrantStore.forContext(app)
+        var subject: MobileGrantSubject? = null
+        localHttpsTestServer(app, dispatcher).use { fixture ->
+            try {
+                val binding = mobileBinding(fixture.scope, "demo")
+                val reg = MobileRegistration(app, fixture.scope, "demo", false)
+                reg.prepare(binding.id, withdrawing = false)
+                reg.acknowledge(binding.id, withdrawn = false)
+                val createdSubject =
+                    MobileGrantSubject(
+                        serverOrigin = fixture.origin.toString().removeSuffix("/"),
+                        accountIdentity = fixture.scope.identity,
+                        deviceId = binding.id,
+                        botProfile = "demo",
+                    )
+                subject = createdSubject
+                grantStore.upsert(
+                    MobileCapabilityGrant(
+                        grantId = "panel-1045",
+                        subject = createdSubject,
+                        capability = MobileCapability.REMINDERS,
+                        allowedOperations = setOf(MobileOperationType.READ),
+                        dataScope = MobileDataScope(allReminders = true),
+                        confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                        allowBackground = false,
+                        createdAtWallMs = System.currentTimeMillis(),
+                    ),
+                )
+                val emptySource =
+                    object : MobileCalendarSource {
+                        override fun permitted() = false
+
+                        override fun calendars() = emptyList<DeviceCalendar>()
+
+                        override suspend fun intervals(
+                            selected: DeviceCalendar,
+                            range: MobileRange,
+                            checkAccess: () -> Unit,
+                        ) = emptyList<CalendarInterval>()
+                    }
+                ui.setContent {
+                    HermesTheme {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            MobileSharingControls(fixture.account, "demo", emptySource)
+                        }
+                    }
+                }
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText("按当前授权开始接收").assertExists() }.isSuccess
+                }
+                ui.onNodeWithText("按当前授权开始接收").performScrollTo().performClick()
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText("暂停接收").assertExists() }.isSuccess
+                }
+                // Tap pause -> immediately leaves processing state, exposes resume & permanent revoke.
+                ui.onNodeWithText("暂停接收").performScrollTo().performClick()
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText("恢复接收").assertExists() }.isSuccess
+                }
+                ui.onNodeWithText("本页正在处理", substring = true).assertDoesNotExist()
+                ui.onNodeWithText("永久撤销此 Bot 的手机授权").performScrollTo().assertExists()
+
+                // Rapid resume must not be wiped out by the previously cancelled job's finally block.
+                ui.onNodeWithText("恢复接收").performScrollTo().performClick()
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText("暂停接收").assertExists() }.isSuccess
+                }
+                ui.onNodeWithText("暂停接收").assertExists()
+                ui.onNodeWithText("暂停接收").performScrollTo().performClick()
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText("恢复接收").assertExists() }.isSuccess
+                }
+            } finally {
+                subject?.let { grantStore.revokeSubject(it, System.currentTimeMillis()) }
+            }
+        }
+    }
+
+    @Test fun sharingPanelRecoversFromDelayedTemporaryCleanupWithoutCrashOrStuckLoading() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl?.encodedPath.orEmpty()
+                    return when {
+                        path.endsWith("/setup") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"protocol_version":2,"plugin_version":"2.0.4","state":"ready","profiles":["demo"]}""")
+                        path.endsWith("/api/profiles") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"profiles":[{"name":"demo"}]}""")
+                        path.endsWith("/api/profiles/active") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"current":"demo","active":"demo"}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+        localHttpsTestServer(app, dispatcher).use { fixture ->
+            val binding = MobileBinding("temp-clean-1", "t".repeat(40))
+            val reg = MobileRegistration(app, fixture.scope, "demo", false)
+            reg.prepare(binding.id, withdrawing = false)
+            reg.temporary(binding.id)
+            assertTrue(reg.temporaryCleanupPending)
+
+            val emptySource =
+                object : MobileCalendarSource {
+                    override fun permitted() = false
+
+                    override fun calendars() = emptyList<DeviceCalendar>()
+
+                    override suspend fun intervals(
+                        selected: DeviceCalendar,
+                        range: MobileRange,
+                        checkAccess: () -> Unit,
+                    ) = emptyList<CalendarInterval>()
+                }
+            ui.setContent {
+                HermesTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        MobileSharingControls(fixture.account, "demo", emptySource)
+                    }
+                }
+            }
+            ui.onNodeWithText("重试确认临时登记撤销").performScrollTo().assertExists()
+
+            // Complete delayed temporary cleanup on a background thread while staying on this page.
+            val worker = Thread { reg.clearTemporary(binding.id) }
+            worker.start()
+            worker.join(3_000L)
+
+            // No crash, no stuck shimmer, read-only probe runs automatically and enables pairing.
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText("配对本机").assertExists() }.isSuccess
+            }
+            ui.onNodeWithText("重试确认临时登记撤销").assertDoesNotExist()
+            ui.onNodeWithText("配对本机").performScrollTo().assertIsEnabled()
+        }
+    }
+
+    @Test fun sharingPanelKeepsReceiptVerificationVisibleAfterTemporaryCleanup() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val origin = "https://actions-rcpt.invalid/".toHttpUrl()
+        val api = Api(app, origin)
+        val identity = "account-" + UUID.randomUUID().toString().padEnd(43, 'r')
+        val scope = AccountStorageScope.registered(identity)
+        val account = DashboardAccount(api, scope, identity)
+        val binding = MobileBinding("temp-rcpt-1", "r".repeat(40))
+        val reg = MobileRegistration(app, scope, "demo", false)
+        val receipts = MobileReceiptLog(app, scope, "demo")
+        val task = MobileTask("req-rcpt-1", "l".repeat(32), "timers.start", JSONObject().put("duration_seconds", 30))
+        try {
+            reg.prepare(binding.id, withdrawing = false)
+            reg.temporary(binding.id)
+            receipts.prepare(binding, task, mobileResult("succeeded"))
+            assertTrue(receipts.hasPending)
+            val emptySource =
+                object : MobileCalendarSource {
+                    override fun permitted() = false
+
+                    override fun calendars() = emptyList<DeviceCalendar>()
+
+                    override suspend fun intervals(
+                        selected: DeviceCalendar,
+                        range: MobileRange,
+                        checkAccess: () -> Unit,
+                    ) = emptyList<CalendarInterval>()
+                }
+            ui.setContent {
+                HermesTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        MobileSharingControls(account, "demo", emptySource)
+                    }
+                }
+            }
+            ui.onNodeWithText("重试确认临时登记撤销").performScrollTo().assertExists()
+            val worker = Thread { reg.clearTemporary(binding.id) }
+            worker.start()
+            worker.join(3_000L)
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText("核对共享结果").assertExists() }.isSuccess
+            }
+            ui.onNodeWithText("重试确认临时登记撤销").assertDoesNotExist()
+            assertEquals(binding.id, reg.deviceId)
+            assertTrue(receipts.hasPending)
+        } finally {
+            api.deactivate()
+            val key = UUID.nameUUIDFromBytes(identity.encodeToByteArray())
+            for (feature in listOf("calendar_registration", "mobile_effects")) {
+                app.deleteSharedPreferences(accountPreferenceName(feature, key))
+            }
+        }
     }
 }
