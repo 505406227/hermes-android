@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.annotation.SuppressLint
+import android.app.LocaleManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +10,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Resources
+import android.os.LocaleList
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,13 +19,45 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationCompat
+import java.util.Locale
 import java.util.UUID
 
 private const val GUIDE_NOTICE_CHANNEL = "screen_guide_controls"
 private const val GUIDE_NOTICE_ID = 710282
 
-internal fun resolveTakeoverLocale(context: Context): HermesLocale =
-    resolveEffectiveLocale(HermesLocale.SYSTEM, listOf(context.readingLocale()))
+internal fun resolveTakeoverLocale(context: Context): HermesLocale {
+    val manager = context.getSystemService(LocaleManager::class.java)
+    val appLocales = manager?.applicationLocales?.toNonEmptyLocales().orEmpty()
+    val managerSystem = manager?.systemLocales?.toNonEmptyLocales().orEmpty()
+    val systemLocales =
+        if (managerSystem.isNotEmpty()) {
+            managerSystem
+        } else {
+            val resourcesLocales =
+                Resources
+                    .getSystem()
+                    .configuration
+                    .locales
+                    .toNonEmptyLocales()
+            resourcesLocales.ifEmpty { listOf(Locale.getDefault()) }
+        }
+    val selected =
+        appLocales
+            .firstOrNull()
+            ?.toLanguageTag()
+            ?.let(::resolveHermesLocale)
+            ?: HermesLocale.SYSTEM
+    return resolveEffectiveLocale(selected, systemLocales)
+}
+
+private fun LocaleList.toNonEmptyLocales(): List<Locale> =
+    buildList {
+        for (i in 0 until size()) {
+            val locale = get(i) ?: continue
+            val tag = locale.toLanguageTag().trim()
+            if (tag.isNotEmpty() && tag != "und") add(locale)
+        }
+    }
 
 internal enum class GuideNoticeStatus(
     val titleStringKey: AppStringKey,
