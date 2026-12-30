@@ -185,7 +185,7 @@ internal fun formatMobileStateSummary(
     otherBgProfile: String?,
     availability: SharingAvailability?,
     bgStartPending: Boolean = false,
-    bgBoundIdle: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") bgBoundIdle: Boolean = false,
     otherBgState: BackgroundHolderRuntimeState =
         if (otherBgProfile != null) BackgroundHolderRuntimeState.BOUND_IDLE else BackgroundHolderRuntimeState.NONE,
 ): String {
@@ -209,7 +209,6 @@ internal fun formatMobileStateSummary(
         paired && conditionPrefix == "暂时离线" -> "已配对 · 暂时离线（已保留授权，联网后手动重连）"
         paired && conditionPrefix == "登录已失效" -> "已配对 · 登录已失效（重新登录后恢复）"
         paired && otherNote != null -> "已配对 · 待命（$otherNote）"
-        paired && hasPersistentBgGrant && bgBoundIdle -> "已配对 · 已保存，尚未开始接收"
         paired && hasPersistentBgGrant -> "已配对 · 已保存，尚未开始接收"
         paired -> "已配对 · 待命"
         availability == SharingAvailability.Offline -> "未配对 · 暂时离线"
@@ -251,7 +250,7 @@ internal fun formatMobileCapabilitiesSummary(
 
 internal fun formatPersistentBackgroundNotice(
     awareness: MobileBackgroundAwareness,
-    canSwitchBackground: Boolean,
+    @Suppress("UNUSED_PARAMETER") canSwitchBackground: Boolean,
 ): String =
     when (awareness.slotState) {
         BotBackgroundSlotState.ACTIVE_SELF ->
@@ -305,6 +304,8 @@ internal fun formatBackgroundSwitchResultStatus(
             "已停止「$prevName」（授权已保留），但本 Bot 启动失败，当前未在后台接收。"
         result.saveFailed ->
             "本 Bot 保存失败${prev?.let { "，未停止「$it」" }.orEmpty()}。"
+        result.attached && !result.startRequested ->
+            "本 Bot 启动失败，当前未在后台接收。"
         else ->
             "本 Bot 启动失败${prev?.let { "，未停止「$it」" }.orEmpty()}。"
     }
@@ -676,9 +677,17 @@ internal fun MobileSharingControls(
                 otherBgState = otherBgState,
             )
         }
-    LaunchedEffect(bgServiceRunning, bgStartPending, otherBgSubject, otherBgState) {
-        if ((bgServiceRunning || !bgStartPending) && status.contains("正在启动")) {
+    var sawSelfStartPending by remember(account, profile) { mutableStateOf(false) }
+    LaunchedEffect(bgServiceRunning, bgStartPending) {
+        if (bgStartPending) sawSelfStartPending = true
+        val isSelfStartingStatus =
+            status == formatBackgroundStartRequestedStatus() ||
+                status?.contains("正在启动本 Bot") == true
+        if (isSelfStartingStatus && (bgServiceRunning || (sawSelfStartPending && !bgStartPending))) {
             status = idleStatus()
+            sawSelfStartPending = false
+        } else if (!bgStartPending) {
+            sawSelfStartPending = false
         }
     }
     val recoverySubject =

@@ -665,14 +665,14 @@ class MultiBotBackgroundRegistryTest {
                         MobileBackgroundAwareness(BotBackgroundSlotState.ACTIVE_SELF),
                         canSwitchBackground = false,
                     )
-                assertTrue(activeSelfNotice.contains("离开当前私聊后仍"))
+                assertTrue(activeSelfNotice.contains("当前由本 Bot 在后台接收"))
 
                 val notRunningNotice =
                     formatPersistentBackgroundNotice(
                         MobileBackgroundAwareness(BotBackgroundSlotState.READY_NOT_RUNNING),
                         canSwitchBackground = false,
                     )
-                assertTrue(notRunningNotice.contains("当前后台接收未运行"))
+                assertTrue(notRunningNotice.contains("当前尚未开始接收"))
                 assertFalse(notRunningNotice.contains("离开当前私聊后仍"))
 
                 val pausedNotice =
