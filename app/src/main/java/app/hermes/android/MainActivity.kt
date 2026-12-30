@@ -4666,7 +4666,9 @@ internal fun Root(
                     object : SessionNavigationPersistence {
                         override fun persist(): Boolean = persistence.persist()
 
-                        override fun clearDraft(slot: String) = persistence.clearDraft(slot)
+                        override fun clearDraft(slot: String) {
+                            persistence.clearDraft(slot)
+                        }
 
                         override fun quarantineForkSession(session: SessionState) =
                             persistence.quarantineForkSession(session)

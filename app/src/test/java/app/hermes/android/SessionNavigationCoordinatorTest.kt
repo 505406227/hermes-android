@@ -107,6 +107,7 @@ class SessionNavigationCoordinatorTest {
         val touched = mutableListOf<SessionState>()
         val saved = mutableListOf<SessionState>()
         val entered = mutableListOf<ConversationReads.Entry>()
+        var onTouch: ((SessionState) -> Unit)? = null
 
         override fun hydrate(
             session: SessionState,
@@ -119,6 +120,7 @@ class SessionNavigationCoordinatorTest {
         override fun touch(session: SessionState) {
             touched += session
             events += "touch:${session.key}"
+            onTouch?.invoke(session)
         }
 
         override fun saveNow(session: SessionState) {
@@ -591,6 +593,22 @@ class SessionNavigationCoordinatorTest {
         assertTrue(unlistedGuard())
         state.authGeneration++
         assertFalse(unlistedGuard())
+
+        val evictedEntry = directoryEntry("evict1", source = "desktop")
+        state.directory = SessionDirectory(stored = listOf(extEntry, writableEntry, evictedEntry))
+        sync.historyRequests.clear()
+        destination.requestedLocations.clear()
+        destination.revealCalls = 0
+        reading.onTouch = { session ->
+            if (session.sessionId == "evict1") {
+                state.sessions.remove(session.key)
+            }
+        }
+        assertFalse(coordinator.openWorkspaceSession("evict1", rowId = 9L, profile = "alpha", revealChat = true))
+        reading.onTouch = null
+        assertTrue(sync.historyRequests.isEmpty())
+        assertTrue(destination.requestedLocations.isEmpty())
+        assertEquals(0, destination.revealCalls)
     }
 
     @Test
@@ -682,12 +700,30 @@ class SessionNavigationCoordinatorTest {
         assertEquals("remote", state.current.sessionId)
         assertTrue(sync.observed.isEmpty())
 
+        val currentRemote = state.current
+        state.directory =
+            state.directory.copy(
+                stored =
+                    state.directory.sessions() +
+                        directoryEntry("evenNewer", source = "desktop", lastActiveAt = 2_000L),
+            )
+        sync.historyRequests.clear()
+        persistence.persistCalls = 0
+        coordinator.chooseRecentPrivate()
+        assertSame(currentRemote, state.current)
+        assertTrue(sync.historyRequests.isEmpty())
+        assertEquals(0, persistence.persistCalls)
+
+        val deniedNewer = directoryEntry("deniedNewer", source = "desktop", lastActiveAt = 5_000L)
+        access.physicalDenied += "alpha" to profileSessionKey("alpha", "deniedNewer")
         local.updatedAt = 1_000L
+        state.directory = SessionDirectory(stored = listOf(deniedNewer, newerRemote))
         state.currentKey = state.composer.key
         sync.historyRequests.clear()
         coordinator.chooseRecentPrivate()
         assertSame(local, state.current)
         assertEquals(listOf(local), sync.historyRequests)
+        access.physicalDenied.clear()
 
         state.sessions.clear()
         state.directory = SessionDirectory(stored = emptyList())
