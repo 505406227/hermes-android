@@ -840,18 +840,12 @@ fun ApprovalCard(
         ApprovalDecisionButtons(
             hasDeny = hasDeny,
             hasOnce = hasOnce,
-            hasSession = false,
-            hasAlways = false,
             enabled = enabled,
             denyEnabled = denialIssue == null,
             onceLabel = onceLabel,
             onceEnabled = onceEnabled,
             onDeny = { submitDecision("deny", denialReason) },
             onOnce = { submitDecision("once") },
-            onExpand = { scope ->
-                keyboard?.hide()
-                confirming = scope
-            },
         )
 
         val showReasonToggle = canOfferReason && !showReasonInput

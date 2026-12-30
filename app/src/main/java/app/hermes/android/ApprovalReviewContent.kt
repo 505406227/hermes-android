@@ -777,20 +777,17 @@ internal fun ApprovalCommandPreview(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ApprovalDecisionButtons(
     hasDeny: Boolean,
     hasOnce: Boolean,
-    hasSession: Boolean,
-    hasAlways: Boolean,
     enabled: Boolean,
     denyEnabled: Boolean,
     onceLabel: String = "允许一次",
     onceEnabled: Boolean = true,
     onDeny: () -> Unit,
     onOnce: () -> Unit,
-    onExpand: (ApprovalExpansionScope) -> Unit,
 ) {
     val semantic = LocalHermesSemanticColors.current
     val haptic = LocalHapticFeedback.current
@@ -864,30 +861,6 @@ internal fun ApprovalDecisionButtons(
                         )
                     }
                 }
-            }
-        }
-    }
-
-    if ((hasSession || hasAlways) && enabled) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (hasSession) {
-                HermesButton(
-                    text = "本会话允许",
-                    style = HermesButtonStyle.Text,
-                    onClick = { onExpand(ApprovalExpansionScope.Session) },
-                )
-            }
-            if (hasAlways) {
-                HermesButton(
-                    text = "始终允许",
-                    style = HermesButtonStyle.Text,
-                    destructive = true,
-                    onClick = { onExpand(ApprovalExpansionScope.Always) },
-                )
             }
         }
     }
@@ -1535,18 +1508,12 @@ internal fun ApprovalMorphContent(
         ApprovalDecisionButtons(
             hasDeny = hasDeny,
             hasOnce = hasOnce,
-            hasSession = false,
-            hasAlways = false,
             enabled = enabled,
             denyEnabled = denialIssue == null,
             onceLabel = onceLabel,
             onceEnabled = onceEnabled,
             onDeny = { submitDecision("deny", denialReason) },
             onOnce = { submitDecision("once") },
-            onExpand = { scope ->
-                keyboard?.hide()
-                confirming = scope
-            },
         )
 
         val showReasonToggle = canOfferReason && !showReasonInput
