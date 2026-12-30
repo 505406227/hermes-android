@@ -672,6 +672,7 @@ class MultiBotBackgroundRegistryTest {
                         nowWallMs = baseWallMs,
                     )
                 assertEquals(BackgroundSlotOutcome.START_REFUSED, ineligible.outcome)
+                assertFalse(ineligible.attached)
                 assertFalse(ineligible.stoppedPrevious)
                 assertEquals(0, stopServiceCalls)
                 assertTrue(runtimeA.isRunning)
@@ -692,6 +693,7 @@ class MultiBotBackgroundRegistryTest {
                         nowWallMs = baseWallMs,
                     )
                 assertEquals(BackgroundSlotOutcome.HELD_BY_OTHER_BOT, wrongHolder.outcome)
+                assertFalse(wrongHolder.attached)
                 assertEquals("bot-a", wrongHolder.previousHolderProfile)
                 assertFalse(wrongHolder.stoppedPrevious)
                 assertEquals(0, stopServiceCalls)
@@ -709,6 +711,7 @@ class MultiBotBackgroundRegistryTest {
                         nowWallMs = baseWallMs,
                     )
                 assertEquals(BackgroundSlotOutcome.START_REFUSED, refusedStart.outcome)
+                assertTrue(refusedStart.attached)
                 assertTrue(refusedStart.stoppedPrevious)
                 assertFalse(refusedStart.started)
                 assertEquals(1, stopServiceCalls)
@@ -740,6 +743,7 @@ class MultiBotBackgroundRegistryTest {
                             nowWallMs = baseWallMs,
                         )
                     assertEquals(BackgroundSlotOutcome.ACQUIRED, switchedToB.outcome)
+                    assertTrue(switchedToB.attached)
                     assertTrue(switchedToB.started)
                     assertTrue(switchedToB.stoppedPrevious)
                     assertEquals("bot-a", switchedToB.previousHolderProfile)
@@ -765,6 +769,7 @@ class MultiBotBackgroundRegistryTest {
                             nowWallMs = baseWallMs,
                         )
                     assertEquals(BackgroundSlotOutcome.ACQUIRED, switchedBackToA.outcome)
+                    assertTrue(switchedBackToA.attached)
                     assertTrue(switchedBackToA.started)
                     assertTrue(switchedBackToA.stoppedPrevious)
                     assertEquals("bot-b", switchedBackToA.previousHolderProfile)
@@ -779,6 +784,46 @@ class MultiBotBackgroundRegistryTest {
             } finally {
                 runtimeA.close()
                 runtimeB.close()
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+                MobileConnectorBackgroundRegistry.clearForegroundHandoff()
+                MobileConnectorBackgroundRegistry.invalidateStartIntents()
+            }
+        }
+
+    @Test
+    fun freeSlotStartRefusedReportsAttachedWithoutClaimingIneligible() =
+        runTest {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { baseWallMs }
+            val coordinator = MobileExecutionCoordinator(store) { baseWallMs }
+            val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            val lock = FakePhoneLock(initialUnlocked = true)
+            store.upsert(grantFor(botB, "gb-rem", MobileCapability.REMINDERS, allReminders = true))
+            val bindingB = newBinding(subject = botB, store = store, coordinator = coordinator, lock = lock)
+            var stopServiceCalls = 0
+
+            try {
+                assertNull(MobileConnectorBackgroundRegistry.currentBinding())
+                val result =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = bindingB,
+                        expectedPreviousHolder = null,
+                        screenUnlocked = true,
+                        metadataStore = metaStore,
+                        onStopService = { stopServiceCalls++ },
+                        startTarget = { false },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.START_REFUSED, result.outcome)
+                assertTrue(result.attached)
+                assertFalse(result.started)
+                assertFalse(result.stoppedPrevious)
+                assertEquals(0, stopServiceCalls)
+                assertSame(bindingB, MobileConnectorBackgroundRegistry.currentBinding())
+                assertEquals(
+                    "已接入本 Bot，但后台接收未能启动，当前未在后台运行。",
+                    formatBackgroundSwitchResultStatus(result, null),
+                )
+            } finally {
                 MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
                 MobileConnectorBackgroundRegistry.clearForegroundHandoff()
                 MobileConnectorBackgroundRegistry.invalidateStartIntents()

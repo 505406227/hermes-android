@@ -222,6 +222,8 @@ internal fun formatBackgroundSwitchResultStatus(
             "后台接收当前由「${result.previousHolderProfile ?: prev ?: "其他 Bot"}」占用，未完成切换。"
         result.stoppedPrevious ->
             "已停止「${prev ?: "原 Bot"}」的后台接收（其授权设置已保留），但本 Bot 后台接收未能启动，当前未在后台运行。"
+        result.attached && !result.started ->
+            "已接入本 Bot，但后台接收未能启动，当前未在后台运行。"
         prev != null ->
             "本 Bot 当前不满足后台接收条件，未停止「$prev」。"
         else ->

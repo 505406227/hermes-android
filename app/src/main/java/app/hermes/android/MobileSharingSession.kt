@@ -118,6 +118,7 @@ internal enum class BackgroundSlotOutcome {
 internal data class BackgroundSwitchResult(
     val outcome: BackgroundSlotOutcome,
     val previousHolderProfile: String? = null,
+    val attached: Boolean = false,
     val started: Boolean = false,
     val stoppedPrevious: Boolean = false,
 )
@@ -206,6 +207,7 @@ internal fun switchBackgroundReceiverSlot(
     return BackgroundSwitchResult(
         outcome = if (started) BackgroundSlotOutcome.ACQUIRED else BackgroundSlotOutcome.START_REFUSED,
         previousHolderProfile = previousProfile,
+        attached = true,
         started = started,
         stoppedPrevious = stoppedPrevious,
     )
