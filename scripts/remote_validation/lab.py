@@ -238,7 +238,8 @@ test -n "$ns_pid" && test -n "$ns_init" && test "$ns_pid" != "$ns_init"
                 "IOSchedulingClass": "idle", "CPUQuotaPeriodSec": "10ms", "MemoryMax": "1200M",
             })
         elif role == "worker":
-            props.update(MemoryMax="8G", TasksMax=1024)
+            props.update(CPUAccounting="yes", IOAccounting="yes", MemoryAccounting="yes",
+                         TasksMax=1024)
         if self.storage == "project" and role != "anchor":
             props["ReadWritePaths"] = self.private
         options = [self.priv + "systemd-run", "--collect", "--service-type=exec", "--quiet",
@@ -257,14 +258,13 @@ test -n "$ns_pid" && test -n "$ns_init" && test "$ns_pid" != "$ns_init"
         if role == "avd":
             options.append("--unit=" + self.avd)
             if self.profile == "dedicated":
-                if cpu == "unlimited":
-                    props.update(MemoryHigh="32G", MemoryMax="40G", RuntimeMaxSec="2h", TasksMax=1024)
-                else:
+                props.update(CPUAccounting="yes", IOAccounting="yes", MemoryAccounting="yes",
+                             RuntimeMaxSec="2h", TasksMax=1024)
+                if cpu != "unlimited":
                     check(type(cpu) is int and cpu in LIMITS, "unsupported CPU quota")
                     cap = LIMITS[cpu]
                     props.update(CPUQuota=f"{cpu}%", CPUQuotaPeriodSec="10ms",
-                                 MemoryHigh=f"{int(cap * .8)}G", MemoryMax=f"{cap}G",
-                                 RuntimeMaxSec="2h", TasksMax=1024)
+                                 MemoryHigh=f"{int(cap * .8)}G", MemoryMax=f"{cap}G")
             else:
                 cap = LIMITS[cpu]
                 props.update(MemoryHigh=f"{int(cap * .8)}G", MemoryMax=f"{cap}G",
@@ -503,7 +503,7 @@ if test "$avd_state" = not-found; then
   echo absent
 else
   echo "AnchorPID=$pid"
-  systemctl show {self.avd} -p Id,Transient,DynamicUser,User,ControlGroup,BindsTo,NetworkNamespacePath,KillMode,Restart,InvocationID,MainPID
+  systemctl show {self.avd} -p ActiveState,Id,Transient,DynamicUser,User,ControlGroup,BindsTo,NetworkNamespacePath,KillMode,Restart,InvocationID,MainPID
 fi
 """)
         if raw == "absent":
@@ -511,9 +511,21 @@ fi
         rows = raw.splitlines()
         unit = dict(line.split("=", 1) for line in rows)
         anchor = unit.pop("AnchorPID", "")
+        active_state = unit.pop("ActiveState", "")
         pid = unit.pop("MainPID", "")
         generation = unit.pop("InvocationID", "")
-        check(len(rows) == len(unit) + 3 and re.fullmatch(r"[1-9][0-9]*", anchor)
+        check(len(rows) == len(unit) + 4, "refusing to stop an unverified emulator unit")
+        if active_state in ("inactive", "failed"):
+            self.call(self.ownership() + f"""
+for i in {{1..30}}; do
+  test -d /sys/fs/cgroup/system.slice/{self.avd} || break
+  sleep 1
+done
+test ! -d /sys/fs/cgroup/system.slice/{self.avd}
+""")
+            return {"lab": self.name, "stopped": True}
+        check(active_state in ("active", "activating", "deactivating")
+              and re.fullmatch(r"[1-9][0-9]*", anchor)
               and re.fullmatch(r"[1-9][0-9]*", pid) and int(pid) > 1 and pid != anchor
               and re.fullmatch(r"[a-f0-9]{32}", generation) and int(generation, 16)
               and unit == {

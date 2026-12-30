@@ -277,12 +277,19 @@ def update_avd_resources(avd_dir, cores, memory_mb):
     for key, value in replacements.items():
         if key not in seen:
             updated.append(f"{key}={value}")
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=config_path.parent, delete=False
-    ) as tmp:
-        tmp.write("\n".join(updated) + "\n")
-        tmp_name = tmp.name
-    os.replace(tmp_name, config_path)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=config_path.parent, delete=False
+        ) as tmp:
+            tmp_name = tmp.name
+            tmp.write("\n".join(updated) + "\n")
+        os.replace(tmp_name, config_path)
+        tmp_name = None
+    except BaseException:
+        if tmp_name is not None:
+            Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def _read_cgroup_value(filename):
@@ -295,8 +302,10 @@ def _read_cgroup_value(filename):
 
 def _load_avd_resources(profile="shared", cores=2, memory_mb=1536):
     path = ROOT / ".hermes-avd-resources.json"
-    if path.is_file() and not path.is_symlink():
+    require(not path.is_symlink(), "linked AVD resource metadata")
+    if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8"))
+        require(isinstance(data, dict), "invalid AVD resource metadata")
         loaded_profile = data.get("profile", profile)
         loaded_cores = data.get("cores", cores)
         loaded_memory = data.get("memory_mb", memory_mb)
@@ -310,11 +319,11 @@ def effective_resources(profile="shared", cores=2, memory_mb=1536):
     validate_resources(profile, cores, memory_mb)
     return {
         "profile": profile,
-        "vcpu": cores,
-        "avd_memory_mb": memory_mb,
-        "visible_cpus": os.cpu_count(),
-        "cpu_max": _read_cgroup_value("cpu.max"),
-        "memory_max": _read_cgroup_value("memory.max"),
+        "guest_vcpu": cores,
+        "guest_memory_mb": memory_mb,
+        "host_visible_cpus": os.cpu_count(),
+        "cgroup_cpu_max": _read_cgroup_value("cpu.max"),
+        "cgroup_memory_max": _read_cgroup_value("memory.max"),
     }
 
 
@@ -352,10 +361,12 @@ def probe():
     mem, swap = pairs("/proc/meminfo"), pairs("/proc/vmstat")
     # Read only aggregate counters for the devices this cgroup actually uses.
     disks = {}
-    for item in values(GROUP / "io.stat"):
-        device = Path("/sys/dev/block") / item.split()[0]
-        if device.exists() and not (device / "partition").exists() and not any((device / "slaves").iterdir()):
-            disks[device.name] = int(values(device / "stat")[0].split()[9])
+    io_stat = GROUP / "io.stat"
+    if io_stat.is_file():
+        for item in values(io_stat):
+            device = Path("/sys/dev/block") / item.split()[0]
+            if device.exists() and not (device / "partition").exists() and not any((device / "slaves").iterdir()):
+                disks[device.name] = int(values(device / "stat")[0].split()[9])
     return {
         "disks": disks,
         "psi_host": read_psi_sources("/proc/pressure", cgroup=False),
@@ -385,9 +396,9 @@ def interval(before, after):
         "cores": round(delta["usage_usec"] / 1e6 / elapsed, 3),
         "idle": round(100 * delta["idle"] / max(1, delta["total"]), 1),
         "wait": round(100 * delta["wait"] / max(1, delta["total"]), 1),
-        "throttled_periods": delta["nr_throttled"],
-        "periods": delta["nr_periods"],
-        "throttled_thread_seconds": round(delta["throttled_usec"] / 1e6, 3),
+        "throttled_periods": delta.get("nr_throttled", 0),
+        "periods": delta.get("nr_periods", 0),
+        "throttled_thread_seconds": round(delta.get("throttled_usec", 0) / 1e6, 3),
         "swap_in_mib": round(delta["swap_in"], 2),
         "swap_out_mib": round(delta["swap_out"], 2),
         "available_mib": round(after["available_mib"]),
@@ -489,14 +500,22 @@ def supervise(serial, port, gpu, profile="shared", cores=2, memory_mb=1536):
     require(command("emulator", "-list-avds") == NAME and
             not command("ss", "-ltnH"), "lab already occupied")
     avd_dir = ROOT / "avd" / (NAME + ".avd")
-    if (avd_dir / "config.ini").is_file():
+    config_path = avd_dir / "config.ini"
+    if config_path.is_symlink() or config_path.is_file():
         update_avd_resources(avd_dir, cores, memory_mb)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=ROOT, delete=False
-    ) as meta:
-        meta.write(json.dumps({"profile": profile, "cores": cores, "memory_mb": memory_mb}) + "\n")
-        meta_name = meta.name
-    os.replace(meta_name, ROOT / ".hermes-avd-resources.json")
+    meta_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=ROOT, delete=False
+        ) as meta:
+            meta_name = meta.name
+            meta.write(json.dumps({"profile": profile, "cores": cores, "memory_mb": memory_mb}) + "\n")
+        os.replace(meta_name, ROOT / ".hermes-avd-resources.json")
+        meta_name = None
+    except BaseException:
+        if meta_name is not None:
+            Path(meta_name).unlink(missing_ok=True)
+        raise
     (ROOT / "pressure-stop.json").unlink(missing_ok=True)
     command("adb", "-P", str(port), "start-server")
     proc = subprocess.Popen([

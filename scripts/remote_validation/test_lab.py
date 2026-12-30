@@ -17,7 +17,7 @@ class StopTests(unittest.TestCase):
         args = SimpleNamespace(host="lab.invalid", identity=None, session="a012bcde", port=5582, adb=5072)
         self.client = lab.Lab(args)
         self.generation = "a" * 32
-        self.unit = dict(AnchorPID="212", MainPID="345", InvocationID=self.generation,
+        self.unit = dict(AnchorPID="212", ActiveState="active", MainPID="345", InvocationID=self.generation,
                          Id=self.client.avd, User=self.client.name, Transient="yes", DynamicUser="yes",
                          ControlGroup="/system.slice/" + self.client.avd, BindsTo=self.client.anchor,
                          NetworkNamespacePath="/proc/212/ns/net", KillMode="control-group", Restart="no")
@@ -683,7 +683,7 @@ class ProjectStorageAndSudoTests(unittest.TestCase):
         # stop() on a running AVD in project mode checks exact unit properties and calls worker("stop", ...).
         generation = "a" * 32
         unit_props = {
-            "AnchorPID": "212", "MainPID": "345", "InvocationID": generation,
+            "AnchorPID": "212", "ActiveState": "active", "MainPID": "345", "InvocationID": generation,
             "Id": client.avd, "Transient": "yes", "DynamicUser": "yes", "User": client.name,
             "ControlGroup": "/system.slice/" + client.avd, "BindsTo": client.anchor,
             "NetworkNamespacePath": "/proc/212/ns/net", "KillMode": "control-group",
@@ -1150,17 +1150,23 @@ class DedicatedProfileTests(unittest.TestCase):
             self.assertIn("MemoryMax=128M", anchor)
             self.assertIn("RuntimeMaxSec=6h", anchor)
 
-            # Worker omits CPU quota and raises memory/tasks caps.
+            # Worker omits CPU/memory caps, enables cgroup accounting, and raises TasksMax.
             self.assertNotIn("CPUQuota=", worker)
             self.assertNotIn("CPUQuotaPeriodSec=", worker)
-            self.assertIn("MemoryMax=8G", worker)
+            self.assertNotIn("MemoryMax=", worker)
+            self.assertNotIn("MemoryHigh=", worker)
+            for acct in ("CPUAccounting=yes", "IOAccounting=yes", "MemoryAccounting=yes"):
+                self.assertIn(acct, worker)
             self.assertIn("TasksMax=1024", worker)
+            self.assertIn("RuntimeMaxSec=1200", worker)
 
-            # AVD with unlimited CPU omits CPUQuota completely and raises memory/tasks caps.
+            # AVD with unlimited CPU omits CPU and memory caps, enables cgroup accounting, and raises TasksMax.
             self.assertNotIn("CPUQuota=", avd_unlim)
             self.assertNotIn("CPUQuotaPeriodSec=", avd_unlim)
-            self.assertIn("MemoryHigh=32G", avd_unlim)
-            self.assertIn("MemoryMax=40G", avd_unlim)
+            self.assertNotIn("MemoryHigh=", avd_unlim)
+            self.assertNotIn("MemoryMax=", avd_unlim)
+            for acct in ("CPUAccounting=yes", "IOAccounting=yes", "MemoryAccounting=yes"):
+                self.assertIn(acct, avd_unlim)
             self.assertIn("TasksMax=1024", avd_unlim)
             self.assertIn("RuntimeMaxSec=2h", avd_unlim)
 
@@ -1169,8 +1175,20 @@ class DedicatedProfileTests(unittest.TestCase):
             self.assertIn("CPUQuotaPeriodSec=10ms", avd_cap)
             self.assertIn("MemoryHigh=9G", avd_cap)
             self.assertIn("MemoryMax=12G", avd_cap)
+            for acct in ("CPUAccounting=yes", "IOAccounting=yes", "MemoryAccounting=yes"):
+                self.assertIn(acct, avd_cap)
             self.assertIn("TasksMax=1024", avd_cap)
             self.assertIn("RuntimeMaxSec=2h", avd_cap)
+
+            # Explicit cpu=500 in dedicated mode stays capped at 500% / 24G (never unlimited).
+            avd_500 = client.unit("avd", 500)
+            self.assertIn("CPUQuota=500%", avd_500)
+            self.assertIn("CPUQuotaPeriodSec=10ms", avd_500)
+            self.assertIn("MemoryHigh=19G", avd_500)
+            self.assertIn("MemoryMax=24G", avd_500)
+            for acct in ("CPUAccounting=yes", "IOAccounting=yes", "MemoryAccounting=yes"):
+                self.assertIn(acct, avd_500)
+            self.assertIn("TasksMax=1024", avd_500)
 
         # Shared mode unit() refuses unlimited CPU as well.
         with self.assertRaisesRegex(ValueError, "dedicated"):
@@ -1403,7 +1421,7 @@ class DedicatedProfileTests(unittest.TestCase):
             group = root / "cgroup"
             group.mkdir()
             (group / "cpu.max").write_text("max 100000\n", encoding="utf-8")
-            (group / "memory.max").write_text("42949672960\n", encoding="utf-8")
+            (group / "memory.max").write_text("max\n", encoding="utf-8")
 
             with patch.multiple(
                 device, create=True, ROOT=root, GROUP=group, NAME="Hermes_a012bcde", SERIAL="emulator-5582",
@@ -1413,16 +1431,17 @@ class DedicatedProfileTests(unittest.TestCase):
                 self.assertEqual(
                     {
                         "ready": True, "name": "Hermes_a012bcde", "serial": "emulator-5582",
-                        "profile": "dedicated", "vcpu": 4, "avd_memory_mb": 2048,
-                        "visible_cpus": 16, "cpu_max": "max 100000", "memory_max": "42949672960",
+                        "profile": "dedicated", "guest_vcpu": 4, "guest_memory_mb": 2048,
+                        "host_visible_cpus": 16, "cgroup_cpu_max": "max 100000",
+                        "cgroup_memory_max": "max",
                     },
                     waited,
                 )
                 # Empty wait payload defaults to shared/2/1536 when no metadata file exists.
                 default_waited = device.destination("wait", {})
                 self.assertEqual("shared", default_waited["profile"])
-                self.assertEqual(2, default_waited["vcpu"])
-                self.assertEqual(1536, default_waited["avd_memory_mb"])
+                self.assertEqual(2, default_waited["guest_vcpu"])
+                self.assertEqual(1536, default_waited["guest_memory_mb"])
 
                 # Partial wait payload with custom cores fails closed under default shared profile.
                 with self.assertRaisesRegex(RuntimeError, "dedicated"):
@@ -1435,8 +1454,8 @@ class DedicatedProfileTests(unittest.TestCase):
                 )
                 persisted_waited = device.destination("wait", {})
                 self.assertEqual("dedicated", persisted_waited["profile"])
-                self.assertEqual(6, persisted_waited["vcpu"])
-                self.assertEqual(3072, persisted_waited["avd_memory_mb"])
+                self.assertEqual(6, persisted_waited["guest_vcpu"])
+                self.assertEqual(3072, persisted_waited["guest_memory_mb"])
 
                 (root / "installed.json").write_text(
                     device.json.dumps({"apks": ["a" * 64, "b" * 64]}), encoding="utf-8"
@@ -1456,18 +1475,23 @@ class DedicatedProfileTests(unittest.TestCase):
                         "night": "no", "timeout": 60,
                     })
                 self.assertEqual("dedicated", report["profile"])
-                self.assertEqual(6, report["vcpu"])
-                self.assertEqual(3072, report["avd_memory_mb"])
-                self.assertEqual(16, report["visible_cpus"])
-                self.assertEqual("max 100000", report["cpu_max"])
-                self.assertEqual("42949672960", report["memory_max"])
+                self.assertEqual(6, report["guest_vcpu"])
+                self.assertEqual(3072, report["guest_memory_mb"])
+                self.assertEqual(16, report["host_visible_cpus"])
+                self.assertEqual("max 100000", report["cgroup_cpu_max"])
+                self.assertEqual("max", report["cgroup_memory_max"])
+                self.assertNotIn("vcpu", report)
+                self.assertNotIn("avd_memory_mb", report)
+                self.assertNotIn("visible_cpus", report)
+                self.assertNotIn("cpu_max", report)
+                self.assertNotIn("memory_max", report)
 
                 # Missing cgroup files report None instead of crashing.
                 (group / "cpu.max").unlink()
                 (group / "memory.max").unlink()
                 eff = device.effective_resources("dedicated", 4, 2048)
-                self.assertIsNone(eff["cpu_max"])
-                self.assertIsNone(eff["memory_max"])
+                self.assertIsNone(eff["cgroup_cpu_max"])
+                self.assertIsNone(eff["cgroup_memory_max"])
 
     def test_call_streams_large_scripts_via_bash_es_stdin(self):
         client = self.make_client(profile="dedicated", storage="project", sudo=True)
@@ -1503,6 +1527,204 @@ class DedicatedProfileTests(unittest.TestCase):
         with patch.object(lab, "source", return_value=""):
             client.start("unlimited", "swangle", 4, 2048)
         self.assertIn("</dev/null sudo -n systemd-run ", client.call.call_args.args[0])
+
+    def test_probe_handles_missing_io_stat_and_throttle_counters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "cgroup"
+            group.mkdir()
+            (group / "memory.current").write_text("104857600\n", encoding="utf-8")
+            (group / "memory.swap.current").write_text("0\n", encoding="utf-8")
+            (group / "cpu.stat").write_text("usage_usec 1000000\n", encoding="utf-8")
+
+            real_path = Path
+            stat_line = "cpu  100 0 100 1000 50 0 0 0\n"
+            mem_text = "MemAvailable: 33554432 kB\n"
+            vm_text = "pswpin 0\npswpout 0\n"
+
+            class FakeProbePath:
+                def __init__(self, value):
+                    self._p = real_path(value)
+                    self._s = str(value).replace("\\", "/")
+
+                def __fspath__(self):
+                    return str(self._p)
+
+                def __truediv__(self, other):
+                    return FakeProbePath(self._s.rstrip("/") + "/" + str(other).lstrip("/"))
+
+                def is_file(self):
+                    return self._p.is_file()
+
+                def read_text(self):
+                    if self._s == "/proc/stat":
+                        return stat_line
+                    if self._s == "/proc/meminfo":
+                        return mem_text
+                    if self._s == "/proc/vmstat":
+                        return vm_text
+                    return self._p.read_text()
+
+            psi = self.psi_sample()
+            with patch.multiple(
+                device, create=True, GROUP=group, Path=FakeProbePath,
+                read_psi_sources=Mock(return_value=psi),
+            ), patch.object(device.os, "sysconf", return_value=4096, create=True), \
+                 patch.object(device.os, "getloadavg", return_value=(1.0, 1.0, 1.0), create=True):
+                before = device.probe()
+                after = {**before, "time": before["time"] + 5.0, "usage_usec": before["usage_usec"] + 500000}
+            self.assertEqual({}, before["disks"])
+            row = device.interval(before, after)
+            self.assertIsNone(row["disk_busy"])
+            self.assertEqual(0, row["throttled_periods"])
+            self.assertEqual(0, row["periods"])
+            self.assertEqual(0.0, row["throttled_thread_seconds"])
+
+    def test_stop_handles_failed_or_inactive_avd_with_zero_main_pid(self):
+        client = self.make_client(profile="dedicated", storage="project", sudo=True)
+        for active_state in ("failed", "inactive"):
+            with self.subTest(active_state=active_state):
+                unit_rows = "\n".join([
+                    "AnchorPID=212",
+                    f"ActiveState={active_state}",
+                    "MainPID=0",
+                    "InvocationID=00000000000000000000000000000000",
+                    f"Id={client.avd}",
+                    "Transient=yes",
+                    "DynamicUser=yes",
+                    f"User={client.name}",
+                    f"ControlGroup=/system.slice/{client.avd}",
+                    f"BindsTo={client.anchor}",
+                    "NetworkNamespacePath=/proc/212/ns/net",
+                    "KillMode=control-group",
+                    "Restart=no",
+                ])
+                client.call = Mock(side_effect=[unit_rows, ""])
+                client.worker = Mock()
+                self.assertEqual({"lab": client.name, "stopped": True}, client.stop())
+                client.worker.assert_not_called()
+                self.assertEqual(2, client.call.call_count)
+                self.assertIn("ActiveState,", client.call.call_args_list[0].args[0])
+                wait_script = client.call.call_args_list[1].args[0]
+                self.assert_sudo_scoping(wait_script)
+                self.assertIn(f"test ! -d /sys/fs/cgroup/system.slice/{client.avd}", wait_script)
+
+        # Unknown ActiveState still fails closed.
+        bad_rows = "\n".join([
+            "AnchorPID=212",
+            "ActiveState=reloading",
+            "MainPID=0",
+            "InvocationID=00000000000000000000000000000000",
+            f"Id={client.avd}",
+            "Transient=yes",
+            "DynamicUser=yes",
+            f"User={client.name}",
+            f"ControlGroup=/system.slice/{client.avd}",
+            f"BindsTo={client.anchor}",
+            "NetworkNamespacePath=/proc/212/ns/net",
+            "KillMode=control-group",
+            "Restart=no",
+        ])
+        client.call = Mock(return_value=bad_rows)
+        client.worker = Mock()
+        with self.assertRaisesRegex(ValueError, "unverified emulator unit"):
+            client.stop()
+        client.worker.assert_not_called()
+
+    def test_metadata_and_config_symlinks_and_temp_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            meta = root / ".hermes-avd-resources.json"
+
+            # Non-dict JSON fails closed.
+            meta.write_text('["dedicated", 4, 2048]\n', encoding="utf-8")
+            with patch.multiple(device, create=True, ROOT=root):
+                with self.assertRaisesRegex(RuntimeError, "invalid AVD resource metadata"):
+                    device._load_avd_resources()
+
+            # Symlinked metadata fails closed without reading target.
+            fake_meta = Mock()
+            fake_meta.is_symlink.return_value = True
+            fake_root = Mock()
+            fake_root.__truediv__ = Mock(return_value=fake_meta)
+            with patch.multiple(device, create=True, ROOT=fake_root):
+                with self.assertRaisesRegex(RuntimeError, "linked AVD resource metadata"):
+                    device._load_avd_resources()
+
+            # Symlinked config.ini fails closed in both update_avd_resources() and supervise().
+            avd_dir = root / "avd" / "Hermes_a012bcde.avd"
+            avd_dir.mkdir(parents=True)
+            cfg = avd_dir / "config.ini"
+            cfg.write_text("AvdId=Hermes_a012bcde\n", encoding="utf-8")
+
+            fake_cfg = Mock()
+            fake_cfg.is_symlink.return_value = True
+            fake_cfg.is_file.return_value = False
+            with patch.object(device, "Path") as mock_path:
+                mock_path.return_value.__truediv__.return_value = fake_cfg
+                with self.assertRaisesRegex(RuntimeError, "missing or linked AVD config"):
+                    device.update_avd_resources(avd_dir, 4, 2048)
+
+            real_path = Path
+
+            class SymlinkConfigPath:
+                def __init__(self, value):
+                    self._p = real_path(value)
+                    self._s = str(value).replace("\\", "/")
+
+                def __fspath__(self):
+                    return str(self._p)
+
+                def __truediv__(self, other):
+                    return SymlinkConfigPath(self._s.rstrip("/") + "/" + str(other).lstrip("/"))
+
+                def is_symlink(self):
+                    return self._s.endswith("/config.ini")
+
+                def is_file(self):
+                    return False
+
+                def unlink(self, missing_ok=False):
+                    self._p.unlink(missing_ok=missing_ok)
+
+            with patch.multiple(
+                device, create=True, ROOT=SymlinkConfigPath(root),
+                INSTANCE=root / ".hermes-avd-instance", NAME="Hermes_a012bcde",
+                command=Mock(side_effect=["Hermes_a012bcde", ""]),
+                Path=SymlinkConfigPath,
+            ), patch.dict(device.os.environ, {"INVOCATION_ID": "a" * 32}):
+                with self.assertRaisesRegex(RuntimeError, "missing or linked AVD config"):
+                    device.supervise(5582, 5072, "swiftshader", "dedicated", 4, 2048)
+
+            # Failed os.replace cleans up temp file in update_avd_resources().
+            with patch.object(device.os, "replace", side_effect=OSError("replace failed")):
+                with self.assertRaises(OSError):
+                    device.update_avd_resources(avd_dir, 4, 2048)
+            self.assertEqual(["config.ini"], sorted(p.name for p in avd_dir.iterdir()))
+
+            # Failed os.replace cleans up meta temp file in supervise().
+            real_replace = device.os.replace
+            calls = []
+
+            def fail_second_replace(src, dst):
+                calls.append(dst)
+                if len(calls) == 2:
+                    raise OSError("meta replace failed")
+                return real_replace(src, dst)
+
+            meta.unlink(missing_ok=True)
+            with patch.multiple(
+                device, create=True, ROOT=root, INSTANCE=root / ".hermes-avd-instance",
+                NAME="Hermes_a012bcde",
+                command=Mock(side_effect=["Hermes_a012bcde", ""]),
+            ), patch.dict(device.os.environ, {"INVOCATION_ID": "a" * 32}), \
+                 patch.object(device.os, "replace", side_effect=fail_second_replace):
+                with self.assertRaises(OSError):
+                    device.supervise(5582, 5072, "swiftshader", "dedicated", 4, 2048)
+            self.assertEqual(
+                [".hermes-avd-instance", "avd"],
+                sorted(p.name for p in root.iterdir()),
+            )
 
 
 if __name__ == "__main__":
