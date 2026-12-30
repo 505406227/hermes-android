@@ -2727,17 +2727,201 @@ class LoopbackColdStartTests(unittest.TestCase):
                 code, _, _ = self._https_request(server.port, "GET", "/api/unknown", ssl_ctx, token=token)
                 self.assertEqual(404, code)
 
-                # Snapshot must never leak bearer tokens or query strings.
+                # Snapshot must never leak bearer tokens or raw query strings,
+                # and must record sanitized allowlisted query params and timing invariants.
                 snapshot = server.requests_snapshot()
                 serialized = json.dumps(snapshot)
                 self.assertNotIn(token, serialized)
                 self.assertNotIn("Authorization", serialized)
                 self.assertNotIn("offset=", serialized)
+                for entry in snapshot:
+                    self.assertGreaterEqual(entry["started_ms"], 0.0)
+                    self.assertLessEqual(entry["started_ms"], entry["elapsed_ms"])
+                    self.assertGreaterEqual(entry["duration_ms"], 0.0)
+                    self.assertIsInstance(entry["query"], dict)
+                prof_sess_entry = next(
+                    e for e in snapshot if e["path"] == "/api/profiles/sessions" and e["status"] == 200
+                )
+                self.assertEqual({"limit": "100", "offset": "0"}, prof_sess_entry["query"])
+                sessions_entry = next(
+                    e for e in snapshot if e["path"] == "/api/sessions" and e["status"] == 200
+                )
+                self.assertEqual({"limit": "40", "offset": "0", "profile": "default"}, sessions_entry["query"])
 
                 # mark_run_start resets recorded state cleanly.
                 server.mark_run_start()
                 self.assertIsNone(server.gateway_ready_ms())
                 self.assertEqual([], server.requests_snapshot())
+            finally:
+                server.stop()
+
+    def test_loopback_query_sanitization_and_timing_invariants(self):
+        self.assertEqual(
+            frozenset({"days", "profile", "limit", "offset"}),
+            device.LOOPBACK_SAFE_QUERY_KEYS,
+        )
+        self.assertEqual({}, device._sanitize_loopback_query(None))
+        self.assertEqual({}, device._sanitize_loopback_query({}))
+        self.assertEqual({}, device._sanitize_loopback_query("not-a-dict"))
+        long_val = "  " + ("x" * 80) + "  "
+        sanitized = device._sanitize_loopback_query({
+            "offset": ["0"],
+            "limit": ["", "   ", 123, "40"],
+            "profile": ["p1", "", "p2", "p3", "p4", "p5", "p6"],
+            "days": [long_val],
+            "token": ["secret-token"],
+            "api_key": ["sk-secret"],
+            "password": ["pw-secret"],
+            "code": ["oauth-code"],
+            "secret": ["top-secret"],
+            "authorization": ["Bearer xyz"],
+            "DAYS": ["30"],
+            "Token": ["cap-token"],
+            "bad_container": "not-a-list",
+            123: ["numeric-key"],
+        })
+        self.assertEqual(
+            ["days", "limit", "offset", "profile"],
+            list(sanitized.keys()),
+        )
+        self.assertEqual("x" * 64, sanitized["days"])
+        self.assertEqual("40", sanitized["limit"])
+        self.assertEqual("0", sanitized["offset"])
+        self.assertEqual(["p1", "p2", "p3", "p4"], sanitized["profile"])
+        self.assertEqual({}, device._sanitize_loopback_query({"profile": ["   ", ""], "days": [None]}))
+
+        token = "ephemeral_loopback_token_for_query_test_987654"
+        secrets_in_query = {
+            "token": "tok_must_not_leak",
+            "api_key": "ak_must_not_leak",
+            "password": "pw_must_not_leak",
+            "code": "cd_must_not_leak",
+            "secret": "sec_must_not_leak",
+            "authorization": "Bearer_must_not_leak",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            cert_path, key_path = self._create_loopback_cert(directory)
+            ssl_ctx = ssl.create_default_context(cafile=str(cert_path))
+            server = device.LoopbackGatewayServer(cert_path, key_path, token)
+            server.start()
+            try:
+                server.mark_run_start()
+
+                unsafe_qs = "&".join(f"{k}={v}" for k, v in secrets_in_query.items())
+                code, _, _ = self._https_request(
+                    server.port,
+                    "GET",
+                    f"/api/sessions?days=7&profile=default&limit=40&offset=0&{unsafe_qs}",
+                    ssl_ctx,
+                    token=token,
+                )
+                self.assertEqual(200, code)
+
+                code, _, _ = self._https_request(
+                    server.port,
+                    "GET",
+                    f"/api/status?profile=a&profile=b&profile=c&profile=d&profile=e&profile=f&days={'9' * 75}&{unsafe_qs}",
+                    ssl_ctx,
+                )
+                self.assertEqual(200, code)
+
+                code, _, _ = self._https_request(
+                    server.port,
+                    "POST",
+                    f"/api/profiles?profile=ops&days=14&{unsafe_qs}",
+                    ssl_ctx,
+                    token=token,
+                )
+                self.assertEqual(405, code)
+
+                live_snapshot = server.requests_snapshot()
+                live_serialized = json.dumps(live_snapshot)
+                self.assertNotIn(token, live_serialized)
+                for key, val in secrets_in_query.items():
+                    self.assertNotIn(key, live_serialized)
+                    self.assertNotIn(val, live_serialized)
+
+                self.assertEqual(3, len(live_snapshot))
+                self.assertEqual(
+                    {"days": "7", "limit": "40", "offset": "0", "profile": "default"},
+                    live_snapshot[0]["query"],
+                )
+                self.assertEqual(
+                    {"days": "9" * 64, "profile": ["a", "b", "c", "d"]},
+                    live_snapshot[1]["query"],
+                )
+                self.assertEqual("POST", live_snapshot[2]["method"])
+                self.assertEqual(405, live_snapshot[2]["status"])
+                self.assertEqual({"days": "14", "profile": "ops"}, live_snapshot[2]["query"])
+
+                # Snapshot returns defensive copy of query lists.
+                live_snapshot[1]["query"]["profile"].append("mutated")
+                self.assertEqual(["a", "b", "c", "d"], server.requests_snapshot()[1]["query"]["profile"])
+
+                for entry in live_snapshot:
+                    self.assertGreaterEqual(entry["started_ms"], 0.0)
+                    self.assertLessEqual(entry["started_ms"], entry["elapsed_ms"])
+                    self.assertGreaterEqual(entry["duration_ms"], 0.0)
+
+                # Default started_ts=None and rounding/boundary guards on _record.
+                with patch.object(device.time, "monotonic", return_value=100.0):
+                    server.mark_run_start()
+                with patch.object(device.time, "monotonic", return_value=100.025):
+                    server._record("GET", "/api/status", 200, False)
+                with patch.object(device.time, "monotonic", return_value=100.050):
+                    server._record(
+                        "GET",
+                        "/api/status",
+                        200,
+                        False,
+                        query={"days": ["2"]},
+                        started_ts=100.010,
+                    )
+                with patch.object(device.time, "monotonic", return_value=100.050004):
+                    server._record(
+                        "GET",
+                        "/api/status",
+                        200,
+                        False,
+                        query={"days": ["1"]},
+                        started_ts=100.0500049,
+                    )
+                with patch.object(device.time, "monotonic", return_value=100.060):
+                    server._record(
+                        "GET",
+                        "/api/status",
+                        200,
+                        False,
+                        query={"limit": ["5"]},
+                        started_ts=99.900,
+                    )
+
+                unit_snapshot = server.requests_snapshot()
+                self.assertEqual(4, len(unit_snapshot))
+                self.assertEqual(25.0, unit_snapshot[0]["started_ms"])
+                self.assertEqual(25.0, unit_snapshot[0]["elapsed_ms"])
+                self.assertEqual(0.0, unit_snapshot[0]["duration_ms"])
+                self.assertEqual({}, unit_snapshot[0]["query"])
+
+                self.assertEqual(10.0, unit_snapshot[1]["started_ms"])
+                self.assertEqual(50.0, unit_snapshot[1]["elapsed_ms"])
+                self.assertEqual(40.0, unit_snapshot[1]["duration_ms"])
+                self.assertEqual({"days": "2"}, unit_snapshot[1]["query"])
+
+                self.assertEqual(50.0, unit_snapshot[2]["started_ms"])
+                self.assertEqual(50.0, unit_snapshot[2]["elapsed_ms"])
+                self.assertEqual(0.0, unit_snapshot[2]["duration_ms"])
+                self.assertEqual({"days": "1"}, unit_snapshot[2]["query"])
+
+                self.assertEqual(0.0, unit_snapshot[3]["started_ms"])
+                self.assertEqual(60.0, unit_snapshot[3]["elapsed_ms"])
+                self.assertEqual(160.0, unit_snapshot[3]["duration_ms"])
+                self.assertEqual({"limit": "5"}, unit_snapshot[3]["query"])
+
+                for entry in unit_snapshot:
+                    self.assertGreaterEqual(entry["started_ms"], 0.0)
+                    self.assertLessEqual(entry["started_ms"], entry["elapsed_ms"])
+                    self.assertGreaterEqual(entry["duration_ms"], 0.0)
             finally:
                 server.stop()
 

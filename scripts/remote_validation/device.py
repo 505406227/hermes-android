@@ -40,6 +40,7 @@ LOOPBACK_PROFILE = "default"
 LOOPBACK_SESSION_ID = "sess-coldstart-loopback"
 LOOPBACK_CACHED_REPLY = "cached-loopback-reply"
 LOOPBACK_REQUIRED_PATHS = frozenset({"/api/auth/me", "/api/profiles", "/api/profiles/active"})
+LOOPBACK_SAFE_QUERY_KEYS = frozenset({"days", "profile", "limit", "offset"})
 MAX_LOOPBACK_CERT_BYTES = 8192
 COLD_START_UI_XML = "/data/local/tmp/cold_ui.xml"
 COLD_START_PROBE_TEXT = "perf-probe"
@@ -1014,6 +1015,30 @@ class _LoopbackThreadingHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+def _sanitize_loopback_query(query):
+    if not isinstance(query, dict):
+        return {}
+    sanitized = {}
+    for key in sorted(k for k in query if isinstance(k, str) and k in LOOPBACK_SAFE_QUERY_KEYS):
+        raw_values = query[key]
+        if not isinstance(raw_values, (list, tuple)):
+            continue
+        cleaned = []
+        for raw in raw_values:
+            if not isinstance(raw, str):
+                continue
+            val = raw.strip()[:64]
+            if not val:
+                continue
+            cleaned.append(val)
+            if len(cleaned) == 4:
+                break
+        if not cleaned:
+            continue
+        sanitized[key] = cleaned[0] if len(cleaned) == 1 else cleaned
+    return sanitized
+
+
 def _parse_non_negative_int_param(query, key, default, maximum=10_000):
     raw_values = query.get(key)
     if not raw_values:
@@ -1082,18 +1107,22 @@ class LoopbackGatewayServer:
                 }
 
             def _reject_method(self):
-                path = urlsplit(self.path).path
-                owner._record(self.command, path, 405, False)
+                started_ts = time.monotonic()
+                parts = urlsplit(self.path)
+                path = parts.path
+                query = parse_qs(parts.query, keep_blank_values=False)
+                owner._record(self.command, path, 405, False, query=query, started_ts=started_ts)
                 self._send_json(405, {"error": "method_not_allowed"}, [("Allow", "GET")])
 
             def do_GET(self):
+                started_ts = time.monotonic()
                 parts = urlsplit(self.path)
                 path = parts.path
                 query = parse_qs(parts.query, keep_blank_values=False)
                 authenticated = self._is_authenticated()
 
                 if path == "/api/status":
-                    owner._record("GET", path, 200, authenticated)
+                    owner._record("GET", path, 200, authenticated, query=query, started_ts=started_ts)
                     self._send_json(
                         200,
                         {
@@ -1107,7 +1136,7 @@ class LoopbackGatewayServer:
                     return
 
                 if path == "/api/auth/providers":
-                    owner._record("GET", path, 200, authenticated)
+                    owner._record("GET", path, 200, authenticated, query=query, started_ts=started_ts)
                     self._send_json(
                         200,
                         {
@@ -1124,12 +1153,12 @@ class LoopbackGatewayServer:
                     return
 
                 if not authenticated:
-                    owner._record("GET", path, 403, False)
+                    owner._record("GET", path, 403, False, query=query, started_ts=started_ts)
                     self._send_json(403, {"error": "forbidden"})
                     return
 
                 if path == "/api/auth/me":
-                    owner._record("GET", path, 200, True)
+                    owner._record("GET", path, 200, True, query=query, started_ts=started_ts)
                     self._send_json(
                         200,
                         {
@@ -1143,7 +1172,7 @@ class LoopbackGatewayServer:
                     return
 
                 if path == "/api/profiles":
-                    owner._record("GET", path, 200, True)
+                    owner._record("GET", path, 200, True, query=query, started_ts=started_ts)
                     self._send_json(
                         200,
                         {
@@ -1162,7 +1191,7 @@ class LoopbackGatewayServer:
                     return
 
                 if path == "/api/profiles/active":
-                    owner._record("GET", path, 200, True)
+                    owner._record("GET", path, 200, True, query=query, started_ts=started_ts)
                     self._send_json(200, {"active": LOOPBACK_PROFILE, "current": LOOPBACK_PROFILE})
                     return
 
@@ -1170,11 +1199,11 @@ class LoopbackGatewayServer:
                     offset = _parse_non_negative_int_param(query, "offset", 0)
                     limit = _parse_non_negative_int_param(query, "limit", 100)
                     if offset is None or limit is None or limit == 0:
-                        owner._record("GET", path, 400, True)
+                        owner._record("GET", path, 400, True, query=query, started_ts=started_ts)
                         self._send_json(400, {"error": "invalid_query"})
                         return
                     rows = [self._synthetic_session_row()] if offset == 0 else []
-                    owner._record("GET", path, 200, True)
+                    owner._record("GET", path, 200, True, query=query, started_ts=started_ts)
                     self._send_json(
                         200,
                         {
@@ -1192,11 +1221,11 @@ class LoopbackGatewayServer:
                     offset = _parse_non_negative_int_param(query, "offset", 0)
                     limit = _parse_non_negative_int_param(query, "limit", 40)
                     if offset is None or limit is None or limit == 0:
-                        owner._record("GET", path, 400, True)
+                        owner._record("GET", path, 400, True, query=query, started_ts=started_ts)
                         self._send_json(400, {"error": "invalid_query"})
                         return
                     rows = [self._synthetic_session_row()] if offset == 0 else []
-                    owner._record("GET", path, 200, True)
+                    owner._record("GET", path, 200, True, query=query, started_ts=started_ts)
                     self._send_json(
                         200,
                         {
@@ -1213,7 +1242,7 @@ class LoopbackGatewayServer:
                     offset = _parse_non_negative_int_param(query, "offset", 0)
                     limit = _parse_non_negative_int_param(query, "limit", 40)
                     if offset is None or limit is None or limit == 0:
-                        owner._record("GET", path, 400, True)
+                        owner._record("GET", path, 400, True, query=query, started_ts=started_ts)
                         self._send_json(400, {"error": "invalid_query"})
                         return
                     rows = (
@@ -1221,7 +1250,7 @@ class LoopbackGatewayServer:
                         if offset == 0 and profile == LOOPBACK_PROFILE
                         else []
                     )
-                    owner._record("GET", path, 200, True)
+                    owner._record("GET", path, 200, True, query=query, started_ts=started_ts)
                     self._send_json(
                         200,
                         {
@@ -1239,7 +1268,7 @@ class LoopbackGatewayServer:
                     )
                     return
 
-                owner._record("GET", path, 404, True)
+                owner._record("GET", path, 404, True, query=query, started_ts=started_ts)
                 self._send_json(404, {"error": "not_found"})
 
             do_POST = _reject_method
@@ -1263,15 +1292,22 @@ class LoopbackGatewayServer:
         self.port = server.server_address[1]
         require(1024 <= self.port <= 65535, f"unexpected loopback server port: {self.port}")
 
-    def _record(self, method, path, status, authenticated):
+    def _record(self, method, path, status, authenticated, query=None, started_ts=None):
         ts = time.monotonic()
+        raw_start = ts if started_ts is None else started_ts
         with self._lock:
+            elapsed_ms = round(max(0.0, (ts - self._run_t0) * 1000.0), 2)
+            started_ms = min(elapsed_ms, round(max(0.0, (raw_start - self._run_t0) * 1000.0), 2))
+            duration_ms = round(max(0.0, (ts - raw_start) * 1000.0), 2)
             self._requests.append({
                 "method": method,
                 "path": path,
                 "status": status,
                 "authenticated": bool(authenticated),
-                "elapsed_ms": round((ts - self._run_t0) * 1000.0, 2),
+                "elapsed_ms": elapsed_ms,
+                "started_ms": started_ms,
+                "duration_ms": duration_ms,
+                "query": _sanitize_loopback_query(query),
             })
             if (
                 method == "GET"
@@ -1302,7 +1338,16 @@ class LoopbackGatewayServer:
 
     def requests_snapshot(self):
         with self._lock:
-            return [dict(item) for item in self._requests]
+            return [
+                {
+                    **item,
+                    "query": {
+                        k: list(v) if isinstance(v, list) else v
+                        for k, v in item["query"].items()
+                    },
+                }
+                for item in self._requests
+            ]
 
     def start(self):
         if self._thread is not None:
