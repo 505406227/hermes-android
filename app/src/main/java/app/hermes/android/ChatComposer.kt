@@ -99,6 +99,7 @@ import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesMotionTokens
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
+import java.net.URI
 import java.util.Locale
 
 private const val PREVENT_SECOND_SEND_MS = 500L
@@ -115,14 +116,44 @@ internal fun shouldShowBotMentionOverlay(
     return filterBotMentionCandidates(match.query, candidates).isNotEmpty()
 }
 
+internal fun sanitizeGuideOriginLabel(originUrl: String?): String? {
+    val value = originUrl?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    if (value.any(Char::isISOControl) || '\\' in value || value.any(Char::isWhitespace)) return null
+    val candidate = if ("://" in value) value else "https://" + value.removePrefix("//")
+    val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    if (scheme !in setOf("http", "https", "ws", "wss")) return null
+    val rawHost = uri.host?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val host = if (':' in rawHost && !rawHost.startsWith('[')) "[$rawHost]" else rawHost
+    val normalizedHost = host.lowercase(Locale.ROOT)
+    val defaultPort = if (scheme == "https" || scheme == "wss") 443 else 80
+    val port = if (uri.port > 0 && uri.port != defaultPort) ":${uri.port}" else ""
+    return normalizedHost + port
+}
+
 internal fun resolvePausedBarScopeLabel(
     guideProfile: String?,
     guideDisplayName: String?,
     currentChatProfile: String?,
+    guideAccountIdentity: String? = null,
+    currentAccountIdentity: String? = null,
+    guideOriginLabel: String? = null,
 ): String? {
     val label = guideDisplayName?.trim()?.takeIf(String::isNotEmpty) ?: return null
     val targetProfile = guideProfile?.trim()?.takeIf(String::isNotEmpty) ?: return null
     val chatProfile = currentChatProfile?.trim()?.takeIf(String::isNotEmpty)
+    val guideAccount = guideAccountIdentity?.trim()?.takeIf(String::isNotEmpty)
+    val currentAccount = currentAccountIdentity?.trim()?.takeIf(String::isNotEmpty)
+    val origin = guideOriginLabel?.trim()?.takeIf(String::isNotEmpty)
+    val accountDiffers =
+        if (guideAccount != null || currentAccount != null) {
+            guideAccount != currentAccount
+        } else {
+            false
+        }
+    if (accountDiffers) {
+        return if (origin != null) "$label · $origin" else label
+    }
     return label.takeIf { chatProfile != targetProfile }
 }
 
@@ -210,6 +241,7 @@ internal fun ChatComposer(
     onResumeGoal: (() -> Unit)? = null,
     onDismissGoal: (() -> Unit)? = null,
     promptMorph: ComposerPromptMorph? = null,
+    phoneAssistAccountIdentity: String? = null,
 ) {
     if (!allowDraft) return
     val edit = session.composerEditor.text
@@ -922,18 +954,29 @@ internal fun ChatComposer(
 
             val assistService = PhoneAssistService.active
             val guideToken = assistService?.activeGuideToken
+            val pauseEpoch = assistService?.guidePauseEpoch
             if (assistService != null && assistService.guiding && assistService.guidePaused && guideToken != null) {
                 val guideSource = assistService.activeGuideSource
+                val guideApi = guideSource?.account?.api
+                val guideOriginLabel =
+                    when {
+                        guideApi == null -> null
+                        guideApi.phone != null -> hermesString(AppStringKey.TOP_THIS_PHONE)
+                        else -> sanitizeGuideOriginLabel(guideApi.origin.toString())
+                    }
                 val scopeLabel =
                     resolvePausedBarScopeLabel(
                         guideProfile = guideSource?.profile,
                         guideDisplayName = guideSource?.displayName,
                         currentChatProfile = session.botProfile,
+                        guideAccountIdentity = guideSource?.account?.storage?.identity,
+                        currentAccountIdentity = phoneAssistAccountIdentity,
+                        guideOriginLabel = guideOriginLabel,
                     )
                 ComposerPhoneControlPausedBar(
                     reason = assistService.guidePauseReason ?: GuidePauseReason.Manual,
                     scopeLabel = scopeLabel,
-                    onResume = { assistService.resumeGuide(guideToken) },
+                    onResume = { assistService.resumeGuide(guideToken, pauseEpoch) },
                     onStop = { assistService.finishSession(guideToken) },
                 )
             }

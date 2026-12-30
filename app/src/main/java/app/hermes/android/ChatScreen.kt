@@ -2166,6 +2166,7 @@ internal fun ChatScreen(
                     onResumeGoal = onResumeGoal,
                     onDismissGoal = onDismissGoal,
                     promptMorph = activePromptMorph,
+                    phoneAssistAccountIdentity = phoneAssistAccount?.storage?.identity ?: toolAccount?.storage?.identity,
                 )
             }
         } else {

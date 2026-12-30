@@ -573,7 +573,7 @@ internal fun computeTouchYieldEventTypes(
 internal class TouchYieldSentinelOverlay(
     private val service: AccessibilityService,
     private val windowManagerProvider: () -> WindowManager?,
-    private val onOutsideTouch: (downTimeMs: Long, eventTimeMs: Long) -> Unit,
+    private val onOutsideTouch: () -> Unit,
 ) {
     private var sentinelView: View? = null
     private var attachedManager: WindowManager? = null
@@ -618,7 +618,7 @@ internal class TouchYieldSentinelOverlay(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 setOnTouchListener { _, event ->
                     if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                        onOutsideTouch(event.downTime, event.eventTime)
+                        onOutsideTouch()
                     }
                     false
                 }

@@ -11,7 +11,6 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -21,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.concurrent.ConcurrentHashMap
@@ -84,11 +84,17 @@ internal fun matchesGuideToken(
     expectedToken: Any?,
 ): Boolean = expectedToken == null || currentToken === expectedToken
 
-internal fun isPreResumeOutsideTouch(
-    downTimeMs: Long,
-    eventTimeMs: Long,
-    resumedAtMs: Long,
-): Boolean = resumedAtMs > 0L && (downTimeMs <= resumedAtMs || eventTimeMs <= resumedAtMs)
+internal fun matchesGuidePauseTicket(
+    currentToken: Any?,
+    currentPaused: Boolean,
+    currentPauseEpoch: Long,
+    expectedToken: Any?,
+    expectedPauseEpoch: Long?,
+): Boolean {
+    if (expectedToken != null && currentToken !== expectedToken) return false
+    if (expectedPauseEpoch != null && (!currentPaused || currentPauseEpoch != expectedPauseEpoch)) return false
+    return true
+}
 
 internal fun PhoneAssistPolicy.taskDuration(grant: GuideGrant?): Long? =
     if (grant == null) effectiveDuration(MANUAL_ASSIST_DURATION_MS) else null
@@ -396,6 +402,9 @@ class PhoneAssistService : AccessibilityService() {
     internal val guiding: Boolean get() = task?.grant != null
     internal val activeGuideToken: Any? get() = task?.client
     internal val activeGuideSource: GuideSource? get() = task?.client?.source
+    private var nextPauseEpoch = 0L
+    internal var guidePauseEpoch by mutableLongStateOf(0L)
+        private set
     internal var guidePaused by mutableStateOf(false)
         private set
     internal var guidePauseReason by mutableStateOf<GuidePauseReason?>(null)
@@ -408,10 +417,9 @@ class PhoneAssistService : AccessibilityService() {
         TouchYieldSentinelOverlay(
             service = this,
             windowManagerProvider = { getSystemService(WindowManager::class.java) ?: visualWindows },
-            onOutsideTouch = { downTimeMs, eventTimeMs -> onSentinelOutsideTouch(downTimeMs, eventTimeMs) },
+            onOutsideTouch = { touchYield.onOutsideTouch() },
         )
     }
-    private var resumeRequestedAtUptimeMs = 0L
     private var resumeClickGraceUntilMs = 0L
     private var overlay: PhoneAssistOverlay? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -666,63 +674,43 @@ class PhoneAssistService : AccessibilityService() {
         return page
     }
 
-    internal fun resumeGuide(): Boolean = resumeGuide(expectedToken = null)
+    internal fun resumeGuide(): Boolean = resumeGuide(expectedToken = null, expectedPauseEpoch = null)
 
-    internal fun resumeGuide(expectedToken: Any?): Boolean {
+    internal fun resumeGuide(
+        expectedToken: Any?,
+        expectedPauseEpoch: Long? = null,
+    ): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val client = task?.client
-        val tokenMatch = client != null && matchesGuideToken(client, expectedToken)
-        if (client == null || !matchesGuideToken(client, expectedToken) || !guidePaused) {
-            Log.i(
-                CAPTURE_LOG_TAG,
-                "resume_guide tokenMatch=$tokenMatch result=false paused=$guidePaused " +
-                    "standby=${touchYield.isStandby} monitor=${touchYield.isMonitorEnabled} " +
-                    "reason=${guidePauseReason?.wireName ?: "none"}",
+        val client = task?.client ?: return false
+        val matchesTicket =
+            matchesGuidePauseTicket(
+                currentToken = client,
+                currentPaused = guidePaused,
+                currentPauseEpoch = guidePauseEpoch,
+                expectedToken = expectedToken,
+                expectedPauseEpoch = expectedPauseEpoch,
             )
-            return false
-        }
-        val now = SystemClock.uptimeMillis()
-        // Ignore only trailing semantic Click events of the user's own Resume tap in Hermes/SystemUI,
-        // and any ACTION_OUTSIDE event that did not begin strictly after this resume request.
-        resumeRequestedAtUptimeMs = now
-        resumeClickGraceUntilMs = now + RESUME_UI_CLICK_GRACE_MS
+        if (!guidePaused || !matchesTicket) return false
+        // Ignore only trailing semantic Click events of the user's own Resume tap in Hermes/SystemUI.
+        resumeClickGraceUntilMs = SystemClock.uptimeMillis() + RESUME_UI_CLICK_GRACE_MS
         val resumed = client.resumeFromUser()
         if (!resumed) {
-            resumeRequestedAtUptimeMs = 0L
             resumeClickGraceUntilMs = 0L
         }
-        Log.i(
-            CAPTURE_LOG_TAG,
-            "resume_guide tokenMatch=true result=$resumed paused=$guidePaused " +
-                "standby=${touchYield.isStandby} monitor=${touchYield.isMonitorEnabled} " +
-                "reason=${guidePauseReason?.wireName ?: "none"}",
-        )
         return resumed
     }
 
-    private fun onSentinelOutsideTouch(
-        downTimeMs: Long,
-        eventTimeMs: Long,
-    ) {
-        val resumedAt = resumeRequestedAtUptimeMs
-        val ignored = isPreResumeOutsideTouch(downTimeMs, eventTimeMs, resumedAt)
-        if (!ignored) {
-            touchYield.onOutsideTouch()
-        }
-        val delta = if (resumedAt > 0L) "${downTimeMs - resumedAt}/${eventTimeMs - resumedAt}" else "n/a"
-        Log.i(
-            CAPTURE_LOG_TAG,
-            "touch_yield_outside ignored=$ignored deltaMs=$delta paused=$guidePaused " +
-                "monitor=${touchYield.isMonitorEnabled} reason=${guidePauseReason?.wireName ?: "none"}",
-        )
-    }
-
     private fun onTouchYieldStateChanged(state: TouchYieldState) {
+        val wasPaused = guidePaused
+        if (state.paused) {
+            if (!wasPaused) {
+                guidePauseEpoch = ++nextPauseEpoch
+            }
+        } else {
+            guidePauseEpoch = 0L
+        }
         guidePaused = state.paused
         guidePauseReason = state.pauseReason
-        if (!state.active || state.paused || state.standby) {
-            resumeRequestedAtUptimeMs = 0L
-        }
         val enabled = state.monitorEnabled && active === this && task?.client != null
         touchYieldSentinel.setMonitoringEnabled(enabled)
         task?.client?.onTouchYieldStateChanged(state)
@@ -747,8 +735,8 @@ class PhoneAssistService : AccessibilityService() {
     private fun finishSessionInternal(markAutonomousStopped: Boolean) {
         val ended = task
         task = null
-        resumeRequestedAtUptimeMs = 0L
         resumeClickGraceUntilMs = 0L
+        guidePauseEpoch = 0L
         touchYield.onSessionStopped()
         touchYieldSentinel.setMonitoringEnabled(false)
         if (markAutonomousStopped && ended?.autonomous == true && ended.autonomousStopKey != null) {
