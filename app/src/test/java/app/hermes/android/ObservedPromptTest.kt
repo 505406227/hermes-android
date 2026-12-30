@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,4 +82,69 @@ class ObservedPromptTest {
         assertFalse(PromptTakeover.eligible(session, turn))
         assertTrue(runCatching { session.applyObservedReceipt(turn, receipt()) }.isFailure)
     }
+
+    @Test
+    fun unknownReceiptIsActiveOnlyWhenOutcomeAndResultAreAbsentOrNull() =
+        runBlocking {
+            val validUnknowns =
+                listOf(
+                    receipt().put("status", "unknown"),
+                    receipt()
+                        .put("status", "unknown")
+                        .put("outcome", JSONObject.NULL)
+                        .put("result", JSONObject.NULL),
+                )
+            val invalidUnknowns =
+                listOf(
+                    receipt().put("status", "unknown").put("outcome", "completed"),
+                    receipt().put("status", "unknown").put("outcome", ""),
+                    receipt().put("status", "unknown").put("result", JSONObject().put("final_response", "x")),
+                    receipt().put("status", "unknown").put("result", "text"),
+                )
+            for (valid in validUnknowns) {
+                assertNull(session.applyObservedReceipt(turn, valid))
+                assertEquals(DetachedPhase.Unknown.notice, stream.notice)
+                assertEquals(NativeRecoveryAction.Reconnect, stream.recoveryAction)
+                assertTrue(turn.parts.isEmpty())
+                assertTrue(PromptTakeover.eligible(session, turn))
+            }
+            for (invalid in invalidUnknowns) {
+                val failure = runCatching { session.applyObservedReceipt(turn, invalid) }.exceptionOrNull()
+                assertTrue(failure is NativeTurnUnconfirmed)
+            }
+            val observedSession =
+                SessionState("local").apply {
+                    botProfile = "default"
+                    sessionId = "session-a"
+                    observedNative = checkpoint
+                }
+            val refreshes = mutableListOf<Pair<String, Boolean>>()
+            val completions = mutableListOf<NativeCompletion>()
+            for (valid in validUnknowns) {
+                val coordinator =
+                    SessionObservationCoordinator(
+                        readStoredReceipt = { _, _, _, _ -> valid },
+                        onClearedStaleObserved = { target, refresh -> refreshes.add(target.key to refresh) },
+                        onTerminalObserved = { _, _, completion -> completions.add(completion) },
+                        onUnauthorized = { error("Unexpected 401") },
+                    )
+                val outcome = coordinator.reconcileObservedCheckpoint(observedSession, "default", 1) { true }
+                assertEquals(ObservationReconcileOutcome.StillActive(DetachedPhase.Unknown), outcome)
+                assertEquals(checkpoint, observedSession.observedNative)
+            }
+            for (invalid in invalidUnknowns) {
+                val coordinator =
+                    SessionObservationCoordinator(
+                        readStoredReceipt = { _, _, _, _ -> invalid },
+                        onClearedStaleObserved = { target, refresh -> refreshes.add(target.key to refresh) },
+                        onTerminalObserved = { _, _, completion -> completions.add(completion) },
+                        onUnauthorized = { error("Unexpected 401") },
+                    )
+                val outcome = coordinator.reconcileObservedCheckpoint(observedSession, "default", 1) { true }
+                assertEquals(ObservationReconcileOutcome.Unconfirmed, outcome)
+                assertEquals(checkpoint, observedSession.observedNative)
+            }
+            assertTrue(refreshes.isEmpty())
+            assertTrue(completions.isEmpty())
+        }
 }
