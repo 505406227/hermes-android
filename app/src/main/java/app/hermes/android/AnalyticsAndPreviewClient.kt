@@ -2,6 +2,14 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -54,6 +62,25 @@ internal fun isValidLinearIssueParams(
     linearWorkspacePattern.matches(workspace) &&
         linearIdentifierPattern.matches(identifier)
 
+private data class UsageInFlightKey(
+    val origin: String,
+    val accountKey: String,
+    val authGeneration: Long,
+    val profile: String,
+    val queryParams: List<Pair<String, String?>>,
+)
+
+private class UsageFlight(
+    val deferred: CompletableDeferred<JSONObject> = CompletableDeferred(),
+)
+
+private fun canonicalQueryParams(url: HttpUrl): List<Pair<String, String?>> =
+    url.queryParameterNames
+        .sorted()
+        .flatMap { name ->
+            url.queryParameterValues(name).map { value -> name to value }
+        }
+
 /**
  * Read-only Analytics & Same-Origin GitHub PR / Linear Issue Proxy client:
  * - Allowed routes ONLY:
@@ -78,6 +105,8 @@ internal class AnalyticsAndPreviewClient(
     private val modelsEndpoint = requireNotNull(origin.resolve("/api/analytics/models"))
     private val githubPrEndpoint = requireNotNull(origin.resolve("/api/git/github-pr"))
     private val linearIssueEndpoint = requireNotNull(origin.resolve("/api/linear/issue"))
+    private val usageInFlightMutex = Mutex()
+    private val usageInFlight = HashMap<UsageInFlightKey, UsageFlight>()
     private val http =
         client
             .newBuilder()
@@ -123,16 +152,7 @@ internal class AnalyticsAndPreviewClient(
             return CachedProbeResult.Denied("统计时间范围必须在 1 至 365 天之间")
         }
         val usageKey = capKey(profile, "GET /api/analytics/usage")
-        val usageProbe =
-            capabilityCache.probeHttpOnce(usageKey, resourceScoped = false) {
-                val url =
-                    usageEndpoint
-                        .newBuilder()
-                        .addQueryParameter("days", days.toString())
-                        .addQueryParameter("profile", profile)
-                        .build()
-                executeStrictGetObject(url, profile)
-            }
+        val usageProbe = fetchUsageProbe(usageKey, profile, days)
         val usageJson =
             when (usageProbe) {
                 is CachedProbeResult.Available -> usageProbe.value
@@ -187,16 +207,7 @@ internal class AnalyticsAndPreviewClient(
             return CachedProbeResult.Denied("统计时间范围必须在 1 至 365 天之间")
         }
         val usageKey = capKey(profile, "GET /api/analytics/usage")
-        val usageProbe =
-            capabilityCache.probeHttpOnce(usageKey, resourceScoped = false) {
-                val url =
-                    usageEndpoint
-                        .newBuilder()
-                        .addQueryParameter("days", days.toString())
-                        .addQueryParameter("profile", profile)
-                        .build()
-                executeStrictGetObject(url, profile)
-            }
+        val usageProbe = fetchUsageProbe(usageKey, profile, days)
         val usageJson =
             when (usageProbe) {
                 is CachedProbeResult.Available -> usageProbe.value
@@ -228,6 +239,80 @@ internal class AnalyticsAndPreviewClient(
         return CachedProbeResult.Available(
             if (detail == null) partial else projectEnhancedAnalytics(days, usageJson, detail, profile = profile, agentLabel = agentLabel),
         )
+    }
+
+    private suspend fun fetchUsageProbe(
+        usageKey: GatewayCapabilityKey,
+        profile: String,
+        days: Int,
+    ): CachedProbeResult<JSONObject> =
+        capabilityCache.probeHttpOnce(usageKey, resourceScoped = false) {
+            val url =
+                usageEndpoint
+                    .newBuilder()
+                    .addQueryParameter("days", days.toString())
+                    .addQueryParameter("profile", profile)
+                    .build()
+            executeUsageSingleFlight(usageKey, profile, url)
+        }
+
+    private suspend fun executeUsageSingleFlight(
+        usageKey: GatewayCapabilityKey,
+        profile: String,
+        url: HttpUrl,
+    ): JSONObject {
+        val flightKey =
+            UsageInFlightKey(
+                origin = usageKey.dashboardOrigin,
+                accountKey = usageKey.accountKey,
+                authGeneration = usageKey.authGeneration,
+                profile = profile,
+                queryParams = canonicalQueryParams(url),
+            )
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val (flight, isLeader) =
+                usageInFlightMutex.withLock {
+                    val current = usageInFlight[flightKey]
+                    if (current != null) {
+                        current to false
+                    } else {
+                        UsageFlight().also { usageInFlight[flightKey] = it } to true
+                    }
+                }
+            if (!isLeader) {
+                try {
+                    return flight.deferred.await()
+                } catch (_: CancellationException) {
+                    // Propagate only if this waiter was cancelled; if the leader was cancelled
+                    // while this waiter remains active, loop to elect a fresh leader.
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            }
+            try {
+                val result = executeStrictGetObject(url, profile)
+                withContext(NonCancellable) {
+                    usageInFlightMutex.withLock {
+                        if (usageInFlight[flightKey] === flight) {
+                            usageInFlight.remove(flightKey)
+                        }
+                    }
+                    flight.deferred.complete(result)
+                }
+                return result
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    usageInFlightMutex.withLock {
+                        if (usageInFlight[flightKey] === flight) {
+                            usageInFlight.remove(flightKey)
+                        }
+                    }
+                    flight.deferred.completeExceptionally(error)
+                }
+                throw error
+            }
+        }
     }
 
     /** Only explicit requests pass the current profile and the specific resource, never the source message. */
