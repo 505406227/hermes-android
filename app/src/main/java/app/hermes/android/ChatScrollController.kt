@@ -14,9 +14,7 @@ internal sealed interface ChatScrollMode {
 
     data object OpeningReply : ChatScrollMode
 
-    data class AnchoredReading(
-        val position: ChatReadingPosition?,
-    ) : ChatScrollMode
+    data object AnchoredReading : ChatScrollMode
 
     data class RevealingSource(
         val request: TimelineLocation,
@@ -81,6 +79,10 @@ internal class ChatScrollController(
     private var onClearSource: (TimelineLocation) -> Unit = {}
     private var debugObserver: ((ChatScrollEvent) -> Unit)? = null
     private var preEditScrollPx: Int? = null
+    private var lastAnchoredPosition: ChatReadingPosition? =
+        if (initialMode is ChatScrollMode.AnchoredReading) session.readingPosition else null
+    var needsAnchoredCapture: Boolean = false
+        private set
 
     fun syncInputs(
         nearBottomPx: Int,
@@ -127,9 +129,35 @@ internal class ChatScrollController(
         return true
     }
 
+    private fun captureAnchoredPosition(): ChatReadingPosition? {
+        if (scrollState.viewportSize <= 0) return null
+        val captured = reading.capture(scrollState.value, scrollState.viewportSize)
+        if (captured != null) {
+            session.readingPosition = captured
+            lastAnchoredPosition = captured
+            needsAnchoredCapture = false
+        } else {
+            needsAnchoredCapture = true
+        }
+        return captured
+    }
+
+    fun captureAnchoredPositionIfNeeded(): Boolean {
+        if (mode !is ChatScrollMode.AnchoredReading) return false
+        if (!needsAnchoredCapture && session.readingPosition != null) return false
+        return captureAnchoredPosition() != null
+    }
+
     fun onEditingChanged(editing: Boolean) {
         editingActive = editing
         if (editing && mode !is ChatScrollMode.RewriteTail) {
+            if (mode is ChatScrollMode.AnchoredReading) {
+                if (needsAnchoredCapture || session.readingPosition == null) {
+                    captureAnchoredPosition()
+                } else {
+                    lastAnchoredPosition = session.readingPosition
+                }
+            }
             preEditScrollPx = scrollState.value
             mode = ChatScrollMode.RewriteTail(savedBeforeRewrite = mode)
             dispatchScroll(scrollState.maxValue, ChatScrollReason.RewriteTail)
@@ -138,14 +166,15 @@ internal class ChatScrollController(
             val savedPx = preEditScrollPx
             preEditScrollPx = null
             mode = rewrite.savedBeforeRewrite
-            when (val restored = mode) {
+            when (mode) {
                 is ChatScrollMode.FollowLatest, is ChatScrollMode.OpeningReply -> stick(ChatScrollReason.FollowStick)
                 is ChatScrollMode.AnchoredReading -> {
-                    val pos = session.readingPosition ?: restored.position
+                    val pos = session.readingPosition ?: lastAnchoredPosition
                     val restoredPx = pos?.let(reading::restore) ?: savedPx
-                    if (session.readingPosition == null && restored.position != null) {
-                        session.readingPosition = restored.position
+                    if (session.readingPosition == null && lastAnchoredPosition != null) {
+                        session.readingPosition = lastAnchoredPosition
                     }
+                    needsAnchoredCapture = session.readingPosition == null
                     restoredPx?.let { dispatchScroll(it, ChatScrollReason.ReadingRestore) }
                 }
                 is ChatScrollMode.RevealingSource -> {
@@ -160,7 +189,9 @@ internal class ChatScrollController(
         userMovedScroll = true
         reading.capture(scrollState.value, scrollState.viewportSize)?.let { pos ->
             session.readingPosition = pos
-            mode = ChatScrollMode.AnchoredReading(pos)
+            lastAnchoredPosition = pos
+            needsAnchoredCapture = false
+            mode = ChatScrollMode.AnchoredReading
         }
     }
 
@@ -182,18 +213,20 @@ internal class ChatScrollController(
         clearPendingSource()
         when {
             distanceFromBottom > leavePx || (direction > 0f && distanceFromBottom > nearBottomPx) -> {
-                val captured = reading.capture(scrollState.value, scrollState.viewportSize)
-                if (captured != null) session.readingPosition = captured
-                mode = ChatScrollMode.AnchoredReading(session.readingPosition)
+                if (mode !is ChatScrollMode.AnchoredReading) {
+                    mode = ChatScrollMode.AnchoredReading
+                }
+                needsAnchoredCapture = true
             }
             direction < 0f && distanceFromBottom <= nearBottomPx -> {
+                needsAnchoredCapture = false
+                lastAnchoredPosition = null
                 session.readingPosition = null
                 mode = ChatScrollMode.FollowLatest
             }
             mode is ChatScrollMode.OpeningReply -> {
-                val captured = reading.capture(scrollState.value, scrollState.viewportSize)
-                if (captured != null) session.readingPosition = captured
-                mode = if (captured != null) ChatScrollMode.AnchoredReading(captured) else ChatScrollMode.FollowLatest
+                mode = ChatScrollMode.AnchoredReading
+                needsAnchoredCapture = true
             }
         }
     }
@@ -202,6 +235,15 @@ internal class ChatScrollController(
         val rewrite = mode as? ChatScrollMode.RewriteTail
         if (rewrite != null) {
             if (rewrite.pinnedToTail) dispatchScroll(scrollState.maxValue, ChatScrollReason.RewriteTail)
+            return
+        }
+        if (mode is ChatScrollMode.AnchoredReading) {
+            if (reason == ChatScrollReason.StreamAdvance &&
+                (needsAnchoredCapture || session.readingPosition == null) &&
+                !scrollState.isScrollInProgress
+            ) {
+                captureAnchoredPosition()
+            }
             return
         }
         if (!isFollowing || requestedSource != null) return
@@ -232,6 +274,8 @@ internal class ChatScrollController(
         previewTurn = null
         userMovedScroll = true
         clearPendingSource()
+        needsAnchoredCapture = false
+        lastAnchoredPosition = null
         session.readingPosition = null
         mode = ChatScrollMode.FollowLatest
         if (scrollState.isScrollInProgress) {
@@ -244,15 +288,22 @@ internal class ChatScrollController(
     fun onScrollIdle() {
         if (pendingJump) {
             pendingJump = false
+            needsAnchoredCapture = false
+            lastAnchoredPosition = null
+            session.readingPosition = null
             mode = ChatScrollMode.FollowLatest
             stick(ChatScrollReason.JumpToBottom)
         } else if (isFollowing || (mode as? ChatScrollMode.RewriteTail)?.pinnedToTail == true) {
             stick(ChatScrollReason.FollowStick)
+        } else if (mode is ChatScrollMode.AnchoredReading && (needsAnchoredCapture || session.readingPosition == null)) {
+            captureAnchoredPosition()
         }
     }
 
     fun finishOpeningReplyToFollow(scrollNow: Boolean = true) {
         if (mode is ChatScrollMode.OpeningReply) {
+            needsAnchoredCapture = false
+            lastAnchoredPosition = null
             mode = ChatScrollMode.FollowLatest
             if (scrollNow) stick(ChatScrollReason.FollowStick)
         }
@@ -262,6 +313,7 @@ internal class ChatScrollController(
         val priorMode = mode
         val priorPos = reading.capture(scrollState.value, scrollState.viewportSize) ?: session.readingPosition
         pendingJump = false
+        needsAnchoredCapture = false
         mode = ChatScrollMode.RevealingSource(request)
         return priorMode to priorPos
     }
@@ -272,7 +324,9 @@ internal class ChatScrollController(
         dispatchScroll(topPx, ChatScrollReason.SourceReveal, allowWhileInProgress = true)
         val captured = reading.capture(scrollState.value, scrollState.viewportSize)
         session.readingPosition = captured
-        mode = ChatScrollMode.AnchoredReading(captured)
+        lastAnchoredPosition = captured
+        needsAnchoredCapture = captured == null
+        mode = ChatScrollMode.AnchoredReading
     }
 
     fun completeSourceRevealFallback(
@@ -281,6 +335,8 @@ internal class ChatScrollController(
     ) {
         mode = priorMode
         val followingPrior = priorMode is ChatScrollMode.FollowLatest || priorMode is ChatScrollMode.OpeningReply
+        needsAnchoredCapture = false
+        lastAnchoredPosition = if (followingPrior) null else priorPos
         session.readingPosition = if (followingPrior) null else priorPos
         if (!followingPrior) {
             priorPos?.let(reading::restore)?.let { dispatchScroll(it, ChatScrollReason.SourceRevealFallback) }
@@ -294,7 +350,18 @@ internal class ChatScrollController(
         dispatchScroll(topPx, ChatScrollReason.DirectReveal, allowWhileInProgress = true)
         val captured = reading.capture(scrollState.value, scrollState.viewportSize)
         session.readingPosition = captured
-        mode = ChatScrollMode.AnchoredReading(captured)
+        lastAnchoredPosition = captured
+        needsAnchoredCapture = captured == null
+        mode = ChatScrollMode.AnchoredReading
+    }
+
+    fun syncAnchoredReading() {
+        if (mode !is ChatScrollMode.AnchoredReading) return
+        if (needsAnchoredCapture || session.readingPosition == null) {
+            if (!scrollState.isScrollInProgress) captureAnchoredPosition()
+            return
+        }
+        session.readingPosition?.let(reading::restore)?.let(::restoreAnchoredReading)
     }
 
     fun restoreAnchoredReading(wantedPx: Int) {
@@ -304,6 +371,8 @@ internal class ChatScrollController(
 
     fun abandonMissingReadingAnchor() {
         if (mode !is ChatScrollMode.AnchoredReading) return
+        needsAnchoredCapture = false
+        lastAnchoredPosition = null
         session.readingPosition = null
         mode = ChatScrollMode.FollowLatest
         stick(ChatScrollReason.FollowStick)
