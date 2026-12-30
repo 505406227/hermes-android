@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -1291,149 +1290,28 @@ internal fun Root(
 
     // ------------------------------------------------------------ 持久化
 
-    /** 内存里所有“有 sid”的会话 → 落盘条目（没有 sid 的草稿会话写不进去，由草稿槽位兜底） */
-    fun memorySavedSessions(): List<SavedSession> = sessionRowsForPersist(state.order, state.sessions)
-
-    /**
-     * 落盘（v2），返回 **这次是否真的写了盘**（P1-4：调用方据此决定能不能删草稿槽位）。
-     *
-     * 两种语义（P0-1）：
-     * - restore 已完成（或盘上本来没有列表）→ 用内存列表整表覆盖；
-     * - restore 未完成且盘上已有条目（含旧单槽迁移条目）→ 读盘做并集：保留旧条目，把内存里带 sid 的条目
-     *   按 Bot+sid 合并写回，并在同一次 Editor 提交里清理旧单槽键。
-     */
-    @SuppressLint("ApplySharedPref")
-    fun persist(
-        sync: Boolean = false,
-        editComposer: ((SharedPreferences.Editor) -> Unit)? = null,
-    ): Boolean {
-        // 未登录（401 之后到重新验证之间）不落盘：内存里只剩空白会话，
-        // 写回去会把待恢复的会话列表冲掉
-        if (!state.logged) return false
-        saveReadingPositionNow(state.current)
-        val memory = memorySavedSessions()
-        return prefs.withPreferenceWriter {
-            val snapshot = readSavedSessionIndex(prefs)
-            val merged =
-                persistPlan(
-                    restored = state.restored,
-                    diskHasEntries = snapshot.diskHasEntries,
-                    disk = snapshot.entries,
-                    memory = memory,
-                    replacedDesktopRows = state.sessions.values.mapNotNullTo(mutableSetOf()) { it.replacedDesktopRow },
-                ) ?: return@withPreferenceWriter false
-            val curSid =
-                state.current.unmovedDraftSlot?.takeIf(String::isNotBlank)
-                    ?: state.current.sessionId
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { localSessionSlot(state.current.botProfile, it, state.current.placeholderSid) }
-
-            fun writeIndex(e: SharedPreferences.Editor) {
-                e.putString("mo_current_room:" + accountKey, state.current.hostedRoomKey)
-                e.putString(
-                    "mo_current_editor:" + accountKey,
-                    newComposerSlot(state.current.botProfile).takeIf { state.current === state.composer },
-                )
-                writeSavedSessionIndex(e, merged, snapshot)
-                // 并集写回时不拿“还没有 sid 的当前会话”去清掉磁盘上的当前指针
-                if (curSid == null) {
-                    if (shouldOverwriteSessionList(state.restored, snapshot.diskHasEntries)) e.remove(KEY_CURRENT)
-                } else {
-                    e.putString(KEY_CURRENT, curSid)
-                }
-                editComposer?.invoke(e)
-            }
-            if (state.returnedDrafts.waiting) return@withPreferenceWriter state.returnedDrafts.commit(prefs, state.drafts, ::writeIndex)
-            val e = prefs.edit()
-            writeIndex(e)
-            if (sync) {
-                return@withPreferenceWriter e.commit()
-            }
-            e.apply()
-            return@withPreferenceWriter true
+    val latestSaveReadingPosition by rememberUpdatedState(::saveReadingPositionNow)
+    val persistence =
+        remember(prefs, state, accountKey) {
+            WorkspacePersistenceCoordinator(
+                prefs = prefs,
+                accountKey = accountKey,
+                isLogged = { state.logged },
+                isRestored = { state.restored },
+                currentSession = { state.current },
+                composerSession = { state.composer },
+                sessionOrder = { state.order },
+                sessions = { state.sessions },
+                saveReadingPosition = { latestSaveReadingPosition(it) },
+                commitReturnedDraftsIfWaiting = { writeIndex ->
+                    if (state.returnedDrafts.waiting) {
+                        state.returnedDrafts.commit(prefs, state.drafts, writeIndex)
+                    } else {
+                        null
+                    }
+                },
+            )
         }
-    }
-
-    fun quarantineForkSession(s: SessionState) {
-        val wasQuarantined = s.forkQuarantined
-        s.applyQuarantinedWritePolicy()
-        if (!wasQuarantined) persist(sync = true)
-    }
-
-    // Before a SID is assigned this table may contain the only copy of each original message.
-    fun loadDrafts(): List<PendingDraft> = readDraftTableWithout(prefs, "")
-
-    /**
-     * 草稿落盘（P2-8/P1-8）：createSession 还没有 sid 时 persist() 写不进任何会话条目，
-     * 所以这条窗口单独用一个槽位，且用 commit() 同步落盘 —— 紧接着就是网络请求，
-     * apply() 的异步窗口正好覆盖“请求发出后立刻被杀”的情形。
-     * [slot] 唯一定位本次发送（用幂等键）或本会话的第二次输入（"s:<key>"），
-     * clear 只清自己的槽位。
-     */
-    fun persistDraft(
-        slot: String,
-        text: String,
-        key: String,
-        native: Boolean = false,
-        attachments: List<ComposerAttachment> = emptyList(),
-        profile: String? = null,
-        phonePrompt: String = "",
-        phonePromptFingerprint: String? = null,
-        phonePromptFirst: Boolean = false,
-        fromQueue: Boolean = false,
-        locationUse: PhoneLocationPrecision? = null,
-        firstTurn: FirstTurnModel? = null,
-        separateDraft: Boolean = false,
-        editComposer: ((SharedPreferences.Editor) -> Unit)? = null,
-    ): Boolean {
-        return prefs.withPreferenceWriter {
-            val table =
-                draftTablePut(
-                    loadDrafts(),
-                    PendingDraft(
-                        text,
-                        key,
-                        System.currentTimeMillis(),
-                        slot,
-                        native,
-                        attachments,
-                        profile,
-                        phonePrompt,
-                        phonePromptFingerprint,
-                        phonePromptFirst,
-                        fromQueue,
-                        locationUse,
-                        firstTurn,
-                        separateDraft,
-                    ),
-                )
-            val editor = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(table).toString())
-            editComposer?.invoke(editor)
-            return@withPreferenceWriter editor.commit()
-        }
-    }
-
-    fun clearDraft(slot: String) =
-        prefs.withPreferenceWriter {
-            val next = draftTableRemove(loadDrafts(), slot)
-            if (next.isEmpty()) {
-                clearDraftBlocking(prefs)
-            } else {
-                writeDraftBlocking(prefs, encodeDraftTable(next).toString())
-            }
-        }
-
-    /**
-     * 只清“该槽位存的确实是这条文本”的槽位（P2）：建会话窗口里 B 的文本写进 s:<key> 后，
-     * A 被采纳/发送成功不能把 B 的唯一持久副本删掉。
-     */
-    fun clearDraftIfText(
-        slot: String,
-        text: String,
-    ) = prefs.withPreferenceWriter {
-        val draft = loadDrafts().firstOrNull { it.slot == slot }
-        if (draftSlotHoldsText(draft, text)) clearDraft(slot)
-    }
 
     // ------------------------------------------------------------ 基础动作
 
@@ -1770,7 +1648,7 @@ internal fun Root(
         sprint.evictParentSession(sid, matchedLocalKeys)
         clearSearchMatchesForKeys(setOf(sid), matchedLocalKeys.toSet())
         if (matchedSessions.isNotEmpty()) {
-            persist(sync = true)
+            persistence.persist(sync = true)
         }
     }
 
@@ -1793,7 +1671,7 @@ internal fun Root(
                 canListSessions = ::canListSessions,
                 isSessionDenied = ::isSessionDenied,
                 isPhysicalDenied = { profile, id -> sprint.isPhysicalSessionDenied(profile, id) },
-                onForkQuarantined = { persist(sync = true) },
+                onForkQuarantined = { persistence.persist(sync = true) },
             )
         }
     val archivedSnapshot = sprint.archivedEntries.values.toList()
@@ -1815,7 +1693,7 @@ internal fun Root(
                     sprint.readStoredReceipt(profile, sid, admissionId, current, manual = false)
                 },
                 onClearedStaleObserved = { target, refresh ->
-                    persist()
+                    persistence.persist()
                     if (refresh) historyRef[0]?.requestSessionHistory(target, force = true)
                 },
                 onTerminalObserved = { _, _, _ -> },
@@ -1852,7 +1730,7 @@ internal fun Root(
                             entry = entry,
                         )
                     if (cleared) {
-                        persist()
+                        persistence.persist()
                     }
                 },
                 readGrant = profiles::avatarGrant,
@@ -2241,7 +2119,7 @@ internal fun Root(
                 s.searchEntry(state.directory)?.copy(title = t)?.let { entry ->
                     localSearch.updateIndex(state.appScope) { recordDirectory(listOf(entry)) }
                 }
-                persist()
+                persistence.persist()
             }
         }
     }
@@ -2296,7 +2174,7 @@ internal fun Root(
             } else {
                 s.retainedSubagents.map { if (it.admissionId == admission) record else it }
             }
-        if (completion == null && needsSubagentSave(previous?.cards.orEmpty(), cards)) persist(sync = true)
+        if (completion == null && needsSubagentSave(previous?.cards.orEmpty(), cards)) persistence.persist(sync = true)
         if (completion != null) turn.parts = overlaySubagentParts(turn.parts, cards)
         return cursor.takeIf { record.parentFinished && record.hasActiveCards() }
     }
@@ -2355,7 +2233,7 @@ internal fun Root(
                                     showSubagentUpdates(s, updated)
                                     if (needsSubagentSave(previous.flatMap { it.cards }, updated.flatMap { it.cards })) {
                                         s.subagentCursor = NativeSubagentCursor(event.epoch, event.seq)
-                                        persist(sync = true)
+                                        persistence.persist(sync = true)
                                     }
                                 }
                             }
@@ -2378,7 +2256,7 @@ internal fun Root(
                                     )
                                 if (updated != s.retainedSubagents) {
                                     showSubagentUpdates(s, updated)
-                                    persist()
+                                    persistence.persist()
                                 }
                             }
                         },
@@ -2587,15 +2465,15 @@ internal fun Root(
                 unsentTurn = unsentTurnForNewSession,
                 unsentFromQueue = unsentFromQueueForNewSession,
             )
-            persist(sync = true)
+            persistence.persist(sync = true)
             return
         }
         if (hasUnsentContent && !unreturnedDetachedReceipt) {
-            if (!persist(sync = true)) state.returnedDrafts.warn()
+            if (!persistence.persist(sync = true)) state.returnedDrafts.warn()
         } else if (s.receiptEditorKey != null || (finishedQueue == s.queue && draft == s.input && files == s.draftAttachments)) {
-            persist(sync = true)
+            persistence.persist(sync = true)
         } else {
-            if (persist(sync = true) { s.writeComposerCheckpoint(it, finishedQueue, draft, files) }) {
+            if (persistence.persist(sync = true) { s.writeComposerCheckpoint(it, finishedQueue, draft, files) }) {
                 s.setSavedComposer(finishedQueue, draft, files)
             } else {
                 s.saveComposer(finishedQueue, draft, files)
@@ -2606,7 +2484,7 @@ internal fun Root(
             s.unmovedDraftSlot == null &&
             state.sessions[s.receiptEditorKey]?.unmovedDraftSlot == null
         ) {
-            clearDraft(submissionId)
+            persistence.clearDraft(submissionId)
         }
         if (state.currentKey != s.key ||
             (SessionBubbleHost.current?.session === s && !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -2631,7 +2509,7 @@ internal fun Root(
             s.desktopUnconfirmed = true
             s.feedback.report(SessionIssue.Receipt, DESKTOP_DELIVERY_NOTICE, "desktop")
             turn?.native?.notice = DESKTOP_DELIVERY_NOTICE
-            persist(sync = true)
+            persistence.persist(sync = true)
             return
         }
         val keep = recoverDesktopDraft(pending, s.lastCreateKey, s.pendingText, editor.queue, editor.input, editor.draftAttachments)
@@ -2649,12 +2527,12 @@ internal fun Root(
         s.nativePending = null
         s.pendingText = ""
         s.lastCreateKey = ""
-        if (persist(sync = true) { editor.writeComposerCheckpoint(it, paused, keep.draft, keep.files) }) {
+        if (persistence.persist(sync = true) { editor.writeComposerCheckpoint(it, paused, keep.draft, keep.files) }) {
             if (editor !== s) editor.feedback.report(SessionIssue.Receipt, DESKTOP_DELIVERY_NOTICE, "desktop")
             editor.setSavedComposer(paused, keep.draft, keep.files)
             s.messages = s.messages.filterNot { it.isLocalCopyOf(turn?.native?.userMessage) }
             s.live = null
-            if (editor.unmovedDraftSlot == null && s.unmovedDraftSlot == null) clearDraft(key)
+            if (editor.unmovedDraftSlot == null && s.unmovedDraftSlot == null) persistence.clearDraft(key)
             historyLoader.requestSessionHistory(s, force = true)
         } else {
             editor.desktopUnconfirmed = prevEditorDesktop
@@ -2703,7 +2581,7 @@ internal fun Root(
             access = taskAccess,
             controller = sprint,
             manual = manual,
-            persist = { persist(sync = true) },
+            persist = { persistence.persist(sync = true) },
             finish = { result -> finishNative(s, turn, result, inspectedOnly = true) },
             unauthorized = ::handle401,
         )
@@ -2756,7 +2634,7 @@ internal fun Root(
             return
         }
         if (directoryRouter.identityIndex().crossesForkBoundary(s)) {
-            quarantineForkSession(s)
+            persistence.quarantineForkSession(s)
             reportOutcome(Result.failure(ApiException("当前会话已分叉，请从列表重新选择原会话，草稿已保留", maybeAccepted = false)))
             return
         }
@@ -2867,7 +2745,7 @@ internal fun Root(
                         }
                         val connectIndex = directoryRouter.identityIndex()
                         if (connectIndex.crossesForkBoundary(s)) {
-                            withContext(Dispatchers.Main.immediate) { quarantineForkSession(s) }
+                            withContext(Dispatchers.Main.immediate) { persistence.quarantineForkSession(s) }
                             throw FirstTurnMismatch("当前会话已分叉，请从列表重新选择原会话，原稿已保留")
                         }
                         if (connectIndex.isArchived(s) || connectIndex.findDirectoryEntry(s)?.archived == true) {
@@ -2992,9 +2870,9 @@ internal fun Root(
                                         mobileSendOwnership.verifyForTurn(s, submissionId, dashboardAccount)
                                 )
 
-                        if (!persist(sync = true)) throw ApiException("发送记录未能保存")
+                        if (!persistence.persist(sync = true)) throw ApiException("发送记录未能保存")
                         if (s.unmovedDraftSlot == null && state.sessions[s.receiptEditorKey]?.unmovedDraftSlot == null) {
-                            clearDraft(submissionId)
+                            persistence.clearDraft(submissionId)
                         }
                         val saved = checkNotNull(s.nativePending)
                         if (!saved.maybeAccepted && saved.admissionId.isBlank() && api.phone != null) {
@@ -3160,7 +3038,7 @@ internal fun Root(
                                 }
                                 s.firstPhoneInput = s.firstPhoneInput?.afterCheckpoint(submissionId, next)
                                 s.nativePending = next
-                                persist(sync = true)
+                                persistence.persist(sync = true)
                             }
                         if (canReceive()) {
                             finishNative(s, turn, completion)
@@ -3323,7 +3201,7 @@ internal fun Root(
         s.observedNative = checkpoint
         s.invalidateStaleStop(turn)
         s.queueIdleConfirmed = false
-        persist(sync = true)
+        persistence.persist(sync = true)
         val result =
             native.observeAttached(
                 connection,
@@ -3398,7 +3276,7 @@ internal fun Root(
                 ) {
                     s.observedNative = checkpoint.copy(epoch = native.epoch, firstSequence = 0L)
                 }
-                persist(sync = true)
+                persistence.persist(sync = true)
             }
         if (auth == state.authGeneration &&
             state.sessions[s.key] === s &&
@@ -3429,7 +3307,7 @@ internal fun Root(
         ) {
             s.attachmentState = AttachmentState.Unattachable
             s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
-            persist()
+            persistence.persist()
             return true
         }
         // A socket may reconnect before the first resume. Never repeat a resume after a lost acknowledgement.
@@ -3534,7 +3412,7 @@ internal fun Root(
                         val observedContract = connection.contract
                         val observeIndex = directoryRouter.identityIndex()
                         if (observeIndex.crossesForkBoundary(s)) {
-                            withContext(Dispatchers.Main.immediate) { quarantineForkSession(s) }
+                            withContext(Dispatchers.Main.immediate) { persistence.quarantineForkSession(s) }
                             return@launch
                         }
                         if (observeIndex.isArchived(s) || observeIndex.findDirectoryEntry(s)?.archived == true) {
@@ -3596,7 +3474,7 @@ internal fun Root(
                                     duplicate.subagentWatchJob = null
                                 }
                             if (merged.removedDuplicateKey == null) return@launch
-                            persist()
+                            persistence.persist()
                             observeDirectorySession(same)
                             return@launch
                         }
@@ -3639,7 +3517,7 @@ internal fun Root(
                             }
                         if (checkpoint == null) {
                             s.queueIdleConfirmed = !attached.snapshot.optBoolean("running")
-                            persist()
+                            persistence.persist()
                             return@launch
                         }
                         observeDirectoryTurn(
@@ -3715,7 +3593,7 @@ internal fun Root(
                 }
                 botPreferences.select(profile)
                 nextProfile = profile
-                persist()
+                persistence.persist()
                 wave2.closeSplit()
                 if (drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed) {
                     scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
@@ -3766,7 +3644,7 @@ internal fun Root(
         }
         if (singleEntry != null && selectedEntry()?.id != key) return false
         if (restoring && s.nativePending?.hasSubmissionRisk != true) return false
-        if (s.awaitingDraftCommit && !persist(sync = true)) {
+        if (s.awaitingDraftCommit && !persistence.persist(sync = true)) {
             state.returnedDrafts.warn()
             return false
         }
@@ -4198,7 +4076,7 @@ internal fun Root(
         val writeEditor: (SharedPreferences.Editor) -> Unit = { s.writeComposerCheckpoint(it, remaining, nextText, nextFiles) }
         if (newSession && ready == null && !restoring) {
             val previousDraftTableRaw = prefs.getString(KEY_DRAFT, null)
-            if (!persistDraft(
+            if (!persistence.persistDraft(
                     key,
                     text,
                     key,
@@ -4264,7 +4142,18 @@ internal fun Root(
             if (ready.attached.contract == NativeChatContract.SessionAuthority) {
                 s.firstPhoneInput = FirstPhoneInput.created(accountKey, ready.start.project.profile, ready.attached.sessionId, key)
             }
-            if (!state.admitProject(prefs, s, ready, remaining, nextText, nextFiles) { persist(sync = true, editComposer = it) }) {
+            if (
+                !state.admitProject(
+                    prefs,
+                    s,
+                    ready,
+                    remaining,
+                    nextText,
+                    nextFiles,
+                ) {
+                    persistence.persist(sync = true, editComposer = it)
+                }
+            ) {
                 ready.connection.close()
                 s.firstPhoneInput = null
                 s.nativePending = null
@@ -4274,8 +4163,8 @@ internal fun Root(
             }
             chatContracts[ready.start.project.profile] = ready.connection.contract
         } else if (!newSession && !restoring) {
-            if (!persist(sync = true, editComposer = writeEditor)) {
-                rollbackExistingSessionSend(prefs, s, fromQueue) { edit -> persist(sync = false, editComposer = edit) }
+            if (!persistence.persist(sync = true, editComposer = writeEditor)) {
+                rollbackExistingSessionSend(prefs, s, fromQueue) { edit -> persistence.persist(sync = false, editComposer = edit) }
                 s.feedback.report(SessionIssue.DraftStore, "发送记录未能保存，请检查手机存储", "send")
                 return false
             }
@@ -4418,7 +4307,7 @@ internal fun Root(
                     target.groupSentRevision++
                 }
                 if (slot != confirmed.key) groups.bind(slot, null)
-                persist()
+                persistence.persist()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -4757,7 +4646,7 @@ internal fun Root(
      */
     fun newChat() {
         state.newChatFor(nextRoute(), bindInitial = groups.roomForDraft(state.composer.composerSlot) == null)
-        persist()
+        persistence.persist()
     }
 
     fun openBotDraft(
@@ -4774,7 +4663,7 @@ internal fun Root(
         if (draft.botProfile != target) return
         botPreferences.select(target)
         nextProfile = target
-        persist()
+        persistence.persist()
         revealDestinationChat()
         navigation.botReturn = returnTo
     }
@@ -4787,7 +4676,7 @@ internal fun Root(
 
     fun selectGroup(target: SessionState) {
         state.currentKey = target.key
-        persist()
+        persistence.persist()
     }
 
     fun openGroup(room: HostedGroupRoom) = selectGroup(draftForGroup(room))
@@ -4847,7 +4736,7 @@ internal fun Root(
         workgroupStore.releaseMaterials(origin.key)
         state.currentKey = target.key
         if (origin.key.startsWith("inbox:")) revealDestinationChat()
-        persist()
+        persistence.persist()
     }
 
     /** 只改“当前显示哪个会话”，不碰任何事件流 */
@@ -4857,13 +4746,13 @@ internal fun Root(
         // 离开的会话：建会话窗口留下的 s:<key> 槽位不再对应当前输入语境，清掉（P1-3）。
         val leaving = state.sessions[state.currentKey]
         leaving?.let(::saveReadingPositionNow)
-        clearDraft("s:" + state.currentKey)
+        persistence.clearDraft("s:" + state.currentKey)
         // 已入库的历史直接可读，尚在运行的回合从上次阅读的字位继续。
         target.updatedAt = System.currentTimeMillis()
         state.currentKey = key
         touchReadingPosition(target)
         watchSubagents(target)
-        persist()
+        persistence.persist()
     }
 
     fun directorySession(entry: DirectorySession): SessionState {
@@ -4875,17 +4764,17 @@ internal fun Root(
             s.applyMergedDirectorySource(index.findDirectoryEntry(s) ?: entry)
             s.writePolicy = directoryRouter.resolveWritePolicy(s, index)
         } else {
-            quarantineForkSession(s)
+            persistence.quarantineForkSession(s)
         }
         if (!crossesFork && s.runJob?.isActive != true && s.live?.finished != false && s.nativePending == null) {
             val targetStored = entry.storedSessionId.rawSessionId()
             if (directoryRouter.identityIndex().wouldCrossForkBoundary(s, targetStored)) {
-                quarantineForkSession(s)
+                persistence.quarantineForkSession(s)
             } else {
                 s.useDirectoryTranscript(targetStored)
                 val postIndex = directoryRouter.identityIndex()
                 if (postIndex.crossesForkBoundary(s)) {
-                    quarantineForkSession(s)
+                    persistence.quarantineForkSession(s)
                 } else {
                     s.writePolicy = directoryRouter.resolveWritePolicy(s, postIndex)
                 }
@@ -4923,19 +4812,19 @@ internal fun Root(
                 s.permanentReadOnlyPolicy()
                     ?: if (isArchivedSelection) SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) else plan.policy
         } else {
-            quarantineForkSession(s)
+            persistence.quarantineForkSession(s)
         }
         if (!crossesFork && s.runJob?.isActive != true && s.live?.finished != false && s.nativePending == null) {
             val targetStored = entry.storedSessionId.rawSessionId()
             if (directoryRouter.identityIndex().wouldCrossForkBoundary(s, targetStored)) {
                 effectiveCrossesFork = true
-                quarantineForkSession(s)
+                persistence.quarantineForkSession(s)
             } else {
                 s.useDirectoryTranscript(targetStored)
                 val postIndex = directoryRouter.identityIndex()
                 if (postIndex.crossesForkBoundary(s)) {
                     effectiveCrossesFork = true
-                    quarantineForkSession(s)
+                    persistence.quarantineForkSession(s)
                 } else {
                     if (isArchivedSelection) {
                         s.archivedKnown = true
@@ -5278,7 +5167,7 @@ internal fun Root(
                 )
             } else {
                 val returned = state.returnUnsubmittedExisting(s) { isSessionDenied(it) || crossesForkBoundary(it) }
-                if (returned && !persist(sync = true)) state.returnedDrafts.warn()
+                if (returned && !persistence.persist(sync = true)) state.returnedDrafts.warn()
             }
             return
         }
@@ -5337,7 +5226,7 @@ internal fun Root(
             s.pendingText = ""
             s.lastCreateKey = ""
             s.nativePending = null
-            if (persist(sync = true) { editor.writeComposerCheckpoint(it, keep.queue, keep.draft, keep.files) }) {
+            if (persistence.persist(sync = true) { editor.writeComposerCheckpoint(it, keep.queue, keep.draft, keep.files) }) {
                 editor.setSavedComposer(keep.queue, keep.draft, keep.files)
                 editor.feedback.report(SessionIssue.Sending, notice, key)
             } else {
@@ -5376,7 +5265,7 @@ internal fun Root(
             state.restored = true
             // 建会话期间退出时，分别恢复每条提交的草稿和协议检查点。
             // 没有提交编号的历史编辑由原账号新建页单独取回，不能绑定到当前会话。
-            val drafts = loadDrafts()
+            val drafts = persistence.loadDrafts()
             val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
             sendDrafts.forEach { draft ->
                 val s = state.restoreSubmission(draft.createKey, draft.botProfile)
@@ -5523,10 +5412,10 @@ internal fun Root(
             quarantinedByKey[s.key] = s.forkQuarantined
             targets.add(item to s)
         }
-        if (collisionQuarantined) persist(sync = true)
+        if (collisionQuarantined) persistence.persist(sync = true)
         val restoredSaved = targets.map { it.first }
         // 建会话窗口留下的草稿（还没有 sid，不在会话列表里）：每条在飞的发送单独建一个会话壳，
-        val drafts = loadDrafts()
+        val drafts = persistence.loadDrafts()
         val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
         val draftSessions = ArrayList<SessionState>()
         sendDrafts.forEach { draft ->
@@ -5553,7 +5442,7 @@ internal fun Root(
         }
         // 已经恢复进某个会话条目（ck/pt 都在盘上）的槽位可以清了；
         // 仅存在于内存草稿会话时不能清 —— 那是它唯一的持久化副本。只清自己的槽位（P1-8）。
-        sendDrafts.filter { draftAlreadySaved(it, restoredSaved) }.forEach { clearDraft(it.slot) }
+        sendDrafts.filter { draftAlreadySaved(it, restoredSaved) }.forEach { persistence.clearDraft(it.slot) }
         // 当前会话指针：上次显示的那个，找不到就取最近活动的；草稿更新则显示草稿
         val curSession = resolveRestoredCurrentSession(targets, restoredBySlot, curSid)
         val latestDraft = draftSessions.maxByOrNull { it.updatedAt }
@@ -5657,7 +5546,7 @@ internal fun Root(
                             }
                             val newlyConfirmed = s.confirmedRealSid == null
                             historyLoader.applyHistory(s, version, HistoryPage(history, page.hasMore))
-                            if (newlyConfirmed && s.confirmedRealSid != null) persist()
+                            if (newlyConfirmed && s.confirmedRealSid != null) persistence.persist()
                         }
                     }
                 }
@@ -5668,7 +5557,7 @@ internal fun Root(
                 if (gen != state.authGeneration) return@withContext
                 state.restoring = false
                 if (restoreSucceeded(allOk, state.logged)) state.restored = true
-                persist()
+                persistence.persist()
             }
         }
     }
@@ -6093,7 +5982,7 @@ internal fun Root(
                                                     snapshot.states,
                                                 )
                                             for (cleared in clearedObserved) {
-                                                persist()
+                                                persistence.persist()
                                                 historyLoader.requestSessionHistory(cleared)
                                             }
                                             for (s in state.sessions.values) {
@@ -6795,7 +6684,7 @@ internal fun Root(
                             unauthorized = ::handle401,
                         )
                     if (found.isNotEmpty() && state.logged && generation == state.authGeneration) {
-                        persist(sync = true)
+                        persistence.persist(sync = true)
                         directoryPolling.pull()
                     }
                     found
@@ -7759,7 +7648,7 @@ internal fun Root(
         nextProfile = target
         state.nextBot = target
         state.openComposer()
-        persist()
+        persistence.persist()
         wave2.closeSplit()
         revealDestinationChat()
         navigation.scheduleReturn = returnTo
@@ -7841,7 +7730,7 @@ internal fun Root(
                 bindInitial =
                     groups.roomForDraft(state.composer.composerSlot) == null,
             )
-            persist()
+            persistence.persist()
         }
     }
 
@@ -8122,7 +8011,7 @@ internal fun Root(
         wave2.removeDeletedSessionArtifacts(profile, deletedIds)
         parity.artifactTracker.removeSessions(api.origin.toString(), profile, deletedIds)
         directoryPolling.changed(profile)
-        persist(sync = mixedMatches.isNotEmpty())
+        persistence.persist(sync = mixedMatches.isNotEmpty())
     }
 
     val batchLogin = state.authGeneration
@@ -11386,7 +11275,7 @@ internal fun Root(
                                                                 session.prepareInquiry(request, accountKey, prefs, confirmed = true) ==
                                                                 InquiryDestination.Inserted
                                                             ) {
-                                                                persist()
+                                                                persistence.persist()
                                                             } else {
                                                                 session.feedback.report(SessionIssue.Sending, "无法插入问询，原有草稿已保留")
                                                             }
@@ -13579,7 +13468,7 @@ internal fun Root(
                                     val target =
                                         if (existing != null) {
                                             if (index.crossesForkBoundary(existing)) {
-                                                quarantineForkSession(existing)
+                                                persistence.quarantineForkSession(existing)
                                                 return@submit false
                                             }
                                             if (index.isArchived(existing)) {
@@ -13858,7 +13747,7 @@ internal fun Root(
                     nextProfile = profile
                     state.nextBot = profile
                     state.openComposer()
-                    persist()
+                    persistence.persist()
                     wave2.closeSplit()
                     revealDestinationChat()
                 }
@@ -13958,7 +13847,7 @@ internal fun Root(
                         }) {
                             revealDestinationChat()
                             state.currentKey = target.key
-                            persist()
+                            persistence.persist()
                         }
                     }
                 },
@@ -13986,7 +13875,7 @@ internal fun Root(
             nextProfile = profile
             state.nextBot = profile
             state.openComposer()
-            persist()
+            persistence.persist()
             wave2.closeSplit()
             revealDestinationChat()
             return true
@@ -14379,7 +14268,7 @@ internal fun Root(
                         } ?: return@draft "无法打开原草稿。请重新选择。"
                     state.openComposer()
                     if (state.current !== target) return@draft CHANGED_ROUTE_OWNER
-                    persist()
+                    persistence.persist()
                     revealDestinationChat()
                 }
                 if (state.current === state.composer && state.current.botProfile == profile) null else CHANGED_ROUTE_OWNER
