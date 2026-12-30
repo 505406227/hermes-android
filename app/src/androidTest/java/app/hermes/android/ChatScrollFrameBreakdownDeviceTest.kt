@@ -799,8 +799,14 @@ internal fun buildScrollBenchmarkRichHistory(
                             Part.Text(
                                 buildString {
                                     append("Turn $id multi-paragraph narrative.\n\n")
-                                    append("First paragraph covers viewport sizing, lazy item reuse, and text layout.\n\n")
-                                    append("Second paragraph confirms **bold**, `inline_token_$id`, and _italic_.\n\n")
+                                    append(
+                                        "First paragraph covers viewport sizing, " +
+                                            "lazy item reuse, and text layout caching.\n\n",
+                                    )
+                                    append(
+                                        "Second paragraph confirms **bold emphasis**, " +
+                                            "`inline_token_$id`, and _italic notes_.\n\n",
+                                    )
                                     append("Third paragraph closes the turn cleanly with predictable wrapping.")
                                 },
                             ),

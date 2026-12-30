@@ -137,6 +137,7 @@ class ChatScrollRealPaceDeviceTest {
                 collector.record(frameMetrics, dropCountSinceLastInvocation)
             }
         var windowRef: Window? = null
+        var listenerRegistered = false
         var testError: Throwable? = null
 
         try {
@@ -241,6 +242,7 @@ class ChatScrollRealPaceDeviceTest {
             }
 
             runOnMain { activeWindow.addOnFrameMetricsAvailableListener(listener, metricsHandler) }
+            listenerRegistered = true
             collector.reset()
             val recompositionsBefore = transcriptRecompositions.get()
             val gcBefore = readScrollGcRuntimeStats()
@@ -299,6 +301,7 @@ class ChatScrollRealPaceDeviceTest {
             for ((phaseName, stats) in snapshot.phases) {
                 phasesJson.put(phaseName, stats.toJson())
             }
+            val blockingGcTimeMsDelta = (gcAfter.blockingGcTimeMs - gcBefore.blockingGcTimeMs).coerceAtLeast(0L)
             val payload =
                 JSONObject()
                     .put("scenario", scenario)
@@ -327,10 +330,7 @@ class ChatScrollRealPaceDeviceTest {
                     .put("gcCountDelta", (gcAfter.gcCount - gcBefore.gcCount).coerceAtLeast(0L))
                     .put("gcTimeMsDelta", (gcAfter.gcTimeMs - gcBefore.gcTimeMs).coerceAtLeast(0L))
                     .put("blockingGcCountDelta", (gcAfter.blockingGcCount - gcBefore.blockingGcCount).coerceAtLeast(0L))
-                    .put(
-                        "blockingGcTimeMsDelta",
-                        (gcAfter.blockingGcTimeMs - gcBefore.blockingGcTimeMs).coerceAtLeast(0L),
-                    )
+                    .put("blockingGcTimeMsDelta", blockingGcTimeMsDelta)
                     .put("phases", phasesJson)
                     .put("windowLoc", "(${loc[0]}, ${loc[1]})")
                     .put("swipeCoords", "x=$centerX topY=$swipeTopY bottomY=$swipeBottomY")
@@ -362,7 +362,7 @@ class ChatScrollRealPaceDeviceTest {
         } finally {
             val cleanupErrors = mutableListOf<Throwable>()
             val window = windowRef
-            if (window != null) {
+            if (listenerRegistered && window != null) {
                 runScrollCleanupStep(cleanupErrors, "remove OnFrameMetricsAvailableListener") {
                     runOnMain { window.removeOnFrameMetricsAvailableListener(listener) }
                 }
@@ -602,7 +602,7 @@ class ChatScrollRealPaceDeviceTest {
         private const val REAL_PACE_SWIPE_STEPS = 50
         private const val REAL_PACE_POST_SWIPE_SETTLE_MS = 150L
         private const val WINDOW_EXPAND_TIMEOUT_MS = 15_000L
-        private const val MIN_EXPANDED_SCROLL_MAX_PX = 15_000
+        private const val MIN_EXPANDED_SCROLL_MAX_PX = 19_500
         private const val STABLE_POLL_COUNT = 5
         private const val STABLE_POLL_MS = 100L
         private const val METRICS_DRAIN_TIMEOUT_MS = 2_000L
