@@ -90,7 +90,7 @@ class PhoneAssistActivity : ComponentActivity() {
                             GuideSetup(
                                 bot = source.displayName,
                                 location = if (api.phone != null) "本机" else api.origin.host,
-                                serviceEnabled = remember(resumeVersion) { PhoneAssist.isEnabled(this) },
+                                serviceEnabled = rememberPhoneAssistEnabled(resumeVersion),
                                 route = route,
                                 retryRoute = { retry++ },
                                 resumeVersion = resumeVersion,

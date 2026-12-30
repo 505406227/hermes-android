@@ -356,7 +356,7 @@ internal fun InlinePhoneControlSwitchRow(
     }
 
     val accessibilityEnabled =
-        accessibilityEnabledOverride ?: remember(context, resume) { PhoneAssist.isEnabled(context) }
+        accessibilityEnabledOverride ?: rememberPhoneAssistEnabled(resume)
     val stopAccountId = account?.storage?.identity
     val stoppedLoaded = PhoneAssistService.isStoppedAutonomousLoaded
     LaunchedEffect(context) {

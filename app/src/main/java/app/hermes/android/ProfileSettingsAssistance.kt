@@ -60,7 +60,7 @@ internal fun ProfileSettingsAssistance(
     val context = LocalContext.current
     val account = DashboardSessions.get(context).account
     val resume = rememberProfileResumeRevision()
-    val service = remember(context, resume) { PhoneAssist.isEnabled(context) }
+    val service = rememberPhoneAssistEnabled(resume)
     var policy by remember(account, resume) { mutableStateOf(PhoneAssist.policy(context)) }
     var page by rememberSaveable(account, profile) { mutableStateOf(AssistancePage.Home) }
     val signedIn = account?.api?.hasSession() == true
@@ -209,7 +209,10 @@ internal fun PageActions(
     Row(Modifier.fillMaxWidth().hermesSegmentedCard(0, 1)) {
         PageTask.entries.forEach { task ->
             Column(
-                Modifier.weight(1f).clickable(enabled = enabled, role = Role.Button) { select(task) }.padding(vertical = 16.dp),
+                Modifier
+                    .weight(1f)
+                    .clickable(enabled = enabled, role = Role.Button) { select(task) }
+                    .padding(vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

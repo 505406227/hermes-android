@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -144,11 +145,13 @@ internal object PhoneAssist {
 
     fun isEnabled(context: Context): Boolean {
         val component = ComponentName(context, PhoneAssistService::class.java)
-        val manager = context.getSystemService(AccessibilityManager::class.java)
-        return manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
-            val service = it.resolveInfo.serviceInfo
-            ComponentName(service.packageName, service.name) == component
-        }
+        val manager = context.getSystemService(AccessibilityManager::class.java) ?: return false
+        return manager
+            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .any {
+                val service = it.resolveInfo?.serviceInfo ?: return@any false
+                ComponentName(service.packageName, service.name) == component
+            }
     }
 
     fun openSettings(context: Context): Boolean =
@@ -265,4 +268,51 @@ internal object PhoneAssist {
         context: Context,
         message: String,
     ) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
+internal fun observeAccessibilityServicesState(
+    registerListener: (onChanged: () -> Unit) -> AutoCloseable?,
+    onStateChanged: () -> Unit,
+): AutoCloseable {
+    val handle = registerListener(onStateChanged)
+    // Re-check once after subscribing to close the race between initial read and registration.
+    if (handle != null) onStateChanged()
+    return AutoCloseable { handle?.close() }
+}
+
+@Composable
+internal fun rememberPhoneAssistEnabled(
+    resumeRevision: Int = rememberProfileResumeRevision(),
+): Boolean {
+    val context = LocalContext.current
+    val activeRevision = PhoneAssistService.activeRevision
+    var serviceChangeRevision by remember(context) { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val handle =
+            observeAccessibilityServicesState(
+                registerListener = { notify ->
+                    val manager = context.getSystemService(AccessibilityManager::class.java)
+                    if (manager == null) {
+                        null
+                    } else {
+                        val listener =
+                            AccessibilityManager.AccessibilityServicesStateChangeListener {
+                                notify()
+                            }
+                        manager.addAccessibilityServicesStateChangeListener(
+                            context.mainExecutor,
+                            listener,
+                        )
+                        AutoCloseable {
+                            manager.removeAccessibilityServicesStateChangeListener(listener)
+                        }
+                    }
+                },
+                onStateChanged = { serviceChangeRevision++ },
+            )
+        onDispose { handle.close() }
+    }
+    return remember(context, resumeRevision, activeRevision, serviceChangeRevision) {
+        PhoneAssist.isEnabled(context)
+    }
 }

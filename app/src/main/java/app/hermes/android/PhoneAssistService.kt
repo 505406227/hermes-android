@@ -121,6 +121,13 @@ class PhoneAssistService : AccessibilityService() {
         var active by mutableStateOf<PhoneAssistService?>(null)
             private set
 
+        internal var activeRevision by mutableIntStateOf(0)
+            private set
+
+        internal fun bumpActiveRevision() {
+            runOnMain { activeRevision++ }
+        }
+
         @Volatile
         private var autonomousDesired: AutonomousGuideSpec? = null
 
@@ -431,6 +438,7 @@ class PhoneAssistService : AccessibilityService() {
         initStoppedAutonomousStore(this)
         if (active !== this) active?.finishSessionInternal(markAutonomousStopped = false)
         active = this
+        bumpActiveRevision()
         accessibilityButtonController.registerAccessibilityButtonCallback(shortcut, handler)
         if (screenOff == null) {
             screenOff = phoneLock.observe { finishSessionInternal(markAutonomousStopped = false) }
@@ -853,6 +861,7 @@ class PhoneAssistService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent): Boolean {
         disconnect()
+        bumpActiveRevision()
         return super.onUnbind(intent)
     }
 
@@ -878,6 +887,7 @@ class PhoneAssistService : AccessibilityService() {
 
     override fun onDestroy() {
         disconnect()
+        bumpActiveRevision()
         super.onDestroy()
     }
 

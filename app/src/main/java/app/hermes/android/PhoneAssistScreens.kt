@@ -78,16 +78,17 @@ internal fun PhoneAssistPicker(
     onPick: (PhoneAssistTarget) -> Unit,
 ) {
     val context = LocalContext.current
-    val enabled = remember(context, resumeVersion) { PhoneAssist.isEnabled(context) }
+    val enabled = rememberPhoneAssistEnabled(resumeVersion)
     if (!enabled) {
         ProfileSettingsLayout("自动化", onBack) {
             Button(onClick = onSettings) { Text("开启「${stringResource(R.string.phone_assist_label)}」") }
         }
         return
     }
-    val targets = rememberAssistTargets(resumeVersion, true) {
-        withContext(Dispatchers.IO) { phoneAssistTargets(context) }
-    }
+    val targets =
+        rememberAssistTargets(resumeVersion, true) {
+            withContext(Dispatchers.IO) { phoneAssistTargets(context) }
+        }
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
         HermesPageTopBar(if (fill) "选择填入回复的应用" else "选择要读取的应用", onBack)
         AssistApplicationList(targets, null, onPick)
@@ -103,24 +104,30 @@ internal fun rememberAssistTargets(
     var targets by remember(resumeVersion) { mutableStateOf<List<PhoneAssistTarget>?>(null) }
     LaunchedEffect(resumeVersion, needed) {
         if (needed && targets == null) {
-            targets = try {
-                load()
-            } catch (_: SecurityException) {
-                emptyList()
-            }
+            targets =
+                try {
+                    load()
+                } catch (_: SecurityException) {
+                    emptyList()
+                }
         }
     }
     return targets
 }
 
 @Composable
-internal fun GuideAppNames(selected: List<String>, targets: List<PhoneAssistTarget>?, edit: () -> Unit) {
+internal fun GuideAppNames(
+    selected: List<String>,
+    targets: List<PhoneAssistTarget>?,
+    edit: () -> Unit,
+) {
     val names = selected.take(2).mapNotNull { pkg -> targets?.firstOrNull { it.pkg == pkg }?.label }
-    val title = when {
-        names.isEmpty() -> "已选 ${selected.size} 个应用"
-        selected.size > names.size -> names.joinToString("、") + "等 ${selected.size} 个"
-        else -> names.joinToString("、")
-    }
+    val title =
+        when {
+            names.isEmpty() -> "已选 ${selected.size} 个应用"
+            selected.size > names.size -> names.joinToString("、") + "等 ${selected.size} 个"
+            else -> names.joinToString("、")
+        }
     HermesListRow(title, trailingContent = { AppIcon(AppIconName.Edit, contentDescription = "修改应用") }, onClick = edit)
 }
 
@@ -165,12 +172,21 @@ private fun AssistApplicationList(
     onPick: (PhoneAssistTarget) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    val choices = remember(targets, query) {
-        targets.orEmpty().filter { it.label.contains(query.trim(), true) || it.pkg.contains(query.trim(), true) }
-    }
-    val duplicates = remember(targets) {
-        targets.orEmpty().groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys
-    }
+    val choices =
+        remember(targets, query) {
+            targets.orEmpty().filter {
+                it.label.contains(query.trim(), true) || it.pkg.contains(query.trim(), true)
+            }
+        }
+    val duplicates =
+        remember(targets) {
+            targets
+                .orEmpty()
+                .groupingBy { it.label }
+                .eachCount()
+                .filterValues { it > 1 }
+                .keys
+        }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
         OutlinedTextField(
             value = query,
@@ -182,31 +198,38 @@ private fun AssistApplicationList(
         when {
             targets == null -> ResponseWaitingDots(LocalPalette.current, "读取应用列表")
             choices.isEmpty() -> Text(if (query.isBlank()) "没有可选应用" else "没有匹配的应用", Modifier.padding(top = 12.dp))
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                items(choices, key = { it.pkg }) { entry ->
-                    val detail = entry.pkg.takeIf { entry.label in duplicates }.orEmpty()
-                    if (selected == null) {
-                        ProfileSettingsRow(entry.label, detail) { onPick(entry) }
-                    } else {
-                        val checked = entry.pkg in selected
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                                .toggleable(checked, role = Role.Checkbox) { onPick(entry) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.label, style = MaterialTheme.typography.bodyLarge)
-                                if (detail.isNotEmpty()) {
-                                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else ->
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    items(choices, key = { it.pkg }) { entry ->
+                        val detail = entry.pkg.takeIf { entry.label in duplicates }.orEmpty()
+                        if (selected == null) {
+                            ProfileSettingsRow(entry.label, detail) { onPick(entry) }
+                        } else {
+                            val checked = entry.pkg in selected
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .toggleable(checked, role = Role.Checkbox) { onPick(entry) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(entry.label, style = MaterialTheme.typography.bodyLarge)
+                                    if (detail.isNotEmpty()) {
+                                        Text(
+                                            detail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
+                                Checkbox(checked, onCheckedChange = null)
                             }
-                            Checkbox(checked, onCheckedChange = null)
                         }
                     }
                 }
-            }
         }
     }
 }
