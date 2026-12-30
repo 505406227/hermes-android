@@ -1761,7 +1761,7 @@ class ColdStartTests(unittest.TestCase):
             mock_worker.assert_called_once_with(
                 "cold-start",
                 {"runs": 3, "width": 390, "font_scale": 1, "night": "no", "timeout": 120},
-                timeout=720,
+                timeout=690,
             )
 
         with patch.object(lab.Lab, "worker", return_value={"mode": "ok"}) as mock_worker, \
@@ -1774,7 +1774,7 @@ class ColdStartTests(unittest.TestCase):
             mock_worker.assert_called_once_with(
                 "cold-start",
                 {"runs": 5, "width": 412, "font_scale": 1.15, "night": "yes", "timeout": 90},
-                timeout=810,
+                timeout=840,
             )
 
         # Caps worker timeout safely under systemd-run RuntimeMaxSec=1200.
@@ -1899,8 +1899,13 @@ class ColdStartTests(unittest.TestCase):
             with self.subTest(nodes=nodes[:60]):
                 self.assertIsNone(device.find_composer_node(self._xml(nodes)))
 
-        with self.assertRaisesRegex(RuntimeError, "unsafe XML construct"):
-            device.find_composer_node('<!DOCTYPE hierarchy><hierarchy></hierarchy>')
+        for unsafe_xml in (
+            '<!DOCTYPE hierarchy><hierarchy></hierarchy>',
+            '<!ENTITY xxe SYSTEM "file:///etc/passwd"><hierarchy></hierarchy>',
+            '<hierarchy><node text="<!entity bad>"/></hierarchy>',
+        ):
+            with self.subTest(unsafe_xml=unsafe_xml), self.assertRaisesRegex(RuntimeError, "unsafe XML construct"):
+                device.find_composer_node(unsafe_xml)
 
         # Focus matches after IME shrinks viewport (y shifted, x bounds preserved).
         focused_shifted = self._xml(
@@ -1992,14 +1997,19 @@ class ColdStartTests(unittest.TestCase):
                 f'text="发消息" bounds="[40,840][200,960]" />'
                 f'</node>'
             )
-            typed_xml = self._xml(
+            typed_xml_1 = self._xml(
                 f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
-                f'enabled="true" focused="true" password="false" text="perf-probe" bounds="[40,840][740,960]" />'
+                f'enabled="true" focused="true" password="false" text="perf-probe-1" bounds="[40,840][740,960]" />'
+            )
+            typed_xml_2 = self._xml(
+                f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
+                f'enabled="true" focused="true" password="false" text="perf-probe-2" bounds="[40,840][740,960]" />'
             )
 
             calls = []
             pid_seq = iter(["", "1234", "", "5678"])
-            dump_seq = iter([visible_xml, focused_xml, typed_xml, visible_xml, focused_xml, typed_xml])
+            dump_seq = iter([visible_xml, focused_xml, typed_xml_1, visible_xml, focused_xml, typed_xml_2])
+            expected_probes = iter(["perf-probe-1", "perf-probe-2"])
 
             def fake_adb(*args, **kwargs):
                 calls.append(("adb", args))
@@ -2021,7 +2031,7 @@ class ColdStartTests(unittest.TestCase):
                     self.assertEqual(("input", "tap", "390", "1460"), args)
                     return ""
                 if args[:2] == ("input", "text"):
-                    self.assertEqual(("input", "text", "perf-probe"), args)
+                    self.assertEqual(("input", "text", next(expected_probes)), args)
                     return ""
                 if args[:2] == ("rm", "-f"):
                     self.assertEqual(device.COLD_START_UI_XML, args[2])
@@ -2062,6 +2072,7 @@ class ColdStartTests(unittest.TestCase):
             self.assertEqual(2, len(result["runs"]))
             for idx, run in enumerate(result["runs"], start=1):
                 self.assertEqual(idx, run["run_index"])
+                self.assertEqual(f"perf-probe-{idx}", run["probe_text"])
                 self.assertTrue(run["process_was_dead_before_start"])
                 self.assertEqual("COLD", run["am_start"]["launch_state"])
                 self.assertEqual(3, run["uiautomator_dump_count"])
@@ -2071,12 +2082,118 @@ class ColdStartTests(unittest.TestCase):
                 self.assertIsNone(run["gateway_ready_ms"])
                 self.assertTrue(run["offline_mode"])
 
-            # Verify seed runs first and finally cleanup order is force-stop -> rm xml -> clearOfflineAccount.
+            # Verify per-run force-stop -> clear -> seed -> force-stop reset and finally cleanup order.
             shell_calls = [args for kind, args in calls if kind == "shell"]
-            self.assertIn("ColdStartSeedHelperTest#seedOfflineAccount", shell_calls[0][6])
+            inst_methods = [args[6].removeprefix("app.hermes.android.") for args in shell_calls if args[:2] == ("am", "instrument")]
+            self.assertEqual(
+                [
+                    "ColdStartSeedHelperTest#clearOfflineAccount",
+                    "ColdStartSeedHelperTest#seedOfflineAccount",
+                    "ColdStartSeedHelperTest#clearOfflineAccount",
+                    "ColdStartSeedHelperTest#seedOfflineAccount",
+                    "ColdStartSeedHelperTest#clearOfflineAccount",
+                ],
+                inst_methods,
+            )
+            self.assertEqual(("am", "force-stop", device.PACKAGE), shell_calls[0])
+            self.assertIn("ColdStartSeedHelperTest#clearOfflineAccount", shell_calls[1][6])
+            self.assertIn("ColdStartSeedHelperTest#seedOfflineAccount", shell_calls[2][6])
+            self.assertEqual(("am", "force-stop", device.PACKAGE), shell_calls[3])
             self.assertEqual(("am", "force-stop", device.PACKAGE), shell_calls[-3])
             self.assertEqual(("rm", "-f", device.COLD_START_UI_XML), shell_calls[-2])
             self.assertIn("ColdStartSeedHelperTest#clearOfflineAccount", shell_calls[-1][6])
+
+    def test_cold_start_retries_transient_ui_dumps_and_fails_on_unsafe_xml(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "cgroup"
+            group.mkdir()
+            (root / "installed.json").write_text(
+                device.json.dumps({"apks": ["a" * 64, "b" * 64]}), encoding="utf-8"
+            )
+            inputs = {"runs": 1, "width": 390, "font_scale": 1.0, "night": "no", "timeout": 30}
+            visible_xml = self._xml(
+                f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
+                f'enabled="true" focused="false" password="false" text="" bounds="[40,1400][740,1520]">'
+                f'<node class="android.widget.TextView" package="{device.PACKAGE}" '
+                f'text="发消息" bounds="[40,1400][200,1520]" />'
+                f'</node>'
+            )
+            focused_xml = self._xml(
+                f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
+                f'enabled="true" focused="true" password="false" text="" bounds="[40,840][740,960]" />'
+            )
+            typed_xml = self._xml(
+                f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
+                f'enabled="true" focused="true" password="false" text="perf-probe-1" bounds="[40,840][740,960]" />'
+            )
+            dump_outcomes = iter([
+                RuntimeError("adb exited 1"),
+                "no hierarchy here",
+                "<hierarchy><node",
+                visible_xml,
+                focused_xml,
+                typed_xml,
+            ])
+
+            def fake_shell(*args, **kwargs):
+                if args[:2] == ("am", "instrument"):
+                    return self._inst_pass(args[6].removeprefix("app.hermes.android."))
+                if args[:2] == ("am", "start"):
+                    return self._am_start_out("COLD")
+                if "uiautomator dump" in args[0]:
+                    item = next(dump_outcomes)
+                    if isinstance(item, Exception):
+                        raise item
+                    return item
+                return ""
+
+            pids = iter(["", "1234"])
+            clock = {"t": 10.0}
+
+            def fake_monotonic():
+                clock["t"] += 0.1
+                return clock["t"]
+
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                offline_display=Mock(return_value={"width": 390}),
+                adb=Mock(side_effect=lambda *a, **k: next(pids)),
+                shell=fake_shell,
+            ), patch.object(device.time, "monotonic", side_effect=fake_monotonic), \
+                 patch.object(device.time, "sleep"):
+                result = device.cold_start(inputs)
+            self.assertEqual(6, result["runs"][0]["uiautomator_dump_count"])
+            self.assertGreater(result["runs"][0]["uiautomator_overhead_ms"], 0.0)
+
+            # Unsafe XML aborts immediately without retrying.
+            unsafe_dumps = 0
+
+            def unsafe_shell(*args, **kwargs):
+                nonlocal unsafe_dumps
+                if args[:2] == ("am", "instrument"):
+                    return self._inst_pass(args[6].removeprefix("app.hermes.android."))
+                if args[:2] == ("am", "start"):
+                    return self._am_start_out("COLD")
+                if "uiautomator dump" in args[0]:
+                    unsafe_dumps += 1
+                    return '<!ENTITY bad "boom"><hierarchy></hierarchy>'
+                return ""
+
+            pids = iter(["", "1234"])
+            clock["t"] = 10.0
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                offline_display=Mock(return_value={"width": 390}),
+                adb=Mock(side_effect=lambda *a, **k: next(pids)),
+                shell=unsafe_shell,
+            ), patch.object(device.time, "monotonic", side_effect=fake_monotonic), \
+                 patch.object(device.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "unsafe XML construct"):
+                    device.cold_start(inputs)
+            self.assertEqual(1, unsafe_dumps)
 
     def test_cold_start_guards_dead_pid_cold_state_and_cleanup_errors(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2088,8 +2205,9 @@ class ColdStartTests(unittest.TestCase):
             )
             inputs = {"runs": 1, "width": 390, "font_scale": 1.0, "night": "no", "timeout": 10}
 
-            def run_case(pid_responses, am_state="COLD", fail_clear=False):
+            def run_case(pid_responses, am_state="COLD", fail_seed=False, fail_clear_count=None, fail_final_stop=False):
                 trace = []
+                clear_calls = 0
 
                 def fake_adb(*args, **kwargs):
                     if args[:4] == ("shell", "-n", "pidof", device.PACKAGE):
@@ -2097,13 +2215,20 @@ class ColdStartTests(unittest.TestCase):
                     raise AssertionError(f"unexpected adb: {args}")
 
                 def fake_shell(*args, **kwargs):
+                    nonlocal clear_calls
                     trace.append(args)
                     if args[0] == "am" and args[1] == "instrument":
                         method = args[6].removeprefix("app.hermes.android.")
-                        if fail_clear and method.endswith("clearOfflineAccount"):
-                            raise RuntimeError("clear boom")
+                        if fail_seed and method.endswith("seedOfflineAccount"):
+                            raise RuntimeError("seed boom")
+                        if method.endswith("clearOfflineAccount"):
+                            clear_calls += 1
+                            if fail_clear_count is not None and clear_calls == fail_clear_count:
+                                raise RuntimeError("clear boom")
                         return self._inst_pass(method)
                     if args[:2] == ("am", "force-stop"):
+                        if fail_final_stop and any(c[:2] == ("am", "start") for c in trace):
+                            raise RuntimeError("force-stop exited 1")
                         return ""
                     if args[:2] == ("am", "start"):
                         return self._am_start_out(am_state)
@@ -2139,27 +2264,41 @@ class ColdStartTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "app process not running after am start"):
                 run_case(["", ""])
 
-            # Cleanup failure does not mask primary LaunchState=WARM error, and preserves notes.
+            # Cleanup failure and non-zero force-stop do not mask primary error, and preserve notes.
             with self.assertRaisesRegex(RuntimeError, "expected LaunchState=COLD") as ctx:
-                run_case(["", "1234"], am_state="WARM", fail_clear=True)
+                run_case(["", "1234"], am_state="WARM", fail_clear_count=2, fail_final_stop=True)
+            notes = getattr(ctx.exception, "__notes__", [])
+            self.assertTrue(any("force-stop exited 1" in note and "clear boom" in note for note in notes))
+
+            # Seed failure still runs finally force-stop -> rm xml -> clearOfflineAccount and notes clear failure.
+            with self.assertRaisesRegex(RuntimeError, "seed boom") as ctx:
+                run_case(["", "1234"], fail_seed=True, fail_clear_count=2)
             self.assertTrue(any("clear boom" in note for note in getattr(ctx.exception, "__notes__", [])))
 
-            # Cleanup failure raises when the measurement itself succeeded.
+            # Cleanup failure (and non-zero force-stop) raise when the measurement itself succeeded.
             visible_xml = self._xml(
                 f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
-                f'enabled="true" focused="true" password="false" text="perf-probe" bounds="[40,840][740,960]">'
+                f'enabled="true" focused="true" password="false" text="perf-probe-1" bounds="[40,840][740,960]">'
                 f'<node class="android.widget.TextView" package="{device.PACKAGE}" '
                 f'text="发消息" bounds="[40,840][200,960]" />'
                 f'</node>'
             )
+            clear_count = 0
+            started = False
 
             def ok_shell(*args, **kwargs):
+                nonlocal clear_count, started
                 if args[0] == "am" and args[1] == "instrument":
                     method = args[6].removeprefix("app.hermes.android.")
                     if method.endswith("clearOfflineAccount"):
-                        raise RuntimeError("cleanup failed hard")
+                        clear_count += 1
+                        if clear_count == 2:
+                            raise RuntimeError("cleanup failed hard")
                     return self._inst_pass(method)
+                if args[:2] == ("am", "force-stop") and started:
+                    raise RuntimeError("force-stop exited 1")
                 if args[:2] == ("am", "start"):
+                    started = True
                     return self._am_start_out("COLD")
                 if "uiautomator dump" in args[0]:
                     return visible_xml
@@ -2173,7 +2312,10 @@ class ColdStartTests(unittest.TestCase):
                 adb=Mock(side_effect=lambda *a, **k: next(pids)),
                 shell=ok_shell,
             ), patch.object(device.time, "sleep"):
-                with self.assertRaisesRegex(RuntimeError, "cold-start cleanup failed: clear seed: cleanup failed hard"):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "cold-start cleanup failed: force-stop: force-stop exited 1; clear seed: cleanup failed hard",
+                ):
                     device.cold_start(inputs)
 
 

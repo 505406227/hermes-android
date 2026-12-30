@@ -911,15 +911,19 @@ def cold_start(inputs):
     seed_attempted = False
     primary_error = None
     try:
-        seed_attempted = True
-        _run_instrumentation_method(COLD_START_SEED_METHOD, timeout=120)
         for run_index in range(1, runs + 1):
+            # Reset synthetic account/draft state before every run so ComposerDraftStore cannot leak across runs.
+            shell("am", "force-stop", PACKAGE, timeout=30)
+            seed_attempted = True
+            _run_instrumentation_method(COLD_START_CLEAR_METHOD, timeout=120)
+            _run_instrumentation_method(COLD_START_SEED_METHOD, timeout=120)
             shell("am", "force-stop", PACKAGE, timeout=30)
             stop_deadline = time.monotonic() + 5.0
             while _pids_for_package(PACKAGE):
                 require(time.monotonic() < stop_deadline, "process still alive before cold start")
                 time.sleep(0.1)
             process_was_dead_before_start = True
+            probe_text = f"{COLD_START_PROBE_TEXT}-{run_index}"
 
             dump_count = 0
             dump_overhead_ms = 0.0
@@ -928,13 +932,45 @@ def cold_start(inputs):
                 nonlocal dump_count, dump_overhead_ms
                 remaining = max(5.0, min(30.0, deadline - time.monotonic()))
                 dt0 = time.monotonic()
-                xml_text = shell(
-                    f"rm -f {COLD_START_UI_XML} && uiautomator dump {COLD_START_UI_XML} >/dev/null && cat {COLD_START_UI_XML}",
-                    timeout=remaining,
-                )
-                dump_overhead_ms += (time.monotonic() - dt0) * 1000.0
-                dump_count += 1
-                return xml_text
+                try:
+                    return shell(
+                        f"rm -f {COLD_START_UI_XML} && uiautomator dump {COLD_START_UI_XML} >/dev/null && cat {COLD_START_UI_XML}",
+                        timeout=remaining,
+                    )
+                finally:
+                    dump_overhead_ms += (time.monotonic() - dt0) * 1000.0
+                    dump_count += 1
+
+            def poll_ui(deadline, matcher, timeout_msg):
+                while True:
+                    xml_text = None
+                    try:
+                        xml_text = dump_ui(deadline)
+                        matched = matcher(xml_text)
+                        if matched is not None:
+                            return matched
+                    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                        msg = str(exc)
+                        if "unsafe XML construct" in msg:
+                            raise
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError(f"{timeout_msg} (last dump error: {exc})") from exc
+                        transient = (
+                            isinstance(exc, subprocess.TimeoutExpired)
+                            or xml_text is None
+                            or any(
+                                marker in msg
+                                for marker in (
+                                    "missing UI hierarchy XML",
+                                    "truncated UI hierarchy XML",
+                                    "invalid UI hierarchy XML",
+                                )
+                            )
+                        )
+                        if not transient:
+                            raise
+                    require(time.monotonic() < deadline, timeout_msg)
+                    time.sleep(0.25)
 
             t0 = time.monotonic()
             deadline = t0 + timeout
@@ -948,34 +984,29 @@ def cold_start(inputs):
                     f"expected LaunchState=COLD, got {am_start['launch_state']}")
             require(bool(_pids_for_package(PACKAGE)), "app process not running after am start")
 
-            composer = None
-            while True:
-                composer = find_composer_node(dump_ui(deadline))
-                if composer is not None:
-                    break
-                require(time.monotonic() < deadline, "timed out waiting for visible chat composer")
-                time.sleep(0.25)
+            composer = poll_ui(deadline, find_composer_node, "timed out waiting for visible chat composer")
             cold_to_composer_visible_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
             cx, cy = composer["center"]
             shell("input", "tap", str(cx), str(cy), timeout=15)
-            while True:
-                if find_focused_composer_node(dump_ui(deadline), target_bounds=composer["bounds"]) is not None:
-                    break
-                require(time.monotonic() < deadline, "timed out waiting for focused chat composer")
-                time.sleep(0.25)
+            poll_ui(
+                deadline,
+                lambda xml: find_focused_composer_node(xml, target_bounds=composer["bounds"]),
+                "timed out waiting for focused chat composer",
+            )
             cold_to_composer_focused_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-            shell("input", "text", COLD_START_PROBE_TEXT, timeout=15)
-            while True:
-                if find_composer_with_text(dump_ui(deadline), COLD_START_PROBE_TEXT) is not None:
-                    break
-                require(time.monotonic() < deadline, "timed out verifying synthetic composer input")
-                time.sleep(0.25)
+            shell("input", "text", probe_text, timeout=15)
+            poll_ui(
+                deadline,
+                lambda xml: find_composer_with_text(xml, probe_text),
+                "timed out verifying synthetic composer input",
+            )
             cold_to_composer_input_verified_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
             run_results.append({
                 "run_index": run_index,
+                "probe_text": probe_text,
                 "process_was_dead_before_start": process_was_dead_before_start,
                 "am_start": am_start,
                 "cold_to_composer_visible_ms": cold_to_composer_visible_ms,
@@ -992,7 +1023,7 @@ def cold_start(inputs):
     finally:
         cleanup_errors = []
         try:
-            shell("am", "force-stop", PACKAGE, check=False, timeout=30)
+            shell("am", "force-stop", PACKAGE, timeout=30)
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             cleanup_errors.append(f"force-stop: {exc}")
         try:

@@ -17,7 +17,8 @@ import java.util.UUID
  * 1. `seedOfflineAccount` persists a deterministic offline synthetic `.invalid` HTTPS account
  *    plus one cached session/message and saves prior shared preferences in a local marker file.
  * 2. `clearOfflineAccount` removes the synthetic account artifacts, restores saved preferences
- *    from the marker file when present, and deletes the marker idempotently.
+ *    (including `phone_entry` baseline for clean isolated AVDs) from the marker file when present,
+ *    and deletes the marker idempotently.
  */
 @RunWith(AndroidJUnit4::class)
 class ColdStartSeedHelperTest {

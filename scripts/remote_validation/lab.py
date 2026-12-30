@@ -699,7 +699,8 @@ def main():
         check(280 <= args.width <= 1200 and 0.85 <= args.font_scale <= 2,
               "unsupported display settings")
         payload = {key: getattr(args, key) for key in ("runs", "width", "font_scale", "night", "timeout")}
-        report = lab.worker("cold-start", payload, timeout=min(1180, args.runs * args.timeout + 360))
+        # Per-run budget covers cold start + clear/seed reset while staying under worker RuntimeMaxSec=1200.
+        report = lab.worker("cold-start", payload, timeout=min(1180, args.runs * (args.timeout + 30) + 240))
     elif args.action == "start":
         validate_start_options(args.profile, args.cpu, args.cores, args.memory_mb)
         report = lab.start(args.cpu, args.gpu, args.cores, args.memory_mb)
