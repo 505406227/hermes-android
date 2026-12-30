@@ -16,7 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -196,11 +196,11 @@ internal suspend fun Bitmap.readVisualLinesDetailed(
                 inputH.set(input.height)
                 val handle =
                     try {
-                        if (!currentCoroutineContext().isActive) {
-                            input.recycle()
-                            return@withContext VisualOcrOutcome.Failed("ocr_timeout")
-                        }
+                        currentCoroutineContext().ensureActive()
                         acquireChineseRecognizer()
+                    } catch (cancelled: CancellationException) {
+                        input.recycle()
+                        throw cancelled
                     } catch (failure: RuntimeException) {
                         input.recycle()
                         Log.w(
@@ -262,7 +262,16 @@ internal suspend fun Bitmap.readVisualLinesDetailed(
                             if (!processStarted.get()) release(retire = false)
                             throw cancelled
                         } catch (failure: RuntimeException) {
-                            release(retire = true)
+                            if (!processStarted.get()) {
+                                release(retire = true)
+                            } else {
+                                synchronized(recognizerLock) {
+                                    handle.retired = true
+                                    if (cachedChineseRecognizer === handle) {
+                                        cachedChineseRecognizer = null
+                                    }
+                                }
+                            }
                             Log.w(
                                 CAPTURE_LOG_TAG,
                                 "ocr_client_error stage=process errorType=${failure.javaClass.simpleName} " +
