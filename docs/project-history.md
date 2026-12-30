@@ -10,7 +10,7 @@
 - **OCR `1456` 分辨率对齐（工程选择，`aee0e389`）**：将 `MAX_OCR_LONG_SIDE` 与 `MAX_PHONE_VIEW_LONG_SIDE` 统一为 `1456`，默认超时 `28_000L`（超时或空结果维持严格 fail-closed），降低视觉识别延迟同时保留目标定位精度与敏感页拦截。
 - **更新文案本地化与 BiDi 修复（`1ab40ba7`）**：非修订版（`!sameRevision`）与无更新时的当前版本标签在 ZH/EN/AR 全量本地化，修复阿拉伯语 `AL` 起首 BiDi 顺序，并移除反向中文测试断言。
 - **审批边界收敛（`8a779aff` 替代未单独推送的 `cc15cd17`）**：明确移除 `cc15cd17` 引入的启发式 CUA 自动审批与整生命周期 `isPromptMorphed` TouchYield 豁免；保留上游原生审批、用户可控的 App 手机操控授权与 `ComposerPhoneControlPausedBar`（不重置历史）。
-- **W8 `phone_calendar` 主线合入（`2c6dbd56`）**：冻结包 `53`（原 `c7a0971b`，同树 `428fd852`）不含该路径；主线已合入并完成双 ABI 重打包（`phone_calendar=3, phone_documents=7`），覆盖 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行（非真实系统闹钟响铃）与撤权拦截。
+- **W8 `phone_calendar` 主线合入（原 `21132055`[同树 `2c6dbd56`]）**：冻结包 `53`（原 `c7a0971b`，同树 `428fd852`）不含该路径；主线已合入并完成双 ABI 重打包（`phone_calendar=3, phone_documents=7`），覆盖 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行（非真实系统闹钟响铃）与撤权拦截。
 - **其余关键工程与架构里程碑**：
   - 无障碍状态实时刷新（`0e558a88`）：经监听与服务修订号实时更新开关状态。
   - 运行进度通知 v2 与渠道设置（`66fdc946`、`bcaf70da`、`e1d53806`）：接入多会话进度、每路由 `PendingIntent` 与 `hermes_agent_live_progress` 渠道控制。
@@ -53,7 +53,7 @@
 | **H12** · 12-26 | 极简悬浮气泡 V3 | 替代旧常驻状态文字/底栏/跳转 Sheet 方案：去冗余 chrome、顶底 `14dp` 隐形边缘拖拽、底露半行渐隐、轻点展开紧凑输入胶囊；满足净化/完整未溢出/具明确目标且非遮挡的普通单次审批与单选澄清气泡内直点 | 保留 `FLAG_SECURE`、`filterTouchesWhenObscured`、部分遮挡防劫持与锁屏/登出/撤权销毁 |
 | **H13** · 12-26 | 上游 `v1.1.1` 对齐 | 增可选 `loginId` 与退出时限时调用 `POST /auth/native/logout`；设备桥接对 `< v1.1.1` 返回升级提示（保留 `PlainDesktop`）；审批对齐 `runs_on`/`boundary`/`effect`/`jobs` 语义；同步 `gpt-live-1.2` 与移除废弃技能源 | 为后续 `v1.1.2`（H17）奠定协议基础，远端 `v1.1.1` 至今仍保留兼容 |
 | **H14** · 12-26 | 三档菜单布局 | 引入简洁（默认）/进阶/完整三档标准界面菜单与设置布局（独立于极简私聊模式与权限）；修复从子页返回丢失指南展开态、断线改名保稿及搜索旧编号目标核对 | 原 `cdd176a`（同树 `64851ee`；API 34 模拟器菜单/设置/守卫/改名复测通过） |
-| **H15** · 12-27 至 28（构建 51，已撤回草稿） | 分享渲染与文案门禁 | 接入 AndroidSVG / 离线 CSP WebView HTML 光栅化 / LaTeX 默认「图片」渲染（`65daddc`）；全应用去冗余并引入永久 `scripts/ui_copy_audit.py`（`8725632`，5,415 条 `FLAGGED=0`） | 原 `f7067cc`、`db375af`（同树 `8725632`/`65daddc`）；原版 `v1.1.1` 双端 `7/7`、`L07` `5/7`、`RealWorld` `2/3`（草稿已撤回） |
-| **H16** · 12-28（构建 52，已撤回草稿） | 像素操控与选择器 | 线性 Kotlin 文案词法器（`3244b3e`）；元素级 `boxDigests()` 与重读不重放（`94b8666`）；生产 `PhoneModelPicker` 与群聊/本机草稿导航修复（`9dcd7c9`、`6cc8e4e`） | 原 `1a13a8b`、`a0482fa`、`c8b248a`、`0aea245`、`3a7e038`（同树 `3244b3e`/`94b8666`/`9dcd7c9`/`6cc8e4e`/`d232c6e`）；JVM `323/2,748`、API 34 `18/18`（`205/205`）、`L07` `7/7`、`RealWorld` `2/3`（因冷启动 `BotProfileProblem` 崩溃已撤回，由 H17 `418b32de`（同树 `0b69cfdd`）修复） |
+| **H15** · 12-27 至 28（构建 51，已撤回草稿） | 分享渲染与文案门禁 | 接入 AndroidSVG / 离线 CSP WebView HTML 光栅化 / LaTeX 默认「图片」渲染（原 `db375af`[同树 `65daddc`]）；全应用去冗余并引入永久 `scripts/ui_copy_audit.py`（原 `f7067cc`[同树 `8725632`]，5,415 条 `FLAGGED=0`） | 原 `f7067cc`、`db375af`[同树 `8725632`/`65daddc`]；原版 `v1.1.1` 双端 `7/7`、`L07` `5/7`、`RealWorld` `2/3`（草稿已撤回） |
+| **H16** · 12-28（构建 52，已撤回草稿） | 像素操控与选择器 | 线性 Kotlin 文案词法器（原 `1a13a8b`[同树 `3244b3e`]）；元素级 `boxDigests()` 与重读不重放（原 `a0482fa`[同树 `94b8666`]）；生产 `PhoneModelPicker` 与群聊/本机草稿导航修复（原 `c8b248a`/`0aea245`[同树 `9dcd7c9`/`6cc8e4e`]） | 原 `1a13a8b`、`a0482fa`、`c8b248a`、`0aea245`、`3a7e038`[同树 `3244b3e`/`94b8666`/`9dcd7c9`/`6cc8e4e`/`d232c6e`]；JVM `323/2,748`、API 34 `18/18`（`205/205`）、`L07` `7/7`、`RealWorld` `2/3`（因冷启动 `BotProfileProblem` 崩溃已撤回，由 H17 原 `418b32de`[同树 `0b69cfdd`] 修复） |
 
 > 注：历史构建 `50`–`52` 期间发布构建均有意保持 `isMinifyEnabled = false`；旧快照中将 R8 未开启列入待验缺口的表述已于构建 `53` 口径更正。

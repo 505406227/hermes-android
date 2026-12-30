@@ -10,7 +10,7 @@
 
 ### 当前状态
 
-- **公开版**：GitHub Releases `Latest` 为 **`v1.0.8-50`**；构建 `51`、`52` 为已撤回草稿（`52` 崩溃已于 `0b69cfdd` 修复）。
+- **公开版**：GitHub Releases `Latest` 为 **`v1.0.8-50`**；构建 `51`、`52` 为已撤回草稿（`52` 崩溃已于原 `418b32de`[同树 `0b69cfdd`] 修复）。
 - **冻结个人 ARM64 包 `53`**：原始提交 **`c7a0971b`**（未改动），产物
   `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256
   `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`。
