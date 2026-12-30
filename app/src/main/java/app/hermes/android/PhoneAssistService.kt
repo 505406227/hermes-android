@@ -119,7 +119,14 @@ internal fun shouldNoteSelfAppGenericMotionAction(actionMasked: Int): Boolean =
     }
 
 internal fun shouldNoteSelfAppTrackballAction(actionMasked: Int): Boolean =
-    actionMasked != MotionEvent.ACTION_CANCEL
+    when (actionMasked) {
+        MotionEvent.ACTION_DOWN,
+        MotionEvent.ACTION_MOVE,
+        MotionEvent.ACTION_UP,
+        MotionEvent.ACTION_SCROLL,
+        -> true
+        else -> false
+    }
 
 internal fun shouldNoteSelfAppKeyAction(action: Int): Boolean =
     action == KeyEvent.ACTION_DOWN
@@ -484,7 +491,11 @@ class PhoneAssistService : AccessibilityService() {
     }
     private var resumeClickGraceUntilMs = 0L
     private var lastResumeAtMs = 0L
+
+    @Volatile
     private var lastMonitorEnabled = false
+
+    @Volatile
     private var lastMonitorEnabledAtMs = 0L
 
     @Volatile
@@ -793,12 +804,12 @@ class PhoneAssistService : AccessibilityService() {
         }
         guidePaused = state.paused
         guidePauseReason = state.pauseReason
+        val enabled = state.monitorEnabled && active === this && task?.client != null
         val wasMonitorEnabled = lastMonitorEnabled
-        lastMonitorEnabled = state.monitorEnabled
-        if (state.monitorEnabled && !wasMonitorEnabled) {
+        lastMonitorEnabled = enabled
+        if (enabled && !wasMonitorEnabled) {
             lastMonitorEnabledAtMs = SystemClock.uptimeMillis()
         }
-        val enabled = state.monitorEnabled && active === this && task?.client != null
         touchYieldSentinel.setMonitoringEnabled(enabled)
         task?.client?.onTouchYieldStateChanged(state)
     }

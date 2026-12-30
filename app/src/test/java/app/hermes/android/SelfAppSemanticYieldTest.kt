@@ -432,14 +432,26 @@ class SelfAppSemanticYieldTest {
                 MotionEvent.ACTION_BUTTON_RELEASE,
             )
 
+        val trackballAccepted =
+            listOf(
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_SCROLL,
+            )
+        val trackballRejected =
+            listOf(
+                MotionEvent.ACTION_CANCEL,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_OUTSIDE,
+            )
+
         for (action in touchAccepted) assertTrue(shouldNoteSelfAppTouchAction(action))
         for (action in rejectedMotion) assertFalse(shouldNoteSelfAppTouchAction(action))
         for (action in genericAccepted) assertTrue(shouldNoteSelfAppGenericMotionAction(action))
         for (action in rejectedMotion) assertFalse(shouldNoteSelfAppGenericMotionAction(action))
-        for (action in touchAccepted + genericAccepted) {
-            assertTrue(shouldNoteSelfAppTrackballAction(action))
-        }
-        assertFalse(shouldNoteSelfAppTrackballAction(MotionEvent.ACTION_CANCEL))
+        for (action in trackballAccepted) assertTrue(shouldNoteSelfAppTrackballAction(action))
+        for (action in trackballRejected) assertFalse(shouldNoteSelfAppTrackballAction(action))
         assertTrue(shouldNoteSelfAppKeyAction(KeyEvent.ACTION_DOWN))
         assertFalse(shouldNoteSelfAppKeyAction(KeyEvent.ACTION_UP))
     }
