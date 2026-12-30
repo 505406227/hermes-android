@@ -297,7 +297,11 @@ class MultiBotBackgroundRegistryTest {
                 assertEquals(setOf(MobileCapability.CALENDAR), eligibilityA.eligibleCapabilities)
                 assertTrue(eligibilityA.wireRegistration.grants.all { it.startsWith("calendar.") })
                 assertEquals(setOf(MobileCapability.REMINDERS), eligibilityB.eligibleCapabilities)
-                assertTrue(eligibilityB.wireRegistration.grants.all { it.startsWith("reminders.") })
+                assertEquals(
+                    setOf("reminders.read", "reminders.write", "alarms.manage"),
+                    eligibilityB.wireRegistration.grants,
+                )
+                assertTrue(eligibilityB.wireRegistration.grants.none { it.startsWith("calendar.") })
                 assertFalse(eligibilityC.canRunInBackground)
                 assertTrue(eligibilityC.eligibleCapabilities.isEmpty())
             } finally {
@@ -311,15 +315,17 @@ class MultiBotBackgroundRegistryTest {
     @Test
     fun sameBotARefreshAndReattachUpdatesCleanlyWithoutInvalidatingOwnStartIntent() =
         runTest {
-            val storageA = InMemoryMobileGrantStorage()
-            val storeA1 = MobileGrantStore(storageA) { baseWallMs }
-            val storeA2 = MobileGrantStore(storageA) { baseWallMs }
+            val storageA1 = InMemoryMobileGrantStorage()
+            val storageA2 = InMemoryMobileGrantStorage()
+            val storeA1 = MobileGrantStore(storageA1) { baseWallMs }
+            val storeA2 = MobileGrantStore(storageA2) { baseWallMs }
             val coordinatorA1 = MobileExecutionCoordinator(storeA1) { baseWallMs }
             val coordinatorA2 = MobileExecutionCoordinator(storeA2) { baseWallMs }
             val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
             val lock = FakePhoneLock(initialUnlocked = true)
 
             storeA1.upsert(grantFor(botA, "ga-rem", MobileCapability.REMINDERS, allReminders = true))
+            storeA2.upsert(grantFor(botA, "ga-rem", MobileCapability.REMINDERS, allReminders = true))
             val bindingA1 = newBinding(subject = botA, store = storeA1, coordinator = coordinatorA1, lock = lock)
             val bindingA2 = newBinding(subject = botA, store = storeA2, coordinator = coordinatorA2, lock = lock)
             val runtimeA1 = ConnectorBackgroundRuntime(bindingA1, backgroundScope, clockWallMs = { baseWallMs })
@@ -518,4 +524,29 @@ class MultiBotBackgroundRegistryTest {
                 MobileConnectorBackgroundRegistry.invalidateStartIntents()
             }
         }
+
+    @Test
+    fun invalidateStartIntentsOnlyBumpsSequenceForMatchingOrGlobalTarget() {
+        val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+        try {
+            val seqA = MobileConnectorBackgroundRegistry.beginStartIntent(botA)
+            MobileConnectorBackgroundRegistry.invalidateStartIntents(botB)
+            assertEquals(seqA to botA, MobileConnectorBackgroundRegistry.latestStartState())
+
+            MobileConnectorBackgroundRegistry.invalidateStartIntents(botA)
+            val (afterMatchSeq, afterMatchTarget) = MobileConnectorBackgroundRegistry.latestStartState()
+            assertTrue(afterMatchSeq > seqA)
+            assertNull(afterMatchTarget)
+
+            val seqB = MobileConnectorBackgroundRegistry.beginStartIntent(botB)
+            MobileConnectorBackgroundRegistry.clearBinding(subject = null, metadataStore = metaStore)
+            val (afterGlobalSeq, afterGlobalTarget) = MobileConnectorBackgroundRegistry.latestStartState()
+            assertTrue(afterGlobalSeq > seqB)
+            assertNull(afterGlobalTarget)
+        } finally {
+            MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+            MobileConnectorBackgroundRegistry.clearForegroundHandoff()
+            MobileConnectorBackgroundRegistry.invalidateStartIntents()
+        }
+    }
 }
