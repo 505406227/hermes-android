@@ -208,6 +208,7 @@ internal class ColdStartRestoreCoordinator(
     fun restoreOnce(): Job? {
         if (isRestored() || isRestoring()) return null
         setRestoring(true)
+        val startGen = authGeneration()
         var launchedJob: Job? = null
         try {
             val saved = readSavedSessionIndex(prefs).entries
@@ -539,7 +540,7 @@ internal class ColdStartRestoreCoordinator(
             launchedJob = job
             return job
         } finally {
-            if (launchedJob == null) {
+            if (launchedJob == null && startGen == authGeneration()) {
                 setRestoring(false)
             }
         }

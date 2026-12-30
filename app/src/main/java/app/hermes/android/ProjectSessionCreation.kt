@@ -139,7 +139,16 @@ internal fun ChatState.admitProject(
         session.projectIssue = "目标会话已有草稿，请先核对项目会话"
         return false
     }
-    val oldIndex = prefs.getString(KEY_SESSIONS, null)
+    val oldIndex =
+        if (prefs is ChatPreferences) {
+            prefs.peekRawStringNoQuarantine(KEY_SESSIONS)
+        } else {
+            try {
+                prefs.getString(KEY_SESSIONS, null)
+            } catch (_: ClassCastException) {
+                null
+            }
+        }
     val oldCurrent = prefs.getString(KEY_CURRENT, null)
     session.useNativeAttachmentIdentity(attachment)
     session.sourceChannel = "local"

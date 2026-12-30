@@ -483,14 +483,14 @@ class StartupBadPrefRecoveryDeviceTest {
                     phoneLock = lock,
                 ),
             )
-            assertFalse(raw.contains(ownerKey))
-            assertTrue(raw.edit().putStringSet(ownerKey, setOf("bad-owner-2")).commit())
+            assertTrue("Corrupted preview owner key must remain intact to stay fail-closed", raw.contains(ownerKey))
+            // Without re-seeding, subsequent cold reads must remain fail-closed (UNAUTHORIZED).
             val startup = PhoneStartupCache(context, home, lock)
             assertEquals(
                 PhoneStartupResolution.Unavailable(PhoneStartupUnavailableReason.UNAUTHORIZED),
                 startup.resolution,
             )
-            assertFalse(raw.contains(ownerKey))
+            assertTrue("Corrupted preview owner key must remain intact across reads", raw.contains(ownerKey))
             assertEquals("owner-check-draft", raw.getString("mo_composer_draft:$slot", null))
         }
 
@@ -551,6 +551,11 @@ class StartupBadPrefRecoveryDeviceTest {
                 PhoneStartupCache(context, home, lock).resolution,
             )
             assertTrue("Fence key must remain intact when corrupt", personal.contains("pending"))
+            assertNull(
+                "Wrapped ChatPreferences must also keep pending fence fail-closed without removing it",
+                ChatPreferences.of(personal).peekRawStringSetOrFailClosed("pending"),
+            )
+            assertTrue("Wrapped read must not delete corrupt pending fence", personal.contains("pending"))
             assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
             assertEquals("session-draft", raw.getString("mo_composer_draft:${session.localSlot}", null))
         }
@@ -571,6 +576,66 @@ class StartupBadPrefRecoveryDeviceTest {
             assertFalse(raw.contains(KEY_SESSIONS))
             assertEquals("legacy-preview", raw.getString("session_id", null))
             assertEquals("preview-draft", raw.getString("mo_composer_draft:new", null))
+        }
+    }
+
+    @Test
+    fun composerDraftStorePreservesWrongTypedKeySessionsForSubsequentIndexReads() {
+        val lock = FakePhoneLock(true)
+
+        // Mirrors cold-start order: ComposerDraftStore(context, storage) runs before prebindPhoneStartupDestination.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val prefs = storage.chatPreferences(context)
+            val dir = NativeProfileDirectory("default", listOf("default"), activeProfile = "default")
+            BotProfileCache(context, storage.key).saveDirectory(dir, complete = true)
+            val slot = newComposerSlot("default")
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_SESSIONS, 888)
+                    .putString("mo_composer_draft:$slot", "cold-start-draft")
+                    .commit(),
+            )
+
+            val drafts = ComposerDraftStore(context, storage)
+            assertTrue("ComposerDraftStore.init must not erase wrong-typed KEY_SESSIONS", raw.contains(KEY_SESSIONS))
+            assertFalse(
+                "prebind must still see diskHasEntries=true and refuse single-bot guess",
+                prebindPhoneStartupDestination(
+                    context = context,
+                    storage = storage,
+                    prefs = prefs,
+                    preferences = BotProfilePreferences(prefs, storage.key),
+                    drafts = drafts,
+                    state = ChatState(drafts),
+                    liveDirectory = null,
+                    phoneLock = lock,
+                ),
+            )
+            assertFalse(raw.contains(KEY_SESSIONS))
+            assertEquals("cold-start-draft", raw.getString("mo_composer_draft:$slot", null))
+        }
+
+        // ComposerDraftStore.init followed directly by readSavedSessionIndex retains hasCorruptRawV2=true.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val prefs = storage.chatPreferences(context)
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_SESSIONS, 999)
+                    .putString("mo_composer_draft:new", "keep-after-draft-store")
+                    .commit(),
+            )
+            ComposerDraftStore(context, storage)
+            assertTrue("ComposerDraftStore.init must not erase wrong-typed KEY_SESSIONS", raw.contains(KEY_SESSIONS))
+            val snap = readSavedSessionIndex(prefs, now = 900L)
+            assertTrue(snap.hasCorruptRawV2)
+            assertTrue(snap.diskHasEntries)
+            assertNull(snap.corruptRawV2)
+            assertFalse(raw.contains(KEY_SESSIONS))
+            assertEquals("keep-after-draft-store", raw.getString("mo_composer_draft:new", null))
         }
     }
 

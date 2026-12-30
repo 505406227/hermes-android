@@ -195,6 +195,38 @@ internal class ChatPreferences private constructor(
         }
     }
 
+    /**
+     * Reads a string directly from backing storage without deleting on [ClassCastException].
+     * Used for fail-closed fences and pre-checks before [readSavedSessionIndex] inspects the key.
+     */
+    internal fun peekRawStringNoQuarantine(
+        key: String?,
+        onTypeMismatch: () -> Unit = {},
+    ): String? =
+        read { prior ->
+            if (key in prior) {
+                prior[key]
+            } else {
+                try {
+                    storage.getString(key, null)
+                } catch (_: ClassCastException) {
+                    onTypeMismatch()
+                    null
+                }
+            }
+        }
+
+    /**
+     * Reads a string set directly from backing storage without deleting on [ClassCastException].
+     * Returns null on type mismatch so access-revocation fences remain fail-closed even if wrapped.
+     */
+    internal fun peekRawStringSetOrFailClosed(key: String?): Set<String>? =
+        try {
+            storage.getStringSet(key, emptySet()).orEmpty()
+        } catch (_: ClassCastException) {
+            null
+        }
+
     internal fun peekRawStringOrQuarantine(
         key: String?,
         onTypeMismatch: () -> Unit,

@@ -66,7 +66,7 @@ internal class ComposerDraftStore(
             ) {
                 prefs.edit().remove("mo_composer_initial_bot").apply()
             }
-            val rawSessions = prefs.getString(KEY_SESSIONS, null)
+            val rawSessions = prefs.peekRawStringNoQuarantine(KEY_SESSIONS)
             val mayNeedArchiveSplit =
                 LegacySessionData.hasSingleSlot(prefs) ||
                     (rawSessions != null && (rawSessions.contains("\"rid\"") || rawSessions.contains("\\u")))

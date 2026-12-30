@@ -150,16 +150,20 @@ private fun ChatPreferences.previewOwnerMatches(
     expectedEpoch: String,
 ): Boolean {
     var corrupt = false
-    val actual = peekRawStringOrQuarantine(phonePreviewOwnerKey(slot)) { corrupt = true }.orEmpty()
+    val actual = peekRawStringNoQuarantine(phonePreviewOwnerKey(slot)) { corrupt = true }.orEmpty()
     return !corrupt && actual == expectedEpoch
 }
 
 /** Fail closed without removing the pending-verification fence when its stored type is corrupted. */
 private fun readPendingPersonalAccessOrNull(prefs: SharedPreferences): Set<String>? =
-    try {
-        prefs.getStringSet("pending", emptySet()).orEmpty()
-    } catch (_: ClassCastException) {
-        null
+    if (prefs is ChatPreferences) {
+        prefs.peekRawStringSetOrFailClosed("pending")
+    } else {
+        try {
+            prefs.getStringSet("pending", emptySet()).orEmpty()
+        } catch (_: ClassCastException) {
+            null
+        }
     }
 
 internal data class PhoneStartupPreviewHeader(
