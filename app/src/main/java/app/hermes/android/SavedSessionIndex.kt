@@ -287,11 +287,23 @@ internal fun readSavedSessionIndex(
     prefs: SharedPreferences,
     now: Long = System.currentTimeMillis(),
 ): SavedSessionIndexSnapshot {
-    val raw = prefs.getString(KEY_SESSIONS, null)
-    val hasRawV2Key = raw != null
+    var v2TypeMismatch = false
+    val raw =
+        if (prefs is ChatPreferences) {
+            prefs.peekRawStringOrQuarantine(KEY_SESSIONS) { v2TypeMismatch = true }
+        } else {
+            try {
+                prefs.getString(KEY_SESSIONS, null)
+            } catch (_: ClassCastException) {
+                prefs.edit().remove(KEY_SESSIONS).apply()
+                v2TypeMismatch = true
+                null
+            }
+        }
+    val hasRawV2Key = raw != null || v2TypeMismatch
     val hasLegacyKeys = LegacySessionData.hasSingleSlot(prefs)
     val unparsedRows = mutableListOf<Any>()
-    var hasCorruptRawV2 = false
+    var hasCorruptRawV2 = v2TypeMismatch
     if (!raw.isNullOrBlank()) {
         val arr = runCatching { JSONArray(raw) }.getOrNull()
         if (arr != null) {
@@ -497,7 +509,7 @@ internal fun readDraftTableWithout(
     removedSlot: String,
     now: Long = System.currentTimeMillis(),
 ): List<PendingDraft> {
-    val raw = runCatching { JSONObject(prefs.getString(KEY_DRAFT, "") ?: "") }.getOrNull()
+    val raw = runCatching { JSONObject(prefs.readStringOrQuarantine(KEY_DRAFT, "") ?: "") }.getOrNull()
     val decoded = decodeDraftTable(raw)
     if (decoded.isEmpty()) return decoded
     val remaining = if (removedSlot.isBlank()) decoded else draftTableRemove(decoded, removedSlot)

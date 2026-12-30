@@ -129,7 +129,7 @@ internal fun savePhoneStartupEditor(
         val key = "mo_current_editor:$accountKey"
         val expected = newComposerSlot(bot)
         val owner = phonePreviewOwnerKey(editor.composerSlot)
-        val ownerChanged = chat.getString(owner, "") != previewEpoch
+        val ownerChanged = !chat.previewOwnerMatches(editor.composerSlot, previewEpoch)
         // A new permission may mark an empty editor. It cannot relabel someone else's existing text.
         if (ownerChanged && (editor.hasComposerDraft || drafts.read(editor.composerSlot).isNotEmpty())) return@writing
         if (ownerChanged || chat.getString(key, null) != expected) {
@@ -144,6 +144,23 @@ internal fun savePhoneStartupEditor(
 }
 
 private fun phonePreviewOwnerKey(slot: String) = "mo_phone_preview_owner:$slot"
+
+private fun ChatPreferences.previewOwnerMatches(
+    slot: String,
+    expectedEpoch: String,
+): Boolean {
+    var corrupt = false
+    val actual = peekRawStringOrQuarantine(phonePreviewOwnerKey(slot)) { corrupt = true }.orEmpty()
+    return !corrupt && actual == expectedEpoch
+}
+
+/** Fail closed without removing the pending-verification fence when its stored type is corrupted. */
+private fun readPendingPersonalAccessOrNull(prefs: SharedPreferences): Set<String>? =
+    try {
+        prefs.getStringSet("pending", emptySet()).orEmpty()
+    } catch (_: ClassCastException) {
+        null
+    }
 
 internal data class PhoneStartupPreviewHeader(
     val title: String,
@@ -238,7 +255,7 @@ internal fun prebindPhoneStartupDestination(
         if (groups.contains("bind:$slot")) return false
         if (liveDirectory == null) {
             val epoch = profilesCache.phonePreviewEpoch(bot) ?: return false
-            if (chat.getString(phonePreviewOwnerKey(slot), "") != epoch) return false
+            if (!chat.previewOwnerMatches(slot, epoch)) return false
         }
         state.newChatFor(bot, bindInitial = true)
         state.nextBot = preferences.selected()?.takeIf(::botPermitted)
@@ -250,7 +267,7 @@ internal fun prebindPhoneStartupDestination(
     if (current != null && saved.entries.isNotEmpty()) {
         val denied = context.accountPreferences("deniedPhysicalSessions", key)
         val personal = context.accountPreferences("personalAccess", key)
-        val pendingPersonal = personal.getStringSet("pending", emptySet()).orEmpty()
+        val pendingPersonal = readPendingPersonalAccessOrNull(personal) ?: return false
         val resolution =
             resolvePhoneStartupDestination(
                 unlocked = true,
@@ -279,7 +296,7 @@ internal fun prebindPhoneStartupDestination(
         }
         if (liveDirectory == null) {
             val epoch = profilesCache.phonePreviewEpoch(target.bot) ?: return false
-            if (chat.getString(phonePreviewOwnerKey(target.slot), "") != epoch) return false
+            if (!chat.previewOwnerMatches(target.slot, epoch)) return false
         }
         val session = state.trackSession(item.sid, item.botProfile, item.localArchive, exactSlotOnly = true)
         if (!item.title.isNullOrBlank()) session.title = item.title
@@ -345,7 +362,7 @@ internal fun prebindPhoneStartupDestination(
             if (LibraryArtifactIndex(context, key).sourceOwner(single) != "") return false
             val slot = newComposerSlot(single)
             if (drafts.read(slot).isBlank() || drafts.readRewrite(slot) != null) return false
-            if (chat.getString(phonePreviewOwnerKey(slot), "") != "") return false
+            if (!chat.previewOwnerMatches(slot, "")) return false
             single
         } ?: return false
     val slot = drafts.newSlot(bot)
@@ -550,9 +567,9 @@ internal class PhoneStartupCache(
     private val editorKey = "mo_current_editor:${storage.key}"
     private val savedEditor = prefs.getString(editorKey, null)
     private val current = prefs.getString(KEY_CURRENT, null)
+    private val saved = readSavedSessionIndex(prefs)
     private val index = prefs.getString(KEY_SESSIONS, null)
     private val drafts = ComposerDraftStore(context, storage)
-    private val saved = readSavedSessionIndex(prefs)
     private val directory = profiles.directory()
     private val botPrefs by lazy { BotProfilePreferences(prefs, storage.key) }
     private val editor = savedEditor ?: firstPrivateEditor()
@@ -590,7 +607,7 @@ internal class PhoneStartupCache(
 
     private fun groupBound(slot: String): Boolean = groups.contains("bind:$slot")
 
-    private fun personalPending(key: String): Boolean = personal.getStringSet("pending", emptySet())?.contains(key) == true
+    private fun personalPending(key: String): Boolean = readPendingPersonalAccessOrNull(personal)?.contains(key) ?: true
 
     private val resolved =
         resolvePhoneStartupDestination(
@@ -612,7 +629,7 @@ internal class PhoneStartupCache(
     private val candidate = (resolved as? PhoneStartupResolution.Ready)?.destination
     private val previewEpoch = candidate?.let { profiles.phonePreviewEpoch(it.bot) }
     val resolution =
-        if (candidate != null && (previewEpoch == null || prefs.getString(phonePreviewOwnerKey(candidate.slot), "") != previewEpoch)) {
+        if (candidate != null && (previewEpoch == null || !prefs.previewOwnerMatches(candidate.slot, previewEpoch))) {
             PhoneStartupResolution.Unavailable(PhoneStartupUnavailableReason.UNAUTHORIZED)
         } else {
             resolved
@@ -644,7 +661,8 @@ internal class PhoneStartupCache(
         return phoneLock.unlocked() &&
             sameDirectory() &&
             profiles.phonePreviewEpoch(target.bot) == previewEpoch &&
-            prefs.getString(phonePreviewOwnerKey(target.slot), "") == previewEpoch &&
+            previewEpoch != null &&
+            prefs.previewOwnerMatches(target.slot, previewEpoch) &&
             !directories.contains(target.bot) &&
             target.aliases.none(denied::contains) &&
             target.aliases.none(::personalPending) &&
