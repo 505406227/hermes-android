@@ -2256,4 +2256,328 @@ class PhoneComputerTest {
             rankDefaultScrollTargets(listOf(narrowHorizontal, wideHorizontal, innerList), PhoneStep.ScrollRight),
         )
     }
+
+    @Test
+    fun executeAxScrollSingleTargetReceiptsAndInterruptions() =
+        runBlocking {
+            val primary =
+                PhoneElement(
+                    path = "0.1",
+                    role = PhoneRole.Scroll,
+                    label = "Primary",
+                    bounds = "0 100 500 900",
+                    steps = setOf(PhoneStep.Forward, PhoneStep.Backward),
+                )
+            val secondary =
+                PhoneElement(
+                    path = "0.2",
+                    role = PhoneRole.Scroll,
+                    label = "Secondary",
+                    bounds = "520 100 1080 900",
+                    steps = setOf(PhoneStep.Forward, PhoneStep.Backward),
+                )
+
+            fun frameWith(
+                top: Int,
+                window: Int = 1,
+                primarySteps: Set<PhoneStep> = setOf(PhoneStep.Forward, PhoneStep.Backward),
+            ): PhoneFrame =
+                PhoneFrame(
+                    window = window,
+                    display = 0,
+                    rotation = 0,
+                    elements =
+                        listOf(
+                            primary.copy(steps = primarySteps),
+                            secondary,
+                            PhoneElement(
+                                path = "0.1.0",
+                                role = PhoneRole.Button,
+                                label = "Row 1",
+                                bounds = "20 $top 480 ${top + 100}",
+                            ),
+                        ),
+                    packageName = "com.example.feed",
+                )
+
+            fun ok(): JSONObject = JSONObject().put("ok", true)
+
+            fun pausedErr(): JSONObject = computerFailure("paused_by_user", "Paused.")
+
+            fun staleErr(): JSONObject = computerFailure("stale_element", "Stale.")
+
+            fun restrictedErr(): JSONObject = computerFailure("not_allowed", "Restricted.")
+
+            // 1. amount = 1 with visible movement reports steps_executed=1 and no_progress_observed absent/false.
+            val f0 = frameWith(150)
+            val f1 = frameWith(110)
+            val f2 = frameWith(70)
+            val f3 = frameWith(30)
+            val oneMovedTargets = mutableListOf<String>()
+            var oneMovedSettles = 0
+            val oneMoved =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 1,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { f1 },
+                    submitStep = { _, t ->
+                        oneMovedTargets += t.path
+                        ok()
+                    },
+                    settle = { oneMovedSettles++ },
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(listOf("0.1"), oneMovedTargets)
+            assertEquals(1, oneMovedSettles)
+            assertTrue(oneMoved.getBoolean("ok"))
+            assertEquals(1, oneMoved.getInt("steps_executed"))
+            assertFalse(oneMoved.optBoolean("no_progress_observed", false))
+
+            // 2. amount = 1 with no movement on a multi-region frame never touches the 2nd container.
+            val selectedDefault = rankDefaultScrollTargets(f0.elements, PhoneStep.Forward).first()
+            assertEquals("0.1", selectedDefault.path)
+            val oneStuckTargets = mutableListOf<String>()
+            val oneStuck =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = selectedDefault,
+                    step = PhoneStep.Forward,
+                    amount = 1,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { f0 },
+                    submitStep = { _, t ->
+                        oneStuckTargets += t.path
+                        ok()
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(listOf("0.1"), oneStuckTargets)
+            assertTrue(oneStuck.getBoolean("ok"))
+            assertEquals(1, oneStuck.getInt("steps_executed"))
+            assertTrue(oneStuck.getBoolean("no_progress_observed"))
+
+            // 3. amount = 3 with movement across all 3 steps executes 3 times without no_progress_observed.
+            val threeFrames = ArrayDeque(listOf(f1, f2, f3))
+            val threeMovedTargets = mutableListOf<String>()
+            var threeMovedSettles = 0
+            val threeMoved =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { threeFrames.removeFirst() },
+                    submitStep = { _, t ->
+                        threeMovedTargets += t.path
+                        ok()
+                    },
+                    settle = { threeMovedSettles++ },
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(listOf("0.1", "0.1", "0.1"), threeMovedTargets)
+            assertEquals(3, threeMovedSettles)
+            assertTrue(threeMoved.getBoolean("ok"))
+            assertEquals(3, threeMoved.getInt("steps_executed"))
+            assertFalse(threeMoved.optBoolean("no_progress_observed", false))
+
+            // 4. amount = 3 with multi-region no-progress after step 1 stops before step 2 and never switches container.
+            val threeStuckTargets = mutableListOf<String>()
+            val threeStuck =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = rankDefaultScrollTargets(f0.elements, PhoneStep.Forward).first(),
+                    step = PhoneStep.Forward,
+                    amount = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { f0 },
+                    submitStep = { _, t ->
+                        threeStuckTargets += t.path
+                        ok()
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(listOf("0.1"), threeStuckTargets)
+            assertTrue(threeStuck.getBoolean("ok"))
+            assertEquals(1, threeStuck.getInt("steps_executed"))
+            assertTrue(threeStuck.getBoolean("no_progress_observed"))
+
+            // 5. amount = 3 where step 2 submitStep returns an error reports steps_executed=1 after 2 attempts.
+            var step2ErrAttempts = 0
+            val step2Err =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { f1 },
+                    submitStep = { _, _ ->
+                        step2ErrAttempts++
+                        if (step2ErrAttempts == 2) staleErr() else ok()
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(2, step2ErrAttempts)
+            assertTrue(step2Err.getBoolean("isError"))
+            assertEquals("stale_element", step2Err.getString("code"))
+            assertEquals(1, step2Err.getInt("steps_executed"))
+
+            // 6. amount = 3 interrupted after step 1 by pause, permission revoke, or window change never emits step 2.
+            var pausedAfterOne = false
+            var pausedAttempts = 0
+            val pausedResult =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 3,
+                    isPaused = { pausedAfterOne },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { f1 },
+                    submitStep = { _, _ ->
+                        pausedAttempts++
+                        pausedAfterOne = true
+                        ok()
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(1, pausedAttempts)
+            assertTrue(pausedResult.getBoolean("isError"))
+            assertEquals("paused_by_user", pausedResult.getString("code"))
+            assertEquals(1, pausedResult.getInt("steps_executed"))
+
+            var permittedAfterOne = true
+            var revokedAttempts = 0
+            val revokedResult =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { permittedAfterOne },
+                    readFrame = { f1 },
+                    submitStep = { _, _ ->
+                        revokedAttempts++
+                        permittedAfterOne = false
+                        ok()
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(1, revokedAttempts)
+            assertTrue(revokedResult.getBoolean("isError"))
+            assertEquals("not_allowed", revokedResult.getString("code"))
+            assertEquals(1, revokedResult.getInt("steps_executed"))
+
+            var changedWindowAttempts = 0
+            val changedWindowResult =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { frameWith(110, window = 2) },
+                    submitStep = { _, _ ->
+                        changedWindowAttempts++
+                        ok()
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(1, changedWindowAttempts)
+            assertTrue(changedWindowResult.getBoolean("isError"))
+            assertEquals("stale_element", changedWindowResult.getString("code"))
+            assertEquals(1, changedWindowResult.getInt("steps_executed"))
+
+            // 7. Post-final-step reached_edge distinguishes moved vs unmoved frames.
+            val edgeMoved =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 1,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { frameWith(110, primarySteps = setOf(PhoneStep.Backward)) },
+                    submitStep = { _, _ -> ok() },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertTrue(edgeMoved.getBoolean("reached_edge"))
+            assertEquals(1, edgeMoved.getInt("steps_executed"))
+            assertFalse(edgeMoved.optBoolean("no_progress_observed", false))
+
+            val edgeUnmoved =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 1,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { frameWith(150, primarySteps = setOf(PhoneStep.Backward)) },
+                    submitStep = { _, _ -> ok() },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    staleError = ::staleErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertTrue(edgeUnmoved.getBoolean("reached_edge"))
+            assertEquals(1, edgeUnmoved.getInt("steps_executed"))
+            assertTrue(edgeUnmoved.getBoolean("no_progress_observed"))
+        }
 }

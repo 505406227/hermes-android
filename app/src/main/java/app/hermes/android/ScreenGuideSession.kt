@@ -123,6 +123,104 @@ internal fun rankDefaultScrollTargets(
     return substantial + smaller
 }
 
+internal suspend fun executeAxScroll(
+    initialFrame: PhoneFrame,
+    initialTarget: PhoneElement,
+    step: PhoneStep,
+    amount: Int,
+    isPaused: () -> Boolean,
+    isLive: () -> Boolean,
+    isPermitted: () -> Boolean,
+    readFrame: () -> PhoneFrame?,
+    submitStep: suspend (PhoneFrame, PhoneElement) -> JSONObject,
+    settle: suspend () -> Unit,
+    pausedError: () -> JSONObject,
+    staleError: () -> JSONObject,
+    restrictedError: () -> JSONObject,
+    acceptedResult: () -> JSONObject,
+): JSONObject {
+    var executed = 0
+    var prevFrame = initialFrame
+    var prevBox = initialTarget.box()
+    var lastTarget = initialTarget
+
+    fun withExecuted(res: JSONObject): JSONObject = if (executed > 0) res.put("steps_executed", executed) else res
+
+    for (i in 0 until amount) {
+        val stepFrame: PhoneFrame
+        val stepTarget: PhoneElement
+        if (i == 0) {
+            if (isPaused()) return withExecuted(pausedError())
+            if (!isLive() || !isPermitted()) return withExecuted(if (isPaused()) pausedError() else restrictedError())
+            stepFrame = initialFrame
+            stepTarget = initialTarget
+        } else {
+            settle()
+            if (isPaused()) return withExecuted(pausedError())
+            val refreshed = readFrame()
+            val permitted = isPermitted()
+            when (val next = decideNextScrollStep(initialFrame, initialTarget, step, refreshed, isLive(), permitted)) {
+                is NextScrollDecision.Continue -> {
+                    val curFrame = requireNotNull(refreshed)
+                    val curBox = next.target.box() ?: prevBox
+                    if (!didAxScrollProgress(prevFrame, curFrame, prevBox, curBox)) {
+                        return acceptedResult().put("steps_executed", executed).put("no_progress_observed", true)
+                    }
+                    prevFrame = curFrame
+                    prevBox = curBox
+                    stepFrame = curFrame
+                    stepTarget = next.target
+                }
+                NextScrollDecision.ReachedEdge -> {
+                    return acceptedResult().put("steps_executed", executed).put("reached_edge", true)
+                }
+                NextScrollDecision.Stale -> return withExecuted(if (isPaused()) pausedError() else staleError())
+                NextScrollDecision.Restricted -> return withExecuted(if (isPaused()) pausedError() else restrictedError())
+            }
+        }
+        val res = submitStep(stepFrame, stepTarget)
+        if (res.optBoolean("isError", false)) return withExecuted(res)
+        executed++
+        lastTarget = stepTarget
+    }
+    settle()
+    if (isPaused()) return pausedError().put("steps_executed", executed)
+    if (!isLive() || !isPermitted()) {
+        return (if (isPaused()) pausedError() else restrictedError()).put("steps_executed", executed)
+    }
+    val finalRefreshed = readFrame()
+    if (finalRefreshed != null && finalRefreshed.sameWindow(initialFrame)) {
+        when (
+            val next =
+                decideNextScrollStep(initialFrame, initialTarget, step, finalRefreshed, live = true, permitted = true)
+        ) {
+            is NextScrollDecision.Continue -> {
+                val nextBox = next.target.box() ?: prevBox
+                if (!didAxScrollProgress(prevFrame, finalRefreshed, prevBox, nextBox)) {
+                    return acceptedResult().put("steps_executed", executed).put("no_progress_observed", true)
+                }
+                return acceptedResult().put("steps_executed", executed)
+            }
+            NextScrollDecision.ReachedEdge -> {
+                val nextBox =
+                    locateTargetElementIndex(lastTarget, finalRefreshed.elements)
+                        ?.let { finalRefreshed.elements[it].box() }
+                        ?: prevBox
+                val result = acceptedResult().put("steps_executed", executed).put("reached_edge", true)
+                return if (didAxScrollProgress(prevFrame, finalRefreshed, prevBox, nextBox)) {
+                    result
+                } else {
+                    result.put("no_progress_observed", true)
+                }
+            }
+            NextScrollDecision.Stale, NextScrollDecision.Restricted -> {
+                return acceptedResult().put("steps_executed", executed)
+            }
+        }
+    }
+    return acceptedResult().put("steps_executed", executed)
+}
+
 internal fun resolvePreReadMode(callMode: String): String = callMode
 
 internal fun shouldCaptureVisualSafetyPixels(
@@ -643,8 +741,7 @@ internal class ScreenGuideSession(
                 Log.w(CAPTURE_LOG_TAG, "capture_empty_ax_tree elapsedMs=0 size=0x0")
                 return computerFailure(
                     "view_not_ready",
-                    "Screen content is still loading or exposes no readable elements yet. " +
-                        "Wait briefly and retry, or capture with mode=\"som\".",
+                    "The foreground window currently exposes no readable accessibility elements.",
                 )
             }
             Log.w(CAPTURE_LOG_TAG, "capture_restricted reason=no_pixels_and_zero_count elapsedMs=0 size=0x0")
@@ -950,152 +1047,6 @@ internal class ScreenGuideSession(
                 "right" -> PhoneStep.ScrollRight
                 else -> return restricted()
             }
-        if (item == null) {
-            val defaultCandidates = rankDefaultScrollTargets(frame.elements, step)
-            if (defaultCandidates.isNotEmpty()) {
-                var currentFrame = frame
-                var fallbackOutcome: JSONObject? = null
-                val triedTargets = mutableSetOf<Pair<String, String>>()
-
-                fun withPriorSteps(res: JSONObject): JSONObject = if (fallbackOutcome != null) res.put("steps_executed", 1) else res
-                for (candIdx in defaultCandidates.indices) {
-                    val originalCand = defaultCandidates[candIdx]
-                    val stepFrame = currentFrame
-                    val stepTarget =
-                        if (candIdx == 0) {
-                            originalCand
-                        } else {
-                            val idx = locateTargetElementIndex(originalCand, stepFrame.elements) ?: continue
-                            val matched = stepFrame.elements[idx]
-                            val origBox = originalCand.box()
-                            val matchedBox = matched.box()
-                            if (matched.role != originalCand.role ||
-                                step !in matched.steps ||
-                                origBox == null ||
-                                matchedBox == null ||
-                                guideBoxIoU(origBox, matchedBox) < MIN_ELEMENT_IOU
-                            ) {
-                                continue
-                            }
-                            if ((matched.path to matched.bounds) in triedTargets) continue
-                            matched
-                        }
-                    if (paused) return withPriorSteps(pausedError())
-                    if (!live() || !service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)) {
-                        return withPriorSteps(pausedOr(::restricted))
-                    }
-                    triedTargets.add(stepTarget.path to stepTarget.bounds)
-                    val firstRes = submit(stepFrame, stepTarget, step, null)
-                    if (firstRes.optBoolean("isError", false)) return withPriorSteps(firstRes)
-                    val hasMoreCandidates = candIdx < defaultCandidates.lastIndex
-                    if (!hasMoreCandidates && amount == 1) {
-                        return accepted().put("steps_executed", 1)
-                    }
-                    delay(160L)
-                    if (paused) return pausedError().put("steps_executed", 1)
-                    val refreshed = reader.read()
-                    val permitted = service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)
-                    when (val next = decideNextScrollStep(stepFrame, stepTarget, step, refreshed, live(), permitted)) {
-                        is NextScrollDecision.Continue -> {
-                            val nextFrame = requireNotNull(refreshed)
-                            val nextBox = next.target.box() ?: stepTarget.box()
-                            val didProgress = didAxScrollProgress(stepFrame, nextFrame, stepTarget.box(), nextBox)
-                            if (!didProgress) {
-                                val noProgress = accepted().put("steps_executed", 1).put("no_progress_observed", true)
-                                if (hasMoreCandidates) {
-                                    currentFrame = nextFrame
-                                    fallbackOutcome = noProgress
-                                    continue
-                                }
-                                return noProgress
-                            }
-                            if (amount == 1) return accepted().put("steps_executed", 1)
-                            var executed = 1
-                            var prevFrame = nextFrame
-                            var prevBox = nextBox
-                            var pendingFrame: PhoneFrame? = nextFrame
-                            var pendingTarget: PhoneElement? = next.target
-
-                            fun failAx(res: JSONObject): JSONObject = res.put("steps_executed", executed)
-
-                            for (i in 1 until amount) {
-                                val iterFrame: PhoneFrame
-                                val iterTarget: PhoneElement
-                                if (pendingFrame != null && pendingTarget != null) {
-                                    iterFrame = pendingFrame
-                                    iterTarget = pendingTarget
-                                    pendingFrame = null
-                                    pendingTarget = null
-                                } else {
-                                    delay(160L)
-                                    if (paused) return failAx(pausedError())
-                                    val iterRefreshed = reader.read()
-                                    val iterPermitted =
-                                        service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)
-                                    when (
-                                        val iterNext =
-                                            decideNextScrollStep(
-                                                stepFrame,
-                                                stepTarget,
-                                                step,
-                                                iterRefreshed,
-                                                live(),
-                                                iterPermitted,
-                                            )
-                                    ) {
-                                        is NextScrollDecision.Continue -> {
-                                            val curFrame = requireNotNull(iterRefreshed)
-                                            val curBox = iterNext.target.box() ?: prevBox
-                                            if (!didAxScrollProgress(prevFrame, curFrame, prevBox, curBox)) {
-                                                return accepted()
-                                                    .put("steps_executed", executed)
-                                                    .put("no_progress_observed", true)
-                                            }
-                                            prevFrame = curFrame
-                                            prevBox = curBox
-                                            iterFrame = curFrame
-                                            iterTarget = iterNext.target
-                                        }
-                                        NextScrollDecision.ReachedEdge -> {
-                                            return accepted().put("steps_executed", executed).put("reached_edge", true)
-                                        }
-                                        NextScrollDecision.Stale -> return failAx(pausedOr(::stale))
-                                        NextScrollDecision.Restricted -> return failAx(pausedOr(::restricted))
-                                    }
-                                }
-                                val res = submit(iterFrame, iterTarget, step, null)
-                                if (res.optBoolean("isError", false)) return failAx(res)
-                                executed++
-                            }
-                            return accepted().put("steps_executed", executed)
-                        }
-                        NextScrollDecision.ReachedEdge -> {
-                            val nextFrame = requireNotNull(refreshed)
-                            val nextBox =
-                                locateTargetElementIndex(stepTarget, nextFrame.elements)
-                                    ?.let { nextFrame.elements[it].box() }
-                                    ?: stepTarget.box()
-                            val didProgress = didAxScrollProgress(stepFrame, nextFrame, stepTarget.box(), nextBox)
-                            val reachedEdge = accepted().put("steps_executed", 1).put("reached_edge", true)
-                            if (!didProgress) {
-                                if (hasMoreCandidates) {
-                                    currentFrame = nextFrame
-                                    if (fallbackOutcome == null || !fallbackOutcome.optBoolean("no_progress_observed")) {
-                                        fallbackOutcome = reachedEdge
-                                    }
-                                    continue
-                                }
-                                return fallbackOutcome?.takeIf { it.optBoolean("no_progress_observed") } ?: reachedEdge
-                            }
-                            return reachedEdge
-                        }
-                        NextScrollDecision.Stale -> return pausedOr(::stale).put("steps_executed", 1)
-                        NextScrollDecision.Restricted -> return pausedOr(::restricted).put("steps_executed", 1)
-                    }
-                }
-                if (fallbackOutcome != null) return fallbackOutcome
-            }
-        }
         val axTarget =
             if (item != null) {
                 val liveIdx = locateTargetElementIndex(item, frame.elements) ?: return stale()
@@ -1111,54 +1062,25 @@ internal class ScreenGuideSession(
                 }
                 matched
             } else {
-                null
+                rankDefaultScrollTargets(frame.elements, step).firstOrNull()
             }
         if (axTarget != null) {
-            var executed = 0
-            var prevFrame = frame
-            var prevBox = axTarget.box()
-
-            fun failAx(res: JSONObject): JSONObject = if (executed > 0) res.put("steps_executed", executed) else res
-
-            repeat(amount) { i ->
-                val stepFrame: PhoneFrame
-                val stepTarget: PhoneElement
-                if (i == 0) {
-                    if (paused) return failAx(pausedError())
-                    if (!live() || !service.permitsControl(this, step, frame.packageName, frame.window)) {
-                        return failAx(pausedOr(::restricted))
-                    }
-                    stepFrame = frame
-                    stepTarget = axTarget
-                } else {
-                    delay(160L)
-                    if (paused) return failAx(pausedError())
-                    val refreshed = reader.read()
-                    val permitted = service.permitsControl(this, step, frame.packageName, frame.window)
-                    when (val next = decideNextScrollStep(frame, axTarget, step, refreshed, live(), permitted)) {
-                        is NextScrollDecision.Continue -> {
-                            val currentFrame = requireNotNull(refreshed)
-                            val nextBox = next.target.box() ?: prevBox
-                            if (!didAxScrollProgress(prevFrame, currentFrame, prevBox, nextBox)) {
-                                return accepted().put("steps_executed", executed).put("no_progress_observed", true)
-                            }
-                            prevFrame = currentFrame
-                            prevBox = nextBox
-                            stepFrame = currentFrame
-                            stepTarget = next.target
-                        }
-                        NextScrollDecision.ReachedEdge -> {
-                            return accepted().put("steps_executed", executed).put("reached_edge", true)
-                        }
-                        NextScrollDecision.Stale -> return failAx(pausedOr(::stale))
-                        NextScrollDecision.Restricted -> return failAx(pausedOr(::restricted))
-                    }
-                }
-                val res = submit(stepFrame, stepTarget, step, null)
-                if (res.optBoolean("isError", false)) return failAx(res)
-                executed++
-            }
-            return accepted().put("steps_executed", executed)
+            return executeAxScroll(
+                initialFrame = frame,
+                initialTarget = axTarget,
+                step = step,
+                amount = amount,
+                isPaused = { paused },
+                isLive = ::live,
+                isPermitted = { service.permitsControl(this, step, frame.packageName, frame.window) },
+                readFrame = { reader.read() },
+                submitStep = { f, t -> submit(f, t, step, null) },
+                settle = { delay(160L) },
+                pausedError = ::pausedError,
+                staleError = ::stale,
+                restrictedError = ::restricted,
+                acceptedResult = ::accepted,
+            )
         }
         // Fallback to a safe-area swipe gesture when no AX scrollable node exposes this direction.
         // Uses viewportSafety() so scrolling works even in ax-only mode (canCapture == false).
