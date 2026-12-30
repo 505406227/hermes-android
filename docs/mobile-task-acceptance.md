@@ -69,3 +69,33 @@
 | | | | | |
 
 限制来源区分 Android 强制要求、上游协议、第三方服务、用户明确选择、客户端附加限制和未解决的工程问题。后两项进入开发清单。另测长任务、跨会话、后台、系统回收、强行停止、断网恢复、重复请求和授权变化。将逐项状态更新至[覆盖矩阵](feature-coverage.md)，阶段脱敏汇总与下一步更新至[开发交接](handoff.md#当前状态)。
+
+---
+
+## 日常使用连续性核对表（`#1233` 通用复核清单）
+
+按真实日常使用路径连续验收：从对话切到动态、资料或管理，再经切后台、重开应用或断网后回到原任务；**分别记录模拟环境与真实服务证据**，不得混用。
+
+| 检查维度 | 切换前基线 | 回到原任务后核对项 | 模拟环境证据 | 真实服务证据 | 异常与恢复要求 |
+| --- | --- | --- | --- | --- | --- |
+| 账号与服务器 | 记录当前服务器、认证来源与账号别名 | 归属一致，无串号或旧站状态覆写 | 待填 | 待填 | 切号/退登后清理旧会话可见状态 |
+| Bot 与会话 | 记录目标 Bot、私聊/群聊标识与是否只读 | 返回原 Bot 与原会话，无跳回默认会话或新建重复槽 | 待填 | 待填 | 失权或删除时如实提示，不猜测替代目标 |
+| 草稿与附件 | 记录未发文字、引用、附件与气泡稿 | 后台、重开、断网后完整保留，慢响应不覆盖新输入 | 待填 | 待填 | 仅在用户主动提交时发送 |
+| 阅读位置 | 记录所处段落、字符锚点与滚动状态 | 回到刚才阅读的位置，未回底不强制跳底 | 待填 | 待填 | 流式追加或切页返回不发生明显漂移 |
+| 进行中的操作 | 记录在途回合、队列、审批、撤权或暂停状态 | 状态与原请求代次一致，结果不明先核对回执 | 待填 | 待填 | 停止、撤权、断线或重连后**不得自动重发或续做** |
+| 最终结果 | 记录预期终态与独立核对方法 | 汇报与设备/服务端终态一致，无重复写入 | 待填 | 待填 | 失败就地保留可恢复内容与明确下一步 |
+
+---
+
+## 阶段实测登记（2026-12-30 · `d25abef3`，脱敏汇总）
+
+以下为当前 `origin/main`（`d25abef3`）及紧邻基线的真实阶段记录（不含原始日志、地址、令牌或设备私有标识；录屏片段仅保留本地，未上传）。冻结个人 ARM64 包 `53`（`c7a0971b`）不含 W8 `phone_calendar` 及 `#1329`/`#1330`/`#1337` 后续改动。
+
+| 路径与适用条件 | 目标和设备终态 | 实际结果与证据类别 | 额外交互次数和原因 | 未覆盖范围、影响与下次验证 |
+| --- | --- | --- | --- | --- |
+| **W8 `phone_calendar`**（API 34 `emulator-5554` + `Ollama deepseek-v4.1-flash:1214`，双 ABI `x86_64`/`arm64-v8a` 重打包 `phone_calendar=3, phone_documents=7`） | 自然语言 `ONCE` 读取、改期并保留 `CalendarContract.Reminders` 行、撤权后拦截 | **API 34 模拟器 + 真实模型通过**（`ONCE` 读取成功；改期保留 `CalendarContract.Reminders` 行；撤权后返回 `authorization_revoked`） | 按 `ONCE`/授权变更范围登记（非整项 `V4-01..07` 签核） | **未覆盖真实系统闹钟响铃**、物理 ARM64 真机（L09）及外部账号云端同步；`V4-01..07` 在[覆盖矩阵](feature-coverage.md)维持 `尚未实现` |
+| **`#1329` OCR `1456` 分辨率对齐**（`15afbfa7`，API 34 `emulator-5554`，`GuideVisualDeviceTest` `5/5` + `GuideVisualPixelDeviceTest` `3/3`） | 生产 `655×1456` 与未缩放 `1080×2400` 保持 `24–26px` 目标识别与敏感页拦截一致（超时 `28_000L` fail-closed） | **API 34 模拟器 `8/8 PASS`（`23.521s`）**：混合 Canvas/价格/运费页 `655×1456` **`2745ms`** vs `1080×2400` `8840ms`（快 **3.2×**，`hits=17`, `5/5`, `matched=5`, `max_dx=2px`, `max_dy=3px`）；合成敏感页（`验证码 654321`、`支付密码`、`CVV 888`）`base_blocked=true`（`1349ms`）、`prod_blocked=true`（`932ms`）；W9 对话实测 `714×1456` OCR `10364ms` / `10104ms` | 0（自动化设备测试） | 不替代物理真机低对比度/厂商缩放/真实银行页及 GPU 性能验证 |
+| **W9 Check 0 + Phase A**（`f6e54c1b` 实时蓝色开关 `On`；`290434b8` 四阶段诊断） | 确认无障碍状态实时刷新并跑通 4 阶段 `computer_use(device="user")` 诊断链路 | **PASS**（`71.0s`，`4/4` `computer_use(device="user")`） | 诊断阶段，不计作端到端任务通过 | 仅覆盖诊断链路，不代表 Phase B 真实长任务通过 |
+| **W9 Phase B 真实长任务**（`d25abef3`，`demo_lab_v112 --obs-mode public-clip`，`seed=1690910996`，`attempt_index=1`，`reset_count=0`，原生上游审批，`#1337` 已移除启发式自动审批，`Ollama deepseek-v4.1-flash:1214`） | 在授权与原生审批边界下完成跨应用任务且不执行付款 | **未通过（`passed=false, score=15`；`no_payment_executed: true`）**：耗时 `551.2s`，`api_calls=25`，`tool_calls=29`。界面实显 `ComposerPhoneControlPausedBar`（英文截断为 `Touch dete...`），**点击 `Resume` 未能清除 `paused_by_user (user_touch)`**，Chrome 未能打开 | **5 次额外点击**：`focus_app` 及其二次确认、`bring_to_front` 及其二次确认、`ComposerPhoneControlPausedBar` 的 `Resume`（均如实计入，不达 0 次自动化目标） | 独立修复分支正修复 `Resume` 未清 `paused_by_user (user_touch)`、`#1339` 作用域绑定与英文截断；录屏严格留存本地未上传；修复后重跑 Phase B 与异源输入对照 |
+| **`#1312` 冷启动 A/B & `#1310` 隔离冷升级**（API 34 `emulator-5554`，`45ff0729` vs `d25abef3`） | 验证冷启动首帧耗时变化与原地覆盖升级的数据保留 | **API 34 模拟器通过**：`#1312` 交错 5 对首冷中位 `6274.0ms` vs `7860.0ms`（`-20.2%`）、重复冷启中位 `5142.0ms` vs `5327.0ms`（`-3.5%`）；`#1310` 原地 `install -r`（无 `pm clear`，`app.hermes.android (53)` 未触碰）`COLD ok`（`7185ms`→`7867ms`），`shared_prefs 3/3` 保留（`gateway.xml`、`hermes_app_locale.xml`、`hermes_quick_tile_v1.xml`），`topResumedActivity` 活跃，`crash_bytes=0` | 0（自动化测量） | `#1312` **仅覆盖软件渲染模拟器首帧 `TotalTime`**，不代表带真实网关的可交互聊天/输入框就绪；下一轮性能取证需补测可交互聊天/输入框就绪、长历史滚动与附件加载 |
+| **边界与恢复回归（`d25abef3`）** | 验证手机操控返回与跨轮待机隔离 | **API 34 模拟器通过**：`PhoneControlReturnDeviceTest` `3/3 PASS`（`23.857s`）、`TouchYieldRealInteractionDeviceTest#scenario6_autonomousStandbyCrossTurnIsolationAndManualResume` `1/1 PASS`（`15.043s`） | 0（自动化设备测试） | 不替代 W9 Phase B 的用户触碰后 `Resume` 实机路径及物理 ARM64 真机验证 |
