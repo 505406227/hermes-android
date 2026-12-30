@@ -606,31 +606,117 @@ class TouchYieldMonitorTest {
     }
 
     @Test
-    fun decideAutonomousTurnEndHandlesExactUnscopedPausedAndLifecycleStates() {
+    fun resolveAutonomousTurnEndHandlesMultiTurnBridgeIsolationSwapAndPause() {
         val turnA = PhoneCallScope("s-1", "e-1", NativeAdmission("r-1", 1))
-        val turnB = PhoneCallScope("s-1", "e-1", NativeAdmission("r-2", 2))
-        val noop = AutonomousTurnEndDecision(clearEngagedTurn = false, enterStandby = false)
-        val clearAndStandby = AutonomousTurnEndDecision(clearEngagedTurn = true, enterStandby = true)
-        val clearOnly = AutonomousTurnEndDecision(clearEngagedTurn = true, enterStandby = false)
+        val turnB = PhoneCallScope("s-2", "e-1", NativeAdmission("r-2", 2))
+        val turnC = PhoneCallScope("s-3", "e-1", NativeAdmission("r-3", 3))
+        val turnA2 = PhoneCallScope("s-1", "e-1", NativeAdmission("r-4", 4))
+        val noop = AutonomousTurnEndResult(emptySet(), enterStandby = false)
 
-        // Exact match while unpaused clears turn and enters standby (even if lease is active).
-        assertEquals(clearAndStandby, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", turnA, leaseActive = true))
-        // Exact mismatch is a no-op.
-        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", turnB, leaseActive = false))
-        // Unscoped session match unpaused: enters standby only when lease is inactive.
-        assertEquals(clearAndStandby, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", null, leaseActive = false))
-        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", null, leaseActive = true))
-        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, "s-other", null, leaseActive = false))
-        // Exact match while paused clears engagedTurn without leaving paused state.
-        assertEquals(clearOnly, decideAutonomousTurnEnd(false, true, true, turnA, "s-1", turnA, leaseActive = false))
-        // Unscoped session match while paused is a complete no-op.
-        assertEquals(noop, decideAutonomousTurnEnd(false, true, true, turnA, "s-1", null, leaseActive = false))
-        // Global null/null close: active vs inactive vs paused vs closed vs non-autonomous vs idle.
-        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, null, null, leaseActive = true))
-        assertEquals(clearAndStandby, decideAutonomousTurnEnd(false, true, false, turnA, null, null, leaseActive = false))
-        assertEquals(noop, decideAutonomousTurnEnd(false, true, true, turnA, null, null, leaseActive = false))
-        assertEquals(noop, decideAutonomousTurnEnd(true, true, false, turnA, null, null, leaseActive = false))
-        assertEquals(noop, decideAutonomousTurnEnd(false, false, false, turnA, null, null, leaseActive = false))
-        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, null, null, null, leaseActive = false))
+        // 1. Cross-turn isolation: A (s-1, b1) and B (s-2, b1) engaged -> B ends -> A stays protected -> A ends -> standby.
+        val twoTurns = mapOf(turnA to 1L, turnB to 1L)
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnB), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, twoTurns, "s-2", turnB, 1L, leaseActive = false),
+        )
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 1L), "s-1", turnA, 1L, leaseActive = true, turnA),
+        )
+
+        // 2. Reconnect isolation: C (s-3, b2) engaged -> old bridge b1 closes -> no-op.
+        assertEquals(
+            noop,
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnC to 2L), null, null, 1L, leaseActive = false),
+        )
+
+        // 3. Same-computer bridge swap (b1 -> b2): A registered on b1 finishes with exact completedScope on b2.
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 1L), "s-1", turnA, 2L, leaseActive = false),
+        )
+
+        // 4. Unscoped session match matches only that session on that bridge, skipping active lease owner.
+        val mixedBridges = mapOf(turnA to 1L, turnA2 to 2L, turnB to 1L)
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, mixedBridges, "s-1", null, 1L, leaseActive = false),
+        )
+        assertEquals(
+            noop,
+            resolveAutonomousTurnEnd(false, true, false, mixedBridges, "s-1", null, 1L, leaseActive = true, turnA),
+        )
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, mixedBridges, "s-1", null, 1L, leaseActive = true, turnB),
+        )
+
+        // 5. Global bridge close matches only non-leased turns on that bridge; never touches other bridges.
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnB), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, mixedBridges, null, null, 1L, leaseActive = true, turnA),
+        )
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA, turnB), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, mixedBridges, null, null, 1L, leaseActive = false),
+        )
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false),
+        )
+
+        // 6. Paused session: exact completedScope removes turn without exiting pause; unscoped/close is a complete no-op.
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, true, mapOf(turnA to 1L), "s-1", turnA, 1L, leaseActive = false),
+        )
+        assertEquals(
+            noop,
+            resolveAutonomousTurnEnd(false, true, true, mapOf(turnA to 1L), "s-1", null, 1L, leaseActive = false),
+        )
+        assertEquals(
+            noop,
+            resolveAutonomousTurnEnd(false, true, true, mapOf(turnA to 1L), null, null, 1L, leaseActive = false),
+        )
+
+        // 7. Closed / non-autonomous / empty engagedTurns -> no-op.
+        assertEquals(noop, resolveAutonomousTurnEnd(true, true, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false))
+        assertEquals(noop, resolveAutonomousTurnEnd(false, false, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false))
+        assertEquals(noop, resolveAutonomousTurnEnd(false, true, false, emptyMap(), null, null, 1L, leaseActive = false))
+    }
+
+    @Test
+    fun rebindAutonomousTurnsBridgePreventsStrandedTurnsAcrossSwapsAndFailures() {
+        val turnA = PhoneCallScope("s-1", "e-1", NativeAdmission("r-1", 1))
+        val turnOther = PhoneCallScope("s-2", "e-1", NativeAdmission("r-2", 2))
+        val turns = linkedMapOf(turnA to 1L, turnOther to 3L)
+
+        // Before rebind, closing replacement bridge b2 leaves turnA (still on b1) untouched.
+        assertEquals(
+            AutonomousTurnEndResult(emptySet(), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, turns, null, null, 2L, leaseActive = false),
+        )
+
+        // Rebinding b1 -> b2 moves only turnA, never turnOther on b3, and is a no-op for equal IDs.
+        assertEquals(0, rebindAutonomousTurnsBridge(turns, 1L, 1L))
+        assertEquals(1, rebindAutonomousTurnsBridge(turns, 1L, 2L))
+        assertEquals(2L, turns[turnA])
+        assertEquals(3L, turns[turnOther])
+
+        // Post-swap b2 close now releases turnA (and enters standby when it is the last engaged turn).
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, turns, null, null, 2L, leaseActive = false),
+        )
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 2L), null, null, 2L, leaseActive = false),
+        )
+
+        // Failed swap fallback: finally invokes onTurnEnded(null, null, b1), releasing turnA cleanly.
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false),
+        )
     }
 }

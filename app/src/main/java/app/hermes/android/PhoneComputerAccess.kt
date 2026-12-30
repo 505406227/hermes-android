@@ -12,8 +12,9 @@ internal class PhoneComputerAccess(
     private val profile: String,
     val deviceId: String,
     private val access: PhoneProfileAccess,
-    private val onTurnEnded: (String?, PhoneCallScope?) -> Unit = { _, _ -> },
-    private val handle: suspend (PhoneCallScope, PhoneComputerCall, () -> Boolean) -> JSONObject,
+    private val onTurnEnded: (String?, PhoneCallScope?, Long) -> Unit = { _, _, _ -> },
+    private val onBridgeReplaced: (Long, Long) -> Unit = { _, _ -> },
+    private val handle: suspend (PhoneCallScope, PhoneComputerCall, () -> Boolean, Long) -> JSONObject,
 ) {
     private val operations = Mutex()
 
@@ -29,9 +30,19 @@ internal class PhoneComputerAccess(
     fun notifyTurnEnded(
         sessionId: String?,
         completedScope: PhoneCallScope? = null,
+        bridgeId: Long = 0L,
     ) {
         if (current === this && access.current) {
-            onTurnEnded(sessionId, completedScope)
+            onTurnEnded(sessionId, completedScope, bridgeId)
+        }
+    }
+
+    fun notifyBridgeReplaced(
+        oldBridgeId: Long,
+        newBridgeId: Long,
+    ) {
+        if (current === this && access.current) {
+            onBridgeReplaced(oldBridgeId, newBridgeId)
         }
     }
 
@@ -39,6 +50,7 @@ internal class PhoneComputerAccess(
         scope: PhoneCallScope,
         detail: String,
         valid: () -> Boolean,
+        bridgeId: Long = 0L,
     ): PhoneExecution? {
         if (current !== this || !access.current) return null
 
@@ -47,7 +59,7 @@ internal class PhoneComputerAccess(
             operations.withLock {
                 withContext(Dispatchers.Main.immediate) {
                     if (!live()) throw SecurityException()
-                    handle(scope, call, ::live)
+                    handle(scope, call, ::live, bridgeId)
                 }
             }
         }

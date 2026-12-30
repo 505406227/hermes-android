@@ -139,7 +139,8 @@ internal class ScreenGuideSession(
     private var homePackages: Set<String> = emptySet()
     private var access: PhoneComputerAccess? = null
     private var lease: (() -> Boolean)? = null
-    private var engagedTurn: PhoneCallScope? = null
+    private val engagedTurns = LinkedHashMap<PhoneCallScope, Long>()
+    private var activeLeaseOwner: PhoneCallScope? = null
     private var lastTouchYieldState: TouchYieldState? = null
 
     @Volatile
@@ -176,7 +177,8 @@ internal class ScreenGuideSession(
                     deviceId = deviceId,
                     access = source.access,
                     onTurnEnded = ::onTurnEnded,
-                    handle = ::handle,
+                    onBridgeReplaced = ::onBridgeReplaced,
+                    handle = ::handleForBridge,
                 )
             access = registration
             registration.register()
@@ -224,12 +226,13 @@ internal class ScreenGuideSession(
                     deviceId = deviceId,
                     access = source.access,
                     onTurnEnded = ::onTurnEnded,
-                    handle = ::handle,
+                    onBridgeReplaced = ::onBridgeReplaced,
+                    handle = ::handleForBridge,
                 )
             access = registration
             registration.register()
         }
-        return service.touchYield.resume(standby = autonomous && engagedTurn == null)
+        return service.touchYield.resume(standby = autonomous && engagedTurns.isEmpty())
     }
 
     private fun drainPauseWaiters() {
@@ -258,23 +261,38 @@ internal class ScreenGuideSession(
         }
     }
 
+    internal fun onBridgeReplaced(
+        oldBridgeId: Long,
+        newBridgeId: Long,
+    ) {
+        scope.launch(Dispatchers.Main) {
+            if (closed || !autonomous) return@launch
+            rebindAutonomousTurnsBridge(engagedTurns, oldBridgeId, newBridgeId)
+        }
+    }
+
     internal fun onTurnEnded(
         sessionId: String?,
         completedScope: PhoneCallScope?,
+        bridgeId: Long = 0L,
     ) {
         scope.launch(Dispatchers.Main) {
             val decision =
-                decideAutonomousTurnEnd(
+                resolveAutonomousTurnEnd(
                     closed = closed,
                     autonomous = autonomous,
                     paused = paused,
-                    currentTurn = engagedTurn,
+                    engagedTurns = engagedTurns,
                     sessionId = sessionId,
                     completedScope = completedScope,
+                    bridgeId = bridgeId,
                     leaseActive = lease?.invoke() == true,
+                    activeLeaseOwner = activeLeaseOwner,
                 )
-            if (decision.clearEngagedTurn) {
-                engagedTurn = null
+            if (decision.removedTurns.isEmpty()) return@launch
+            decision.removedTurns.forEach { finished ->
+                engagedTurns.remove(finished)
+                views.remove(finished)
             }
             if (decision.enterStandby) {
                 service.touchYield.enterStandby()
@@ -285,7 +303,8 @@ internal class ScreenGuideSession(
     fun onClosed() {
         if (closed) return
         closed = true
-        engagedTurn = null
+        engagedTurns.clear()
+        activeLeaseOwner = null
         lastTouchYieldState = null
         service.touchYield.onSessionStopped()
         drainPauseWaiters()
@@ -341,15 +360,23 @@ internal class ScreenGuideSession(
         owner: PhoneCallScope,
         call: PhoneComputerCall,
         valid: () -> Boolean,
+    ): JSONObject = handleForBridge(owner, call, valid, 0L)
+
+    private suspend fun handleForBridge(
+        owner: PhoneCallScope,
+        call: PhoneComputerCall,
+        valid: () -> Boolean,
+        bridgeId: Long,
     ): JSONObject {
         if (lease != null || closed || !valid()) return restricted()
         if (paused) return pausedError()
         lease = valid
+        activeLeaseOwner = owner
         try {
             if (paused) return pausedError()
             if (!live()) return restricted()
             if (autonomous) {
-                engagedTurn = owner
+                engagedTurns[owner] = bridgeId
                 service.touchYield.engage()
             }
             val params = call.args
@@ -403,6 +430,7 @@ internal class ScreenGuideSession(
             return apply(call, seen, frame)
         } finally {
             lease = null
+            activeLeaseOwner = null
             acting = false
             imaging = false
             if (!closed) {

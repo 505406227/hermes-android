@@ -419,8 +419,9 @@ internal class PhoneEndpoint(
         send: (JSONObject) -> Unit,
         replyLock: Any = Any(),
         sendCommittedCalendar: ((JSONObject) -> Unit)? = null,
-    ): PhoneBridge =
-        PhoneBridge(
+    ): PhoneBridge {
+        val bridgeId = PhoneBridge.nextId()
+        return PhoneBridge(
             access.deviceId,
             profile,
             protocol,
@@ -471,8 +472,9 @@ internal class PhoneEndpoint(
                     }
                 }
             },
-            computer = access.computer?.let { it::execution },
+            computer = access.computer?.let { c -> { scope, detail, valid -> c.execution(scope, detail, valid, bridgeId) } },
             onComputerTurnEnded = access.computer?.let { it::notifyTurnEnded },
+            bridgeId = bridgeId,
             onPhone = { scope, call, name ->
                 phoneToolExecution(context, owner, profile, scope, call, name)
             },
@@ -622,6 +624,7 @@ internal class PhoneEndpoint(
             sendCommittedCalendar = sendCommittedCalendar,
             accountCurrent = selectedFast,
         )
+    }
 }
 
 /** One physical socket and one profile. A tool grant covers that tool's setup and exec scripts, never the next call. */
@@ -652,7 +655,8 @@ internal class PhoneBridge(
     private val inForegroundProvider: () -> Boolean = { false },
     private val sendCommittedCalendar: ((JSONObject) -> Unit)? = null,
     private val accountCurrent: (() -> Boolean)? = null,
-    private val onComputerTurnEnded: ((String?, PhoneCallScope?) -> Unit)? = null,
+    private val onComputerTurnEnded: ((String?, PhoneCallScope?, Long) -> Unit)? = null,
+    val bridgeId: Long = nextId(),
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
@@ -764,7 +768,7 @@ internal class PhoneBridge(
     fun close(notifyTurnEnded: Boolean = true) {
         supervisor.cancel()
         grants.values.toList().forEach { it.revoke() }
-        if (notifyTurnEnded) onComputerTurnEnded?.invoke(null, null)
+        if (notifyTurnEnded) onComputerTurnEnded?.invoke(null, null, bridgeId)
     }
 
     fun detach(
@@ -774,7 +778,7 @@ internal class PhoneBridge(
     ) {
         pending.values.filter { it.session == sid }.forEach { it.job.cancel() }
         grants.values.filter { it.owner.session == sid }.forEach { it.revoke() }
-        if (notifyComputerTurnEnded) onComputerTurnEnded?.invoke(sid, completedScope)
+        if (notifyComputerTurnEnded) onComputerTurnEnded?.invoke(sid, completedScope, bridgeId)
     }
 
     fun withdraw(
@@ -1142,6 +1146,12 @@ internal class PhoneBridge(
     }
 
     private fun envelope(id: String) = JSONObject().put("jsonrpc", "2.0").put("id", id)
+
+    companion object {
+        private val nextBridgeId = AtomicLong(0L)
+
+        fun nextId(): Long = nextBridgeId.incrementAndGet()
+    }
 }
 
 internal fun deviceRequestId(frame: JSONObject) =

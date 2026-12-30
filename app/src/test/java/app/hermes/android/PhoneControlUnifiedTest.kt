@@ -262,7 +262,7 @@ class PhoneControlUnifiedTest {
 
         // Close-before-register mirrors PhoneAssistService.applyAutonomousDesired() teardown before begin().
         val manualAccess =
-            PhoneComputerAccess("acct-1", "default", "manual-dev", PhoneProfileAccess()) { _, _, _ ->
+            PhoneComputerAccess("acct-1", "default", "manual-dev", PhoneProfileAccess()) { _, _, _, _ ->
                 JSONObject()
             }
         manualAccess.register()
@@ -273,7 +273,7 @@ class PhoneControlUnifiedTest {
         assertNull(PhoneComputerAccess.lookup("acct-1", "default"))
 
         val autoAccess =
-            PhoneComputerAccess("acct-1", "default", "auto-dev", PhoneProfileAccess()) { _, _, _ ->
+            PhoneComputerAccess("acct-1", "default", "auto-dev", PhoneProfileAccess()) { _, _, _, _ ->
                 JSONObject()
             }
         autoAccess.register()
