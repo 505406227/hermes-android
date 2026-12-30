@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
@@ -122,9 +124,32 @@ class PhoneAssistActivity : ComponentActivity() {
         if (!permitted(PhoneAssist.page(intent))) finish()
     }
 
-    override fun onUserInteraction() {
-        PhoneAssistService.noteSelfAppUserInteraction()
-        super.onUserInteraction()
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null && shouldNoteSelfAppTouchAction(ev.actionMasked)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent?): Boolean {
+        if (ev != null && shouldNoteSelfAppGenericMotionAction(ev.actionMasked)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTrackballEvent(ev: MotionEvent?): Boolean {
+        if (ev != null && shouldNoteSelfAppTrackballAction(ev.actionMasked)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return super.dispatchTrackballEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (shouldNoteSelfAppKeyAction(event.action)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun permitted(page: PhoneAssistPage?): Boolean {

@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.view.KeyEvent
+import android.view.MotionEvent
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -305,5 +307,140 @@ class SelfAppSemanticYieldTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun preEngageTapBeforeMonitorEnabledIsIgnoredForScrollWhenSentinelAttached() {
+        val resumeAt = 1_000L
+        val monitorEnabledAt = 1_500L
+        for (tapAt in listOf(monitorEnabledAt - 100L, monitorEnabledAt)) {
+            assertTrue(
+                shouldIgnoreSelfAppSemanticEvent(
+                    kind = SemanticInteractionKind.Scroll,
+                    eventPkg = selfPkg,
+                    selfPkg = selfPkg,
+                    sentinelAttached = true,
+                    nowUptimeMs = monitorEnabledAt + 200L,
+                    resumeClickGraceUntilMs = 0L,
+                    lastResumeAtMs = resumeAt,
+                    lastSelfAppInteractionAtMs = tapAt,
+                    lastMonitorEnabledAtMs = monitorEnabledAt,
+                ),
+            )
+            assertFalse(
+                shouldIgnoreSelfAppSemanticEvent(
+                    kind = SemanticInteractionKind.Scroll,
+                    eventPkg = selfPkg,
+                    selfPkg = selfPkg,
+                    sentinelAttached = false,
+                    nowUptimeMs = monitorEnabledAt + 200L,
+                    resumeClickGraceUntilMs = 0L,
+                    lastResumeAtMs = resumeAt,
+                    lastSelfAppInteractionAtMs = tapAt,
+                    lastMonitorEnabledAtMs = monitorEnabledAt,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun postEngageInteractionWithinWindowAllowsSelfAppScrollPause() {
+        val resumeAt = 1_000L
+        val monitorEnabledAt = 1_500L
+        val interactionAt = monitorEnabledAt + 1L
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = interactionAt + 20L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = interactionAt,
+                lastMonitorEnabledAtMs = monitorEnabledAt,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = interactionAt + interactionWindowMs,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = interactionAt,
+                lastMonitorEnabledAtMs = monitorEnabledAt,
+            ),
+        )
+    }
+
+    @Test
+    fun resumeBaselineStillDominatesWhenLaterThanMonitorEnabled() {
+        val monitorEnabledAt = 1_500L
+        val resumeAt = 2_000L
+        assertTrue(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = resumeAt + 50L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = resumeAt - 200L,
+                lastMonitorEnabledAtMs = monitorEnabledAt,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = resumeAt + 50L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = resumeAt + 1L,
+                lastMonitorEnabledAtMs = monitorEnabledAt,
+            ),
+        )
+    }
+
+    @Test
+    fun realInputActionHelpersAcceptRealActionsAndRejectNonUserActions() {
+        val touchAccepted =
+            listOf(
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_POINTER_UP,
+            )
+        val rejectedMotion =
+            listOf(
+                MotionEvent.ACTION_CANCEL,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_EXIT,
+            )
+        val genericAccepted =
+            listOf(
+                MotionEvent.ACTION_SCROLL,
+                MotionEvent.ACTION_BUTTON_PRESS,
+                MotionEvent.ACTION_BUTTON_RELEASE,
+            )
+
+        for (action in touchAccepted) assertTrue(shouldNoteSelfAppTouchAction(action))
+        for (action in rejectedMotion) assertFalse(shouldNoteSelfAppTouchAction(action))
+        for (action in genericAccepted) assertTrue(shouldNoteSelfAppGenericMotionAction(action))
+        for (action in rejectedMotion) assertFalse(shouldNoteSelfAppGenericMotionAction(action))
+        for (action in touchAccepted + genericAccepted) {
+            assertTrue(shouldNoteSelfAppTrackballAction(action))
+        }
+        assertFalse(shouldNoteSelfAppTrackballAction(MotionEvent.ACTION_CANCEL))
+        assertTrue(shouldNoteSelfAppKeyAction(KeyEvent.ACTION_DOWN))
+        assertFalse(shouldNoteSelfAppKeyAction(KeyEvent.ACTION_UP))
     }
 }

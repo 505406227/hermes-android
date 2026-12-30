@@ -12,6 +12,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -96,6 +98,32 @@ internal fun matchesGuidePauseTicket(
     return true
 }
 
+internal fun shouldNoteSelfAppTouchAction(actionMasked: Int): Boolean =
+    when (actionMasked) {
+        MotionEvent.ACTION_DOWN,
+        MotionEvent.ACTION_POINTER_DOWN,
+        MotionEvent.ACTION_MOVE,
+        MotionEvent.ACTION_UP,
+        MotionEvent.ACTION_POINTER_UP,
+        -> true
+        else -> false
+    }
+
+internal fun shouldNoteSelfAppGenericMotionAction(actionMasked: Int): Boolean =
+    when (actionMasked) {
+        MotionEvent.ACTION_SCROLL,
+        MotionEvent.ACTION_BUTTON_PRESS,
+        MotionEvent.ACTION_BUTTON_RELEASE,
+        -> true
+        else -> false
+    }
+
+internal fun shouldNoteSelfAppTrackballAction(actionMasked: Int): Boolean =
+    actionMasked != MotionEvent.ACTION_CANCEL
+
+internal fun shouldNoteSelfAppKeyAction(action: Int): Boolean =
+    action == KeyEvent.ACTION_DOWN
+
 internal fun shouldIgnoreSelfAppSemanticEvent(
     kind: SemanticInteractionKind,
     eventPkg: String?,
@@ -105,18 +133,21 @@ internal fun shouldIgnoreSelfAppSemanticEvent(
     resumeClickGraceUntilMs: Long,
     lastResumeAtMs: Long,
     lastSelfAppInteractionAtMs: Long,
+    lastMonitorEnabledAtMs: Long = 0L,
 ): Boolean =
     when (kind) {
         SemanticInteractionKind.Click ->
             nowUptimeMs < resumeClickGraceUntilMs && (eventPkg == selfPkg || eventPkg == "com.android.systemui")
         SemanticInteractionKind.TextChange -> false
-        SemanticInteractionKind.Scroll ->
+        SemanticInteractionKind.Scroll -> {
+            val interactionBaselineMs = maxOf(lastResumeAtMs, lastMonitorEnabledAtMs)
             sentinelAttached &&
                 eventPkg == selfPkg &&
                 !(
-                    lastSelfAppInteractionAtMs > lastResumeAtMs &&
+                    lastSelfAppInteractionAtMs > interactionBaselineMs &&
                         (nowUptimeMs - lastSelfAppInteractionAtMs) in 0L..PhoneAssistService.SELF_APP_USER_INTERACTION_WINDOW_MS
                 )
+        }
     }
 
 internal fun PhoneAssistPolicy.taskDuration(grant: GuideGrant?): Long? =
@@ -453,6 +484,8 @@ class PhoneAssistService : AccessibilityService() {
     }
     private var resumeClickGraceUntilMs = 0L
     private var lastResumeAtMs = 0L
+    private var lastMonitorEnabled = false
+    private var lastMonitorEnabledAtMs = 0L
 
     @Volatile
     private var lastWindowStateChangedAtMs = 0L
@@ -685,6 +718,8 @@ class PhoneAssistService : AccessibilityService() {
         } else {
             requireNotNull(client)
             lastResumeAtMs = SystemClock.uptimeMillis()
+            lastMonitorEnabled = false
+            lastMonitorEnabledAtMs = 0L
             lastWindowStateChangedAtMs = 0L
             lastWindowChangedPkg = null
             current.revocation =
@@ -758,6 +793,11 @@ class PhoneAssistService : AccessibilityService() {
         }
         guidePaused = state.paused
         guidePauseReason = state.pauseReason
+        val wasMonitorEnabled = lastMonitorEnabled
+        lastMonitorEnabled = state.monitorEnabled
+        if (state.monitorEnabled && !wasMonitorEnabled) {
+            lastMonitorEnabledAtMs = SystemClock.uptimeMillis()
+        }
         val enabled = state.monitorEnabled && active === this && task?.client != null
         touchYieldSentinel.setMonitoringEnabled(enabled)
         task?.client?.onTouchYieldStateChanged(state)
@@ -779,6 +819,8 @@ class PhoneAssistService : AccessibilityService() {
         task = null
         resumeClickGraceUntilMs = 0L
         lastResumeAtMs = 0L
+        lastMonitorEnabled = false
+        lastMonitorEnabledAtMs = 0L
         lastWindowStateChangedAtMs = 0L
         lastWindowChangedPkg = null
         guidePauseEpoch = 0L
@@ -951,6 +993,7 @@ class PhoneAssistService : AccessibilityService() {
         val lastWindowStateChangedAtBefore = lastWindowStateChangedAtMs
         val lastWindowChangedPkgBefore = lastWindowChangedPkg
         val lastResumeAtBefore = lastResumeAtMs
+        val lastMonitorEnabledAtBefore = lastMonitorEnabledAtMs
         val lastSelfInteractionAtBefore = lastSelfAppUserInteractionAtMs
         if (shouldIgnoreSelfAppSemanticEvent(
                 kind = kind,
@@ -961,6 +1004,7 @@ class PhoneAssistService : AccessibilityService() {
                 resumeClickGraceUntilMs = resumeClickGraceUntilMs,
                 lastResumeAtMs = lastResumeAtBefore,
                 lastSelfAppInteractionAtMs = lastSelfInteractionAtBefore,
+                lastMonitorEnabledAtMs = lastMonitorEnabledAtBefore,
             )
         ) {
             return
