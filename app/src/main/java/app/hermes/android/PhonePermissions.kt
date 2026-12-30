@@ -78,6 +78,8 @@ internal class PhoneFileExecutionLease(
     private val childLeases: List<PhoneFileExecutionLease> = emptyList(),
     private val nowWallMs: () -> Long = System::currentTimeMillis,
     private val onFinish: () -> Unit = {},
+    val denialCode: String? = null,
+    val denialReason: String? = null,
 ) {
     fun isStillValid(): Boolean {
         if (!allowed) return false
@@ -678,7 +680,7 @@ internal object PhonePermissions {
                         subject != null &&
                             (changed == null || changed.matches(subject)) &&
                             store.isRetired(subject)
-                    }.forEach { it.decision.complete(PhonePromptDecision.DENY) }
+                    }.forEach { it.decision.complete(PhonePromptResult.Unavailable) }
             }
         val closed = AtomicBoolean(false)
         return AutoCloseable {
@@ -711,7 +713,17 @@ internal object PhonePermissions {
                 val byTimeout = if (Long.MAX_VALUE - now < timeout) Long.MAX_VALUE else now + timeout
                 minOf(byTimeout, deadline)
             }
-        val decision = CompletableDeferred<PhonePromptDecision>()
+        val decision = CompletableDeferred<PhonePromptResult>()
+    }
+
+    private sealed interface PhonePromptResult {
+        data class Decided(
+            val decision: PhonePromptDecision,
+        ) : PhonePromptResult
+
+        data object TimedOut : PhonePromptResult
+
+        data object Unavailable : PhonePromptResult
     }
 
     private val pending = mutableStateListOf<Choice>()
@@ -761,6 +773,8 @@ internal object PhonePermissions {
         requestId: String,
         handle: MobileExecutionHandle?,
         policyContext: PhoneFilePolicyContext?,
+        denialCode: String = PHONE_OUTCOME_EXPLICIT_DENIED_CODE,
+        denialReason: String = PHONE_OUTCOME_EXPLICIT_DENIED_REASON,
     ): PhoneFileExecutionLease =
         PhoneFileExecutionLease(
             allowed = false,
@@ -769,6 +783,8 @@ internal object PhonePermissions {
             handle = handle,
             coordinator = policyContext?.coordinator,
             nowWallMs = policyContext?.nowWallMs ?: System::currentTimeMillis,
+            denialCode = denialCode,
+            denialReason = denialReason,
         )
 
     private fun finalizeApprovedPrompt(
@@ -779,9 +795,47 @@ internal object PhonePermissions {
         requestId: String,
         sessionId: String?,
         approvedOperations: Set<MobileOperationType>,
-        choiceResult: PhonePromptDecision,
+        promptResult: PhonePromptResult,
         onRevoked: () -> Unit,
     ): PhoneFileExecutionLease {
+        val choiceResult =
+            when (promptResult) {
+                PhonePromptResult.TimedOut -> {
+                    promptHandle?.let {
+                        policyContext?.coordinator?.completeFailed(
+                            it,
+                            "文件访问确认已超时",
+                            MobileExecutionStatus.TIMED_OUT,
+                            policyContext.nowWallMs(),
+                        )
+                    }
+                    return deniedLease(
+                        requestId,
+                        promptHandle,
+                        policyContext,
+                        PHONE_OUTCOME_EXPIRED_CODE,
+                        PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON,
+                    )
+                }
+                PhonePromptResult.Unavailable -> {
+                    promptHandle?.let {
+                        policyContext?.coordinator?.completeFailed(
+                            it,
+                            "文件访问确认已取消或失效",
+                            MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                            policyContext.nowWallMs(),
+                        )
+                    }
+                    return deniedLease(
+                        requestId,
+                        promptHandle,
+                        policyContext,
+                        PHONE_OUTCOME_INVALID_CODE,
+                        PHONE_OUTCOME_INVALID_REASON,
+                    )
+                }
+                is PhonePromptResult.Decided -> promptResult.decision
+            }
         if (choiceResult == PhonePromptDecision.DENY) {
             promptHandle?.let {
                 policyContext?.coordinator?.completeFailed(
@@ -814,7 +868,7 @@ internal object PhonePermissions {
         }
 
         if (promptHandle != null && !policyContext.coordinator.isHandleValid(promptHandle, policyContext.nowWallMs())) {
-            return deniedLease(requestId, promptHandle, policyContext)
+            return deniedLease(requestId, promptHandle, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
         }
 
         var persistedGrant: MobileCapabilityGrant? = null
@@ -863,9 +917,9 @@ internal object PhonePermissions {
                                 policyContext.onCancelActive?.invoke(requestId)
                                 onRevoked()
                             },
-                        ) ?: return deniedLease(requestId, null, policyContext)
+                        ) ?: return deniedLease(requestId, null, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
                 } else {
-                    return deniedLease(requestId, activeHandle, policyContext)
+                    return deniedLease(requestId, activeHandle, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
                 }
             }
         }
@@ -901,7 +955,7 @@ internal object PhonePermissions {
             }
         val operation =
             phoneToolOperation(access.tool, resolvedExists)
-                ?: return deniedLease(requestId, null, policyContext)
+                ?: return deniedLease(requestId, null, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
         val effectiveSessionId = sessionId?.takeIf(String::isNotBlank) ?: policyContext?.sessionId()?.takeIf(String::isNotBlank)
         val approvedOps = approvedOperationsForAccess(access.tool, folder.edit, resolvedExists)
         var allowLocked = false
@@ -958,7 +1012,13 @@ internal object PhonePermissions {
                                     policyContext.onCancelActive?.invoke(requestId)
                                     onRevoked()
                                 },
-                            ) ?: return deniedLease(requestId, null, policyContext)
+                            ) ?: return deniedLease(
+                                requestId,
+                                null,
+                                policyContext,
+                                PHONE_OUTCOME_INVALID_CODE,
+                                PHONE_OUTCOME_INVALID_REASON,
+                            )
                         val lease =
                             PhoneFileExecutionLease(
                                 allowed = true,
@@ -999,7 +1059,7 @@ internal object PhonePermissions {
                 "read_file" -> "读取这台手机上的文件？"
                 "write_file" -> if (resolvedExists == false) "准备在手机上新建文件？" else "准备修改手机上的文件？"
                 "patch" -> "准备修改手机上的文件？"
-                else -> return deniedLease(requestId, null, policyContext)
+                else -> return deniedLease(requestId, null, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
             }
         val canPersistSession =
             approvedOps.isNotEmpty() && !effectiveSessionId.isNullOrBlank()
@@ -1025,11 +1085,11 @@ internal object PhonePermissions {
                     initialStatus = MobileExecutionStatus.AWAITING_CONFIRMATION,
                     onCancel = {
                         activeLeases.remove(requestId)
-                        choice.decision.complete(PhonePromptDecision.DENY)
+                        choice.decision.complete(PhonePromptResult.Unavailable)
                         policyContext.onCancelActive?.invoke(requestId)
                         onRevoked()
                     },
-                ) ?: return deniedLease(requestId, null, policyContext)
+                ) ?: return deniedLease(requestId, null, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
             } else {
                 null
             }
@@ -1056,7 +1116,7 @@ internal object PhonePermissions {
             requestId = requestId,
             sessionId = effectiveSessionId,
             approvedOperations = approvedOps,
-            choiceResult = choiceResult,
+            promptResult = choiceResult,
             onRevoked = onRevoked,
         )
     }
@@ -1127,7 +1187,13 @@ internal object PhonePermissions {
                                     policyContext.onCancelActive?.invoke(requestId)
                                     onRevoked()
                                 },
-                            ) ?: return deniedLease(requestId, null, policyContext)
+                            ) ?: return deniedLease(
+                                requestId,
+                                null,
+                                policyContext,
+                                PHONE_OUTCOME_INVALID_CODE,
+                                PHONE_OUTCOME_INVALID_REASON,
+                            )
                         val lease =
                             PhoneFileExecutionLease(
                                 allowed = true,
@@ -1191,11 +1257,11 @@ internal object PhonePermissions {
                     initialStatus = MobileExecutionStatus.AWAITING_CONFIRMATION,
                     onCancel = {
                         activeLeases.remove(requestId)
-                        choice.decision.complete(PhonePromptDecision.DENY)
+                        choice.decision.complete(PhonePromptResult.Unavailable)
                         policyContext.onCancelActive?.invoke(requestId)
                         onRevoked()
                     },
-                ) ?: return deniedLease(requestId, null, policyContext)
+                ) ?: return deniedLease(requestId, null, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
             } else {
                 null
             }
@@ -1222,7 +1288,7 @@ internal object PhonePermissions {
             requestId = requestId,
             sessionId = effectiveSessionId,
             approvedOperations = approvedOps,
-            choiceResult = choiceResult,
+            promptResult = choiceResult,
             onRevoked = onRevoked,
         )
     }
@@ -1235,7 +1301,7 @@ internal object PhonePermissions {
         onRevoked: () -> Unit = {},
         sessionId: String? = null,
     ): PhoneFileExecutionLease {
-        if (roots.isEmpty()) return deniedLease(requestId, null, null)
+        if (roots.isEmpty()) return deniedLease(requestId, null, null, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
         // Pure preflight across all mounted roots: fail closed on DENY and batch prompts into a single decision.
         val needsPrompt = mutableListOf<Triple<PhoneMountedRoot, PhoneFilePolicyContext, MobileGrantDecision.RequireConfirmation>>()
         var fallbackWithoutPolicy = false
@@ -1246,7 +1312,9 @@ internal object PhonePermissions {
                 continue
             }
             val mountAccess = if (mount.folder.edit) access else access.withWritable(false)
-            val operation = phoneToolOperation(mountAccess.tool, targetExists = null) ?: return deniedLease(requestId, null, policyContext)
+            val operation =
+                phoneToolOperation(mountAccess.tool, targetExists = null)
+                    ?: return deniedLease(requestId, null, policyContext, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
             val effectiveSessionId = sessionId?.takeIf(String::isNotBlank) ?: policyContext.sessionId()?.takeIf(String::isNotBlank)
             val effectiveTaskId = policyContext.taskId() ?: effectiveSessionId?.let { "$SESSION_BOUND_TASK_PREFIX$it" }
             val preflightReq =
@@ -1304,7 +1372,7 @@ internal object PhonePermissions {
                     "terminal" -> "允许在这些文件夹中运行命令吗？"
                     else -> "允许操作这些文件夹吗？"
                 }
-            val choiceResult =
+            val promptResult =
                 request(
                     Choice(
                         folder = roots.first().folder,
@@ -1320,6 +1388,26 @@ internal object PhonePermissions {
                         rootSummary = rootSummaryText,
                     ),
                 )
+            val choiceResult =
+                when (promptResult) {
+                    PhonePromptResult.TimedOut ->
+                        return deniedLease(
+                            requestId,
+                            null,
+                            firstPromptCtx,
+                            PHONE_OUTCOME_EXPIRED_CODE,
+                            PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON,
+                        )
+                    PhonePromptResult.Unavailable ->
+                        return deniedLease(
+                            requestId,
+                            null,
+                            firstPromptCtx,
+                            PHONE_OUTCOME_INVALID_CODE,
+                            PHONE_OUTCOME_INVALID_REASON,
+                        )
+                    is PhonePromptResult.Decided -> promptResult.decision
+                }
             if (choiceResult == PhonePromptDecision.DENY) {
                 return deniedLease(requestId, null, firstPromptCtx)
             }
@@ -1335,7 +1423,15 @@ internal object PhonePermissions {
                                 sessionId = resolvedSession,
                                 approvedOperations = safePersistOps,
                             )
-                        if (saved == null) return deniedLease(requestId, null, firstPromptCtx)
+                        if (saved == null) {
+                            return deniedLease(
+                                requestId,
+                                null,
+                                firstPromptCtx,
+                                PHONE_OUTCOME_INVALID_CODE,
+                                PHONE_OUTCOME_INVALID_REASON,
+                            )
+                        }
                     } else if (choiceResult == PhonePromptDecision.ALLOW_SESSION && resolvedSession != null) {
                         val op = phoneToolOperation(access.tool, targetExists = null)
                         if (op != null) {
@@ -1413,7 +1509,7 @@ internal object PhonePermissions {
                                     },
                                 )
                             if (handle == null) {
-                                deniedLease(childId, null, ctx)
+                                deniedLease(childId, null, ctx, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
                             } else if (
                                 decision is MobileGrantDecision.AllowAutonomous &&
                                 !ctx.coordinator.consumeOnceGrantIfNeeded(handle, req.nowWallMs)
@@ -1425,7 +1521,7 @@ internal object PhonePermissions {
                                     req.nowWallMs,
                                 )
                                 dismiss(mount.folder)
-                                deniedLease(childId, null, ctx)
+                                deniedLease(childId, null, ctx, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
                             } else {
                                 PhoneFileExecutionLease(
                                     allowed = true,
@@ -1451,7 +1547,7 @@ internal object PhonePermissions {
                     )
                 }
             },
-            deniedFallback = { deniedLease(requestId, null, null) },
+            deniedFallback = { deniedLease(requestId, null, null, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON) },
         )
     }
 
@@ -1498,15 +1594,19 @@ internal object PhonePermissions {
         sessionId: String? = null,
     ): Boolean = beginSave(folder, write, deadline, requestId, sessionId = sessionId).allowed
 
-    private suspend fun request(choice: Choice): PhonePromptDecision =
+    private suspend fun request(choice: Choice): PhonePromptResult =
         withContext(Dispatchers.Main.immediate) {
-            if (pending.size >= maxPendingPrompts.coerceAtLeast(1)) return@withContext PhonePromptDecision.DENY
+            if (pending.size >= maxPendingPrompts.coerceAtLeast(1)) return@withContext PhonePromptResult.Unavailable
             pending.add(choice)
             try {
                 val waitMs = (choice.answerBy - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-                if (waitMs == 0L) return@withContext PhonePromptDecision.DENY
-                val picked = withTimeoutOrNull(waitMs) { choice.decision.await() } ?: PhonePromptDecision.DENY
-                if (SystemClock.elapsedRealtime() < choice.answerBy) picked else PhonePromptDecision.DENY
+                if (waitMs == 0L) return@withContext PhonePromptResult.TimedOut
+                val picked = withTimeoutOrNull(waitMs) { choice.decision.await() } ?: PhonePromptResult.TimedOut
+                if (picked is PhonePromptResult.Decided && SystemClock.elapsedRealtime() >= choice.answerBy) {
+                    PhonePromptResult.TimedOut
+                } else {
+                    picked
+                }
             } finally {
                 pending.remove(choice)
             }
@@ -1515,13 +1615,13 @@ internal object PhonePermissions {
     fun dismiss(folder: PhoneFolder) {
         val prefix = "${folder.owner}\u0000${folder.profile}\u0000${folder.revision}\u0000"
         fallbackSessionAllowances.keys.removeIf { it.startsWith(prefix) }
-        pending.filter { it.folder == folder }.forEach { it.decision.complete(PhonePromptDecision.DENY) }
+        pending.filter { it.folder == folder }.forEach { it.decision.complete(PhonePromptResult.Unavailable) }
     }
 
     fun dismissOwner(owner: String) {
         val prefix = "$owner\u0000"
         fallbackSessionAllowances.keys.removeIf { it.startsWith(prefix) }
-        pending.filter { it.folder.owner == owner }.forEach { it.decision.complete(PhonePromptDecision.DENY) }
+        pending.filter { it.folder.owner == owner }.forEach { it.decision.complete(PhonePromptResult.Unavailable) }
     }
 
     @OptIn(ExperimentalLayoutApi::class)
@@ -1579,7 +1679,7 @@ internal object PhonePermissions {
                     delay(1000L)
                     now = SystemClock.elapsedRealtime()
                 }
-                choice.decision.complete(PhonePromptDecision.DENY)
+                choice.decision.complete(PhonePromptResult.TimedOut)
             }
             SettingsConfirmDialog(
                 title = choice.title,
@@ -1627,21 +1727,25 @@ internal object PhonePermissions {
                                 if (choice.canPersistSession) {
                                     TextButton(
                                         enabled = now < choice.answerBy,
-                                        onClick = { choice.decision.complete(PhonePromptDecision.ALLOW_SESSION) },
+                                        onClick = {
+                                            choice.decision.complete(PhonePromptResult.Decided(PhonePromptDecision.ALLOW_SESSION))
+                                        },
                                     ) { Text("本会话允许") }
                                 }
                                 if (choice.canPersistPersistent) {
                                     TextButton(
                                         enabled = now < choice.answerBy,
-                                        onClick = { choice.decision.complete(PhonePromptDecision.ALLOW_PERSISTENT) },
+                                        onClick = {
+                                            choice.decision.complete(PhonePromptResult.Decided(PhonePromptDecision.ALLOW_PERSISTENT))
+                                        },
                                     ) { Text("持续允许") }
                                 }
                             }
                         }
                     }
                 },
-                onConfirm = { choice.decision.complete(PhonePromptDecision.ALLOW_ONCE) },
-                onDismiss = { choice.decision.complete(PhonePromptDecision.DENY) },
+                onConfirm = { choice.decision.complete(PhonePromptResult.Decided(PhonePromptDecision.ALLOW_ONCE)) },
+                onDismiss = { choice.decision.complete(PhonePromptResult.Decided(PhonePromptDecision.DENY)) },
             )
         }
     }

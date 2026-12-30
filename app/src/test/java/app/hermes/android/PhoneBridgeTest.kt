@@ -42,6 +42,9 @@ class PhoneBridgeTest {
         computerEnabled: Boolean = false,
         clockOverride: (() -> Long)? = null,
         onDiagnostic: ((PhoneBridgeDiagnosticEvent) -> Unit)? = null,
+        authorizeLeaseOverride: (
+            suspend (PhoneCallScope, String, PhoneFileRequest, Long, () -> Unit) -> PhoneFileExecutionLease?
+        )? = null,
     ) {
         var enabled = true
         var allow = true
@@ -94,6 +97,7 @@ class PhoneBridgeTest {
                 send = { outputs.trySend(it) },
                 computer = if (computerEnabled) ({ _, _, valid -> makeExecution(valid) }) else null,
                 dispatcher = dispatcher,
+                authorizeLease = authorizeLeaseOverride,
                 onComputerTurnEnded = onComputerTurnEnded,
                 onDiagnostic = onDiagnostic,
             )
@@ -2637,7 +2641,7 @@ class PhoneBridgeTest {
                     assertEquals("invalid_or_unavailable", frontReplay.getString("code"))
                     assertTrue(PhoneBridgeDiagnosticEvent.CALL_ID_REPLAY in serialDiag)
 
-                    // 1ms before focus_app 420s boundary both remain valid; at 420s only focus_app expires.
+                    // 1ms before focus_app 420s boundary focus_app remains valid; at 420s only focus_app expires.
                     testScheduler.advanceTimeBy(211_999L)
                     runCurrent()
                     request("exec", command(focusToken, "cu-focus-edge"))
@@ -2758,6 +2762,180 @@ class PhoneBridgeTest {
                     c.link.close()
                     runCurrent()
                 }
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun authorizeLeasePathSeparatesTimeoutNullExplicitDenyUnavailableInvalidAndTtlExpiry() =
+        runTest {
+            val cases =
+                listOf(
+                    "internal-timeout" to
+                        PhoneFileExecutionLease(
+                            allowed = false,
+                            autonomous = false,
+                            requestId = "lease-timeout",
+                            handle = null,
+                            coordinator = null,
+                            denialCode = PHONE_OUTCOME_EXPIRED_CODE,
+                            denialReason = PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON,
+                        ),
+                    "null-lease" to null,
+                    "explicit-deny" to
+                        PhoneFileExecutionLease(
+                            allowed = false,
+                            autonomous = false,
+                            requestId = "lease-deny",
+                            handle = null,
+                            coordinator = null,
+                            denialCode = PHONE_OUTCOME_EXPLICIT_DENIED_CODE,
+                            denialReason = PHONE_OUTCOME_EXPLICIT_DENIED_REASON,
+                        ),
+                    "queue-full-or-dismiss" to
+                        PhoneFileExecutionLease(
+                            allowed = false,
+                            autonomous = false,
+                            requestId = "lease-unavailable",
+                            handle = null,
+                            coordinator = null,
+                            denialCode = PHONE_OUTCOME_INVALID_CODE,
+                            denialReason = PHONE_OUTCOME_INVALID_REASON,
+                        ),
+                )
+            for ((label, leaseResult) in cases) {
+                val client =
+                    Client(
+                        this,
+                        dispatcher = StandardTestDispatcher(testScheduler),
+                        clockOverride = { testScheduler.currentTime },
+                        authorizeLeaseOverride = { _, _, _, _, _ -> leaseResult },
+                    )
+                try {
+                    with(client) {
+                        request("authorize", auth("lease-$label"))
+                        runCurrent()
+                        val res =
+                            outputs
+                                .tryReceive()
+                                .getOrThrow()
+                                .getJSONObject("result")
+                        assertTrue(res.getBoolean("denied"))
+                        when (label) {
+                            "internal-timeout", "null-lease" -> {
+                                assertEquals(PHONE_OUTCOME_EXPIRED_CODE, res.getString("code"))
+                                assertEquals(PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON, res.getString("reason"))
+                            }
+                            "explicit-deny" -> {
+                                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, res.getString("code"))
+                                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, res.getString("reason"))
+                            }
+                            "queue-full-or-dismiss" -> {
+                                assertEquals(PHONE_OUTCOME_INVALID_CODE, res.getString("code"))
+                                assertEquals(PHONE_OUTCOME_INVALID_REASON, res.getString("reason"))
+                            }
+                        }
+                    }
+                } finally {
+                    client.link.close()
+                    runCurrent()
+                }
+            }
+
+            // Post-approval invalidation (handle revoked) and post-approval TTL expiry stay distinct.
+            var postClockMs = 0L
+            val subject = MobileGrantSubject("https://phone.local", "acct-lease", "id-phone", "rose")
+            val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { 1_767_000_000_000L })
+            val coordinator = MobileExecutionCoordinator(store, clockWallMs = { 1_767_000_000_000L })
+            val root = "content://demo/folder"
+            store.upsert(
+                MobileCapabilityGrant(
+                    subject = subject,
+                    capability = MobileCapability.FILES,
+                    allowedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = setOf(root)),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = 1_767_000_000_000L,
+                ),
+            )
+            val policyCtx =
+                PhoneFilePolicyContext(
+                    subject = subject,
+                    policyEngine = MobileGrantPolicyEngine(store, coordinator),
+                    coordinator = coordinator,
+                    nowWallMs = { 1_767_000_000_000L },
+                )
+            val postInvalidClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    clockOverride = { postClockMs },
+                    authorizeLeaseOverride = { _, reqId, fileReq, _, _ ->
+                        val decision =
+                            evaluatePhoneFileAccess(root, folderEditable = false, fileReq, policyCtx, reqId)
+                                as PhoneFileAccessDecision.AllowAutonomous
+                        coordinator.revokeCapability(subject, MobileCapability.FILES, 1_767_000_000_010L)
+                        PhoneFileExecutionLease(
+                            allowed = true,
+                            autonomous = true,
+                            requestId = reqId,
+                            handle = decision.handle,
+                            coordinator = coordinator,
+                            nowWallMs = { 1_767_000_000_010L },
+                        )
+                    },
+                )
+            try {
+                with(postInvalidClient) {
+                    request("authorize", auth("lease-post-invalid").put("detail", "a.txt"))
+                    runCurrent()
+                    val res =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                    assertTrue(res.getBoolean("denied"))
+                    assertEquals(PHONE_OUTCOME_INVALID_CODE, res.getString("code"))
+                    assertEquals(PHONE_OUTCOME_INVALID_REASON, res.getString("reason"))
+                }
+            } finally {
+                postInvalidClient.link.close()
+                runCurrent()
+            }
+
+            val postExpiredClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    clockOverride = { postClockMs },
+                    authorizeLeaseOverride = { _, reqId, _, deadline, _ ->
+                        postClockMs = deadline
+                        PhoneFileExecutionLease(
+                            allowed = true,
+                            autonomous = false,
+                            requestId = reqId,
+                            handle = null,
+                            coordinator = null,
+                        )
+                    },
+                )
+            try {
+                with(postExpiredClient) {
+                    request("authorize", auth("lease-post-expired"))
+                    runCurrent()
+                    val res =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                    assertTrue(res.getBoolean("denied"))
+                    assertEquals(PHONE_OUTCOME_EXPIRED_CODE, res.getString("code"))
+                    assertEquals(PHONE_OUTCOME_GRANT_EXPIRED_REASON, res.getString("reason"))
+                }
+            } finally {
+                postExpiredClient.link.close()
+                runCurrent()
             }
         }
 }
