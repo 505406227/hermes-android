@@ -10,10 +10,30 @@ import org.junit.Test
 import java.util.UUID
 
 class SearchOwnerPointerTest {
-    private class FakeSearchPrefs : SharedPreferences {
+    private class FakeSearchPrefs(
+        initial: Map<String, Any?> = emptyMap(),
+    ) : SharedPreferences {
+        // Mirrors Android SharedPreferencesImpl: mMap (data) mutates before disk write succeeds or fails.
         val data = linkedMapOf<String, Any?>()
+        val diskSnapshot = linkedMapOf<String, Any?>()
         var commitCount = 0
         var failNextCommit = false
+
+        init {
+            copyMap(initial, data)
+            copyMap(initial, diskSnapshot)
+        }
+
+        fun seedCommitted(
+            key: String,
+            value: Any?,
+        ) {
+            val copied = copyValue(value)
+            data[key] = copied
+            diskSnapshot[key] = copyValue(copied)
+        }
+
+        fun reopenFromDisk(): FakeSearchPrefs = FakeSearchPrefs(diskSnapshot)
 
         override fun getAll(): MutableMap<String, *> = data.toMutableMap()
 
@@ -92,13 +112,14 @@ class SearchOwnerPointerTest {
 
                 override fun commit(): Boolean {
                     commitCount++
+                    if (cleared) data.clear()
+                    removals.forEach(data::remove)
+                    pending.forEach { (key, value) -> data[key] = copyValue(value) }
                     if (failNextCommit) {
                         failNextCommit = false
                         return false
                     }
-                    if (cleared) data.clear()
-                    removals.forEach(data::remove)
-                    data.putAll(pending)
+                    copyMap(data, diskSnapshot)
                     return true
                 }
 
@@ -110,6 +131,23 @@ class SearchOwnerPointerTest {
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        private companion object {
+            fun copyValue(value: Any?): Any? = if (value is Set<*>) value.toSet() else value
+
+            fun copyMap(
+                source: Map<String, Any?>,
+                target: MutableMap<String, Any?>,
+            ) {
+                target.clear()
+                source.forEach { (key, value) -> target[key] = copyValue(value) }
+            }
+        }
+    }
+
+    private fun sequenceGenerator(vararg ids: String): () -> String {
+        val iterator = ids.iterator()
+        return { if (iterator.hasNext()) iterator.next() else UUID.randomUUID().toString() }
     }
 
     @Test
@@ -125,10 +163,12 @@ class SearchOwnerPointerTest {
         assertFalse(persisted2)
         assertEquals(0, prefs.commitCount)
         assertNull(prefs.getString(KEY_OWNER, null))
+        assertNull(prefs.diskSnapshot[KEY_OWNER])
 
         assertTrue(pointer.ensurePersisted(owner1))
         assertEquals(1, prefs.commitCount)
         assertEquals(owner1, prefs.getString(KEY_OWNER, null))
+        assertEquals(owner1, prefs.diskSnapshot[KEY_OWNER])
 
         assertTrue(pointer.ensurePersisted(owner2))
         assertEquals(1, prefs.commitCount)
@@ -139,7 +179,7 @@ class SearchOwnerPointerTest {
     fun existingValidOwnerIsReturnedWithoutCommitAndCorruptValueGeneratesFreshDeferredOwner() {
         val prefs = FakeSearchPrefs()
         val existing = UUID.randomUUID().toString()
-        prefs.data[KEY_OWNER] = existing
+        prefs.seedCommitted(KEY_OWNER, existing)
         val pointer = SearchOwnerPointer(prefs, Any(), onRevisionBump = {})
 
         val (acquired, persisted) = pointer.acquire()
@@ -147,7 +187,7 @@ class SearchOwnerPointerTest {
         assertTrue(persisted)
         assertEquals(0, prefs.commitCount)
 
-        prefs.data[KEY_OWNER] = "not-a-uuid"
+        prefs.seedCommitted(KEY_OWNER, "not-a-uuid")
         val (fresh, freshPersisted) = pointer.acquire()
         assertNotEquals(existing, fresh)
         assertFalse(freshPersisted)
@@ -155,6 +195,7 @@ class SearchOwnerPointerTest {
         assertTrue(pointer.ensurePersisted(fresh))
         assertEquals(1, prefs.commitCount)
         assertEquals(fresh, prefs.getString(KEY_OWNER, null))
+        assertEquals(fresh, prefs.diskSnapshot[KEY_OWNER])
     }
 
     @Test
@@ -165,11 +206,12 @@ class SearchOwnerPointerTest {
         assertFalse(persisted)
 
         val external = UUID.randomUUID().toString()
-        prefs.data[KEY_OWNER] = external
+        prefs.seedCommitted(KEY_OWNER, external)
 
         assertFalse(pointer.ensurePersisted(pending))
         assertEquals(0, prefs.commitCount)
         assertEquals(external, prefs.getString(KEY_OWNER, null))
+        assertEquals(external, prefs.diskSnapshot[KEY_OWNER])
     }
 
     @Test
@@ -183,17 +225,77 @@ class SearchOwnerPointerTest {
         assertFalse(pointer.ensurePersisted(failedOwner))
         assertEquals(1, prefs.commitCount)
         assertEquals(1, revisions)
+        // Android SharedPreferencesImpl leaves the failed write visible in memory even though disk is unchanged.
+        assertEquals(failedOwner, prefs.getString(KEY_OWNER, null))
+        assertNull(prefs.diskSnapshot[KEY_OWNER])
 
-        // Same unpersisted handle remains closed without spamming commits.
+        // Same unpersisted handle remains closed without trusting in-memory prefs or spamming commits.
         assertFalse(pointer.ensurePersisted(failedOwner))
         assertEquals(1, prefs.commitCount)
 
+        // New handle via the same pointer ignores the failed in-memory UUID and starts fresh.
         val (recovered, recoveredPersisted) = pointer.acquire()
         assertNotEquals(failedOwner, recovered)
         assertFalse(recoveredPersisted)
         assertTrue(pointer.ensurePersisted(recovered))
         assertEquals(2, prefs.commitCount)
         assertEquals(recovered, prefs.getString(KEY_OWNER, null))
+        assertEquals(recovered, prefs.diskSnapshot[KEY_OWNER])
+        assertFalse(pointer.ensurePersisted(failedOwner))
+
+        val reopened = SearchOwnerPointer(prefs.reopenFromDisk(), Any(), onRevisionBump = {})
+        assertEquals(recovered to true, reopened.acquire())
+    }
+
+    @Test
+    fun failedFirstWriteReopenFromDiskStartsCleanAndDocumentsSameProcessBoundary() {
+        val prefs = FakeSearchPrefs()
+        val failedOwner = UUID.randomUUID().toString()
+        val restartedOwner = UUID.randomUUID().toString()
+        val secondFailedOwner = UUID.randomUUID().toString()
+        var revisions = 0
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = Any(),
+                onRevisionBump = { revisions++ },
+                generateOwner = sequenceGenerator(failedOwner, secondFailedOwner, restartedOwner),
+            )
+        val (initial, _) = pointer.acquire()
+        assertEquals(failedOwner, initial)
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.ensurePersisted(initial))
+        assertEquals(failedOwner, prefs.getString(KEY_OWNER, null))
+        assertNull(prefs.diskSnapshot[KEY_OWNER])
+
+        // Simulate process restart: disk snapshot does not contain the failed in-memory UUID.
+        val restarted = SearchOwnerPointer(prefs.reopenFromDisk(), Any(), onRevisionBump = {})
+        val (afterRestart, afterRestartPersisted) = restarted.acquire()
+        assertNotEquals(failedOwner, afterRestart)
+        assertFalse(afterRestartPersisted)
+
+        // Document same-process limitation: a separate SearchOwnerPointer bypassing LocalSessionSearchStorage's
+        // shared pointer cannot detect an uncommitted SharedPreferencesImpl mMap entry.
+        val separateOverSamePrefs = SearchOwnerPointer(prefs, Any(), onRevisionBump = {})
+        assertEquals(failedOwner to true, separateOverSamePrefs.acquire())
+
+        // Consecutive failures on the original pointer continue failing closed until a commit succeeds.
+        val (retry, retryPersisted) = pointer.acquire()
+        assertEquals(secondFailedOwner, retry)
+        assertFalse(retryPersisted)
+        prefs.failNextCommit = true
+        assertFalse(pointer.ensurePersisted(retry))
+        assertFalse(pointer.ensurePersisted(retry))
+        assertFalse(pointer.ensurePersisted(failedOwner))
+        assertEquals(2, revisions)
+
+        val (finalOwner, finalPersisted) = pointer.acquire()
+        assertEquals(restartedOwner, finalOwner)
+        assertFalse(finalPersisted)
+        assertTrue(pointer.ensurePersisted(finalOwner))
+        assertEquals(restartedOwner, prefs.diskSnapshot[KEY_OWNER])
+        assertFalse(pointer.ensurePersisted(retry))
     }
 
     @Test
@@ -209,8 +311,10 @@ class SearchOwnerPointerTest {
         assertEquals(1, revisions)
         val rotated = requireNotNull(prefs.getString(KEY_OWNER, null))
         assertNotEquals(pending, rotated)
+        assertEquals(rotated, prefs.diskSnapshot[KEY_OWNER])
         assertFalse(pointer.ensurePersisted(pending))
         assertNull(prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
 
         // Clearing a persisted owner records it in cleared_owners and rotates to a new UUID.
         assertTrue(pointer.clear(rotated))
@@ -218,7 +322,202 @@ class SearchOwnerPointerTest {
         assertEquals(2, revisions)
         val next = requireNotNull(prefs.getString(KEY_OWNER, null))
         assertNotEquals(rotated, next)
+        assertEquals(next, prefs.diskSnapshot[KEY_OWNER])
         assertEquals(setOf(rotated), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(setOf(rotated), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
         assertFalse(pointer.ensurePersisted(rotated))
+    }
+
+    @Test
+    fun failedClearOfPersistedOwnerNeverTrustsNextOwnerAndRecoversOnRetry() {
+        val prefs = FakeSearchPrefs()
+        val ownerA = UUID.randomUUID().toString()
+        val preRetired = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        val retryNext = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        prefs.seedCommitted(KEY_CLEARED_OWNERS, setOf(preRetired))
+        var revisions = 0
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = Any(),
+                onRevisionBump = { revisions++ },
+                generateOwner = sequenceGenerator(failedNext, retryNext),
+            )
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        assertEquals(1, prefs.commitCount)
+        assertEquals(1, revisions)
+        assertEquals(failedNext, prefs.getString(KEY_OWNER, null))
+        assertEquals(setOf(preRetired, ownerA), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+
+        // Neither the failed nextOwner nor the old ownerA handle may be treated as active on this pointer.
+        assertFalse(pointer.ensurePersisted(failedNext))
+        assertFalse(pointer.ensurePersisted(ownerA))
+
+        // Process restart reloads the untouched durable owner and cleared_owners set.
+        val restartedPrefs = prefs.reopenFromDisk()
+        val restarted = SearchOwnerPointer(restartedPrefs, Any(), onRevisionBump = {})
+        assertEquals(ownerA to true, restarted.acquire())
+        assertEquals(setOf(preRetired), restartedPrefs.getStringSet(KEY_CLEARED_OWNERS, null))
+
+        // Retrying clear(ownerA) succeeds and commits both ownerA and preRetired to disk.
+        assertTrue(pointer.clear(ownerA))
+        assertEquals(2, prefs.commitCount)
+        assertEquals(2, revisions)
+        assertEquals(retryNext, prefs.getString(KEY_OWNER, null))
+        assertEquals(retryNext, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired, ownerA), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(setOf(preRetired, ownerA), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertFalse(pointer.ensurePersisted(failedNext))
+        assertFalse(pointer.ensurePersisted(ownerA))
+    }
+
+    @Test
+    fun recoveryAcquireAfterFailedClearDoesNotFlushUnconfirmedClearedOwners() {
+        val prefs = FakeSearchPrefs()
+        val ownerA = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        val recovered = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = Any(),
+                onRevisionBump = {},
+                generateOwner = sequenceGenerator(failedNext, recovered),
+            )
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        assertEquals(failedNext, prefs.getString(KEY_OWNER, null))
+        assertEquals(setOf(ownerA), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+
+        val (acquired, persisted) = pointer.acquire()
+        assertEquals(recovered, acquired)
+        assertFalse(persisted)
+        assertTrue(pointer.ensurePersisted(recovered))
+        assertEquals(recovered, prefs.getString(KEY_OWNER, null))
+        assertEquals(recovered, prefs.diskSnapshot[KEY_OWNER])
+        assertNull(prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertFalse(pointer.ensurePersisted(failedNext))
+        assertFalse(pointer.ensurePersisted(ownerA))
+
+        val reopenedPrefs = prefs.reopenFromDisk()
+        val reopened = SearchOwnerPointer(reopenedPrefs, Any(), onRevisionBump = {})
+        assertEquals(recovered to true, reopened.acquire())
+        assertNull(reopenedPrefs.getStringSet(KEY_CLEARED_OWNERS, null))
+    }
+
+    @Test
+    fun failedClearFollowedByExternalOwnerWriteDoesNotOverwriteExternalOwner() {
+        val prefs = FakeSearchPrefs()
+        val ownerA = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        val external = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = Any(),
+                onRevisionBump = {},
+                generateOwner = sequenceGenerator(failedNext),
+            )
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        prefs.seedCommitted(KEY_OWNER, external)
+
+        assertFalse(pointer.clear(ownerA))
+        assertEquals(1, prefs.commitCount)
+        assertEquals(external to true, pointer.acquire())
+        assertEquals(external, prefs.diskSnapshot[KEY_OWNER])
+    }
+
+    @Test
+    fun failedClearOfUnpersistedOwnerDoesNotTrustNextOwnerAndRecoversCleanly() {
+        val prefs = FakeSearchPrefs()
+        val preRetired = UUID.randomUUID().toString()
+        val pending = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        val recovered = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_CLEARED_OWNERS, setOf(preRetired))
+        var revisions = 0
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = Any(),
+                onRevisionBump = { revisions++ },
+                generateOwner = sequenceGenerator(pending, failedNext, recovered),
+            )
+
+        val (acquiredPending, persistedPending) = pointer.acquire()
+        assertEquals(pending, acquiredPending)
+        assertFalse(persistedPending)
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(pending))
+        assertEquals(1, prefs.commitCount)
+        assertEquals(1, revisions)
+        assertEquals(failedNext, prefs.getString(KEY_OWNER, null))
+        assertNull(prefs.diskSnapshot[KEY_OWNER])
+
+        assertFalse(pointer.ensurePersisted(pending))
+        assertFalse(pointer.ensurePersisted(failedNext))
+        assertFalse(pointer.clear(pending))
+
+        val restartedPrefs = prefs.reopenFromDisk()
+        val restarted = SearchOwnerPointer(restartedPrefs, Any(), onRevisionBump = {})
+        val (restartedOwner, restartedPersisted) = restarted.acquire()
+        assertNotEquals(failedNext, restartedOwner)
+        assertFalse(restartedPersisted)
+        assertEquals(setOf(preRetired), restartedPrefs.getStringSet(KEY_CLEARED_OWNERS, null))
+
+        val (nextAcquired, nextPersisted) = pointer.acquire()
+        assertEquals(recovered, nextAcquired)
+        assertFalse(nextPersisted)
+        assertTrue(pointer.ensurePersisted(recovered))
+        assertEquals(recovered, prefs.getString(KEY_OWNER, null))
+        assertEquals(recovered, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(setOf(preRetired), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertFalse(pointer.ensurePersisted(failedNext))
+    }
+
+    @Test
+    fun failedClearOfPersistedOwnerThenUnpersistedClearDoesNotLeakFailedClearedOwner() {
+        val prefs = FakeSearchPrefs()
+        val ownerA = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        val pendingB = UUID.randomUUID().toString()
+        val ownerC = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = Any(),
+                onRevisionBump = {},
+                generateOwner = sequenceGenerator(failedNext, pendingB, ownerC),
+            )
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        val (acquiredB, persistedB) = pointer.acquire()
+        assertEquals(pendingB, acquiredB)
+        assertFalse(persistedB)
+
+        assertTrue(pointer.clear(pendingB))
+        assertEquals(ownerC, prefs.getString(KEY_OWNER, null))
+        assertEquals(ownerC, prefs.diskSnapshot[KEY_OWNER])
+        assertNull(prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertFalse(pointer.ensurePersisted(failedNext))
     }
 }

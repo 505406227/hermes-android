@@ -239,6 +239,17 @@ internal fun copySearchIndex(
 /**
  * Defers the initial owner `.commit()` (`fsync`) until the first background storage operation while
  * keeping in-process handles aligned on the same pending UUID and failing closed on pointer mismatch.
+ *
+ * Android's `SharedPreferencesImpl.Editor.commit()` mutates the in-memory map before writing to
+ * disk and returns `false` on I/O failure. This class tracks confirmed disk state and failed
+ * in-memory UUIDs so handles sharing this pointer (as enforced per path by
+ * [LocalSessionSearchStorage]) never treat an unpersisted in-memory write as durable and never
+ * flush unconfirmed `cleared_owners` edits during recovery.
+ *
+ * Process restart reloads `SharedPreferences` directly from disk, discarding failed in-memory
+ * mutations. A separate [SearchOwnerPointer] constructed in the same process over the same
+ * `SharedPreferences` instance cannot distinguish an uncommitted in-memory entry from disk state
+ * because Android exposes no reload or dirty-state API.
  */
 @SuppressLint("ApplySharedPref")
 internal class SearchOwnerPointer(
@@ -248,10 +259,34 @@ internal class SearchOwnerPointer(
     private val generateOwner: () -> String = { UUID.randomUUID().toString() },
 ) {
     private var pendingOwner: String? = null
+    private var confirmedDiskOwner: String? = readUuidOwner(prefs)
+    private var confirmedClearedOwners: Set<String> = readClearedOwners(prefs)
+    private val failedInMemoryOwners = mutableSetOf<String>()
+    private var hasDirtyInMemoryClearedOwners = false
+
+    private fun persistedOwnerLocked(raw: String? = readUuidOwner(prefs)): String? {
+        if (raw != null && raw in failedInMemoryOwners) return null
+        confirmedDiskOwner = raw
+        return raw
+    }
+
+    private fun baseClearedOwnersLocked(): Set<String> =
+        if (hasDirtyInMemoryClearedOwners) confirmedClearedOwners else readClearedOwners(prefs)
+
+    private fun applyClearedOwners(
+        editor: SharedPreferences.Editor,
+        clearedOwners: Set<String>,
+    ) {
+        if (clearedOwners.isEmpty()) {
+            editor.remove(KEY_CLEARED_OWNERS)
+        } else {
+            editor.putStringSet(KEY_CLEARED_OWNERS, clearedOwners)
+        }
+    }
 
     fun acquire(): Pair<String, Boolean> =
         synchronized(lock) {
-            val persisted = readUuidOwner(prefs)
+            val persisted = persistedOwnerLocked()
             if (persisted != null) {
                 pendingOwner = null
                 persisted to true
@@ -263,17 +298,28 @@ internal class SearchOwnerPointer(
 
     fun ensurePersisted(owner: String): Boolean =
         synchronized(lock) {
-            val persisted = readUuidOwner(prefs)
+            val persisted = persistedOwnerLocked()
             if (persisted != null) {
                 pendingOwner = null
                 return@synchronized persisted == owner
             }
             if (pendingOwner != owner) return@synchronized false
-            if (prefs.edit().putString(KEY_OWNER, owner).commit()) {
+            val clearedBefore = baseClearedOwnersLocked()
+            val editor = prefs.edit().putString(KEY_OWNER, owner)
+            if (hasDirtyInMemoryClearedOwners) {
+                // Prevent a recovery commit from flushing a failed clear()'s in-memory cleared_owners.
+                applyClearedOwners(editor, clearedBefore)
+            }
+            if (editor.commit()) {
+                confirmedDiskOwner = owner
+                confirmedClearedOwners = clearedBefore
+                failedInMemoryOwners.clear()
+                hasDirtyInMemoryClearedOwners = false
                 pendingOwner = null
                 true
             } else {
-                // Fail closed: keep unpersisted owner unconfirmed so current() stays false.
+                // Fail closed: record the unpersisted in-memory UUID so later reads never treat it as durable.
+                failedInMemoryOwners += owner
                 pendingOwner = null
                 onRevisionBump()
                 false
@@ -282,23 +328,35 @@ internal class SearchOwnerPointer(
 
     fun clear(owner: String): Boolean =
         synchronized(lock) {
-            val persisted = readUuidOwner(prefs)
+            val raw = readUuidOwner(prefs)
+            val persisted = persistedOwnerLocked(raw)
             val ownsUnpersisted = persisted == null && pendingOwner == owner
-            if (persisted != owner && !ownsUnpersisted) return@synchronized false
+            val ownsConfirmedAfterFailedClear =
+                persisted == null && raw != null && raw in failedInMemoryOwners && confirmedDiskOwner == owner
+            val retiresDurableOwner = persisted == owner || ownsConfirmedAfterFailedClear
+            if (!retiresDurableOwner && !ownsUnpersisted) return@synchronized false
+            val clearedBefore = baseClearedOwnersLocked()
             val nextOwner = generateOwner()
             val pendingCleared =
-                if (persisted != null) {
-                    (readClearedOwners(prefs) + owner) - nextOwner
+                if (retiresDurableOwner) {
+                    (clearedBefore + owner) - nextOwner
                 } else {
-                    readClearedOwners(prefs) - nextOwner
+                    clearedBefore - nextOwner
                 }
             val editor = prefs.edit().putString(KEY_OWNER, nextOwner)
-            if (pendingCleared.isEmpty()) {
-                editor.remove(KEY_CLEARED_OWNERS)
-            } else {
-                editor.putStringSet(KEY_CLEARED_OWNERS, pendingCleared)
+            applyClearedOwners(editor, pendingCleared)
+            if (!editor.commit()) {
+                failedInMemoryOwners += nextOwner
+                confirmedClearedOwners = clearedBefore
+                hasDirtyInMemoryClearedOwners = true
+                pendingOwner = null
+                onRevisionBump()
+                return@synchronized false
             }
-            if (!editor.commit()) return@synchronized false
+            confirmedDiskOwner = nextOwner
+            confirmedClearedOwners = pendingCleared
+            failedInMemoryOwners.clear()
+            hasDirtyInMemoryClearedOwners = false
             pendingOwner = null
             onRevisionBump()
             true
