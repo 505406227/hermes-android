@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
-import kotlinx.coroutines.delay
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal inline fun safeLaunchActivityContract(
@@ -106,22 +105,4 @@ internal fun shareRedactedLogText(
         fallbackCopy(safeText)
         false
     }
-}
-
-internal suspend fun pollOpsActionUntilComplete(
-    pollOnce: suspend () -> BackgroundActionStatus,
-    maxAttempts: Int = 60,
-    pollIntervalMs: Long = 1000L,
-    onUpdate: (BackgroundActionStatus) -> Unit = {},
-): BackgroundActionStatus {
-    var latest = pollOnce()
-    onUpdate(latest)
-    var attempt = 1
-    while (latest.running && attempt < maxAttempts.coerceAtLeast(1)) {
-        if (pollIntervalMs > 0L) delay(pollIntervalMs)
-        latest = pollOnce()
-        onUpdate(latest)
-        attempt++
-    }
-    return latest
 }
