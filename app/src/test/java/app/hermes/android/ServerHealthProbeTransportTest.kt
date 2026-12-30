@@ -238,8 +238,7 @@ class ServerHealthProbeTransportTest {
             val remote = DashboardServer("http://clean.synthetic.ts.net/".toHttpUrl())
             val forbidDirectDns =
                 object : Dns {
-                    override fun lookup(hostname: String): List<InetAddress> =
-                        throw UnknownHostException("Direct DNS forbidden: $hostname")
+                    override fun lookup(hostname: String): List<InetAddress> = throw UnknownHostException("Direct DNS forbidden: $hostname")
                 }
             val cookieLoadCalls = AtomicInteger()
             val cookieSaveCalls = AtomicInteger()
