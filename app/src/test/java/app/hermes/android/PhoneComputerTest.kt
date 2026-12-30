@@ -1857,4 +1857,66 @@ class PhoneComputerTest {
             revocable.close()
         }
     }
+
+    @Test
+    fun notifyBridgeReplacedForwardsOnlyWhileRegisteredAndAccessCurrent() {
+        val swaps = mutableListOf<Pair<Long, Long>>()
+        val grants = PhoneProfileGrants()
+        grants.retain(listOf("iris"))
+        val activeAccess = grants.capture("iris")
+        val first =
+            PhoneComputerAccess(
+                owner = "account",
+                profile = "iris",
+                deviceId = "phone",
+                access = activeAccess,
+                onBridgeReplaced = { oldId, newId -> swaps += oldId to newId },
+                handle = { _, _, _, _ -> JSONObject().put("ok", true) },
+            )
+        val replacement =
+            PhoneComputerAccess(
+                owner = "account",
+                profile = "iris",
+                deviceId = "phone-2",
+                access = PhoneProfileAccess(),
+                handle = { _, _, _, _ -> JSONObject().put("ok", true) },
+            )
+        val revocable =
+            PhoneComputerAccess(
+                owner = "account",
+                profile = "iris",
+                deviceId = "phone-3",
+                access = activeAccess,
+                onBridgeReplaced = { oldId, newId -> swaps += oldId to newId },
+                handle = { _, _, _, _ -> JSONObject().put("ok", true) },
+            )
+        try {
+            // Ignored before register().
+            first.notifyBridgeReplaced(1L, 2L)
+            assertTrue(swaps.isEmpty())
+
+            first.register()
+            first.notifyBridgeReplaced(1L, 2L)
+            assertEquals(listOf(1L to 2L), swaps)
+
+            first.close()
+            first.notifyBridgeReplaced(2L, 3L)
+            assertEquals(1, swaps.size)
+
+            replacement.register()
+            first.notifyBridgeReplaced(3L, 4L)
+            assertEquals(1, swaps.size)
+            replacement.close()
+
+            // Ignored once profile access is revoked even if still assigned to current.
+            revocable.register()
+            grants.retain(emptyList())
+            revocable.notifyBridgeReplaced(4L, 5L)
+            assertEquals(1, swaps.size)
+        } finally {
+            first.close()
+            replacement.close()
+            revocable.close()
+        }
+    }
 }

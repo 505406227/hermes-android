@@ -684,4 +684,39 @@ class TouchYieldMonitorTest {
         assertEquals(noop, resolveAutonomousTurnEnd(false, false, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false))
         assertEquals(noop, resolveAutonomousTurnEnd(false, true, false, emptyMap(), null, null, 1L, leaseActive = false))
     }
+
+    @Test
+    fun rebindAutonomousTurnsBridgePreventsStrandedTurnsAcrossSwapsAndFailures() {
+        val turnA = PhoneCallScope("s-1", "e-1", NativeAdmission("r-1", 1))
+        val turnOther = PhoneCallScope("s-2", "e-1", NativeAdmission("r-2", 2))
+        val turns = linkedMapOf(turnA to 1L, turnOther to 3L)
+
+        // Before rebind, closing replacement bridge b2 leaves turnA (still on b1) untouched.
+        assertEquals(
+            AutonomousTurnEndResult(emptySet(), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, turns, null, null, 2L, leaseActive = false),
+        )
+
+        // Rebinding b1 -> b2 moves only turnA, never turnOther on b3, and is a no-op for equal IDs.
+        assertEquals(0, rebindAutonomousTurnsBridge(turns, 1L, 1L))
+        assertEquals(1, rebindAutonomousTurnsBridge(turns, 1L, 2L))
+        assertEquals(2L, turns[turnA])
+        assertEquals(3L, turns[turnOther])
+
+        // Post-swap b2 close now releases turnA (and enters standby when it is the last engaged turn).
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = false),
+            resolveAutonomousTurnEnd(false, true, false, turns, null, null, 2L, leaseActive = false),
+        )
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 2L), null, null, 2L, leaseActive = false),
+        )
+
+        // Failed swap fallback: finally invokes onTurnEnded(null, null, b1), releasing turnA cleanly.
+        assertEquals(
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
+            resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false),
+        )
+    }
 }

@@ -187,6 +187,22 @@ internal fun resolveAutonomousTurnEnd(
     )
 }
 
+internal fun rebindAutonomousTurnsBridge(
+    engagedTurns: MutableMap<PhoneCallScope, Long>,
+    oldBridgeId: Long,
+    newBridgeId: Long,
+): Int {
+    if (oldBridgeId == newBridgeId) return 0
+    var count = 0
+    engagedTurns.entries.forEach { entry ->
+        if (entry.value == oldBridgeId) {
+            entry.setValue(newBridgeId)
+            count++
+        }
+    }
+    return count
+}
+
 internal fun shouldForwardGestureCancelled(
     didSettle: Boolean,
     paused: Boolean,

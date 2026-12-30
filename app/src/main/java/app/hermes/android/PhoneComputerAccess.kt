@@ -13,6 +13,7 @@ internal class PhoneComputerAccess(
     val deviceId: String,
     private val access: PhoneProfileAccess,
     private val onTurnEnded: (String?, PhoneCallScope?, Long) -> Unit = { _, _, _ -> },
+    private val onBridgeReplaced: (Long, Long) -> Unit = { _, _ -> },
     private val handle: suspend (PhoneCallScope, PhoneComputerCall, () -> Boolean, Long) -> JSONObject,
 ) {
     private val operations = Mutex()
@@ -33,6 +34,15 @@ internal class PhoneComputerAccess(
     ) {
         if (current === this && access.current) {
             onTurnEnded(sessionId, completedScope, bridgeId)
+        }
+    }
+
+    fun notifyBridgeReplaced(
+        oldBridgeId: Long,
+        newBridgeId: Long,
+    ) {
+        if (current === this && access.current) {
+            onBridgeReplaced(oldBridgeId, newBridgeId)
         }
     }
 

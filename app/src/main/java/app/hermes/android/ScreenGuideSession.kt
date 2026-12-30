@@ -177,6 +177,7 @@ internal class ScreenGuideSession(
                     deviceId = deviceId,
                     access = source.access,
                     onTurnEnded = ::onTurnEnded,
+                    onBridgeReplaced = ::onBridgeReplaced,
                     handle = ::handleForBridge,
                 )
             access = registration
@@ -225,6 +226,7 @@ internal class ScreenGuideSession(
                     deviceId = deviceId,
                     access = source.access,
                     onTurnEnded = ::onTurnEnded,
+                    onBridgeReplaced = ::onBridgeReplaced,
                     handle = ::handleForBridge,
                 )
             access = registration
@@ -256,6 +258,16 @@ internal class ScreenGuideSession(
                 notice.update(paused = false, watching = false, active = false, pauseReason = null)
             }
             if (previous == null || !previous.active || previous.paused) sync()
+        }
+    }
+
+    internal fun onBridgeReplaced(
+        oldBridgeId: Long,
+        newBridgeId: Long,
+    ) {
+        scope.launch(Dispatchers.Main) {
+            if (closed || !autonomous) return@launch
+            rebindAutonomousTurnsBridge(engagedTurns, oldBridgeId, newBridgeId)
         }
     }
 
