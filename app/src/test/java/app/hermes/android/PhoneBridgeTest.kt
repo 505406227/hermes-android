@@ -42,6 +42,9 @@ class PhoneBridgeTest {
         computerEnabled: Boolean = false,
         clockOverride: (() -> Long)? = null,
         onDiagnostic: ((PhoneBridgeDiagnosticEvent) -> Unit)? = null,
+        authorizeLeaseOverride: (
+            suspend (PhoneCallScope, String, PhoneFileRequest, Long, () -> Unit) -> PhoneFileExecutionLease?
+        )? = null,
     ) {
         var enabled = true
         var allow = true
@@ -94,6 +97,7 @@ class PhoneBridgeTest {
                 send = { outputs.trySend(it) },
                 computer = if (computerEnabled) ({ _, _, valid -> makeExecution(valid) }) else null,
                 dispatcher = dispatcher,
+                authorizeLease = authorizeLeaseOverride,
                 onComputerTurnEnded = onComputerTurnEnded,
                 onDiagnostic = onDiagnostic,
             )
@@ -2342,6 +2346,652 @@ class PhoneBridgeTest {
                 }
             } finally {
                 client.link.close()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun approvalTimeoutIsDistinguishedFromExplicitDenyAndReplay() =
+        runTest {
+            val diagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val client =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    clockOverride = { testScheduler.currentTime },
+                    onDiagnostic = { diagnostics.add(it) },
+                )
+            try {
+                with(client) {
+                    decision = CompletableDeferred()
+                    request("authorize", auth("wait-timeout"))
+                    runCurrent()
+                    assertTrue(asked.isCompleted)
+
+                    testScheduler.advanceTimeBy(119_999L)
+                    runCurrent()
+                    assertTrue(outputs.tryReceive().isFailure)
+
+                    testScheduler.advanceTimeBy(1L)
+                    runCurrent()
+                    val timedOut = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertTrue(timedOut.getBoolean("denied"))
+                    assertEquals("expired", timedOut.getString("code"))
+                    assertEquals("Approval timed out before execution", timedOut.getString("reason"))
+
+                    decision = null
+                    allow = false
+                    request("authorize", auth("explicit-deny"))
+                    runCurrent()
+                    val explicit = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertTrue(explicit.getBoolean("denied"))
+                    assertEquals("not_allowed", explicit.getString("code"))
+                    assertEquals("Not authorized on this phone", explicit.getString("reason"))
+
+                    request("authorize", auth("explicit-deny"))
+                    runCurrent()
+                    val replayed = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertTrue(replayed.getBoolean("denied"))
+                    assertEquals("invalid_or_unavailable", replayed.getString("code"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.CALL_ID_REPLAY in diagnostics)
+                }
+            } finally {
+                client.link.close()
+                runCurrent()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun ttlExpiredGrantReportsExpiredOnLateExecWithoutCrossTurnOracle() =
+        runTest {
+            // Case 1: TTL timer already evicted grant; late exec reads bounded revokedReasons.
+            val timerDiagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val timerClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    clockOverride = { testScheduler.currentTime },
+                    onDiagnostic = { timerDiagnostics.add(it) },
+                )
+            try {
+                with(timerClient) {
+                    request("authorize", auth("ttl-timer-read"))
+                    runCurrent()
+                    val token =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+
+                    testScheduler.advanceTimeBy(180_000L)
+                    runCurrent()
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_TTL_REVOKED in timerDiagnostics)
+
+                    request("exec", command(token, "late-after-timer"))
+                    runCurrent()
+                    val err = outputs.tryReceive().getOrThrow().getJSONObject("error")
+                    assertEquals(4403, err.getInt("code"))
+                    assertEquals("Phone approval expired before execution", err.getString("message"))
+                    assertEquals("expired", err.getJSONObject("data").getString("code"))
+                    assertEquals("Phone approval expired before execution", err.getJSONObject("data").getString("reason"))
+                    assertEquals(0, actions.get())
+
+                    // A different turn probing the same expired grant key does not learn expiry status.
+                    run = NativeAdmission("B", 2)
+                    request("exec", command(token, "other-turn-probe"))
+                    runCurrent()
+                    val probeErr = outputs.tryReceive().getOrThrow().getJSONObject("error")
+                    assertEquals(4403, probeErr.getInt("code"))
+                    assertEquals("invalid_or_unavailable", probeErr.getJSONObject("data").getString("code"))
+                }
+            } finally {
+                timerClient.link.close()
+                runCurrent()
+            }
+        }
+
+    @Test
+    fun ttlExpiredGrantReportsExpiredOnLateExecBeforeTimerRuns() =
+        runBlocking {
+            val execDiagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val clockClient = Client(this, onDiagnostic = { execDiagnostics.add(it) })
+            try {
+                with(clockClient) {
+                    val token = grant()
+                    now = 180_000L
+                    request("exec", command(token, "late-before-timer"))
+                    val firstErr = response().getJSONObject("error")
+                    assertEquals(4403, firstErr.getInt("code"))
+                    assertEquals("Phone approval expired before execution", firstErr.getString("message"))
+                    assertEquals("expired", firstErr.getJSONObject("data").getString("code"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC in execDiagnostics)
+
+                    request("exec", command(token, "late-repeat"))
+                    val secondErr = response().getJSONObject("error")
+                    assertEquals(4403, secondErr.getInt("code"))
+                    assertEquals("Phone approval expired before execution", secondErr.getString("message"))
+                    assertEquals("expired", secondErr.getJSONObject("data").getString("code"))
+                    assertEquals(0, actions.get())
+                }
+            } finally {
+                clockClient.link.close()
+            }
+        }
+
+    @Test
+    fun postEnteredExecCancellationLockAndInvalidationEmitOutcomeUnknownDistinctFromPreExecRefusal() =
+        runBlocking {
+            // 1. Cancel after enteredExec.
+            val cancelDiag = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val cancelClient = Client(this, onDiagnostic = { cancelDiag.add(it) })
+            try {
+                with(cancelClient) {
+                    val token = grant()
+                    wait = CompletableDeferred()
+                    request("exec", command(token, "cancel-mid"))
+                    withTimeout(2000) { began.await() }
+                    request("cancel", JSONObject().put("exec_id", "cancel-mid"))
+                    val replies = listOf(response(), response())
+                    val err = replies.single { it.has("error") }.getJSONObject("error")
+                    assertEquals(4403, err.getInt("code"))
+                    assertEquals("outcome_unknown", err.getJSONObject("data").getString("code"))
+                    assertTrue(err.getString("message").contains("outcome_unknown"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN in cancelDiag)
+                    assertEquals(1, actions.get())
+                }
+            } finally {
+                cancelClient.link.close()
+            }
+
+            // 2. Lock after enteredExec while provider is blocked.
+            val lockDiag = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val lockClient = Client(this, onDiagnostic = { lockDiag.add(it) })
+            try {
+                with(lockClient) {
+                    val token = grant()
+                    wait = CompletableDeferred()
+                    request("exec", command(token, "lock-mid").put("command", "blocked"))
+                    withTimeout(2000) { began.await() }
+                    checkNotNull(locked).invoke()
+                    wait?.complete(Unit)
+                    val err = response().getJSONObject("error")
+                    assertEquals(4403, err.getInt("code"))
+                    assertEquals("outcome_unknown", err.getJSONObject("data").getString("code"))
+                    assertTrue(err.getString("message").contains("outcome_unknown"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN in lockDiag)
+                    assertEquals(1, actions.get())
+                }
+            } finally {
+                lockClient.link.close()
+            }
+
+            // 3. Post-exec turn invalidation during reply check.
+            val invDiag = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val invClient = Client(this, onDiagnostic = { invDiag.add(it) })
+            try {
+                with(invClient) {
+                    val token = grant()
+                    onCurrent = { if (receipts.get() > 0) run = NativeAdmission("replacement", 2) }
+                    request("exec", command(token, "inv-post"))
+                    val err = response().getJSONObject("error")
+                    assertEquals(4403, err.getInt("code"))
+                    assertEquals("outcome_unknown", err.getJSONObject("data").getString("code"))
+                    assertTrue(err.getString("message").contains("outcome_unknown"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN in invDiag)
+                    assertEquals(1, actions.get())
+                }
+            } finally {
+                invClient.link.close()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun preExecWithdrawalDoesNotEmitOutcomeUnknownAndSerialComputerUseApprovalsHonorVirtualClock() =
+        runTest {
+            // Pre-exec refusal emits invalid_or_unavailable without OUTCOME_UNKNOWN.
+            val preDiag = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val preClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    clockOverride = { testScheduler.currentTime },
+                    onDiagnostic = { preDiag.add(it) },
+                )
+            try {
+                with(preClient) {
+                    request("authorize", auth("pre-exec"))
+                    runCurrent()
+                    val token =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+                    request("exec", command(token, "queued-step"), "srq-pre-queued")
+                    link.detach("c")
+                    runCurrent()
+                    val err = outputs.tryReceive().getOrThrow().getJSONObject("error")
+                    assertEquals(4403, err.getInt("code"))
+                    assertEquals("invalid_or_unavailable", err.getJSONObject("data").getString("code"))
+                    assertFalse(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN in preDiag)
+                    assertEquals(0, actions.get())
+                }
+            } finally {
+                preClient.link.close()
+                runCurrent()
+            }
+
+            // Serial computer_use approvals (focus_app + bring_to_front) across 208s + 420s boundaries.
+            val serialDiag = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val serialClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    computerEnabled = true,
+                    clockOverride = { testScheduler.currentTime },
+                    onDiagnostic = { serialDiag.add(it) },
+                )
+            try {
+                with(serialClient) {
+                    request(
+                        "authorize",
+                        auth("cu-focus-1")
+                            .put("tool", "computer_use")
+                            .put("detail", """{"action":"focus_app","app":"Chrome","raise_window":true}"""),
+                    )
+                    runCurrent()
+                    val focusRes = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertEquals(420, focusRes.getInt("expires_in_s"))
+                    val focusToken = focusRes.getString("grant")
+
+                    testScheduler.advanceTimeBy(208_000L)
+                    runCurrent()
+                    request("exec", command(focusToken, "cu-focus-exec"))
+                    runCurrent()
+                    val focusOut =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("output")
+                    assertEquals("ok", focusOut)
+
+                    request(
+                        "authorize",
+                        auth("cu-front-1")
+                            .put("tool", "computer_use")
+                            .put("detail", """{"action":"bring_to_front","app":"Chrome"}"""),
+                    )
+                    runCurrent()
+                    val frontRes = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertEquals(420, frontRes.getInt("expires_in_s"))
+                    val frontToken = frontRes.getString("grant")
+
+                    // Replay of either call_id is refused as invalid_or_unavailable.
+                    request("authorize", auth("cu-focus-1").put("tool", "computer_use").put("detail", "replay"))
+                    runCurrent()
+                    val focusReplay = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertEquals("invalid_or_unavailable", focusReplay.getString("code"))
+                    request("authorize", auth("cu-front-1").put("tool", "computer_use").put("detail", "replay"))
+                    runCurrent()
+                    val frontReplay = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertEquals("invalid_or_unavailable", frontReplay.getString("code"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.CALL_ID_REPLAY in serialDiag)
+
+                    // 1ms before focus_app 420s boundary focus_app remains valid; at 420s only focus_app expires.
+                    testScheduler.advanceTimeBy(211_999L)
+                    runCurrent()
+                    request("exec", command(focusToken, "cu-focus-edge"))
+                    runCurrent()
+                    val focusEdgeOut =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("output")
+                    assertEquals("ok", focusEdgeOut)
+
+                    testScheduler.advanceTimeBy(1L)
+                    runCurrent()
+                    request("exec", command(focusToken, "cu-focus-expired"))
+                    runCurrent()
+                    val focusErr = outputs.tryReceive().getOrThrow().getJSONObject("error")
+                    assertEquals(4403, focusErr.getInt("code"))
+                    assertEquals("expired", focusErr.getJSONObject("data").getString("code"))
+                    assertEquals("Phone approval expired before execution", focusErr.getJSONObject("data").getString("reason"))
+
+                    // bring_to_front issued at t=208s stays valid through t=627,999ms and expires at t=628,000ms.
+                    testScheduler.advanceTimeBy(207_999L)
+                    runCurrent()
+                    request("exec", command(frontToken, "cu-front-edge"))
+                    runCurrent()
+                    val frontEdgeOut =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("output")
+                    assertEquals("ok", frontEdgeOut)
+
+                    testScheduler.advanceTimeBy(1L)
+                    runCurrent()
+                    request("exec", command(frontToken, "cu-front-expired"))
+                    runCurrent()
+                    val frontErr = outputs.tryReceive().getOrThrow().getJSONObject("error")
+                    assertEquals(4403, frontErr.getInt("code"))
+                    assertEquals("expired", frontErr.getJSONObject("data").getString("code"))
+                    assertEquals(3, actions.get())
+                }
+            } finally {
+                serialClient.link.close()
+                runCurrent()
+            }
+
+            // Immediate revocation on lock, profile revoke, cancel (mid-exec -> outcome_unknown), and release.
+            for (stop in listOf("lock", "profile", "cancel", "release")) {
+                val diag = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+                val c =
+                    Client(
+                        this,
+                        dispatcher = StandardTestDispatcher(testScheduler),
+                        computerEnabled = true,
+                        clockOverride = { testScheduler.currentTime },
+                        onDiagnostic = { diag.add(it) },
+                    )
+                try {
+                    with(c) {
+                        val detail =
+                            if (stop == "cancel" || stop == "release") {
+                                """{"action":"bring_to_front","app":"Chrome"}"""
+                            } else {
+                                """{"action":"focus_app","app":"Chrome","raise_window":true}"""
+                            }
+                        request("authorize", auth("cu-stop-$stop").put("tool", "computer_use").put("detail", detail))
+                        runCurrent()
+                        val token =
+                            outputs
+                                .tryReceive()
+                                .getOrThrow()
+                                .getJSONObject("result")
+                                .getString("grant")
+                        when (stop) {
+                            "lock" -> checkNotNull(locked).invoke()
+                            "profile" -> roster.restrict(listOf("lily"))
+                            "cancel" -> {
+                                wait = CompletableDeferred()
+                                request("exec", command(token, "cu-stop-step"))
+                                runCurrent()
+                                assertTrue(began.isCompleted)
+                                request("cancel", JSONObject().put("exec_id", "cu-stop-step"))
+                                runCurrent()
+                                val replies =
+                                    listOf(
+                                        outputs.tryReceive().getOrThrow(),
+                                        outputs.tryReceive().getOrThrow(),
+                                    )
+                                val err = replies.single { it.has("error") }.getJSONObject("error")
+                                assertEquals(4403, err.getInt("code"))
+                                assertEquals("outcome_unknown", err.getJSONObject("data").getString("code"))
+                                assertTrue(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN in diag)
+                            }
+                            "release" -> {
+                                request("release", JSONObject().put("grant", token))
+                                runCurrent()
+                                val released =
+                                    outputs
+                                        .tryReceive()
+                                        .getOrThrow()
+                                        .getJSONObject("result")
+                                        .getBoolean("released")
+                                assertTrue(released)
+                            }
+                        }
+                        runCurrent()
+                        assertFalse(checkNotNull(canContinue).invoke())
+                        request("exec", command(token, "cu-stop-after"))
+                        runCurrent()
+                        val afterErr = outputs.tryReceive().getOrThrow().getJSONObject("error")
+                        assertEquals(4403, afterErr.getInt("code"))
+                        assertEquals("invalid_or_unavailable", afterErr.getJSONObject("data").getString("code"))
+                        assertFalse(PhoneBridgeDiagnosticEvent.GRANT_TTL_REVOKED in diag)
+                    }
+                } finally {
+                    c.link.close()
+                    runCurrent()
+                }
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun authorizeLeasePathSeparatesTimeoutNullExplicitDenyUnavailableInvalidAndTtlExpiry() =
+        runTest {
+            val cases =
+                listOf(
+                    "internal-timeout" to
+                        PhoneFileExecutionLease(
+                            allowed = false,
+                            autonomous = false,
+                            requestId = "lease-timeout",
+                            handle = null,
+                            coordinator = null,
+                            denialCode = PHONE_OUTCOME_EXPIRED_CODE,
+                            denialReason = PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON,
+                        ),
+                    "null-lease" to null,
+                    "explicit-deny" to
+                        PhoneFileExecutionLease(
+                            allowed = false,
+                            autonomous = false,
+                            requestId = "lease-deny",
+                            handle = null,
+                            coordinator = null,
+                            denialCode = PHONE_OUTCOME_EXPLICIT_DENIED_CODE,
+                            denialReason = PHONE_OUTCOME_EXPLICIT_DENIED_REASON,
+                        ),
+                    "queue-full-or-dismiss" to
+                        PhoneFileExecutionLease(
+                            allowed = false,
+                            autonomous = false,
+                            requestId = "lease-unavailable",
+                            handle = null,
+                            coordinator = null,
+                            denialCode = PHONE_OUTCOME_INVALID_CODE,
+                            denialReason = PHONE_OUTCOME_INVALID_REASON,
+                        ),
+                )
+            for ((label, leaseResult) in cases) {
+                val client =
+                    Client(
+                        this,
+                        dispatcher = StandardTestDispatcher(testScheduler),
+                        clockOverride = { testScheduler.currentTime },
+                        authorizeLeaseOverride = { _, _, _, _, _ -> leaseResult },
+                    )
+                try {
+                    with(client) {
+                        request("authorize", auth("lease-$label"))
+                        runCurrent()
+                        val res =
+                            outputs
+                                .tryReceive()
+                                .getOrThrow()
+                                .getJSONObject("result")
+                        assertTrue(res.getBoolean("denied"))
+                        when (label) {
+                            "internal-timeout" -> {
+                                assertEquals(PHONE_OUTCOME_EXPIRED_CODE, res.getString("code"))
+                                assertEquals(PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON, res.getString("reason"))
+                            }
+                            "explicit-deny" -> {
+                                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, res.getString("code"))
+                                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, res.getString("reason"))
+                            }
+                            "null-lease", "queue-full-or-dismiss" -> {
+                                assertEquals(PHONE_OUTCOME_INVALID_CODE, res.getString("code"))
+                                assertEquals(PHONE_OUTCOME_INVALID_REASON, res.getString("reason"))
+                            }
+                        }
+                    }
+                } finally {
+                    client.link.close()
+                    runCurrent()
+                }
+            }
+
+            // Post-approval invalidation (handle revoked) and post-approval TTL expiry stay distinct.
+            var postClockMs = 0L
+            val subject = MobileGrantSubject("https://phone.local", "acct-lease", "id-phone", "rose")
+            val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { 1_767_000_000_000L })
+            val coordinator = MobileExecutionCoordinator(store, clockWallMs = { 1_767_000_000_000L })
+            val root = "content://demo/folder"
+            store.upsert(
+                MobileCapabilityGrant(
+                    subject = subject,
+                    capability = MobileCapability.FILES,
+                    allowedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = setOf(root)),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = 1_767_000_000_000L,
+                ),
+            )
+            val policyCtx =
+                PhoneFilePolicyContext(
+                    subject = subject,
+                    policyEngine = MobileGrantPolicyEngine(store, coordinator),
+                    coordinator = coordinator,
+                    nowWallMs = { 1_767_000_000_000L },
+                )
+            val postInvalidClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    clockOverride = { postClockMs },
+                    authorizeLeaseOverride = { _, reqId, fileReq, _, _ ->
+                        val decision =
+                            evaluatePhoneFileAccess(root, folderEditable = false, fileReq, policyCtx, reqId)
+                                as PhoneFileAccessDecision.AllowAutonomous
+                        coordinator.revokeCapability(subject, MobileCapability.FILES, 1_767_000_000_010L)
+                        PhoneFileExecutionLease(
+                            allowed = true,
+                            autonomous = true,
+                            requestId = reqId,
+                            handle = decision.handle,
+                            coordinator = coordinator,
+                            nowWallMs = { 1_767_000_000_010L },
+                        )
+                    },
+                )
+            try {
+                with(postInvalidClient) {
+                    request("authorize", auth("lease-post-invalid").put("detail", "a.txt"))
+                    runCurrent()
+                    val res =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                    assertTrue(res.getBoolean("denied"))
+                    assertEquals(PHONE_OUTCOME_INVALID_CODE, res.getString("code"))
+                    assertEquals(PHONE_OUTCOME_INVALID_REASON, res.getString("reason"))
+                }
+            } finally {
+                postInvalidClient.link.close()
+                runCurrent()
+            }
+
+            val postExpiredClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    clockOverride = { postClockMs },
+                    authorizeLeaseOverride = { _, reqId, _, deadline, _ ->
+                        postClockMs = deadline
+                        PhoneFileExecutionLease(
+                            allowed = true,
+                            autonomous = false,
+                            requestId = reqId,
+                            handle = null,
+                            coordinator = null,
+                        )
+                    },
+                )
+            try {
+                with(postExpiredClient) {
+                    request("authorize", auth("lease-post-expired"))
+                    runCurrent()
+                    val res =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                    assertTrue(res.getBoolean("denied"))
+                    assertEquals(PHONE_OUTCOME_EXPIRED_CODE, res.getString("code"))
+                    assertEquals(PHONE_OUTCOME_GRANT_EXPIRED_REASON, res.getString("reason"))
+                }
+            } finally {
+                postExpiredClient.link.close()
+                runCurrent()
+            }
+        }
+
+    @Test
+    fun executeMultiRootAcquisitionPropagatesChildDenialOutcome() =
+        runBlocking {
+            val activeLeases = java.util.concurrent.ConcurrentHashMap<String, PhoneFileExecutionLease>()
+            val roots = listOf("content://demo/a" to false, "content://demo/b" to false)
+            for ((code, reason) in listOf(
+                PHONE_OUTCOME_EXPLICIT_DENIED_CODE to PHONE_OUTCOME_EXPLICIT_DENIED_REASON,
+                PHONE_OUTCOME_EXPIRED_CODE to PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON,
+            )) {
+                val result =
+                    executeMultiRootAcquisition(
+                        roots = roots,
+                        requestId = "multi-$code",
+                        activeLeases = activeLeases,
+                        onRevoked = {},
+                        acquireOne = { idx, _, _, childId, _ ->
+                            if (idx == 0) {
+                                PhoneFileExecutionLease(
+                                    allowed = true,
+                                    autonomous = false,
+                                    requestId = childId,
+                                    handle = null,
+                                    coordinator = null,
+                                    onFinish = { activeLeases.remove(childId) },
+                                ).also { activeLeases[childId] = it }
+                            } else {
+                                PhoneFileExecutionLease(
+                                    allowed = false,
+                                    autonomous = false,
+                                    requestId = childId,
+                                    handle = null,
+                                    coordinator = null,
+                                    denialCode = code,
+                                    denialReason = reason,
+                                )
+                            }
+                        },
+                        deniedFallback = {
+                            PhoneFileExecutionLease(
+                                allowed = false,
+                                autonomous = false,
+                                requestId = "multi-$code",
+                                handle = null,
+                                coordinator = null,
+                                denialCode = PHONE_OUTCOME_INVALID_CODE,
+                                denialReason = PHONE_OUTCOME_INVALID_REASON,
+                            )
+                        },
+                    )
+                assertFalse(result.allowed)
+                assertEquals(code, result.denialCode)
+                assertEquals(reason, result.denialReason)
+                assertTrue(activeLeases.isEmpty())
             }
         }
 }

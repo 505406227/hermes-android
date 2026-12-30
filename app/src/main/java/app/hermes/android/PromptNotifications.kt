@@ -25,6 +25,9 @@ import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -270,10 +273,15 @@ internal fun BindPromptNotifications(
             }, system::cancel)
         val observe =
             scope.launch {
-                snapshotFlow { pending() }.collect { active ->
-                    val background = !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                    queue.refresh(active, background && valid())
-                }
+                combine(
+                    snapshotFlow { pending() },
+                    activity.lifecycle.currentStateFlow
+                        .map { !it.isAtLeast(Lifecycle.State.STARTED) }
+                        .distinctUntilChanged(),
+                ) { active, background -> active to background }
+                    .collect { (active, background) ->
+                        queue.refresh(active, background && valid())
+                    }
             }
         val listener =
             Consumer<Intent> { intent ->

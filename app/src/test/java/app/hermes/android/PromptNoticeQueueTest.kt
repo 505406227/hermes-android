@@ -78,20 +78,23 @@ class PromptNoticeQueueTest {
     @Test fun noOldOrForegroundReplayAndAOneTimeHandlePerBackgroundRequest() {
         queue.refresh(setOf(approval), background = true)
         queue.refresh(setOf(approval, clarify), background = false)
-        queue.refresh(setOf(approval, clarify), background = true)
         assertTrue(published.isEmpty())
+        queue.refresh(setOf(approval, clarify), background = true)
+        assertEquals(1, published.size)
+        val deferredToken = published.single()
+        assertEquals(UUID.fromString(deferredToken).toString(), deferredToken)
         queue.refresh(emptySet(), background = false)
         queue.refresh(setOf(approval, clarify), background = true)
-        assertTrue(published.isEmpty())
+        assertEquals(1, published.size)
         val next = approval.copy(requestKey = "next")
         val other = clarify.copy(requestKey = "other")
         queue.refresh(setOf(next, other), background = true)
         queue.refresh(setOf(next, other), background = true)
-        assertEquals(2, published.size)
-        assertEquals(2, published.toSet().size)
+        assertEquals(3, published.size)
+        assertEquals(3, published.toSet().size)
         for (token in published) assertEquals(UUID.fromString(token).toString(), token)
         assertNull(queue.take("open-session", setOf(approval)))
-        val token = published.first()
+        val token = published[1]
         assertEquals(next, queue.take(token, setOf(next)))
         assertNull(queue.take(token, setOf(next)))
         queue.refresh(emptySet(), background = false)
@@ -162,5 +165,111 @@ class PromptNoticeQueueTest {
         disabled.refresh(emptySet(), background = true)
         disabled.refresh(setOf(approval), background = true)
         assertNull(disabled.take(published.single(), setOf(approval)))
+    }
+
+    @Test fun unreadNewForegroundRequestNotifiesOnceWhenMovingToBackground() {
+        val markers = MessageReadState(ChatReadingPositionStoreTest.InMemoryReadingPrefs(), "owner")
+        val session = awaiting("fg", true)
+
+        fun active() = privatePromptNotices(listOf(session), { true }, { _, _ -> false }, markers::hasRead)
+        queue.refresh(emptySet(), background = false)
+        queue.refresh(active(), background = false)
+        queue.refresh(active(), background = false)
+        assertTrue(published.isEmpty())
+
+        queue.refresh(active(), background = true)
+        assertEquals(1, published.size)
+        val token = published.single()
+        assertEquals(UUID.fromString(token).toString(), token)
+
+        // Staying in background or cycling foreground/background never replays the same request.
+        queue.refresh(active(), background = true)
+        queue.refresh(active(), background = false)
+        queue.refresh(active(), background = true)
+        assertEquals(1, published.size)
+        assertEquals("fg", queue.take(token, active())?.target?.sessionKey)
+        assertNull(queue.take(token, active()))
+    }
+
+    @Test fun readResolvedBaselineReconnectPermissionRoundTripAndExpiredNeverReplayOnBackground() {
+        val markers = MessageReadState(ChatReadingPositionStoreTest.InMemoryReadingPrefs(), "owner")
+        val baselineSession = awaiting("base", true)
+        val readSession = awaiting("read", true)
+        val resolvedSession = awaiting("resolved", true)
+        val permSession = awaiting("perm", true)
+        val routeSession = awaiting("route", true)
+        val expiredSession = awaiting("expired", true)
+        val routes = PhoneProfileGrants().apply { retain(listOf("lab")) }
+
+        // Baseline present before first observation never notifies on backgrounding.
+        queue.refresh(privatePromptNotices(listOf(baselineSession), { true }, { _, _ -> false }, markers::hasRead), background = false)
+        val allNew =
+            privatePromptNotices(
+                listOf(baselineSession, readSession, resolvedSession, permSession, routeSession, expiredSession),
+                { true },
+                { _, _ -> false },
+                markers::hasRead,
+                route = { routes.capture("lab") },
+            )
+        queue.refresh(allNew, background = false)
+        assertTrue(published.isEmpty())
+
+        // Read, resolved, expired, permission round-trip, and route revocation before backgrounding.
+        markers.read(readSession.messageRequests().map { it.key })
+        resolvedSession.live = null
+        expiredSession.live = null
+        permSession.accessRevision += 1
+        routes.retain(emptyList())
+        routes.retain(listOf("lab"))
+        val afterEvents =
+            privatePromptNotices(
+                listOf(baselineSession, readSession, resolvedSession, permSession, routeSession, expiredSession),
+                { true },
+                { _, _ -> false },
+                markers::hasRead,
+                route = { routes.capture("lab") },
+            )
+        queue.refresh(afterEvents, background = false)
+        queue.refresh(afterEvents, background = true)
+        assertTrue(published.isEmpty())
+
+        // Reconnect / reappearing read or expired request still never replays.
+        val reappeared =
+            privatePromptNotices(
+                listOf(baselineSession, readSession, permSession, routeSession),
+                { true },
+                { _, _ -> false },
+                hasRead = { false },
+                route = { routes.capture("lab") },
+            )
+        queue.refresh(reappeared, background = true)
+        assertTrue(published.isEmpty())
+    }
+
+    @Test fun mutedOrDisabledChannelOnForegroundToBackgroundDoesNotReplayWhenReenabled() {
+        var allowPublish = false
+        val attempts = mutableListOf<String>()
+        val gated =
+            PromptNoticeQueue(
+                publish = { token, _ ->
+                    attempts += token
+                    allowPublish
+                },
+                cancel = { removed += it },
+            )
+        gated.refresh(emptySet(), background = false)
+        gated.refresh(setOf(approval), background = false)
+        assertTrue(attempts.isEmpty())
+
+        gated.refresh(setOf(approval), background = true)
+        assertEquals(1, attempts.size)
+        assertNull(gated.take(attempts.single(), setOf(approval)))
+
+        // Re-enabling the channel must not replay the already-attempted request.
+        allowPublish = true
+        gated.refresh(setOf(approval), background = false)
+        gated.refresh(setOf(approval), background = true)
+        assertEquals(1, attempts.size)
+        assertNull(gated.take(attempts.single(), setOf(approval)))
     }
 }
