@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -759,6 +760,7 @@ internal fun ProjectWelcome(
     permissionHarness: FirstLaunchPermissionHarness? = null,
     targetLocalDefault: Boolean? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val space = HermesDesign.dimens.spacing
     val colors = HermesDesign.colors
     val styles = HermesDesign.typography
@@ -768,10 +770,23 @@ internal fun ProjectWelcome(
     var showAllDetails by rememberSaveable { mutableStateOf(false) }
     var detailsExpandToken by rememberSaveable { mutableIntStateOf(0) }
     var lastScrolledExpandToken by rememberSaveable { mutableIntStateOf(0) }
+    var pendingLocalTarget by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var cancelActiveQueue by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var startContinueQueue by remember { mutableStateOf<(() -> Boolean)?>(null) }
     val handleContinue: (Boolean) -> Unit = { local ->
-        cancelActiveQueue?.invoke()
-        onContinue(local)
+        val launcher = startContinueQueue
+        if (introduction != null && !introduction.permissionsSetupDone && launcher != null) {
+            pendingLocalTarget = local
+            if (!launcher()) {
+                pendingLocalTarget = null
+                cancelActiveQueue?.invoke()
+                onContinue(local)
+            }
+        } else {
+            pendingLocalTarget = null
+            cancelActiveQueue?.invoke()
+            onContinue(local)
+        }
     }
     BoxWithConstraints(
         Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding(),
@@ -843,9 +858,12 @@ internal fun ProjectWelcome(
                         if (token > lastScrolledExpandToken) lastScrolledExpandToken = token
                     },
                     onRegisterCancel = { cancelActiveQueue = it },
+                    onRegisterContinueQueue = { startContinueQueue = it },
                     onQueueFinished = {
-                        if (targetLocalDefault != null) {
-                            onContinue(targetLocalDefault)
+                        val target = pendingLocalTarget ?: targetLocalDefault
+                        if (target != null) {
+                            pendingLocalTarget = null
+                            onContinue(target)
                         }
                     },
                 )
@@ -946,6 +964,7 @@ private fun FirstLaunchCapabilitiesSection(
     lastScrolledExpandToken: Int,
     onExpandTokenHandled: (Int) -> Unit,
     onRegisterCancel: ((() -> Unit)?) -> Unit,
+    onRegisterContinueQueue: ((() -> Boolean)?) -> Unit,
     onQueueFinished: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1363,6 +1382,24 @@ private fun FirstLaunchCapabilitiesSection(
         val liveSnapshot =
             permissionHarness?.readSnapshot(context, capabilities) ?: snapshot
         launchQueueWithSnapshot(selectedSet, liveSnapshot)
+    }
+
+    SideEffect {
+        onRegisterContinueQueue {
+            if (selectedIds.isEmpty() || introduction.permissionsSetupDone || queue.isActive) {
+                false
+            } else {
+                startAuthorizationQueue()
+                true
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onRegisterCancel(null)
+            onRegisterContinueQueue(null)
+        }
     }
 
     fun skipPermissionsSetup() {
