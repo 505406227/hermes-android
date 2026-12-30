@@ -13,7 +13,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.Menu
 import android.view.MotionEvent
+import android.view.Window
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -129,6 +132,63 @@ internal fun shouldNoteSelfAppTrackballAction(actionMasked: Int): Boolean =
     }
 
 internal fun shouldNoteSelfAppKeyAction(action: Int): Boolean = action == KeyEvent.ACTION_DOWN
+
+internal fun installSelfAppInputWindowCallback(window: Window) {
+    val current = window.callback ?: return
+    if (current is SelfAppInputWindowCallback) return
+    window.callback = SelfAppInputWindowCallback(current)
+}
+
+private class SelfAppInputWindowCallback(
+    private val delegate: Window.Callback,
+) : Window.Callback by delegate {
+    override fun dispatchTouchEvent(event: MotionEvent?): Boolean {
+        if (event != null && shouldNoteSelfAppTouchAction(event.actionMasked)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return delegate.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (event != null && shouldNoteSelfAppGenericMotionAction(event.actionMasked)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return delegate.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchTrackballEvent(event: MotionEvent?): Boolean {
+        if (event != null && shouldNoteSelfAppTrackballAction(event.actionMasked)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return delegate.dispatchTrackballEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null && shouldNoteSelfAppKeyAction(event.action)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return delegate.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchKeyShortcutEvent(event: KeyEvent?): Boolean {
+        if (event != null && shouldNoteSelfAppKeyAction(event.action)) {
+            PhoneAssistService.noteSelfAppUserInteraction()
+        }
+        return delegate.dispatchKeyShortcutEvent(event)
+    }
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        delegate.onPointerCaptureChanged(hasCapture)
+    }
+
+    override fun onProvideKeyboardShortcuts(
+        data: MutableList<KeyboardShortcutGroup>?,
+        menu: Menu?,
+        deviceId: Int,
+    ) {
+        delegate.onProvideKeyboardShortcuts(data, menu, deviceId)
+    }
+}
 
 internal fun shouldIgnoreSelfAppSemanticEvent(
     kind: SemanticInteractionKind,

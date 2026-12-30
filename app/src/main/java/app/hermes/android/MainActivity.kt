@@ -7,8 +7,6 @@ import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.KeyEvent
-import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -183,34 +181,6 @@ class MainActivity : ComponentActivity() {
         super.onUserInteraction()
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
-        if (ev != null && shouldNoteSelfAppTouchAction(ev.actionMasked)) {
-            PhoneAssistService.noteSelfAppUserInteraction()
-        }
-        return super.dispatchTouchEvent(ev)
-    }
-
-    override fun dispatchGenericMotionEvent(ev: MotionEvent?): Boolean {
-        if (ev != null && shouldNoteSelfAppGenericMotionAction(ev.actionMasked)) {
-            PhoneAssistService.noteSelfAppUserInteraction()
-        }
-        return super.dispatchGenericMotionEvent(ev)
-    }
-
-    override fun dispatchTrackballEvent(ev: MotionEvent?): Boolean {
-        if (ev != null && shouldNoteSelfAppTrackballAction(ev.actionMasked)) {
-            PhoneAssistService.noteSelfAppUserInteraction()
-        }
-        return super.dispatchTrackballEvent(ev)
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (shouldNoteSelfAppKeyAction(event.action)) {
-            PhoneAssistService.noteSelfAppUserInteraction()
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
     internal val dashboard by lazy { DashboardSessions.get(this) }
     internal val loginTabs = LoginTabs(this)
     internal val themePreferences by lazy { HermesThemePreferences.create(this) }
@@ -302,6 +272,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PhoneAssistService.initStoppedAutonomousStore(this)
+        installSelfAppInputWindowCallback(window)
         if (loginTabs.restore(savedInstanceState)) {
             Toast.makeText(this, "上次授权已中断。如未登录，请重新发起授权。", Toast.LENGTH_LONG).show()
         }
