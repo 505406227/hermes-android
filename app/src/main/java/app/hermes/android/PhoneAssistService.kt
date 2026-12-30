@@ -11,7 +11,6 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -948,47 +947,54 @@ class PhoneAssistService : AccessibilityService() {
         val kind = semanticInteractionKindForEvent(type) ?: return
         val eventPkg = event.packageName?.toString()
         val now = SystemClock.uptimeMillis()
+        val sentinelAttachedBefore = touchYieldSentinel.isAttached
+        val lastWindowStateChangedAtBefore = lastWindowStateChangedAtMs
+        val lastWindowChangedPkgBefore = lastWindowChangedPkg
+        val lastResumeAtBefore = lastResumeAtMs
+        val lastSelfInteractionAtBefore = lastSelfAppUserInteractionAtMs
         if (shouldIgnoreSelfAppSemanticEvent(
                 kind = kind,
                 eventPkg = eventPkg,
                 selfPkg = packageName,
-                sentinelAttached = touchYieldSentinel.isAttached,
+                sentinelAttached = sentinelAttachedBefore,
                 nowUptimeMs = now,
                 resumeClickGraceUntilMs = resumeClickGraceUntilMs,
-                lastResumeAtMs = lastResumeAtMs,
-                lastSelfAppInteractionAtMs = lastSelfAppUserInteractionAtMs,
+                lastResumeAtMs = lastResumeAtBefore,
+                lastSelfAppInteractionAtMs = lastSelfInteractionAtBefore,
             )
         ) {
             return
         }
         val bounds = event.extractTouchYieldBounds()
+        val targetPkgBefore = current.window?.page?.pkg ?: current.target?.pkg
+        val systemUiPkgs = current.systemUiPackages
+        val imePkg = phoneAssistImePackage(this) ?: current.imePackage
         val activeCountBefore = touchYield.activeLedgerCount()
         val lastActionBefore = touchYield.lastActionSnapshot()
         if (touchYield.onSemanticInteraction(kind, eventPkg, bounds)) {
             val diag =
-                TouchYieldPauseDiagnostic(
+                buildTouchYieldPauseDiagnostic(
                     reason = (touchYield.pauseReason ?: GuidePauseReason.UserInteraction).wireName,
-                    interactionKind = kind.name,
+                    interactionKind = kind,
                     eventType = type,
-                    eventPackage = eventPkg?.takeIf(String::isNotBlank),
-                    sourceClassSimpleName =
-                        event.className
-                            ?.toString()
-                            ?.substringAfterLast('.')
-                            ?.takeIf(String::isNotBlank),
+                    eventPkg = eventPkg,
+                    selfPkg = packageName,
+                    targetPkg = targetPkgBefore,
+                    systemUiPackages = systemUiPkgs,
+                    imePackage = imePkg,
                     hasBounds = bounds != null,
-                    sentinelAttached = touchYieldSentinel.isAttached,
+                    sentinelAttachedBefore = sentinelAttachedBefore,
                     ledgerActiveCount = activeCountBefore,
-                    msSinceWindowChange = elapsedSinceOrNull(now, lastWindowStateChangedAtMs),
-                    windowChangePackage = lastWindowChangedPkg?.takeIf(String::isNotBlank),
-                    msSinceResume = elapsedSinceOrNull(now, lastResumeAtMs),
-                    msSinceSelfInteraction = elapsedSinceOrNull(now, lastSelfAppUserInteractionAtMs),
+                    msSinceWindowChange = elapsedSinceOrNull(now, lastWindowStateChangedAtBefore),
+                    windowChangePkg = lastWindowChangedPkgBefore,
+                    msSinceResume = elapsedSinceOrNull(now, lastResumeAtBefore),
+                    msSinceSelfInteraction = elapsedSinceOrNull(now, lastSelfInteractionAtBefore),
                     msSinceLastAction = lastActionBefore?.let { elapsedSinceOrNull(now, it.updatedAtMs) },
-                    lastActionKind = lastActionBefore?.kind?.name,
-                    lastActionPackage = lastActionBefore?.packageName,
+                    lastActionKind = lastActionBefore?.kind,
+                    lastActionPkg = lastActionBefore?.packageName,
                 )
             touchYield.recordPauseDiagnostic(diag)
-            Log.i("HermesTouchYield", diag.toLogJson())
+            TouchYieldDiagnosticsSink.emit(this, diag)
         }
     }
 

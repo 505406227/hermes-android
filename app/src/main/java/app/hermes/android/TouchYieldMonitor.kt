@@ -39,7 +39,7 @@ internal enum class ScreenActionKind(
     Focus(semanticEchoWindowMs = 300L),
     Gesture(semanticEchoWindowMs = 550L, outsideTouchEchoWindowMs = 150L),
     GlobalAction(semanticEchoWindowMs = 350L),
-    AppLaunch(semanticEchoWindowMs = 1_200L),
+    AppLaunch(semanticEchoWindowMs = 0L),
 }
 
 internal data class ScreenActionSnapshot(
@@ -48,41 +48,142 @@ internal data class ScreenActionSnapshot(
     val updatedAtMs: Long,
 )
 
+internal fun classifyTouchYieldPackageOrigin(
+    pkg: String?,
+    selfPkg: String,
+    targetPkg: String?,
+    systemUiPackages: Set<String> = emptySet(),
+    imePackage: String? = null,
+): String =
+    when {
+        pkg.isNullOrBlank() -> "none"
+        pkg == selfPkg -> "self"
+        pkg == "com.android.systemui" || pkg in systemUiPackages -> "system_ui"
+        !imePackage.isNullOrBlank() && pkg == imePackage -> "ime"
+        !targetPkg.isNullOrBlank() && pkg == targetPkg -> "target"
+        else -> "other"
+    }
+
+internal fun classifyTouchYieldPackageRelation(
+    pkg: String?,
+    eventPkg: String?,
+): String =
+    when {
+        pkg.isNullOrBlank() -> "none"
+        eventPkg.isNullOrBlank() -> "unknown"
+        pkg == eventPkg -> "same_as_event"
+        else -> "different_from_event"
+    }
+
 internal data class TouchYieldPauseDiagnostic(
     val reason: String,
     val interactionKind: String,
     val eventType: Int,
-    val eventPackage: String?,
-    val sourceClassSimpleName: String?,
+    val eventOrigin: String,
     val hasBounds: Boolean,
     val sentinelAttached: Boolean,
     val ledgerActiveCount: Int,
     val msSinceWindowChange: Long?,
-    val windowChangePackage: String?,
+    val windowChangeOrigin: String,
+    val windowChangeRelation: String,
     val msSinceResume: Long?,
     val msSinceSelfInteraction: Long?,
     val msSinceLastAction: Long?,
     val lastActionKind: String?,
-    val lastActionPackage: String?,
+    val lastActionOrigin: String,
+    val lastActionRelation: String,
 ) {
     fun toLogJson(): String =
         JSONObject()
             .put("reason", reason)
             .put("interactionKind", interactionKind)
             .put("eventType", eventType)
-            .put("eventPackage", eventPackage ?: JSONObject.NULL)
-            .put("sourceClassSimpleName", sourceClassSimpleName ?: JSONObject.NULL)
+            .put("eventOrigin", eventOrigin)
             .put("hasBounds", hasBounds)
             .put("sentinelAttached", sentinelAttached)
             .put("ledgerActiveCount", ledgerActiveCount)
             .put("msSinceWindowChange", msSinceWindowChange ?: JSONObject.NULL)
-            .put("windowChangePackage", windowChangePackage ?: JSONObject.NULL)
+            .put("windowChangeOrigin", windowChangeOrigin)
+            .put("windowChangeRelation", windowChangeRelation)
             .put("msSinceResume", msSinceResume ?: JSONObject.NULL)
             .put("msSinceSelfInteraction", msSinceSelfInteraction ?: JSONObject.NULL)
             .put("msSinceLastAction", msSinceLastAction ?: JSONObject.NULL)
             .put("lastActionKind", lastActionKind ?: JSONObject.NULL)
-            .put("lastActionPackage", lastActionPackage ?: JSONObject.NULL)
+            .put("lastActionOrigin", lastActionOrigin)
+            .put("lastActionRelation", lastActionRelation)
             .toString()
+}
+
+internal fun buildTouchYieldPauseDiagnostic(
+    reason: String,
+    interactionKind: SemanticInteractionKind,
+    eventType: Int,
+    eventPkg: String?,
+    selfPkg: String,
+    targetPkg: String?,
+    systemUiPackages: Set<String> = emptySet(),
+    imePackage: String? = null,
+    hasBounds: Boolean,
+    sentinelAttachedBefore: Boolean,
+    ledgerActiveCount: Int,
+    msSinceWindowChange: Long?,
+    windowChangePkg: String?,
+    msSinceResume: Long?,
+    msSinceSelfInteraction: Long?,
+    msSinceLastAction: Long?,
+    lastActionKind: ScreenActionKind?,
+    lastActionPkg: String?,
+): TouchYieldPauseDiagnostic {
+    val normalizedEventPkg = eventPkg?.takeIf(String::isNotBlank)
+    val normalizedWindowChangePkg = windowChangePkg?.takeIf(String::isNotBlank)
+    val normalizedLastActionPkg = lastActionPkg?.takeIf(String::isNotBlank)
+    return TouchYieldPauseDiagnostic(
+        reason = reason,
+        interactionKind = interactionKind.name,
+        eventType = eventType,
+        eventOrigin =
+            classifyTouchYieldPackageOrigin(
+                pkg = normalizedEventPkg,
+                selfPkg = selfPkg,
+                targetPkg = targetPkg,
+                systemUiPackages = systemUiPackages,
+                imePackage = imePackage,
+            ),
+        hasBounds = hasBounds,
+        sentinelAttached = sentinelAttachedBefore,
+        ledgerActiveCount = ledgerActiveCount,
+        msSinceWindowChange = msSinceWindowChange,
+        windowChangeOrigin =
+            classifyTouchYieldPackageOrigin(
+                pkg = normalizedWindowChangePkg,
+                selfPkg = selfPkg,
+                targetPkg = targetPkg,
+                systemUiPackages = systemUiPackages,
+                imePackage = imePackage,
+            ),
+        windowChangeRelation =
+            classifyTouchYieldPackageRelation(
+                pkg = normalizedWindowChangePkg,
+                eventPkg = normalizedEventPkg,
+            ),
+        msSinceResume = msSinceResume,
+        msSinceSelfInteraction = msSinceSelfInteraction,
+        msSinceLastAction = msSinceLastAction,
+        lastActionKind = lastActionKind?.name,
+        lastActionOrigin =
+            classifyTouchYieldPackageOrigin(
+                pkg = normalizedLastActionPkg,
+                selfPkg = selfPkg,
+                targetPkg = targetPkg,
+                systemUiPackages = systemUiPackages,
+                imePackage = imePackage,
+            ),
+        lastActionRelation =
+            classifyTouchYieldPackageRelation(
+                pkg = normalizedLastActionPkg,
+                eventPkg = normalizedEventPkg,
+            ),
+    )
 }
 
 internal enum class SemanticInteractionKind {
@@ -466,14 +567,9 @@ internal class ScreenActionLedger(
             val eventPkg = packageName?.takeIf(String::isNotBlank)
             val eventBounds = bounds?.takeIf(TouchYieldBounds::valid)
             entries.any { entry ->
-                val packageMatches =
-                    entry.kind == ScreenActionKind.GlobalAction ||
-                        entry.packageName == null ||
-                        eventPkg == null ||
-                        entry.packageName == eventPkg
                 now <= entry.semanticExpiresAtMs &&
                     matchesSemantic(entry.kind, interaction) &&
-                    packageMatches &&
+                    (entry.packageName == null || eventPkg == null || entry.packageName == eventPkg) &&
                     (entry.bounds == null || eventBounds == null || entry.bounds.intersects(eventBounds))
             }
         }
@@ -489,14 +585,9 @@ internal class ScreenActionLedger(
                     actionKind == ScreenActionKind.Gesture
             SemanticInteractionKind.Scroll ->
                 actionKind == ScreenActionKind.Scroll ||
-                    actionKind == ScreenActionKind.Gesture ||
-                    actionKind == ScreenActionKind.AppLaunch ||
-                    actionKind == ScreenActionKind.Focus ||
-                    actionKind == ScreenActionKind.GlobalAction
+                    actionKind == ScreenActionKind.Gesture
             SemanticInteractionKind.TextChange ->
-                actionKind == ScreenActionKind.TextInput ||
-                    actionKind == ScreenActionKind.AppLaunch ||
-                    actionKind == ScreenActionKind.Focus
+                actionKind == ScreenActionKind.TextInput
         }
 
     private fun pruneExpiredLocked(now: Long) {
