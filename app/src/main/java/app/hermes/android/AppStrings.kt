@@ -2910,7 +2910,7 @@ internal object AppStrings {
             AppStringKey.UPDATE_CURRENT_VERSION to "الحالي v%1\$s",
             AppStringKey.UPDATE_NEW_VERSION_TITLE to "إصدار جديد v%1\$s",
             AppStringKey.UPDATE_BANNER_NEW_VERSION to "إصدار جديد v%1\$s · تحديث",
-            AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "v%1\$s جاهز · تثبيت",
+            AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "الإصدار v%1\$s جاهز · تثبيت",
         )
 
     private val extraCoreOverrides: Map<HermesLocale, Lazy<Map<AppStringKey, String>>> =

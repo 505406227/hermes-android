@@ -135,13 +135,17 @@ internal fun isSameUpstreamRevision(
         latestVersionCode > currentVersionCode
 }
 
+private fun formatDisplayVersion(versionName: String): String = versionName.trim().replace(leadingVersionPrefix, "")
+
 internal fun resolveCurrentVersionLabel(
     currentVersionName: String,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String {
-    val currentDisplay = currentVersionName.trim().replace(leadingVersionPrefix, "")
-    return AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_VERSION, currentDisplay)
-}
+): String = AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_VERSION, formatDisplayVersion(currentVersionName))
+
+internal fun resolveNewVersionTitle(
+    versionName: String,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = AppStrings.resolve(locale, AppStringKey.UPDATE_NEW_VERSION_TITLE, formatDisplayVersion(versionName))
 
 internal fun resolveUpdateVersionLabels(
     currentVersionName: String,
@@ -150,8 +154,7 @@ internal fun resolveUpdateVersionLabels(
     latestVersionCode: Long,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): UpdateVersionLabels {
-    val currentDisplay = currentVersionName.trim().replace(leadingVersionPrefix, "")
-    val latestDisplay = latestVersionName.trim().replace(leadingVersionPrefix, "")
+    val latestDisplay = formatDisplayVersion(latestVersionName)
     val sameRevision =
         isSameUpstreamRevision(
             currentVersionName = currentVersionName,
@@ -170,6 +173,7 @@ internal fun resolveUpdateVersionLabels(
             overviewBadge = "v$latestDisplay",
         )
     }
+    val currentDisplay = formatDisplayVersion(currentVersionName)
     val revisionName = AppStrings.resolve(locale, AppStringKey.UPDATE_REVISION_LABEL, latestDisplay)
     return UpdateVersionLabels(
         isSameUpstreamRevision = true,

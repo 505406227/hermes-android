@@ -361,13 +361,7 @@ private fun AppUpdateSheet(
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
-                            val offerTitle =
-                                versionLabels?.offerTitle
-                                    ?: AppStrings.resolve(
-                                        locale,
-                                        AppStringKey.UPDATE_NEW_VERSION_TITLE,
-                                        target.version.trim().removePrefix("v").removePrefix("V"),
-                                    )
+                            val offerTitle = versionLabels?.offerTitle ?: resolveNewVersionTitle(target.version, locale)
                             Text(
                                 offerTitle,
                                 style = MaterialTheme.typography.titleMedium,

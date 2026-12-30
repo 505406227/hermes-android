@@ -475,19 +475,34 @@ class ClientReleaseTest {
         assertEquals("إصدار جديد v1.2.0", arNextVersion.offerTitle)
         assertNull(arNextVersion.offerDetail)
         assertEquals("إصدار جديد v1.2.0 · تحديث", arNextVersion.bannerAvailableLabel)
-        assertEquals("v1.2.0 جاهز · تثبيت", arNextVersion.bannerReadyLabel)
+        assertEquals("الإصدار v1.2.0 جاهز · تثبيت", arNextVersion.bannerReadyLabel)
         assertEquals("v1.2.0", arNextVersion.overviewBadge)
 
         assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("1.1.2", HermesLocale.ZH_CN))
         assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("v1.1.2", HermesLocale.ZH_CN))
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("V1.1.2", HermesLocale.ZH_CN))
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel(" 1.1.2 ", HermesLocale.ZH_CN))
+        assertEquals("新版本 v1.2.0", resolveNewVersionTitle("V1.2.0", HermesLocale.ZH_CN))
         val enCurrentPlain = resolveCurrentVersionLabel("1.1.2", HermesLocale.EN)
         val enCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", HermesLocale.EN)
+        val enCurrentUpper = resolveCurrentVersionLabel("V1.1.2", HermesLocale.EN)
+        val enCurrentSpaced = resolveCurrentVersionLabel(" 1.1.2 ", HermesLocale.EN)
+        val enOfferUpper = resolveNewVersionTitle("V1.2.0", HermesLocale.EN)
         assertEquals("Current v1.1.2", enCurrentPlain)
         assertEquals("Current v1.1.2", enCurrentPrefixed)
+        assertEquals("Current v1.1.2", enCurrentUpper)
+        assertEquals("Current v1.1.2", enCurrentSpaced)
+        assertEquals("New version v1.2.0", enOfferUpper)
         val arCurrentPlain = resolveCurrentVersionLabel("1.1.2", HermesLocale.AR)
         val arCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", HermesLocale.AR)
+        val arCurrentUpper = resolveCurrentVersionLabel("V1.1.2", HermesLocale.AR)
+        val arCurrentSpaced = resolveCurrentVersionLabel(" 1.1.2 ", HermesLocale.AR)
+        val arOfferUpper = resolveNewVersionTitle("V1.2.0", HermesLocale.AR)
         assertEquals("الحالي v1.1.2", arCurrentPlain)
         assertEquals("الحالي v1.1.2", arCurrentPrefixed)
+        assertEquals("الحالي v1.1.2", arCurrentUpper)
+        assertEquals("الحالي v1.1.2", arCurrentSpaced)
+        assertEquals("إصدار جديد v1.2.0", arOfferUpper)
 
         val nextVersionLocalizedSamples =
             listOf(
@@ -503,8 +518,14 @@ class ClientReleaseTest {
                 arNextVersion.overviewBadge,
                 enCurrentPlain,
                 enCurrentPrefixed,
+                enCurrentUpper,
+                enCurrentSpaced,
+                enOfferUpper,
                 arCurrentPlain,
                 arCurrentPrefixed,
+                arCurrentUpper,
+                arCurrentSpaced,
+                arOfferUpper,
             )
         for (value in nextVersionLocalizedSamples) {
             assertFalse("Unexpected Han text: $value", value.any { it in '一'..'龥' })
