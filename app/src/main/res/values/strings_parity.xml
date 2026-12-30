@@ -723,4 +723,11 @@
     <string name="parity_start_open_chat">进入对话</string>
     <string name="parity_start_opening_local_chat">正在打开本机对话</string>
     <string name="parity_delete_blocked_related">关联会话有任务进行中，请先核对。</string>
+    <string name="parity_setup_search_hint">搜索设置、密钥、声音、账单、日志…</string>
+    <string name="parity_update_available_title">有可用更新</string>
+    <string name="parity_update_current_with_build">当前 v%1$s（构建 %2$d）</string>
+    <string name="parity_update_revision_label">%1$s 修订版</string>
+    <string name="parity_update_revision_detail">%1$s · 构建 %2$d → %3$d</string>
+    <string name="parity_update_banner_revision">%1$s · 更新</string>
+    <string name="parity_update_banner_revision_ready">%1$s已就绪 · 安装</string>
 </resources>

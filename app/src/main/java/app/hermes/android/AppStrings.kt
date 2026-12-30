@@ -730,6 +730,13 @@ internal enum class AppStringKey(
     START_OPEN_CHAT("parity_start_open_chat", R.string.parity_start_open_chat),
     START_OPENING_LOCAL_CHAT("parity_start_opening_local_chat", R.string.parity_start_opening_local_chat),
     DELETE_BLOCKED_RELATED("parity_delete_blocked_related", R.string.parity_delete_blocked_related),
+    SETUP_SEARCH_HINT("parity_setup_search_hint", R.string.parity_setup_search_hint),
+    UPDATE_AVAILABLE_TITLE("parity_update_available_title", R.string.parity_update_available_title),
+    UPDATE_CURRENT_WITH_BUILD("parity_update_current_with_build", R.string.parity_update_current_with_build),
+    UPDATE_REVISION_LABEL("parity_update_revision_label", R.string.parity_update_revision_label),
+    UPDATE_REVISION_DETAIL("parity_update_revision_detail", R.string.parity_update_revision_detail),
+    UPDATE_BANNER_REVISION("parity_update_banner_revision", R.string.parity_update_banner_revision),
+    UPDATE_BANNER_REVISION_READY("parity_update_banner_revision_ready", R.string.parity_update_banner_revision_ready),
 }
 
 internal object AppStrings {
@@ -1433,6 +1440,13 @@ internal object AppStrings {
             AppStringKey.START_OPEN_CHAT to "进入对话",
             AppStringKey.START_OPENING_LOCAL_CHAT to "正在打开本机对话",
             AppStringKey.DELETE_BLOCKED_RELATED to "关联会话有任务进行中，请先核对。",
+            AppStringKey.SETUP_SEARCH_HINT to "搜索设置、密钥、声音、账单、日志…",
+            AppStringKey.UPDATE_AVAILABLE_TITLE to "有可用更新",
+            AppStringKey.UPDATE_CURRENT_WITH_BUILD to "当前 v%1\$s（构建 %2\$d）",
+            AppStringKey.UPDATE_REVISION_LABEL to "%1\$s 修订版",
+            AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · 构建 %2\$d → %3\$d",
+            AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · 更新",
+            AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s已就绪 · 安装",
         )
 
     private val enCatalog: Map<AppStringKey, String> =
@@ -2150,6 +2164,13 @@ internal object AppStrings {
             AppStringKey.START_OPEN_CHAT to "Open chat",
             AppStringKey.START_OPENING_LOCAL_CHAT to "Opening local chat",
             AppStringKey.DELETE_BLOCKED_RELATED to "A related conversation has a task in progress. Check it first.",
+            AppStringKey.SETUP_SEARCH_HINT to "Search settings, keys, voice, billing, logs…",
+            AppStringKey.UPDATE_AVAILABLE_TITLE to "Update available",
+            AppStringKey.UPDATE_CURRENT_WITH_BUILD to "Current v%1\$s (build %2\$d)",
+            AppStringKey.UPDATE_REVISION_LABEL to "%1\$s revision",
+            AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · Build %2\$d → %3\$d",
+            AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · Update",
+            AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s ready · Install",
         )
 
     private val arCatalog: Map<AppStringKey, String> =
@@ -2867,6 +2888,13 @@ internal object AppStrings {
             AppStringKey.START_OPEN_CHAT to "فتح المحادثة",
             AppStringKey.START_OPENING_LOCAL_CHAT to "جارٍ فتح المحادثة المحلية",
             AppStringKey.DELETE_BLOCKED_RELATED to "توجد مهمة قيد التشغيل في محادثة مرتبطة. تحقّق منها أولًا.",
+            AppStringKey.SETUP_SEARCH_HINT to "البحث في الإعدادات والمفاتيح والصوت والفوترة والسجلات…",
+            AppStringKey.UPDATE_AVAILABLE_TITLE to "تحديث متاح",
+            AppStringKey.UPDATE_CURRENT_WITH_BUILD to "الحالي v%1\$s (البناء %2\$d)",
+            AppStringKey.UPDATE_REVISION_LABEL to "مراجعة %1\$s",
+            AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · البناء %2\$d → %3\$d",
+            AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · تحديث",
+            AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s جاهزة · تثبيت",
         )
 
     private val extraCoreOverrides: Map<HermesLocale, Lazy<Map<AppStringKey, String>>> =

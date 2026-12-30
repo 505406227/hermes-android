@@ -103,6 +103,75 @@ internal data class StableBuild private constructor(
     }
 }
 
+internal data class UpdateVersionLabels(
+    val isSameUpstreamRevision: Boolean,
+    val currentLabel: String,
+    val offerTitle: String,
+    val offerDetail: String?,
+    val bannerAvailableLabel: String,
+    val bannerReadyLabel: String,
+    val overviewBadge: String,
+)
+
+internal fun isSameUpstreamRevision(
+    currentVersionName: String,
+    currentVersionCode: Long,
+    latestVersionName: String,
+    latestVersionCode: Long,
+): Boolean {
+    val currentNormalized = currentVersionName.trim().removePrefix("v")
+    val latestNormalized = latestVersionName.trim().removePrefix("v")
+    return currentNormalized.isNotEmpty() &&
+        currentNormalized == latestNormalized &&
+        latestVersionCode > currentVersionCode
+}
+
+internal fun resolveUpdateVersionLabels(
+    currentVersionName: String,
+    currentVersionCode: Long,
+    latestVersionName: String,
+    latestVersionCode: Long,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): UpdateVersionLabels {
+    val currentClean = currentVersionName.trim().removePrefix("v")
+    val latestClean = latestVersionName.trim().removePrefix("v")
+    val sameRevision =
+        isSameUpstreamRevision(
+            currentVersionName = currentClean,
+            currentVersionCode = currentVersionCode,
+            latestVersionName = latestClean,
+            latestVersionCode = latestVersionCode,
+        )
+    if (!sameRevision) {
+        return UpdateVersionLabels(
+            isSameUpstreamRevision = false,
+            currentLabel = "当前 v$currentClean",
+            offerTitle = "新版本 v$latestClean",
+            offerDetail = null,
+            bannerAvailableLabel = "新版本 v$latestClean · 更新",
+            bannerReadyLabel = "v$latestClean 已就绪 · 安装",
+            overviewBadge = "v$latestClean",
+        )
+    }
+    val revisionName = AppStrings.resolve(locale, AppStringKey.UPDATE_REVISION_LABEL, latestClean)
+    return UpdateVersionLabels(
+        isSameUpstreamRevision = true,
+        currentLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_WITH_BUILD, currentClean, currentVersionCode),
+        offerTitle = AppStrings.resolve(locale, AppStringKey.UPDATE_AVAILABLE_TITLE),
+        offerDetail =
+            AppStrings.resolve(
+                locale,
+                AppStringKey.UPDATE_REVISION_DETAIL,
+                revisionName,
+                currentVersionCode,
+                latestVersionCode,
+            ),
+        bannerAvailableLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_REVISION, revisionName),
+        bannerReadyLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_REVISION_READY, revisionName),
+        overviewBadge = revisionName,
+    )
+}
+
 internal data class ClientRelease(
     val build: StableBuild,
     val bytes: Long,

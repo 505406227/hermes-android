@@ -77,6 +77,7 @@ internal class AppUpdates(
 ) {
     private val enabled = MutableStateFlow(initialAutomatic)
     val automatic = enabled.asStateFlow()
+    val installedVersionCode: Long get() = installed
     private val mutable = MutableStateFlow(AppUpdateState())
     val state = mutable.asStateFlow()
     private val transfers = Mutex()

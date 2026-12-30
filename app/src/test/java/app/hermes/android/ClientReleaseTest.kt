@@ -386,6 +386,84 @@ class ClientReleaseTest {
         assertEquals("$base/download/$tag/$x86Apk", resolved.apkUrl)
     }
 
+    @Test
+    fun sameUpstreamRevisionUsesDistinctLocalizedCopyWhileNewVersionStaysUnchanged() {
+        assertTrue(isSameUpstreamRevision("1.1.2", 53L, "1.1.2", 54L))
+        assertTrue(isSameUpstreamRevision("v1.1.2", 53L, " 1.1.2 ", 54L))
+        assertFalse(isSameUpstreamRevision("1.1.2", 53L, "1.2.0", 60L))
+        assertFalse(isSameUpstreamRevision("1.1.2", 53L, "1.1.2", 53L))
+        assertFalse(isSameUpstreamRevision("1.1.2", 54L, "1.1.2", 53L))
+        assertFalse(isSameUpstreamRevision("", 53L, "", 54L))
+
+        val zhRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, HermesLocale.ZH_CN)
+        assertTrue(zhRevision.isSameUpstreamRevision)
+        assertEquals("当前 v1.1.2（构建 53）", zhRevision.currentLabel)
+        assertEquals("有可用更新", zhRevision.offerTitle)
+        assertEquals("1.1.2 修订版 · 构建 53 → 54", zhRevision.offerDetail)
+        assertEquals("1.1.2 修订版 · 更新", zhRevision.bannerAvailableLabel)
+        assertEquals("1.1.2 修订版已就绪 · 安装", zhRevision.bannerReadyLabel)
+        assertEquals("1.1.2 修订版", zhRevision.overviewBadge)
+
+        val enRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, HermesLocale.EN)
+        assertTrue(enRevision.isSameUpstreamRevision)
+        assertEquals("Current v1.1.2 (build 53)", enRevision.currentLabel)
+        assertEquals("Update available", enRevision.offerTitle)
+        assertEquals("1.1.2 revision · Build 53 → 54", enRevision.offerDetail)
+        assertEquals("1.1.2 revision · Update", enRevision.bannerAvailableLabel)
+        assertEquals("1.1.2 revision ready · Install", enRevision.bannerReadyLabel)
+        assertEquals("1.1.2 revision", enRevision.overviewBadge)
+
+        val arRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, HermesLocale.AR)
+        assertTrue(arRevision.isSameUpstreamRevision)
+        assertEquals("تحديث متاح", arRevision.offerTitle)
+        assertEquals("مراجعة 1.1.2", arRevision.overviewBadge)
+        assertEquals("مراجعة 1.1.2 · تحديث", arRevision.bannerAvailableLabel)
+        assertEquals("مراجعة 1.1.2 جاهزة · تثبيت", arRevision.bannerReadyLabel)
+        assertTrue(arRevision.currentLabel.contains("53") || arRevision.currentLabel.contains("٥٣"))
+        assertTrue(arRevision.offerDetail.orEmpty().contains("53") || arRevision.offerDetail.orEmpty().contains("٥٣"))
+        assertTrue(arRevision.offerDetail.orEmpty().contains("54") || arRevision.offerDetail.orEmpty().contains("٥٤"))
+        val localizedSamples =
+            listOf(
+                enRevision.currentLabel,
+                enRevision.offerTitle,
+                enRevision.offerDetail.orEmpty(),
+                enRevision.bannerAvailableLabel,
+                enRevision.bannerReadyLabel,
+                arRevision.currentLabel,
+                arRevision.offerTitle,
+                arRevision.offerDetail.orEmpty(),
+                arRevision.bannerAvailableLabel,
+                arRevision.bannerReadyLabel,
+            )
+        for (value in localizedSamples) {
+            assertFalse("Unexpected Han text: $value", value.any { it in '一'..'龥' })
+        }
+
+        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            val nextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, locale)
+            assertFalse(nextVersion.isSameUpstreamRevision)
+            assertEquals("当前 v1.1.2", nextVersion.currentLabel)
+            assertEquals("新版本 v1.2.0", nextVersion.offerTitle)
+            assertNull(nextVersion.offerDetail)
+            assertEquals("新版本 v1.2.0 · 更新", nextVersion.bannerAvailableLabel)
+            assertEquals("v1.2.0 已就绪 · 安装", nextVersion.bannerReadyLabel)
+            assertEquals("v1.2.0", nextVersion.overviewBadge)
+        }
+
+        assertEquals(
+            "搜索设置、密钥、声音、账单、日志…",
+            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.SETUP_SEARCH_HINT),
+        )
+        assertEquals(
+            "Search settings, keys, voice, billing, logs…",
+            AppStrings.resolve(HermesLocale.EN, AppStringKey.SETUP_SEARCH_HINT),
+        )
+        assertEquals(
+            "البحث في الإعدادات والمفاتيح والصوت والفوترة والسجلات…",
+            AppStrings.resolve(HermesLocale.AR, AppStringKey.SETUP_SEARCH_HINT),
+        )
+    }
+
     private fun response(
         request: Request,
         code: Int,
