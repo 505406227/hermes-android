@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -374,6 +375,16 @@ class LiveStreamingFoldCrashDeviceTest {
         }
     }
 
+    @Composable
+    private fun LiveFoldSnapshotObserver(
+        folds: ProcessFoldsState,
+        onSnapshot: (LiveFoldedDisplaySnapshot) -> Unit,
+    ) {
+        val snapshot = folds.live.value
+        SideEffect { onSnapshot(snapshot) }
+        assertTrue(requireNotNull(snapshot.fold).matches(snapshot.projection.parts))
+    }
+
     @Test
     fun rememberProcessFoldsTracks168To169AtomicallyAndReusesFoldOnTextDelta() {
         val turn =
@@ -393,13 +404,9 @@ class LiveStreamingFoldCrashDeviceTest {
             SideEffect { parentRecompositions++ }
             val projection = remember(turn) { derivedStateOf { LivePartProjection(turn.parts, emptyMap()) } }
             val folds = rememberProcessFolds(display, emptyList(), turn, projection)
-            BoxWithConstraints(Modifier.width(360.dp).height(200.dp)) {
-                val snapshot = folds.live.value
-                SideEffect {
-                    childRecompositions++
-                    latestSnapshot = snapshot
-                }
-                assertTrue(requireNotNull(snapshot.fold).matches(snapshot.projection.parts))
+            LiveFoldSnapshotObserver(folds) { snapshot ->
+                childRecompositions++
+                latestSnapshot = snapshot
             }
         }
         clock.advanceTimeBy(64)
@@ -407,7 +414,7 @@ class LiveStreamingFoldCrashDeviceTest {
         assertEquals(168, latestSnapshot.projection.parts.size)
         assertEquals(168, requireNotNull(latestSnapshot.fold?.header(0)).steps)
 
-        // Grow 168 -> 169: BoxWithConstraints observes matched projection + fold atomically.
+        // Grow 168 -> 169: child observer scope observes matched projection + fold atomically.
         ui.runOnIdle { turn.parts = turn.parts + toolPart(168) }
         clock.advanceTimeBy(64)
         ui.waitForIdle()
