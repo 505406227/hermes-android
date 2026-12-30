@@ -46,6 +46,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.junit.Assert.assertFalse
@@ -246,20 +247,111 @@ class PerformanceEvidenceDeviceTest {
         if (!condition) throw AssertionError(message())
     }
 
-    private fun sanitizeDiagText(raw: String?): String? {
-        val normalized =
-            raw
-                ?.replace(WHITESPACE_REGEX, " ")
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: return null
-        val looksSecret =
-            normalized.contains("tok_", ignoreCase = true) ||
-                normalized.contains("Bearer ", ignoreCase = true) ||
-                normalized.contains("eyJ") ||
-                SECRET_TOKEN_REGEX.containsMatchIn(normalized)
-        return if (looksSecret) "[redacted]" else normalized.take(40)
+    private data class WorkspaceSnapshot(
+        val hasAccount: Boolean,
+        val accountMatches: Boolean,
+        val phoneSheet: Boolean,
+        val hasLegacyOffer: Boolean,
+        val hasDashboardError: Boolean,
+        val workspaceReady: Boolean,
+        val workspaceLogged: Boolean,
+        val workspaceRestoring: Boolean,
+        val draftInput: String?,
+        val draftEditor: String?,
+    ) {
+        val isReadyForSyntheticChat: Boolean
+            get() =
+                accountMatches &&
+                    !phoneSheet &&
+                    !hasLegacyOffer &&
+                    workspaceReady &&
+                    workspaceLogged &&
+                    !workspaceRestoring
+
+        val draftLen: Int?
+            get() = draftEditor?.length ?: draftInput?.length
+
+        fun draftContains(probe: String): Boolean =
+            isReadyForSyntheticChat &&
+                draftInput?.contains(probe) == true &&
+                draftEditor?.contains(probe) == true
     }
+
+    /** Must be invoked on the main thread (mirrors `ComposerHostDeviceTest`). */
+    private fun readWorkspaceSnapshot(
+        host: MainActivity,
+        expectedStorageKey: String,
+        expectedOrigin: HttpUrl,
+        expectedUserId: String,
+    ): WorkspaceSnapshot {
+        val dashboard = host.dashboard
+        val dashboardAccount = dashboard.account
+        val hasAccount = dashboardAccount != null
+        val accountMatches =
+            dashboardAccount != null &&
+                dashboardAccount.storage.key == expectedStorageKey &&
+                dashboardAccount.api.origin == expectedOrigin &&
+                dashboardAccount.api.userId == expectedUserId &&
+                dashboardAccount.reminderOwner.userId == expectedUserId
+        val workspace =
+            MainActivity::class.java
+                .getDeclaredField("workspace")
+                .apply { isAccessible = true }
+                .get(host)
+        val workspaceAccount =
+            workspace?.let {
+                it.javaClass
+                    .getDeclaredField("account")
+                    .apply { isAccessible = true }
+                    .get(it) as? DashboardAccount
+            }
+        val state =
+            workspace?.let {
+                it.javaClass
+                    .getDeclaredField("state")
+                    .apply { isAccessible = true }
+                    .get(it) as? ChatState
+            }
+        val workspaceReady =
+            workspaceAccount != null &&
+                workspaceAccount === dashboardAccount &&
+                workspaceAccount.storage.key == expectedStorageKey &&
+                state != null
+        val currentSession = if (workspaceReady) state.current else null
+        return WorkspaceSnapshot(
+            hasAccount = hasAccount,
+            accountMatches = accountMatches,
+            phoneSheet = dashboard.phoneSheet,
+            hasLegacyOffer = dashboard.legacyOffer != null,
+            hasDashboardError = dashboard.error != null,
+            workspaceReady = workspaceReady,
+            workspaceLogged = state?.logged == true,
+            workspaceRestoring = state?.restoring == true,
+            draftInput = currentSession?.input,
+            draftEditor = currentSession?.composerEditor?.text?.toString(),
+        )
+    }
+
+    private fun isSyntheticChatWorkspaceReady(
+        host: MainActivity,
+        expectedStorageKey: String,
+        expectedOrigin: HttpUrl,
+        expectedUserId: String,
+    ): Boolean =
+        runCatching {
+            readWorkspaceSnapshot(host, expectedStorageKey, expectedOrigin, expectedUserId).isReadyForSyntheticChat
+        }.getOrDefault(false)
+
+    private fun syntheticSessionDraftContains(
+        host: MainActivity,
+        expectedStorageKey: String,
+        expectedOrigin: HttpUrl,
+        expectedUserId: String,
+        probe: String,
+    ): Boolean =
+        runCatching {
+            readWorkspaceSnapshot(host, expectedStorageKey, expectedOrigin, expectedUserId).draftContains(probe)
+        }.getOrDefault(false)
 
     private fun findVisibleEditableComposer(): AccessibilityNodeInfo? {
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
@@ -279,42 +371,59 @@ class PerformanceEvidenceDeviceTest {
         return editors.singleOrNull()
     }
 
-    private fun describeActiveWindowState(host: MainActivity): String {
-        val focused = runCatching { runOnMain { host.hasWindowFocus() } }.getOrDefault(false)
-        val hasAccount = runCatching { runOnMain { host.dashboard.account != null } }.getOrDefault(false)
-        val phoneSheet = runCatching { runOnMain { host.dashboard.phoneSheet } }.getOrDefault(false)
-        val hasLegacyOffer = runCatching { runOnMain { host.dashboard.legacyOffer != null } }.getOrDefault(false)
-        val dashboardError = runCatching { sanitizeDiagText(runOnMain { host.dashboard.error }) }.getOrNull()
-        val a11ySummary =
+    private fun describeActiveWindowState(
+        host: MainActivity,
+        expectedStorageKey: String,
+        expectedOrigin: HttpUrl,
+        expectedUserId: String,
+    ): String {
+        val focused = runCatching { runOnMain { host.hasWindowFocus() } }.getOrNull()
+        val snapshot =
             runCatching {
-                val root = instrumentation.uiAutomation.rootInActiveWindow
-                val activePackage = root?.packageName?.toString() ?: "null"
-                var editableCount = 0
-                val snippets = mutableListOf<String>()
-                val visited = mutableSetOf<AccessibilityNodeInfo>()
+                runOnMain { readWorkspaceSnapshot(host, expectedStorageKey, expectedOrigin, expectedUserId) }
+            }.getOrNull()
+        var pkgMatches: Boolean? = null
+        var editableCount: Int? = null
+        var nodeCount: Int? = null
+        var a11yError: String? = null
+        runCatching {
+            val root = instrumentation.uiAutomation.rootInActiveWindow
+            pkgMatches = root?.packageName?.toString() == context.packageName
+            var countEditable = 0
+            val visited = mutableSetOf<AccessibilityNodeInfo>()
 
-                fun inspect(
-                    node: AccessibilityNodeInfo,
-                    depth: Int,
-                ) {
-                    if (depth > MAX_A11Y_DEPTH || visited.size >= MAX_A11Y_NODES || !visited.add(node)) return
-                    if (node.isEditable && node.isVisibleToUser && node.isEnabled && !node.isPassword) editableCount++
-                    if (node.isVisibleToUser && !node.isPassword && snippets.size < 8) {
-                        val sanitized = sanitizeDiagText(node.text?.toString())
-                        if (sanitized != null && sanitized !in snippets) snippets += sanitized
-                    }
-                    for (index in 0 until node.childCount) node.getChild(index)?.let { inspect(it, depth + 1) }
-                }
-                if (root != null) inspect(root, 0)
-                "activePackage=$activePackage editableCount=$editableCount texts=$snippets"
-            }.getOrElse { "a11y_error=${it.javaClass.simpleName}" }
+            fun inspect(
+                node: AccessibilityNodeInfo,
+                depth: Int,
+            ) {
+                if (depth > MAX_A11Y_DEPTH || visited.size >= MAX_A11Y_NODES || !visited.add(node)) return
+                if (node.isEditable && node.isVisibleToUser && node.isEnabled && !node.isPassword) countEditable++
+                for (index in 0 until node.childCount) node.getChild(index)?.let { inspect(it, depth + 1) }
+            }
+            if (root != null) inspect(root, 0)
+            editableCount = countEditable
+            nodeCount = visited.size
+        }.onFailure {
+            a11yError = it.javaClass.simpleName
+        }
+        val hasProbeInDraft = snapshot?.draftContains(PROBE_INPUT)
         return buildString {
-            append("focused=").append(focused)
-            append(' ').append(a11ySummary)
-            append(" hasAccount=").append(hasAccount)
-            append(" phoneSheet=").append(phoneSheet)
-            append(" hasLegacyOffer=").append(hasLegacyOffer)
-            append(" dashboardError=").append(dashboardError ?: "none")
+            append("target=chat_composer")
+            append(" focused=").append(focused)
+            append(" pkgMatches=").append(pkgMatches)
+            append(" hasAccount=").append(snapshot?.hasAccount)
+            append(" accountMatches=").append(snapshot?.accountMatches)
+            append(" phoneSheet=").append(snapshot?.phoneSheet)
+            append(" hasLegacyOffer=").append(snapshot?.hasLegacyOffer)
+            append(" hasDashboardError=").append(snapshot?.hasDashboardError)
+            append(" workspaceReady=").append(snapshot?.workspaceReady)
+            append(" workspaceLogged=").append(snapshot?.workspaceLogged)
+            append(" workspaceRestoring=").append(snapshot?.workspaceRestoring)
+            append(" draftLen=").append(snapshot?.draftLen)
+            append(" hasProbeInDraft=").append(hasProbeInDraft)
+            append(" editableCount=").append(editableCount)
+            append(" nodeCount=").append(nodeCount)
+            append(" a11yError=").append(a11yError)
         }
     }
 
@@ -453,21 +562,34 @@ class PerformanceEvidenceDeviceTest {
             val host = instrumentation.startActivitySync(launchIntent) as MainActivity
             launchedHost = host
 
+            val describeState = { describeActiveWindowState(host, storage.key, server.origin, identity.userId) }
             val composerReady =
                 awaitCondition(timeoutMs = 30_000L, pollMs = 20L) {
-                    runOnMain { host.hasWindowFocus() } && findVisibleEditableComposer() != null
+                    runOnMain {
+                        host.hasWindowFocus() &&
+                            isSyntheticChatWorkspaceReady(host, storage.key, server.origin, identity.userId)
+                    } &&
+                        findVisibleEditableComposer() != null
                 }
             val visibleNs = SystemClock.elapsedRealtimeNanos()
             assertTrueLazy(composerReady) {
-                "Timed out waiting for focused usable composer (${describeActiveWindowState(host)})"
+                "Timed out waiting for focused usable composer (${describeState()})"
+            }
+
+            val draftCleanBeforeInput =
+                runOnMain {
+                    !syntheticSessionDraftContains(host, storage.key, server.origin, identity.userId, PROBE_INPUT)
+                }
+            assertTrueLazy(draftCleanBeforeInput) {
+                "Synthetic session draft already contained probe (${describeState()})"
             }
 
             val editor =
                 requireNotNull(findVisibleEditableComposer()) {
-                    "Visible editable composer disappeared (${describeActiveWindowState(host)})"
+                    "Visible editable composer disappeared (${describeState()})"
                 }
             assertTrueLazy(editor.isVisibleToUser && editor.isEnabled && editor.isEditable) {
-                "Expected visible enabled editable composer (${describeActiveWindowState(host)})"
+                "Expected visible enabled editable composer (${describeState()})"
             }
             editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             editor.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -476,7 +598,7 @@ class PerformanceEvidenceDeviceTest {
                 targetEditor.performAction(
                     AccessibilityNodeInfo.ACTION_SET_TEXT,
                     Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "perf-probe")
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, PROBE_INPUT)
                     },
                 )
             val inputVerified =
@@ -484,11 +606,15 @@ class PerformanceEvidenceDeviceTest {
                     findVisibleEditableComposer()
                         ?.text
                         ?.toString()
-                        ?.contains("perf-probe") == true
+                        ?.contains(PROBE_INPUT) == true &&
+                        runOnMain {
+                            syntheticSessionDraftContains(host, storage.key, server.origin, identity.userId, PROBE_INPUT)
+                        }
                 }
             val usableNs = SystemClock.elapsedRealtimeNanos()
             assertTrueLazy(inputVerified) {
-                "Composer did not reflect ACTION_SET_TEXT input (setTextAccepted=$setTextAccepted, ${describeActiveWindowState(host)})"
+                val state = describeActiveWindowState(host, storage.key, server.origin, identity.userId)
+                "Composer/draft did not reflect ACTION_SET_TEXT input (setTextAccepted=$setTextAccepted, $state)"
             }
 
             val editorVisibleMs = (visibleNs - startNs) / 1_000_000.0
@@ -508,6 +634,8 @@ class PerformanceEvidenceDeviceTest {
                     .put("scope", "in_process_offline_synthetic_with_instrumentation_overhead")
                     .put("editor_visible_ms", roundMs(editorVisibleMs))
                     .put("usable_ms", roundMs(usableMs))
+                    .put("account_bound", true)
+                    .put("draft_verified", true)
                     .put("input_verified", true)
             Log.i(TAG, payload.toString())
         } catch (failure: Throwable) {
@@ -1037,10 +1165,9 @@ class PerformanceEvidenceDeviceTest {
 
     companion object {
         private const val TAG = "PerfEvidenceDeviceTest"
+        private const val PROBE_INPUT = "perf-probe"
         private const val MAX_A11Y_DEPTH = 32
         private const val MAX_A11Y_NODES = 1_000
-        private val WHITESPACE_REGEX = Regex("""\s+""")
-        private val SECRET_TOKEN_REGEX = Regex("""[A-Za-z0-9_\-]{24,}""")
 
         private val SCROLL_CLEANUP_FEATURES =
             listOf(
