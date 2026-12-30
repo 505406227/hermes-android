@@ -376,14 +376,17 @@ private val statusSkippedResponseKeys: Set<String> =
 /**
  * Anonymous, credential-free 3-second health probe (`GET /api/status`, `CookieJar.NO_COOKIES`).
  * Projects ONLY `{ok, version, gateway_running, gateway_state, overall}` plus observed latency.
+ * When [probeTransportFor] is supplied, it resolves an isolated transport per target origin.
  */
 internal suspend fun probeServerHealth(
     server: DashboardServer,
     transport: OkHttpClient,
     observation: ServiceObservation? = null,
+    probeTransportFor: ((HttpUrl) -> OkHttpClient)? = null,
 ): ServerHealthSnapshot {
+    val resolvedTransport = probeTransportFor?.invoke(server.origin) ?: transport
     val probeClient =
-        transport
+        resolvedTransport
             .newBuilder()
             .apply {
                 interceptors().clear()
