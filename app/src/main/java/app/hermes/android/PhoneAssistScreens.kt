@@ -147,7 +147,13 @@ internal fun GuideAppsSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         dragHandle = { HermesBottomSheetHandle() },
     ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.8f).navigationBarsPadding().imePadding()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(.8f)
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -281,9 +281,7 @@ internal fun observeAccessibilityServicesState(
 }
 
 @Composable
-internal fun rememberPhoneAssistEnabled(
-    resumeRevision: Int = rememberProfileResumeRevision(),
-): Boolean {
+internal fun rememberPhoneAssistEnabled(resumeRevision: Int = rememberProfileResumeRevision()): Boolean {
     val context = LocalContext.current
     val activeRevision = PhoneAssistService.activeRevision
     var serviceChangeRevision by remember(context) { mutableIntStateOf(0) }
