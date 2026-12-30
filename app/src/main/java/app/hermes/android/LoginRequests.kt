@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 
 internal const val HTTPS_LOGIN_REQUIRED = "登录需要 HTTPS。请使用服务器的 HTTPS 地址。"
@@ -54,13 +55,18 @@ internal fun DashboardServer.loginTarget(action: ServiceAction) =
  * always belongs to its caller. Only its non-sensitive outcome is recorded for the retry gate.
  */
 internal class LoginRequests(
-    private val transport: () -> OkHttpClient,
+    private val transportForOrigin: (HttpUrl) -> OkHttpClient,
     internal val services: ServiceAvailability = ServiceAvailability(),
 ) {
     constructor(
+        transport: () -> OkHttpClient,
+        services: ServiceAvailability = ServiceAvailability(),
+    ) : this(transportForOrigin = { transport() }, services = services)
+
+    constructor(
         transport: OkHttpClient,
         services: ServiceAvailability = ServiceAvailability(),
-    ) : this(transport = { transport }, services = services)
+    ) : this(transportForOrigin = { transport }, services = services)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pending = SharedReads<List<DashboardAuthProviderOption>>()
@@ -93,7 +99,7 @@ internal class LoginRequests(
             denied(target)?.let { throw it }
             val observation = services.begin(target)
             try {
-                val result = HermesLoginProtocol(server.origin, transport()).fetchAuthProviders()
+                val result = HermesLoginProtocol(server.origin, transportForOrigin(server.origin)).fetchAuthProviders()
                 currentCoroutineContext().ensureActive()
                 if (route != services.routeEpoch && target.path != ServicePath.LOOPBACK) {
                     throw NativeSignInException(connectionProblem(ServiceIssue.INTERRUPTED), issue = ServiceIssue.INTERRUPTED)
