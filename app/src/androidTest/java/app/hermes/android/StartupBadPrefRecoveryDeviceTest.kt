@@ -696,7 +696,7 @@ class StartupBadPrefRecoveryDeviceTest {
                 assertTrue(state.sessions.values.any { it.sessionId == "sid-sibling" })
                 assertFalse(raw.contains(KEY_CURRENT))
                 assertFalse(raw.contains("mo_current_room:${storage.key}"))
-                assertFalse(raw.contains("mo_current_editor:${storage.key}"))
+                assertEquals(newComposerSlot(null), raw.getString("mo_current_editor:${storage.key}", null))
                 assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
                 assertEquals("draft-sibling", raw.getString("mo_composer_draft:new", null))
             } finally {
