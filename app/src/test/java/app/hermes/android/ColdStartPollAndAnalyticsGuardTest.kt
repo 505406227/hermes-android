@@ -6,8 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -31,6 +32,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -172,6 +174,64 @@ class ColdStartPollAndAnalyticsGuardTest {
         }
 
     @Test
+    fun pollWorkspaceReads404LocksRetryToIntervalUntil200ResetsBackoff() =
+        runTest {
+            val services = ServiceAvailability(routes = MutableStateFlow(wifi), elapsed = { testScheduler.currentTime })
+            var calls = 0
+            val job =
+                launch {
+                    pollWorkspaceReads(
+                        startAfterMs = 0L,
+                        intervalMs = 60_000L,
+                        onUnauthorized = { error("unexpected 401") },
+                        services = services,
+                        targets = { emptyList() },
+                    ) {
+                        when (++calls) {
+                            1 -> throw ApiException("missing", 404)
+                            2 -> throw ApiException("unavailable", 503)
+                            3 -> Unit
+                            4 -> throw ApiException("unavailable", 503)
+                            else -> Unit
+                        }
+                    }
+                }
+            runCurrent()
+            assertEquals(1, calls)
+            advanceTimeBy(59_999L)
+            runCurrent()
+            assertEquals(1, calls)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(2, calls)
+            // After 404 locked retryMs to intervalMs, a subsequent 503 still waits full intervalMs instead of fast-looping.
+            advanceTimeBy(3_000L)
+            runCurrent()
+            assertEquals(2, calls)
+            advanceTimeBy(56_999L)
+            runCurrent()
+            assertEquals(2, calls)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(3, calls)
+            // Call 3 returns 200, waiting intervalMs and resetting retryMs back to 3_000ms.
+            advanceTimeBy(59_999L)
+            runCurrent()
+            assertEquals(3, calls)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(4, calls)
+            advanceTimeBy(2_999L)
+            runCurrent()
+            assertEquals(4, calls)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(5, calls)
+            job.cancelAndJoin()
+            services.retire()
+        }
+
+    @Test
     fun probeWorkspaceCapabilitiesSkipsAnalyticsPrefetchAndKeepsOnDemandReadsWorking() =
         runBlocking {
             val root = files.newFolder()
@@ -215,7 +275,8 @@ class ColdStartPollAndAnalyticsGuardTest {
                         }
                     }
 
-                val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val singleThreadDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+                val controllerScope = CoroutineScope(Job() + singleThreadDispatcher)
                 try {
                     val sprint =
                         SprintWorkspaceController(
@@ -265,7 +326,10 @@ class ColdStartPollAndAnalyticsGuardTest {
                         assertTrue(wave2.workspaceFeatureAvailability(profile = "alpha", authGen = 1).analyticsAvailable)
                     }
                 } finally {
-                    controllerScope.cancel()
+                    withContext(NonCancellable) {
+                        controllerScope.coroutineContext[Job]?.cancelAndJoin()
+                    }
+                    singleThreadDispatcher.close()
                 }
             }
         }

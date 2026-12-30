@@ -1,13 +1,14 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Call
@@ -19,6 +20,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
@@ -33,6 +35,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class AnalyticsColdStartDedupTest {
     @Test
@@ -69,33 +72,38 @@ class AnalyticsColdStartDedupTest {
                         }
                     }
                 }
-            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache())
-            runBlocking {
-                withTimeout(10_000L) {
-                    val d1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    val d2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchEnhancedAnalytics("alpha", 7) }
-                    val d3 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    try {
-                        assertTrue(firstInFlight.await(5, TimeUnit.SECONDS))
-                    } finally {
-                        release.countDown()
+            val flightScope = CoroutineScope(Job() + Dispatchers.IO)
+            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache(), flightScope = flightScope)
+            try {
+                runBlocking {
+                    withTimeout(10_000L) {
+                        val d1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val d2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchEnhancedAnalytics("alpha", 7) }
+                        val d3 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        try {
+                            assertTrue(firstInFlight.await(5, TimeUnit.SECONDS))
+                        } finally {
+                            release.countDown()
+                        }
+                        val r1 = d1.await()
+                        val r2 = d2.await()
+                        val r3 = d3.await()
+                        assertEquals(1, usageRequests.get())
+                        val s1 = (r1 as CachedProbeResult.Available).value
+                        val s2 = (r2 as CachedProbeResult.Available).value
+                        val s3 = (r3 as CachedProbeResult.Available).value
+                        assertEquals(1500L, s1.totalTokens)
+                        assertEquals(1500L, s2.totalTokens)
+                        assertEquals(1500L, s3.totalTokens)
+                        assertEquals(0.25, s1.totalCostUsd, 0.0001)
+                        assertEquals(0.25, s2.estimatedCostUsd ?: -1.0, 0.0001)
+                        assertEquals(0.25, s3.totalCostUsd, 0.0001)
+                        assertEquals(3, s1.totalSessions)
+                        assertEquals(3, s3.totalSessions)
                     }
-                    val r1 = d1.await()
-                    val r2 = d2.await()
-                    val r3 = d3.await()
-                    assertEquals(1, usageRequests.get())
-                    val s1 = (r1 as CachedProbeResult.Available).value
-                    val s2 = (r2 as CachedProbeResult.Available).value
-                    val s3 = (r3 as CachedProbeResult.Available).value
-                    assertEquals(1500L, s1.totalTokens)
-                    assertEquals(1500L, s2.totalTokens)
-                    assertEquals(1500L, s3.totalTokens)
-                    assertEquals(0.25, s1.totalCostUsd, 0.0001)
-                    assertEquals(0.25, s2.estimatedCostUsd ?: -1.0, 0.0001)
-                    assertEquals(0.25, s3.totalCostUsd, 0.0001)
-                    assertEquals(3, s1.totalSessions)
-                    assertEquals(3, s3.totalSessions)
                 }
+            } finally {
+                flightScope.cancel()
             }
         }
 
@@ -137,6 +145,7 @@ class AnalyticsColdStartDedupTest {
                     }
                 }
             val authGen = AtomicLong(1L)
+            val flightScope = CoroutineScope(Job() + Dispatchers.IO)
             val client =
                 AnalyticsAndPreviewClient(
                     origin = origin,
@@ -144,35 +153,40 @@ class AnalyticsColdStartDedupTest {
                     accountKey = "acct-1",
                     capabilityCache = GatewayCapabilityCache(),
                     authGeneration = { authGen.get() },
+                    flightScope = flightScope,
                 )
-            runBlocking {
-                withTimeout(10_000L) {
-                    // Distinct profiles: alpha vs beta
-                    val alpha = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    val beta = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("beta", 7) {} }
-                    val alphaSnap = (alpha.await() as CachedProbeResult.Available).value
-                    val betaSnap = (beta.await() as CachedProbeResult.Available).value
-                    assertEquals(2000L, betaSnap.totalTokens)
-                    assertTrue(alphaSnap.totalTokens in 1001L..1002L)
+            try {
+                runBlocking {
+                    withTimeout(10_000L) {
+                        // Distinct profiles: alpha vs beta
+                        val alpha = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val beta = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("beta", 7) {} }
+                        val alphaSnap = (alpha.await() as CachedProbeResult.Available).value
+                        val betaSnap = (beta.await() as CachedProbeResult.Available).value
+                        assertEquals(2000L, betaSnap.totalTokens)
+                        assertTrue(alphaSnap.totalTokens in 1001L..1002L)
 
-                    // Distinct days query param: 7 vs 30
-                    barrier = CountDownLatch(2)
-                    val days7 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    val days30 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 30) {} }
-                    assertTrue((days7.await() as CachedProbeResult.Available).value.totalTokens in 1003L..1004L)
-                    assertEquals(3000L, (days30.await() as CachedProbeResult.Available).value.totalTokens)
+                        // Distinct days query param: 7 vs 30
+                        barrier = CountDownLatch(2)
+                        val days7 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val days30 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 30) {} }
+                        assertTrue((days7.await() as CachedProbeResult.Available).value.totalTokens in 1003L..1004L)
+                        assertEquals(3000L, (days30.await() as CachedProbeResult.Available).value.totalTokens)
 
-                    // Distinct authGeneration: 1L vs 2L
-                    barrier = CountDownLatch(2)
-                    authGen.set(1L)
-                    val gen1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    authGen.set(2L)
-                    val gen2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    val g1Tokens = (gen1.await() as CachedProbeResult.Available).value.totalTokens
-                    val g2Tokens = (gen2.await() as CachedProbeResult.Available).value.totalTokens
-                    assertTrue(g1Tokens != g2Tokens)
-                    assertEquals(6, usageRequests.get())
+                        // Distinct authGeneration: 1L vs 2L
+                        barrier = CountDownLatch(2)
+                        authGen.set(1L)
+                        val gen1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        authGen.set(2L)
+                        val gen2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val g1Tokens = (gen1.await() as CachedProbeResult.Available).value.totalTokens
+                        val g2Tokens = (gen2.await() as CachedProbeResult.Available).value.totalTokens
+                        assertTrue(g1Tokens != g2Tokens)
+                        assertEquals(6, usageRequests.get())
+                    }
                 }
+            } finally {
+                flightScope.cancel()
             }
         }
 
@@ -198,26 +212,29 @@ class AnalyticsColdStartDedupTest {
                         )
                     }
                 }
-            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache())
-            runBlocking {
-                withTimeout(10_000L) {
-                    val first = (client.fetchAnalytics("alpha", 7) {} as CachedProbeResult.Available).value
-                    val second = (client.fetchAnalytics("alpha", 7) {} as CachedProbeResult.Available).value
-                    assertEquals(2, usageRequests.get())
-                    assertEquals(1000L, first.totalTokens)
-                    assertEquals(2000L, second.totalTokens)
+            val flightScope = CoroutineScope(Job() + Dispatchers.IO)
+            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache(), flightScope = flightScope)
+            try {
+                runBlocking {
+                    withTimeout(10_000L) {
+                        val first = (client.fetchAnalytics("alpha", 7) {} as CachedProbeResult.Available).value
+                        val second = (client.fetchAnalytics("alpha", 7) {} as CachedProbeResult.Available).value
+                        assertEquals(2, usageRequests.get())
+                        assertEquals(1000L, first.totalTokens)
+                        assertEquals(2000L, second.totalTokens)
+                    }
                 }
+            } finally {
+                flightScope.cancel()
             }
         }
 
     @Test
-    fun leaderFailureAndCancellationClearSlotForSubsequentRequests() =
+    fun sharedFlightFailureClearsSlotAndKeepsRegularParentJobAlive() =
         withHttpsServer { server, origin, http ->
             val usageRequests = AtomicInteger(0)
             val failureInFlight = CountDownLatch(1)
             val releaseFailure = CountDownLatch(1)
-            val cancelInFlight = CountDownLatch(1)
-            val releaseCancelled = CountDownLatch(1)
             server.dispatcher =
                 object : Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
@@ -231,7 +248,7 @@ class AnalyticsColdStartDedupTest {
                                 releaseFailure.await(5, TimeUnit.SECONDS)
                                 MockResponse().setResponseCode(503)
                             }
-                            2 ->
+                            else ->
                                 usageResponse(
                                     days = 7,
                                     profile = "alpha",
@@ -240,76 +257,142 @@ class AnalyticsColdStartDedupTest {
                                     costUsd = 0.4,
                                     sessions = 4,
                                 )
-                            3 -> {
-                                cancelInFlight.countDown()
-                                releaseCancelled.await(5, TimeUnit.SECONDS)
-                                usageResponse(
-                                    days = 7,
-                                    profile = "alpha",
-                                    inputTokens = 1L,
-                                    outputTokens = 0L,
-                                    costUsd = 0.0,
-                                    sessions = 1,
-                                )
-                            }
-                            4 ->
-                                usageResponse(
-                                    days = 7,
-                                    profile = "alpha",
-                                    inputTokens = 5500L,
-                                    outputTokens = 0L,
-                                    costUsd = 0.5,
-                                    sessions = 5,
-                                )
-                            else ->
-                                usageResponse(
-                                    days = 7,
-                                    profile = "alpha",
-                                    inputTokens = 6600L,
-                                    outputTokens = 0L,
-                                    costUsd = 0.6,
-                                    sessions = 6,
-                                )
                         }
                     }
                 }
-            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache())
-            runBlocking {
-                withTimeout(10_000L) {
-                    // 1) Leader failure clears slot and propagates to waiter; next call succeeds.
-                    val failLeader = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    val failWaiter = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    try {
-                        assertTrue(failureInFlight.await(5, TimeUnit.SECONDS))
-                    } finally {
-                        releaseFailure.countDown()
-                    }
-                    assertTrue(failLeader.await() is CachedProbeResult.TransientFailure)
-                    assertTrue(failWaiter.await() is CachedProbeResult.TransientFailure)
-                    val afterFailure = (client.fetchAnalytics("alpha", 7) {} as CachedProbeResult.Available).value
-                    assertEquals(4200L, afterFailure.totalTokens)
-                    assertEquals(2, usageRequests.get())
+            val parentJob = Job()
+            val flightScope = CoroutineScope(parentJob + Dispatchers.IO)
+            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache(), flightScope = flightScope)
+            try {
+                runBlocking {
+                    withTimeout(10_000L) {
+                        val failWaiter1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val failWaiter2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        try {
+                            assertTrue(failureInFlight.await(5, TimeUnit.SECONDS))
+                        } finally {
+                            releaseFailure.countDown()
+                        }
+                        assertTrue(failWaiter1.await() is CachedProbeResult.TransientFailure)
+                        assertTrue(failWaiter2.await() is CachedProbeResult.TransientFailure)
+                        assertTrue(parentJob.isActive)
+                        assertEquals(1, usageRequests.get())
 
-                    // 2) Leader cancellation clears slot; surviving waiter retries cleanly and succeeds.
-                    val cancelLeader = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    val survivingWaiter = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    try {
-                        assertTrue(cancelInFlight.await(5, TimeUnit.SECONDS))
-                        cancelLeader.cancel()
-                        cancelLeader.join()
-                    } finally {
-                        releaseCancelled.countDown()
+                        val afterFailure = (client.fetchAnalytics("alpha", 7) {} as CachedProbeResult.Available).value
+                        assertEquals(4200L, afterFailure.totalTokens)
+                        assertEquals(2, usageRequests.get())
                     }
-                    assertTrue(cancelLeader.isCancelled)
-                    val recovered = (survivingWaiter.await() as CachedProbeResult.Available).value
-                    assertEquals(5500L, recovered.totalTokens)
-                    assertEquals(4, usageRequests.get())
-
-                    // 3) Slot remains clean for subsequent calls after leader cancellation.
-                    val afterCancel = (client.fetchAnalytics("alpha", 7) {} as CachedProbeResult.Available).value
-                    assertEquals(6600L, afterCancel.totalTokens)
-                    assertEquals(5, usageRequests.get())
                 }
+            } finally {
+                flightScope.cancel()
+            }
+        }
+
+    @Test
+    fun sharedFlight404AndIoFailureDoNotCancelRegularParentJobOrChatSibling() =
+        withHttpsServer { server, origin, http ->
+            val alphaRequests = AtomicInteger(0)
+            val betaRequests = AtomicInteger(0)
+            val gammaRequests = AtomicInteger(0)
+            val alphaInFlight = CountDownLatch(1)
+            val releaseAlpha = CountDownLatch(1)
+            val gammaIoInFlight = CountDownLatch(1)
+            val releaseGammaIo = CountDownLatch(1)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val url = request.requestUrl ?: return MockResponse().setResponseCode(400)
+                        if (url.encodedPath != "/api/analytics/usage") {
+                            return MockResponse().setResponseCode(404)
+                        }
+                        return when (url.queryParameter("profile")) {
+                            "alpha" -> {
+                                alphaRequests.incrementAndGet()
+                                alphaInFlight.countDown()
+                                releaseAlpha.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(404)
+                            }
+                            "beta" -> {
+                                betaRequests.incrementAndGet()
+                                usageResponse(
+                                    days = 7,
+                                    profile = "beta",
+                                    inputTokens = 2200L,
+                                    outputTokens = 0L,
+                                    costUsd = 0.2,
+                                    sessions = 2,
+                                )
+                            }
+                            "gamma" -> {
+                                if (gammaRequests.incrementAndGet() == 1) {
+                                    gammaIoInFlight.countDown()
+                                    releaseGammaIo.await(5, TimeUnit.SECONDS)
+                                    MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                                } else {
+                                    usageResponse(
+                                        days = 7,
+                                        profile = "gamma",
+                                        inputTokens = 4400L,
+                                        outputTokens = 0L,
+                                        costUsd = 0.4,
+                                        sessions = 4,
+                                    )
+                                }
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+            val parentJob = Job()
+            val parentScope = CoroutineScope(parentJob + Dispatchers.IO)
+            val stopSibling = CompletableDeferred<Unit>()
+            val chatSibling = parentScope.launch { stopSibling.await() }
+            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache(), flightScope = parentScope)
+            try {
+                runBlocking {
+                    withTimeout(10_000L) {
+                        // 1) Shared 404 must return Unsupported to both waiters without cancelling parentScope or chatSibling.
+                        val notFound1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val notFound2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        try {
+                            assertTrue(alphaInFlight.await(5, TimeUnit.SECONDS))
+                        } finally {
+                            releaseAlpha.countDown()
+                        }
+                        assertTrue(notFound1.await() is CachedProbeResult.Unsupported)
+                        assertTrue(notFound2.await() is CachedProbeResult.Unsupported)
+                        assertEquals(1, alphaRequests.get())
+                        assertTrue(parentJob.isActive)
+                        assertTrue(chatSibling.isActive)
+
+                        val after404 = (client.fetchAnalytics("beta", 7) {} as CachedProbeResult.Available).value
+                        assertEquals(2200L, after404.totalTokens)
+                        assertEquals(1, betaRequests.get())
+
+                        // 2) Shared IOException (socket disconnect) must return TransientFailure without cancelling parentScope.
+                        val io1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("gamma", 7) {} }
+                        val io2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("gamma", 7) {} }
+                        try {
+                            assertTrue(gammaIoInFlight.await(5, TimeUnit.SECONDS))
+                        } finally {
+                            releaseGammaIo.countDown()
+                        }
+                        assertTrue(io1.await() is CachedProbeResult.TransientFailure)
+                        assertTrue(io2.await() is CachedProbeResult.TransientFailure)
+                        assertEquals(1, gammaRequests.get())
+                        assertTrue(parentJob.isActive)
+                        assertTrue(chatSibling.isActive)
+
+                        val afterIo = (client.fetchAnalytics("gamma", 7) {} as CachedProbeResult.Available).value
+                        assertEquals(4400L, afterIo.totalTokens)
+                        assertEquals(2, gammaRequests.get())
+                        assertTrue(parentJob.isActive)
+                        assertTrue(chatSibling.isActive)
+                    }
+                }
+            } finally {
+                stopSibling.complete(Unit)
+                parentScope.cancel()
             }
         }
 
@@ -351,7 +434,7 @@ class AnalyticsColdStartDedupTest {
                         )
                     }
                 }
-            val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val flightScope = CoroutineScope(Job() + Dispatchers.IO)
             val client =
                 AnalyticsAndPreviewClient(
                     origin = origin,
@@ -435,7 +518,7 @@ class AnalyticsColdStartDedupTest {
                         }
                     }
                 }
-            val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val flightScope = CoroutineScope(Job() + Dispatchers.IO)
             val client =
                 AnalyticsAndPreviewClient(
                     origin = origin,
@@ -472,12 +555,22 @@ class AnalyticsColdStartDedupTest {
         }
 
     @Test
-    fun leaderWaiterModeStopsStaleWaiterWhenAuthGenerationAdvancesAfterLeaderCancel() =
+    fun sharedFlightParentCancelCancelsUpstreamAndWaiters() =
         withHttpsServer { server, origin, http ->
             val usageRequests = AtomicInteger(0)
-            val firstInFlight = CountDownLatch(1)
-            val releaseFirst = CountDownLatch(1)
-            val authGen = AtomicLong(1L)
+            val inFlight = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val upstreamCanceled = CountDownLatch(1)
+            val observedHttp =
+                http
+                    .newBuilder()
+                    .eventListener(
+                        object : EventListener() {
+                            override fun canceled(call: Call) {
+                                upstreamCanceled.countDown()
+                            }
+                        },
+                    ).build()
             server.dispatcher =
                 object : Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
@@ -486,8 +579,8 @@ class AnalyticsColdStartDedupTest {
                             return MockResponse().setResponseCode(404)
                         }
                         usageRequests.incrementAndGet()
-                        firstInFlight.countDown()
-                        releaseFirst.await(5, TimeUnit.SECONDS)
+                        inFlight.countDown()
+                        release.await(5, TimeUnit.SECONDS)
                         return usageResponse(
                             days = 7,
                             profile = "alpha",
@@ -498,6 +591,96 @@ class AnalyticsColdStartDedupTest {
                         )
                     }
                 }
+            val parentJob = Job()
+            val parentScope = CoroutineScope(parentJob + Dispatchers.IO)
+            val client =
+                AnalyticsAndPreviewClient(
+                    origin = origin,
+                    client = observedHttp,
+                    accountKey = "acct-1",
+                    capabilityCache = GatewayCapabilityCache(),
+                    flightScope = parentScope,
+                )
+            try {
+                runBlocking {
+                    withTimeout(10_000L) {
+                        val waiter1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val waiter2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        try {
+                            assertTrue(inFlight.await(5, TimeUnit.SECONDS))
+                            parentScope.cancel()
+                            assertTrue(upstreamCanceled.await(5, TimeUnit.SECONDS))
+                        } finally {
+                            release.countDown()
+                        }
+                        assertThrowsCancellation { waiter1.await() }
+                        assertThrowsCancellation { waiter2.await() }
+                        assertEquals(1, usageRequests.get())
+                    }
+                }
+            } finally {
+                parentScope.cancel()
+            }
+        }
+
+    @Test
+    fun sharedFlightRejectsStaleSuccessStale401AndMidFlightCurrentProfileSwitch() =
+        withHttpsServer { server, origin, http ->
+            val usageRequests = AtomicInteger(0)
+            val successInFlight = CountDownLatch(1)
+            val releaseSuccess = CountDownLatch(1)
+            val unauthorizedInFlight = CountDownLatch(1)
+            val releaseUnauthorized = CountDownLatch(1)
+            val currentInFlight = CountDownLatch(1)
+            val releaseCurrent = CountDownLatch(1)
+            val authGen = AtomicLong(1L)
+            val activeProfile = AtomicReference<String?>("current")
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val url = request.requestUrl ?: return MockResponse().setResponseCode(400)
+                        if (url.encodedPath != "/api/analytics/usage") {
+                            return MockResponse().setResponseCode(404)
+                        }
+                        return when (url.queryParameter("profile")) {
+                            "alpha" -> {
+                                usageRequests.incrementAndGet()
+                                successInFlight.countDown()
+                                releaseSuccess.await(5, TimeUnit.SECONDS)
+                                usageResponse(
+                                    days = 7,
+                                    profile = "alpha",
+                                    inputTokens = 9999L,
+                                    outputTokens = 0L,
+                                    costUsd = 0.9,
+                                    sessions = 9,
+                                )
+                            }
+                            "beta" -> {
+                                usageRequests.incrementAndGet()
+                                unauthorizedInFlight.countDown()
+                                releaseUnauthorized.await(5, TimeUnit.SECONDS)
+                                MockResponse().setResponseCode(401)
+                            }
+                            "current" -> {
+                                usageRequests.incrementAndGet()
+                                currentInFlight.countDown()
+                                releaseCurrent.await(5, TimeUnit.SECONDS)
+                                usageResponse(
+                                    days = 7,
+                                    profile = "current",
+                                    inputTokens = 7777L,
+                                    outputTokens = 0L,
+                                    costUsd = 0.7,
+                                    sessions = 7,
+                                )
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+            val parentJob = Job()
+            val parentScope = CoroutineScope(parentJob + Dispatchers.IO)
             val client =
                 AnalyticsAndPreviewClient(
                     origin = origin,
@@ -505,29 +688,64 @@ class AnalyticsColdStartDedupTest {
                     accountKey = "acct-1",
                     capabilityCache = GatewayCapabilityCache(),
                     authGeneration = { authGen.get() },
-                    flightScope = null,
+                    currentProfile = { activeProfile.get() },
+                    flightScope = parentScope,
                 )
-            runBlocking {
-                withTimeout(10_000L) {
-                    val leader = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    val waiter = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                    try {
-                        assertTrue(firstInFlight.await(5, TimeUnit.SECONDS))
-                        authGen.set(2L)
-                        leader.cancel()
-                        leader.join()
-                    } finally {
-                        releaseFirst.countDown()
-                    }
-                    try {
-                        waiter.await()
-                        fail("expected CancellationException after auth generation advanced")
-                    } catch (_: CancellationException) {
+            try {
+                runBlocking {
+                    withTimeout(10_000L) {
+                        // 1) Mid-flight authGeneration advance rejects stale 200 without publishing or re-requesting.
+                        val staleOk1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        val staleOk2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
+                        try {
+                            assertTrue(successInFlight.await(5, TimeUnit.SECONDS))
+                            authGen.set(2L)
+                        } finally {
+                            releaseSuccess.countDown()
+                        }
+                        assertThrowsCancellation { staleOk1.await() }
+                        assertThrowsCancellation { staleOk2.await() }
                         assertEquals(1, usageRequests.get())
+                        assertTrue(parentJob.isActive)
+
+                        // 2) Mid-flight authGeneration advance rejects stale 401 with CancellationException instead of ApiException(401).
+                        val stale401 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("beta", 7) {} }
+                        try {
+                            assertTrue(unauthorizedInFlight.await(5, TimeUnit.SECONDS))
+                            authGen.set(3L)
+                        } finally {
+                            releaseUnauthorized.countDown()
+                        }
+                        assertThrowsCancellation { stale401.await() }
+                        assertEquals(2, usageRequests.get())
+                        assertTrue(parentJob.isActive)
+
+                        // 3) Mid-flight current profile switch throws CancellationException instead of a bogus 400 ApiException.
+                        val staleCurrent = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("current", 7) {} }
+                        try {
+                            assertTrue(currentInFlight.await(5, TimeUnit.SECONDS))
+                            activeProfile.set("other")
+                        } finally {
+                            releaseCurrent.countDown()
+                        }
+                        assertThrowsCancellation { staleCurrent.await() }
+                        assertEquals(3, usageRequests.get())
+                        assertTrue(parentJob.isActive)
                     }
                 }
+            } finally {
+                parentScope.cancel()
             }
         }
+
+    private suspend fun assertThrowsCancellation(block: suspend () -> Unit) {
+        try {
+            block()
+            fail("expected CancellationException")
+        } catch (_: CancellationException) {
+            // Expected.
+        }
+    }
 
     private fun usageResponse(
         days: Int,
