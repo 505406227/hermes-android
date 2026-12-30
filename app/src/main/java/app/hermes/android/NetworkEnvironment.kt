@@ -80,6 +80,89 @@ internal data class NetworkEnvironment(
     }
 }
 
+/** Pure callback state machine behind [DeviceNetwork.Listener]. */
+internal class DeviceNetworkRouteTracker<N : Any>(
+    initial: NetworkEnvironment = NetworkEnvironment(),
+) {
+    private var current: N? = null
+    private var pending: NetworkEnvironment? = null
+    private var wake = false
+    var state: NetworkEnvironment = initial
+        private set
+
+    fun onInitial(hasNetwork: Boolean): NetworkEnvironment {
+        // Android 14+ delivers capabilities and then per-app blocking after onAvailable.
+        // Publishing a usable route between these events would wake readers while restricted.
+        if (!hasNetwork) {
+            state = state.transition(NetworkEnvironment(RouteKind.NONE), false)
+        }
+        return state
+    }
+
+    fun onAvailable(network: N): NetworkEnvironment {
+        if (network == current) return state
+        current = network
+        pending = NetworkEnvironment(RouteKind.OTHER)
+        val previous = state
+        wake = wake || previous.kind != RouteKind.UNKNOWN
+        state = previous.transition(NetworkEnvironment(), changedRoute = true)
+        return state
+    }
+
+    fun onCapabilitiesChanged(
+        network: N,
+        env: NetworkEnvironment,
+    ): NetworkEnvironment {
+        if (network != current) return state
+        if (pending != null) {
+            pending = env
+        } else {
+            state = state.transition(env.copy(blocked = state.blocked), false)
+        }
+        return state
+    }
+
+    fun onBlockedStatusChanged(
+        network: N,
+        blocked: Boolean,
+    ): NetworkEnvironment {
+        if (network != current) return state
+        val route = pending
+        if (route != null) {
+            val previous = state
+            state =
+                route.copy(
+                    blocked = blocked,
+                    epoch = previous.epoch,
+                    revision = if (wake && !blocked && !route.captive) previous.revision + 1 else previous.revision,
+                )
+            pending = null
+            wake = false
+        } else {
+            state = state.transition(state.copy(blocked = blocked), false)
+        }
+        return state
+    }
+
+    fun onLost(network: N): NetworkEnvironment {
+        if (network != current) return state
+        current = null
+        pending = null
+        wake = false
+        state = state.transition(NetworkEnvironment(RouteKind.NONE), true)
+        return state
+    }
+
+    fun onUnsubscribe(): NetworkEnvironment {
+        current = null
+        pending = null
+        wake = false
+        val route = state
+        state = NetworkEnvironment(epoch = route.epoch + 1, revision = route.revision)
+        return state
+    }
+}
+
 /**
  * One callback for the visible activities and panels. No Activity, address, SSID or history survives
  * the last collector. All binder work, including the initial offline snapshot, is off the UI thread.
@@ -143,7 +226,7 @@ internal object DeviceNetwork {
                     mutable.value = state.value.copy(kind = RouteKind.OTHER)
                     return
                 }
-                val callback = Listener(manager)
+                val callback = Listener(manager, state.value)
                 manager.registerDefaultNetworkCallback(callback)
                 listener = callback
                 // A device starting with no route receives no initial onLost callback. Read once,
@@ -162,8 +245,13 @@ internal object DeviceNetwork {
             if (--subscribers != 0) return
             val old = listener
             listener = null
-            val route = state.value
-            mutable.value = NetworkEnvironment(epoch = route.epoch + 1, revision = route.revision)
+            mutable.value =
+                if (old != null) {
+                    old.unsubscribe()
+                } else {
+                    val route = state.value
+                    NetworkEnvironment(epoch = route.epoch + 1, revision = route.revision)
+                }
             if (old != null) {
                 try {
                     old.manager.unregisterNetworkCallback(old)
@@ -176,25 +264,20 @@ internal object DeviceNetwork {
 
     private class Listener(
         val manager: ConnectivityManager,
+        initial: NetworkEnvironment,
     ) : ConnectivityManager.NetworkCallback() {
-        private var current: Network? = null
-        private var pending: NetworkEnvironment? = null
-        private var wake = false
+        private val tracker = DeviceNetworkRouteTracker<Network>(initial)
 
         fun initial(network: Network?) {
-            // Android 14+ delivers capabilities and then per-app blocking after onAvailable.
-            // Publishing a usable route between these events would wake readers while restricted.
-            if (network == null) mutable.value = state.value.transition(NetworkEnvironment(RouteKind.NONE), false)
+            mutable.value = tracker.onInitial(network != null)
         }
+
+        fun unsubscribe(): NetworkEnvironment = tracker.onUnsubscribe()
 
         override fun onAvailable(network: Network) {
             synchronized(lock) {
-                if (listener !== this || network == current) return
-                current = network
-                pending = NetworkEnvironment(RouteKind.OTHER)
-                val previous = state.value
-                wake = wake || previous.kind != RouteKind.UNKNOWN
-                mutable.value = previous.transition(NetworkEnvironment(), changedRoute = true)
+                if (listener !== this) return
+                mutable.value = tracker.onAvailable(network)
             }
         }
 
@@ -203,12 +286,8 @@ internal object DeviceNetwork {
             caps: NetworkCapabilities,
         ) {
             synchronized(lock) {
-                if (listener !== this || network != current) return
-                if (pending != null) {
-                    pending = environment(caps)
-                } else {
-                    mutable.value = state.value.transition(environment(caps).copy(blocked = state.value.blocked), false)
-                }
+                if (listener !== this) return
+                mutable.value = tracker.onCapabilitiesChanged(network, environment(caps))
             }
         }
 
@@ -217,31 +296,15 @@ internal object DeviceNetwork {
             blocked: Boolean,
         ) {
             synchronized(lock) {
-                if (listener !== this || network != current) return
-                val route = pending
-                if (route != null) {
-                    val previous = state.value
-                    mutable.value =
-                        route.copy(
-                            blocked = blocked,
-                            epoch = previous.epoch,
-                            revision = if (wake && !blocked && !route.captive) previous.revision + 1 else previous.revision,
-                        )
-                    pending = null
-                    wake = false
-                } else {
-                    mutable.value = state.value.transition(state.value.copy(blocked = blocked), false)
-                }
+                if (listener !== this) return
+                mutable.value = tracker.onBlockedStatusChanged(network, blocked)
             }
         }
 
         override fun onLost(network: Network) {
             synchronized(lock) {
-                if (listener !== this || network != current) return
-                current = null
-                pending = null
-                wake = false
-                mutable.value = state.value.transition(NetworkEnvironment(RouteKind.NONE), true)
+                if (listener !== this) return
+                mutable.value = tracker.onLost(network)
             }
         }
 
