@@ -35,7 +35,15 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Verify live phone-action banner visibility, route navigation, and Stop takeover in both Standard and Minimal modes. */
+/**
+ * Verifies live phone-action banner UI entry, localized visible text, TalkBack labels,
+ * stop affordance, route navigation, and coordinator cancellation routing in both Standard
+ * and Minimal modes across Chinese and English locales.
+ *
+ * Scope note: injects a synthetic [MobileCapability.CALENDAR] ledger record with an
+ * `onCancel` callback, so this test validates UI/routing/coordinator cancellation only —
+ * separate from real OS or tool-execution cancellation.
+ */
 class MinimalModeTakeoverDeviceTest {
     @get:Rule val ui = createComposeRule()
 
@@ -70,15 +78,28 @@ class MinimalModeTakeoverDeviceTest {
 
     @Test
     fun standardModeShowsLiveBannerAndStopsExecutionWhilePreservingDraft() {
-        verifyLiveBannerAndStop(minimal = false)
+        verifyLiveBannerAndStop(minimal = false, locale = HermesLocale.ZH_CN)
     }
 
     @Test
     fun minimalModeShowsLiveBannerAndStopsExecutionWhilePreservingDraft() {
-        verifyLiveBannerAndStop(minimal = true)
+        verifyLiveBannerAndStop(minimal = true, locale = HermesLocale.ZH_CN)
     }
 
-    private fun verifyLiveBannerAndStop(minimal: Boolean) {
+    @Test
+    fun standardModeEnglishShowsLocalizedLiveBannerAndStopsExecution() {
+        verifyLiveBannerAndStop(minimal = false, locale = HermesLocale.EN)
+    }
+
+    @Test
+    fun minimalModeEnglishShowsLocalizedLiveBannerAndStopsExecution() {
+        verifyLiveBannerAndStop(minimal = true, locale = HermesLocale.EN)
+    }
+
+    private fun verifyLiveBannerAndStop(
+        minimal: Boolean,
+        locale: HermesLocale,
+    ) {
         val storage = Storage()
         val origin = "https://127.0.0.1/".toHttpUrl()
         val http = OkHttpClient.Builder().addInterceptor { error("Unexpected HTTP") }.build()
@@ -99,7 +120,8 @@ class MinimalModeTakeoverDeviceTest {
         MobileRegistration.notifyChanged()
 
         val navigation = MobileNavigation(HomePage.Chat, scope.identity)
-        val draftText = "保留的草稿内容"
+        val draftText = if (locale == HermesLocale.ZH_CN) "保留的草稿内容" else "Preserved draft content"
+        val scopeSummary = if (locale == HermesLocale.ZH_CN) "今天至明天" else "Today to tomorrow"
         val sessionId = "sid-live-takeover"
         val session =
             SessionState("chat-key-takeover").apply {
@@ -108,8 +130,20 @@ class MinimalModeTakeoverDeviceTest {
                 composerEditor.setTextAndPlaceCursorAtEnd(draftText)
             }
         val actionName = "phone_calendar.list"
-        val stopDescription = "停止 default 的${MobileCapability.CALENDAR.label} ${describeMobileOperation(actionName)}"
-        val openGrantsLabel = "查看授权与记录"
+        val capabilityLabel = localizedCapabilityLabel(MobileCapability.CALENDAR, locale)
+        val statusLabel = localizedExecutionStatusLabel(MobileExecutionStatus.RUNNING, locale)
+        val operationLabel = localizedMobileOperation(actionName, locale)
+        val bannerText = "$capabilityLabel · $statusLabel"
+        val stopLabel = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_STOP)
+        val stopDescription =
+            AppStrings.resolve(
+                locale,
+                AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC,
+                "default",
+                capabilityLabel,
+                operationLabel,
+            )
+        val openGrantsLabel = AppStrings.resolve(locale, AppStringKey.MOBILE_LIVE_BANNER_OPEN_GRANTS)
         val bannerBodyMatcher =
             SemanticsMatcher("has onClick label '$openGrantsLabel'") { node ->
                 node.config.getOrNull(SemanticsActions.OnClick)?.label == openGrantsLabel
@@ -124,7 +158,10 @@ class MinimalModeTakeoverDeviceTest {
                     val host = rememberParityRootState(storage, api, scope.identity, navigation)
                     SideEffect { root = host }
                     HermesTheme(HermesThemePackSpec(themePack = HermesThemePack.Window, themeMode = HermesThemeMode.Light)) {
-                        CompositionLocalProvider(LocalContext provides storage) {
+                        CompositionLocalProvider(
+                            LocalContext provides storage,
+                            LocalHermesLocale provides locale,
+                        ) {
                             ParityChatInlineBanners(
                                 parity = host,
                                 api = api,
@@ -166,7 +203,7 @@ class MinimalModeTakeoverDeviceTest {
                             ),
                         grant = null,
                         autonomous = true,
-                        scopeSummary = "今天至明天",
+                        scopeSummary = scopeSummary,
                         initialStatus = MobileExecutionStatus.RUNNING,
                         onCancel = { cancelCalled.set(true) },
                     ),
@@ -175,7 +212,10 @@ class MinimalModeTakeoverDeviceTest {
 
             // Active execution displays the live banner and clickable Stop control in both modes.
             ui
-                .onNodeWithText("${MobileCapability.CALENDAR.label} · ${MobileExecutionStatus.RUNNING.label}")
+                .onNodeWithText(bannerText)
+                .assertIsDisplayed()
+            ui
+                .onNodeWithText(stopLabel, useUnmergedTree = true)
                 .assertIsDisplayed()
             ui
                 .onNodeWithContentDescription(stopDescription)
@@ -186,7 +226,7 @@ class MinimalModeTakeoverDeviceTest {
             ui.onNode(bannerBodyMatcher).assertIsDisplayed().performClick()
             ui.waitForIdle()
             val page = navigation.overlay as? NavigationOverlay.Page
-            assertEquals("minimal=$minimal should open MobileGrants", ParityRoute.MobileGrants, page?.route)
+            assertEquals("minimal=$minimal locale=$locale should open MobileGrants", ParityRoute.MobileGrants, page?.route)
             assertEquals(sessionId, session.sessionId)
             assertEquals(draftText, session.composerEditor.text.toString())
             ui.runOnIdle { navigation.overlay = null }
@@ -197,7 +237,7 @@ class MinimalModeTakeoverDeviceTest {
             ui.waitForIdle()
 
             // Assert coordinator / device final state independently from chat state.
-            assertTrue("onCancel callback must run for minimal=$minimal", cancelCalled.get())
+            assertTrue("onCancel callback must run for minimal=$minimal locale=$locale", cancelCalled.get())
             val entry =
                 requireNotNull(
                     activeRoot.mobileCoordinator.ledgerFlow.value

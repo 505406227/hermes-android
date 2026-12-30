@@ -31,6 +31,73 @@ class TakeoverLocalizationTest {
             AppStringKey.PHONE_CONTROL_STOP,
         )
 
+    private val liveBannerKeys =
+        listOf(
+            AppStringKey.MOBILE_LIVE_BANNER_OPEN_GRANTS,
+            AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC,
+            AppStringKey.MOBILE_CAPABILITY_CALENDAR,
+            AppStringKey.MOBILE_CAPABILITY_REMINDERS,
+            AppStringKey.MOBILE_CAPABILITY_LOCATION,
+            AppStringKey.MOBILE_CAPABILITY_CONTACTS,
+            AppStringKey.MOBILE_CAPABILITY_HEALTH,
+            AppStringKey.MOBILE_CAPABILITY_FILES,
+            AppStringKey.MOBILE_CAPABILITY_NOTIFICATIONS,
+            AppStringKey.MOBILE_CAPABILITY_DEVICE_EXECUTION,
+            AppStringKey.MOBILE_STATUS_QUEUED,
+            AppStringKey.MOBILE_STATUS_AWAITING_CONFIRMATION,
+            AppStringKey.MOBILE_STATUS_RUNNING,
+            AppStringKey.MOBILE_STATUS_SUCCEEDED,
+            AppStringKey.MOBILE_STATUS_FAILED,
+            AppStringKey.MOBILE_STATUS_DENIED,
+            AppStringKey.MOBILE_STATUS_CANCELLED_BY_REVOCATION,
+            AppStringKey.MOBILE_STATUS_CANCELLED_BY_USER,
+            AppStringKey.MOBILE_STATUS_TIMED_OUT,
+            AppStringKey.MOBILE_OP_VIEW_CALENDAR,
+            AppStringKey.MOBILE_OP_CREATE_EVENT,
+            AppStringKey.MOBILE_OP_LIST_CALENDARS,
+            AppStringKey.MOBILE_OP_FIND_EVENTS,
+            AppStringKey.MOBILE_OP_RESCHEDULE_EVENT,
+            AppStringKey.MOBILE_OP_UPDATE_EVENT,
+            AppStringKey.MOBILE_OP_DELETE_EVENT,
+            AppStringKey.MOBILE_OP_LIST_REMINDERS,
+            AppStringKey.MOBILE_OP_CREATE_REMINDER,
+            AppStringKey.MOBILE_OP_COMPLETE_REMINDER,
+            AppStringKey.MOBILE_OP_UPDATE_REMINDER,
+            AppStringKey.MOBILE_OP_LIST_ALARMS,
+            AppStringKey.MOBILE_OP_CREATE_ALARM,
+            AppStringKey.MOBILE_OP_CANCEL_ALARM,
+            AppStringKey.MOBILE_OP_START_TIMER,
+            AppStringKey.MOBILE_OP_READ_LOCATION,
+            AppStringKey.MOBILE_OP_SEARCH_CONTACTS,
+            AppStringKey.MOBILE_OP_READ_HEALTH,
+            AppStringKey.MOBILE_OP_LOG_HEALTH,
+            AppStringKey.MOBILE_OP_GENERIC,
+        )
+
+    private val knownOperations =
+        listOf(
+            "calendar.events",
+            "calendar.create",
+            "phone_calendar.list_calendars",
+            "phone_calendar.list",
+            "phone_calendar.find",
+            "phone_calendar.reschedule",
+            "phone_calendar.update",
+            "phone_calendar.delete",
+            "reminders.list",
+            "reminders.create",
+            "reminders.complete",
+            "reminders.update",
+            "alarms.list",
+            "alarms.create",
+            "alarms.cancel",
+            "timers.start",
+            "location.current",
+            "contacts.search",
+            "health.summary",
+            "health.log",
+        )
+
     private fun containsHan(text: String): Boolean =
         text.codePoints().anyMatch {
             Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN
@@ -139,9 +206,102 @@ class TakeoverLocalizationTest {
         val empty = resolveEffectiveLocale(HermesLocale.SYSTEM, listOf(Locale.ROOT))
         assertEquals(HermesLocale.EN, unsupported)
         assertEquals(HermesLocale.EN, empty)
-        for (key in takeoverKeys) {
+        for (key in takeoverKeys + liveBannerKeys) {
             assertFalse("Fallback $key leaked Han", containsHan(AppStrings.resolve(unsupported, key)))
             assertFalse("Empty fallback $key leaked Han", containsHan(AppStrings.resolve(empty, key)))
+        }
+    }
+
+    @Test
+    fun liveBannerKeysLocalizeAcrossZhEnArAndJaWithPlaceholdersReplaced() {
+        val localizedLocales = listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR, HermesLocale.JA)
+        for (locale in HermesLocale.explicitLocales) {
+            for (key in liveBannerKeys) {
+                val text = AppStrings.resolve(locale, key)
+                assertTrue("$locale $key must not be blank", text.isNotBlank())
+                if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                    assertFalse("$locale $key leaked Han: $text", containsHan(text))
+                }
+                if (locale == HermesLocale.AR) {
+                    assertTrue("AR $key must use Arabic script: $text", containsArabic(text))
+                }
+            }
+        }
+        for (key in liveBannerKeys) {
+            assertNotEquals(
+                "JA $key must be localized rather than English fallback",
+                AppStrings.resolve(HermesLocale.EN, key),
+                AppStrings.resolve(HermesLocale.JA, key),
+            )
+        }
+        for (locale in localizedLocales) {
+            val capability = localizedCapabilityLabel(MobileCapability.CALENDAR, locale)
+            val operation = localizedMobileOperation("phone_calendar.list", locale)
+            val desc = AppStrings.resolve(locale, AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC, "default", capability, operation)
+            assertTrue("$locale stop desc missing bot name: $desc", desc.contains("default"))
+            assertTrue("$locale stop desc missing capability: $desc", desc.contains(capability))
+            assertTrue("$locale stop desc missing operation: $desc", desc.contains(operation))
+            assertFalse("$locale stop desc left %1\$s: $desc", desc.contains("%1\$s"))
+            assertFalse("$locale stop desc left %2\$s: $desc", desc.contains("%2\$s"))
+            assertFalse("$locale stop desc left %3\$s: $desc", desc.contains("%3\$s"))
+            if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                assertFalse("$locale stop desc leaked Han: $desc", containsHan(desc))
+            }
+            if (locale == HermesLocale.AR) {
+                assertTrue("AR stop desc must isolate bot name: $desc", desc.contains("\u2068default\u2069"))
+            }
+        }
+    }
+
+    @Test
+    fun localizedCapabilityStatusAndOperationHelpersCoverAllEntriesWithoutCjkLeak() {
+        for (capability in MobileCapability.entries) {
+            assertEquals(capability.label, localizedCapabilityLabel(capability, HermesLocale.ZH_CN))
+            val en = localizedCapabilityLabel(capability, HermesLocale.EN)
+            val ar = localizedCapabilityLabel(capability, HermesLocale.AR)
+            val ja = localizedCapabilityLabel(capability, HermesLocale.JA)
+            assertTrue("EN $capability blank", en.isNotBlank())
+            assertFalse("EN $capability leaked Han: $en", containsHan(en))
+            assertFalse("AR $capability leaked Han: $ar", containsHan(ar))
+            assertTrue("AR $capability must use Arabic script: $ar", containsArabic(ar))
+            assertNotEquals("JA $capability fell back to EN", en, ja)
+        }
+        for (status in MobileExecutionStatus.entries) {
+            assertEquals(status.label, localizedExecutionStatusLabel(status, HermesLocale.ZH_CN))
+            val en = localizedExecutionStatusLabel(status, HermesLocale.EN)
+            val ar = localizedExecutionStatusLabel(status, HermesLocale.AR)
+            val ja = localizedExecutionStatusLabel(status, HermesLocale.JA)
+            assertTrue("EN $status blank", en.isNotBlank())
+            assertFalse("EN $status leaked Han: $en", containsHan(en))
+            assertFalse("AR $status leaked Han: $ar", containsHan(ar))
+            assertTrue("AR $status must use Arabic script: $ar", containsArabic(ar))
+            assertNotEquals("JA $status fell back to EN", en, ja)
+        }
+        for (operation in knownOperations) {
+            assertEquals(describeMobileOperation(operation), localizedMobileOperation(operation, HermesLocale.ZH_CN))
+            val en = localizedMobileOperation(operation, HermesLocale.EN)
+            val ar = localizedMobileOperation(operation, HermesLocale.AR)
+            val ja = localizedMobileOperation(operation, HermesLocale.JA)
+            assertTrue("EN $operation blank", en.isNotBlank())
+            assertFalse("EN $operation leaked Han: $en", containsHan(en))
+            assertFalse("AR $operation leaked Han: $ar", containsHan(ar))
+            assertTrue("AR $operation must use Arabic script: $ar", containsArabic(ar))
+            assertNotEquals("JA $operation fell back to EN", en, ja)
+        }
+        assertEquals(
+            localizedMobileOperation("phone_calendar.list", HermesLocale.EN),
+            localizedMobileOperation("  PHONE_CALENDAR.LIST  ", HermesLocale.EN),
+        )
+        assertEquals(
+            describeMobileOperation("custom.unknown"),
+            localizedMobileOperation("custom.unknown", HermesLocale.ZH_CN),
+        )
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR, HermesLocale.JA)) {
+            val generic = localizedMobileOperation("custom.unknown", locale)
+            assertEquals(AppStrings.resolve(locale, AppStringKey.MOBILE_OP_GENERIC), generic)
+            if (locale != HermesLocale.JA) {
+                assertFalse("$locale generic leaked Han: $generic", containsHan(generic))
+            }
         }
     }
 }

@@ -59,6 +59,7 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 
 private val ledgerTimeFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
@@ -1187,6 +1188,76 @@ internal fun LocalCalendarOnlyGrantsSection(
     }
 }
 
+internal fun mobileCapabilityLabelKey(capability: MobileCapability): AppStringKey =
+    when (capability) {
+        MobileCapability.CALENDAR -> AppStringKey.MOBILE_CAPABILITY_CALENDAR
+        MobileCapability.REMINDERS -> AppStringKey.MOBILE_CAPABILITY_REMINDERS
+        MobileCapability.LOCATION -> AppStringKey.MOBILE_CAPABILITY_LOCATION
+        MobileCapability.CONTACTS -> AppStringKey.MOBILE_CAPABILITY_CONTACTS
+        MobileCapability.HEALTH -> AppStringKey.MOBILE_CAPABILITY_HEALTH
+        MobileCapability.FILES -> AppStringKey.MOBILE_CAPABILITY_FILES
+        MobileCapability.NOTIFICATIONS -> AppStringKey.MOBILE_CAPABILITY_NOTIFICATIONS
+        MobileCapability.DEVICE_EXECUTION -> AppStringKey.MOBILE_CAPABILITY_DEVICE_EXECUTION
+    }
+
+internal fun localizedCapabilityLabel(
+    capability: MobileCapability,
+    locale: HermesLocale,
+): String = AppStrings.resolve(locale, mobileCapabilityLabelKey(capability))
+
+internal fun mobileExecutionStatusLabelKey(status: MobileExecutionStatus): AppStringKey =
+    when (status) {
+        MobileExecutionStatus.QUEUED -> AppStringKey.MOBILE_STATUS_QUEUED
+        MobileExecutionStatus.AWAITING_CONFIRMATION -> AppStringKey.MOBILE_STATUS_AWAITING_CONFIRMATION
+        MobileExecutionStatus.RUNNING -> AppStringKey.MOBILE_STATUS_RUNNING
+        MobileExecutionStatus.SUCCEEDED -> AppStringKey.MOBILE_STATUS_SUCCEEDED
+        MobileExecutionStatus.FAILED -> AppStringKey.MOBILE_STATUS_FAILED
+        MobileExecutionStatus.DENIED -> AppStringKey.MOBILE_STATUS_DENIED
+        MobileExecutionStatus.CANCELLED_BY_REVOCATION -> AppStringKey.MOBILE_STATUS_CANCELLED_BY_REVOCATION
+        MobileExecutionStatus.CANCELLED_BY_USER -> AppStringKey.MOBILE_STATUS_CANCELLED_BY_USER
+        MobileExecutionStatus.TIMED_OUT -> AppStringKey.MOBILE_STATUS_TIMED_OUT
+    }
+
+internal fun localizedExecutionStatusLabel(
+    status: MobileExecutionStatus,
+    locale: HermesLocale,
+): String = AppStrings.resolve(locale, mobileExecutionStatusLabelKey(status))
+
+internal fun mobileOperationLabelKey(operation: String): AppStringKey? =
+    when (operation.trim().lowercase(Locale.ROOT)) {
+        "calendar.events", "phone_calendar.list" -> AppStringKey.MOBILE_OP_VIEW_CALENDAR
+        "calendar.create", "phone_calendar.create" -> AppStringKey.MOBILE_OP_CREATE_EVENT
+        "phone_calendar.list_calendars" -> AppStringKey.MOBILE_OP_LIST_CALENDARS
+        "phone_calendar.find" -> AppStringKey.MOBILE_OP_FIND_EVENTS
+        "phone_calendar.reschedule" -> AppStringKey.MOBILE_OP_RESCHEDULE_EVENT
+        "phone_calendar.update" -> AppStringKey.MOBILE_OP_UPDATE_EVENT
+        "phone_calendar.delete" -> AppStringKey.MOBILE_OP_DELETE_EVENT
+        "reminders.list" -> AppStringKey.MOBILE_OP_LIST_REMINDERS
+        "reminders.create" -> AppStringKey.MOBILE_OP_CREATE_REMINDER
+        "reminders.complete" -> AppStringKey.MOBILE_OP_COMPLETE_REMINDER
+        "reminders.update" -> AppStringKey.MOBILE_OP_UPDATE_REMINDER
+        "alarms.list" -> AppStringKey.MOBILE_OP_LIST_ALARMS
+        "alarms.create" -> AppStringKey.MOBILE_OP_CREATE_ALARM
+        "alarms.cancel" -> AppStringKey.MOBILE_OP_CANCEL_ALARM
+        "timers.start" -> AppStringKey.MOBILE_OP_START_TIMER
+        "location.current" -> AppStringKey.MOBILE_OP_READ_LOCATION
+        "contacts.search" -> AppStringKey.MOBILE_OP_SEARCH_CONTACTS
+        "health.summary" -> AppStringKey.MOBILE_OP_READ_HEALTH
+        "health.log" -> AppStringKey.MOBILE_OP_LOG_HEALTH
+        else -> null
+    }
+
+internal fun localizedMobileOperation(
+    operation: String,
+    locale: HermesLocale,
+): String {
+    val key =
+        mobileOperationLabelKey(operation)
+            ?: connectorOperationCapability(operation)?.let(::mobileCapabilityLabelKey)
+            ?: AppStringKey.MOBILE_OP_GENERIC
+    return AppStrings.resolve(locale, key)
+}
+
 /** Compact 1-line in-chat live execution pill with immediate Stop control. */
 @Composable
 internal fun MobileLiveExecutionBanner(
@@ -1201,7 +1272,22 @@ internal fun MobileLiveExecutionBanner(
     val latest = active.firstOrNull() ?: return
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
-    val latestOpLabel = describeMobileOperation(latest.actionName)
+    val capabilityLabel = hermesString(mobileCapabilityLabelKey(latest.capability))
+    val statusLabel = hermesString(mobileExecutionStatusLabelKey(latest.status))
+    val latestOpKey =
+        mobileOperationLabelKey(latest.actionName)
+            ?: connectorOperationCapability(latest.actionName)?.let(::mobileCapabilityLabelKey)
+            ?: AppStringKey.MOBILE_OP_GENERIC
+    val latestOpLabel = hermesString(latestOpKey)
+    val openPolicyLabel = hermesString(AppStringKey.MOBILE_LIVE_BANNER_OPEN_GRANTS)
+    val stopLabel = hermesString(AppStringKey.PHONE_CONTROL_STOP)
+    val stopDescription =
+        hermesString(
+            AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC,
+            subject.botProfile,
+            capabilityLabel,
+            latestOpLabel,
+        )
 
     Surface(
         color = scheme.surfaceContainerHigh,
@@ -1214,14 +1300,14 @@ internal fun MobileLiveExecutionBanner(
                     .fillMaxWidth()
                     .heightIn(min = 44.dp)
                     .clip(shape)
-                    .clickable(role = Role.Button, onClickLabel = "查看授权与记录", onClick = onOpenPolicyManager)
+                    .clickable(role = Role.Button, onClickLabel = openPolicyLabel, onClick = onOpenPolicyManager)
                     .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(Modifier.size(7.dp).background(scheme.primary, CircleShape))
             Text(
-                text = "${latest.capability.label} · ${formatLedgerStatusLabel(latest.status)}",
+                text = "$capabilityLabel · $statusLabel",
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurface,
                 maxLines = 1,
@@ -1238,10 +1324,10 @@ internal fun MobileLiveExecutionBanner(
                     Modifier
                         .heightIn(min = HandTarget)
                         .semantics {
-                            contentDescription = "停止 ${subject.botProfile} 的${latest.capability.label} $latestOpLabel"
+                            contentDescription = stopDescription
                         },
             ) {
-                Text("停止", maxLines = 1)
+                Text(stopLabel, maxLines = 1)
             }
         }
     }
