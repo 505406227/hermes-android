@@ -640,170 +640,169 @@ class StartupBadPrefRecoveryDeviceTest {
     }
 
     @Test
-    fun coldStartRestoreCoordinatorSurvivesWrongTypedPointersAndResetsRestoringOnThrow() =
-        runBlocking {
-            // Subcase A: raw SharedPreferences with wrong-typed pointer keys and valid sibling session + draft.
-            withIsolatedAccount { context, _, storage ->
-                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
-                val validSessions =
-                    JSONArray()
-                        .put(
-                            encodeSavedSession(
-                                SavedSession(
-                                    sid = "sid-sibling",
-                                    botProfile = "default",
-                                    title = "Sibling",
-                                    updatedAt = 300L,
-                                    sourceChannel = "local",
-                                ),
+    fun coldStartRestoreCoordinatorSurvivesWrongTypedPointersAndResetsRestoringOnThrow() {
+        // Subcase A: raw SharedPreferences with wrong-typed pointer keys and valid sibling session + draft.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val validSessions =
+                JSONArray()
+                    .put(
+                        encodeSavedSession(
+                            SavedSession(
+                                sid = "sid-sibling",
+                                botProfile = "default",
+                                title = "Sibling",
+                                updatedAt = 300L,
+                                sourceChannel = "local",
                             ),
-                        ).toString()
-                assertTrue(
-                    raw
-                        .edit()
-                        .putString(KEY_SESSIONS, validSessions)
-                        .putBoolean(KEY_CURRENT, true)
-                        .putFloat("mo_current_room:${storage.key}", 3.5f)
-                        .putStringSet("mo_current_editor:${storage.key}", setOf("default"))
-                        .putString("mo_composer_draft:new", "draft-sibling")
-                        .commit(),
-                )
-                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
-                try {
-                    val coordinator = newCoordinator(raw, storage, context, state, scope)
-                    val job = coordinator.restoreOnce()
-                    job?.join()
-                    assertFalse("restoring must not remain stuck true", state.restoring)
-                    assertTrue(state.sessions.values.any { it.sessionId == "sid-sibling" })
-                    assertFalse(raw.contains(KEY_CURRENT))
-                    assertFalse(raw.contains("mo_current_room:${storage.key}"))
-                    assertFalse(raw.contains("mo_current_editor:${storage.key}"))
-                    assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
-                    assertEquals("draft-sibling", raw.getString("mo_composer_draft:new", null))
-                } finally {
-                    state.dispose()
-                    scope.cancel()
-                }
-            }
-
-            // Subcase B: raw SharedPreferences with wrong-typed KEY_SESSIONS and valid legacy session + draft.
-            withIsolatedAccount { context, _, storage ->
-                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
-                assertTrue(
-                    raw
-                        .edit()
-                        .putInt(KEY_SESSIONS, 555)
-                        .putBoolean(KEY_CURRENT, false)
-                        .putString("session_id", "legacy-ok")
-                        .putString("mo_composer_draft:new", "legacy-draft")
-                        .commit(),
-                )
-                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
-                try {
-                    val coordinator = newCoordinator(raw, storage, context, state, scope)
-                    val job = coordinator.restoreOnce()
-                    job?.join()
-                    assertFalse("restoring must not remain stuck true", state.restoring)
-                    assertTrue(state.sessions.values.any { it.sessionId == "legacy-ok" })
-                    assertFalse(raw.contains(KEY_SESSIONS))
-                    assertFalse(raw.contains(KEY_CURRENT))
-                    assertEquals("legacy-draft", raw.getString("mo_composer_draft:new", null))
-                } finally {
-                    state.dispose()
-                    scope.cancel()
-                }
-            }
-
-            // Subcase C: synchronous throw inside restoreOnce resets restoring via try/finally.
-            withIsolatedAccount { context, _, storage ->
-                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
-                assertTrue(
-                    raw
-                        .edit()
-                        .putString("mo_current_room:${storage.key}", "room-throw")
-                        .putString("mo_composer_draft:new", "keep-after-sync-throw")
-                        .commit(),
-                )
-                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
-                try {
-                    var shouldThrow = true
-                    val coordinator =
-                        newCoordinator(
-                            raw,
-                            storage,
-                            context,
-                            state,
-                            scope,
-                            prepareSavedRoom = {
-                                if (shouldThrow) throw IllegalStateException("sync-room-boom")
-                                null
-                            },
-                        )
-                    val caught = runCatching { coordinator.restoreOnce() }.exceptionOrNull()
-                    assertTrue(caught is IllegalStateException)
-                    assertFalse("restoring must reset on synchronous throw", state.restoring)
-                    shouldThrow = false
-                    coordinator.restoreOnce()?.join()
-                    assertFalse(state.restoring)
-                    assertTrue(state.restored)
-                    assertEquals("keep-after-sync-throw", raw.getString("mo_composer_draft:new", null))
-                } finally {
-                    state.dispose()
-                    scope.cancel()
-                }
-            }
-
-            // Subcase D: asynchronous throw inside history load resets restoring via inner finally.
-            withIsolatedAccount { context, _, storage ->
-                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
-                val validSessions =
-                    JSONArray()
-                        .put(
-                            encodeSavedSession(
-                                SavedSession(
-                                    sid = "sid-async-throw",
-                                    botProfile = "default",
-                                    title = "AsyncThrow",
-                                    updatedAt = 400L,
-                                    sourceChannel = "local",
-                                ),
-                            ),
-                        ).toString()
-                assertTrue(
-                    raw
-                        .edit()
-                        .putString(KEY_SESSIONS, validSessions)
-                        .putString(KEY_CURRENT, localSessionSlot("default", "sid-async-throw", false))
-                        .commit(),
-                )
-                val asyncError = AtomicReference<Throwable?>(null)
-                val handler = CoroutineExceptionHandler { _, throwable -> asyncError.set(throwable) }
-                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + handler)
-                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
-                try {
-                    val coordinator =
-                        newCoordinator(
-                            raw,
-                            storage,
-                            context,
-                            state,
-                            scope,
-                            canDisplayProfile = { true },
-                            onHistoryBegin = { throw IllegalStateException("async-history-boom") },
-                        )
-                    val job = coordinator.restoreOnce()
-                    assertNotNull(job)
-                    job?.join()
-                    assertTrue(asyncError.get() is IllegalStateException)
-                    assertFalse("restoring must reset on asynchronous throw", state.restoring)
-                    assertFalse("restored must remain false after crash", state.restored)
-                } finally {
-                    state.dispose()
-                    scope.cancel()
-                }
+                        ),
+                    ).toString()
+            assertTrue(
+                raw
+                    .edit()
+                    .putString(KEY_SESSIONS, validSessions)
+                    .putBoolean(KEY_CURRENT, true)
+                    .putFloat("mo_current_room:${storage.key}", 3.5f)
+                    .putStringSet("mo_current_editor:${storage.key}", setOf("default"))
+                    .putString("mo_composer_draft:new", "draft-sibling")
+                    .commit(),
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+            try {
+                val coordinator = newCoordinator(raw, storage, context, state, scope)
+                val job = coordinator.restoreOnce()
+                runBlocking { job?.join() }
+                assertFalse("restoring must not remain stuck true", state.restoring)
+                assertTrue(state.sessions.values.any { it.sessionId == "sid-sibling" })
+                assertFalse(raw.contains(KEY_CURRENT))
+                assertFalse(raw.contains("mo_current_room:${storage.key}"))
+                assertFalse(raw.contains("mo_current_editor:${storage.key}"))
+                assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
+                assertEquals("draft-sibling", raw.getString("mo_composer_draft:new", null))
+            } finally {
+                state.dispose()
+                scope.cancel()
             }
         }
+
+        // Subcase B: raw SharedPreferences with wrong-typed KEY_SESSIONS and valid legacy session + draft.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_SESSIONS, 555)
+                    .putBoolean(KEY_CURRENT, false)
+                    .putString("session_id", "legacy-ok")
+                    .putString("mo_composer_draft:new", "legacy-draft")
+                    .commit(),
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+            try {
+                val coordinator = newCoordinator(raw, storage, context, state, scope)
+                val job = coordinator.restoreOnce()
+                runBlocking { job?.join() }
+                assertFalse("restoring must not remain stuck true", state.restoring)
+                assertTrue(state.sessions.values.any { it.sessionId == "legacy-ok" })
+                assertFalse(raw.contains(KEY_SESSIONS))
+                assertFalse(raw.contains(KEY_CURRENT))
+                assertEquals("legacy-draft", raw.getString("mo_composer_draft:new", null))
+            } finally {
+                state.dispose()
+                scope.cancel()
+            }
+        }
+
+        // Subcase C: synchronous throw inside restoreOnce resets restoring via try/finally.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            assertTrue(
+                raw
+                    .edit()
+                    .putString("mo_current_room:${storage.key}", "room-throw")
+                    .putString("mo_composer_draft:new", "keep-after-sync-throw")
+                    .commit(),
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+            try {
+                var shouldThrow = true
+                val coordinator =
+                    newCoordinator(
+                        raw,
+                        storage,
+                        context,
+                        state,
+                        scope,
+                        prepareSavedRoom = {
+                            if (shouldThrow) throw IllegalStateException("sync-room-boom")
+                            null
+                        },
+                    )
+                val caught = runCatching { coordinator.restoreOnce() }.exceptionOrNull()
+                assertTrue(caught is IllegalStateException)
+                assertFalse("restoring must reset on synchronous throw", state.restoring)
+                shouldThrow = false
+                runBlocking { coordinator.restoreOnce()?.join() }
+                assertFalse(state.restoring)
+                assertTrue(state.restored)
+                assertEquals("keep-after-sync-throw", raw.getString("mo_composer_draft:new", null))
+            } finally {
+                state.dispose()
+                scope.cancel()
+            }
+        }
+
+        // Subcase D: asynchronous throw inside history load resets restoring via inner finally.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val validSessions =
+                JSONArray()
+                    .put(
+                        encodeSavedSession(
+                            SavedSession(
+                                sid = "sid-async-throw",
+                                botProfile = "default",
+                                title = "AsyncThrow",
+                                updatedAt = 400L,
+                                sourceChannel = "local",
+                            ),
+                        ),
+                    ).toString()
+            assertTrue(
+                raw
+                    .edit()
+                    .putString(KEY_SESSIONS, validSessions)
+                    .putString(KEY_CURRENT, localSessionSlot("default", "sid-async-throw", false))
+                    .commit(),
+            )
+            val asyncError = AtomicReference<Throwable?>(null)
+            val handler = CoroutineExceptionHandler { _, throwable -> asyncError.set(throwable) }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + handler)
+            val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+            try {
+                val coordinator =
+                    newCoordinator(
+                        raw,
+                        storage,
+                        context,
+                        state,
+                        scope,
+                        canDisplayProfile = { true },
+                        onHistoryBegin = { throw IllegalStateException("async-history-boom") },
+                    )
+                val job = coordinator.restoreOnce()
+                assertNotNull(job)
+                job?.join()
+                assertTrue(asyncError.get() is IllegalStateException)
+                assertFalse("restoring must reset on asynchronous throw", state.restoring)
+                assertFalse("restored must remain false after crash", state.restored)
+            } finally {
+                state.dispose()
+                scope.cancel()
+            }
+        }
+    }
 }
