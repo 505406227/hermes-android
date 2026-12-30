@@ -1,17 +1,25 @@
 """Runs inside the short-lived unprivileged service. Only loopback is allowed."""
+import base64
 import collections
+import datetime
 import hashlib
+import hmac
+import http.server
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
 
 
@@ -22,7 +30,17 @@ PACKAGE = "app.hermes.android.debug"
 TEST_PACKAGE = PACKAGE + ".test"
 COLD_START_SEED_METHOD = "ColdStartSeedHelperTest#seedOfflineAccount"
 COLD_START_CLEAR_METHOD = "ColdStartSeedHelperTest#clearOfflineAccount"
+LOOPBACK_SEED_METHOD = "ColdStartSeedHelperTest#seedLoopbackAccount"
+LOOPBACK_CLEAR_METHOD = "ColdStartSeedHelperTest#clearLoopbackAccount"
 COLD_START_FIXTURE_ARGS = ("-e", "coldStartSeed", "true")
+LOOPBACK_HOST = "127.0.0.1"
+LOOPBACK_USER_ID = "coldstart-loopback-user"
+LOOPBACK_PROVIDER = "local"
+LOOPBACK_PROFILE = "default"
+LOOPBACK_SESSION_ID = "sess-coldstart-loopback"
+LOOPBACK_CACHED_REPLY = "cached-loopback-reply"
+LOOPBACK_REQUIRED_PATHS = frozenset({"/api/auth/me", "/api/profiles", "/api/profiles/active"})
+MAX_LOOPBACK_CERT_BYTES = 8192
 COLD_START_UI_XML = "/data/local/tmp/cold_ui.xml"
 COLD_START_PROBE_TEXT = "perf-probe"
 COMPOSER_PLACEHOLDERS = ("发消息", "输入下一条消息", "保存草稿", "发消息，@ 成员")
@@ -903,13 +921,421 @@ def test(inputs):
     return report
 
 
+def generate_loopback_certificate(cert_dir):
+    """Generate a short-lived (~22h, backdated 120s) RSA-2048 self-signed cert with IP SAN 127.0.0.1."""
+    openssl = shutil.which("openssl")
+    require(openssl is not None, "openssl is required for loopback HTTPS cold start")
+    cert_dir_path = Path(cert_dir)
+    cert_path = cert_dir_path / "cert.pem"
+    key_path = cert_dir_path / "key.pem"
+    ca_work = Path(tempfile.mkdtemp(prefix="ca-", dir=cert_dir_path))
+    try:
+        csr_path = ca_work / "req.csr"
+        cnf_path = ca_work / "openssl.cnf"
+        ext_path = ca_work / "ext.cnf"
+        index_path = ca_work / "index.txt"
+        serial_path = ca_work / "serial"
+        newcerts_dir = ca_work / "newcerts"
+        newcerts_dir.mkdir(mode=0o700)
+        index_path.write_text("", encoding="utf-8")
+        serial_path.write_text("01\n", encoding="utf-8")
+        cnf_path.write_text(
+            "\n".join([
+                "[ca]",
+                "default_ca = CA_default",
+                "",
+                "[CA_default]",
+                f"dir = {ca_work.as_posix()}",
+                f"new_certs_dir = {newcerts_dir.as_posix()}",
+                f"database = {index_path.as_posix()}",
+                f"serial = {serial_path.as_posix()}",
+                "default_md = sha256",
+                "policy = policy_any",
+                "email_in_dn = no",
+                "preserve = no",
+                "rand_serial = no",
+                "unique_subject = no",
+                "",
+                "[policy_any]",
+                "commonName = supplied",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        ext_path.write_text(
+            "\n".join([
+                "basicConstraints = critical,CA:TRUE,pathlen:0",
+                "keyUsage = critical,keyCertSign,digitalSignature,keyEncipherment",
+                "extendedKeyUsage = serverAuth",
+                "subjectAltName = IP:127.0.0.1",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        command(
+            openssl, "req", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_path),
+            "-out", str(csr_path),
+            "-subj", "/CN=127.0.0.1",
+            timeout=30,
+        )
+        if os.name == "posix":
+            os.chmod(key_path, 0o600)
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        start_utc = (now_utc - datetime.timedelta(seconds=120)).strftime("%Y%m%d%H%M%SZ")
+        end_utc = (now_utc + datetime.timedelta(hours=22)).strftime("%Y%m%d%H%M%SZ")
+        command(
+            openssl, "ca", "-batch", "-selfsign", "-notext",
+            "-config", str(cnf_path),
+            "-keyfile", str(key_path),
+            "-in", str(csr_path),
+            "-out", str(cert_path),
+            "-startdate", start_utc,
+            "-enddate", end_utc,
+            "-extfile", str(ext_path),
+            "-md", "sha256",
+            timeout=30,
+        )
+    finally:
+        shutil.rmtree(ca_work, ignore_errors=True)
+    cert_bytes = cert_path.read_bytes()
+    require(1 <= len(cert_bytes) <= MAX_LOOPBACK_CERT_BYTES, "generated loopback certificate size out of bounds")
+    cert_text = cert_bytes.decode("utf-8").strip()
+    require(
+        cert_text.startswith("-----BEGIN CERTIFICATE-----")
+        and cert_text.endswith("-----END CERTIFICATE-----"),
+        "generated loopback certificate must be pure PEM",
+    )
+    return cert_path, key_path
+
+
+class _LoopbackThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def _parse_non_negative_int_param(query, key, default, maximum=10_000):
+    raw_values = query.get(key)
+    if not raw_values:
+        return default
+    raw = raw_values[0]
+    if re.fullmatch(r"[0-9]+", raw) is None:
+        return None
+    val = int(raw)
+    return val if 0 <= val <= maximum else None
+
+
+class LoopbackGatewayServer:
+    """Ephemeral read-only TLS server on 127.0.0.1 serving synthetic cold-start GET routes."""
+
+    def __init__(self, cert_path, key_path, token):
+        require(isinstance(token, str) and len(token) >= 16, "ephemeral loopback token too short")
+        self._token_bytes = token.encode("utf-8")
+        self._lock = threading.Lock()
+        self._run_t0 = time.monotonic()
+        self._requests = []
+        self._first_ready_ts = {}
+        self._session_epoch = int(time.time())
+        self._thread = None
+        self._stopped = False
+
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def _is_authenticated(self):
+                auth_header = self.headers.get("Authorization") or ""
+                prefix = "Bearer "
+                if not auth_header.startswith(prefix):
+                    return False
+                provided = auth_header[len(prefix):]
+                return bool(provided) and hmac.compare_digest(
+                    provided.encode("utf-8"),
+                    owner._token_bytes,
+                )
+
+            def _send_json(self, status, payload, extra_headers=None):
+                body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                for header_name, header_value in (extra_headers or ()):
+                    self.send_header(header_name, header_value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _synthetic_session_row(self):
+                return {
+                    "profile": LOOPBACK_PROFILE,
+                    "id": LOOPBACK_SESSION_ID,
+                    "title": "Synthetic Loopback Cold Start Session",
+                    "message_count": 1,
+                    "source": "local",
+                    "started_at": owner._session_epoch - 60,
+                    "last_active": owner._session_epoch,
+                    "archived": False,
+                    "pinned": False,
+                }
+
+            def _reject_method(self):
+                path = urlsplit(self.path).path
+                owner._record(self.command, path, 405, False)
+                self._send_json(405, {"error": "method_not_allowed"}, [("Allow", "GET")])
+
+            def do_GET(self):
+                parts = urlsplit(self.path)
+                path = parts.path
+                query = parse_qs(parts.query, keep_blank_values=False)
+                authenticated = self._is_authenticated()
+
+                if path == "/api/status":
+                    owner._record("GET", path, 200, authenticated)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "version": "1.1.2-loopback-synthetic",
+                            "gateway_running": True,
+                            "gateway_state": "running",
+                            "overall": "ok",
+                        },
+                    )
+                    return
+
+                if path == "/api/auth/providers":
+                    owner._record("GET", path, 200, authenticated)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "providers": [
+                                {
+                                    "name": LOOPBACK_PROVIDER,
+                                    "display_name": "Local",
+                                    "supports_password": False,
+                                }
+                            ],
+                        },
+                    )
+                    return
+
+                if not authenticated:
+                    owner._record("GET", path, 403, False)
+                    self._send_json(403, {"error": "forbidden"})
+                    return
+
+                if path == "/api/auth/me":
+                    owner._record("GET", path, 200, True)
+                    self._send_json(
+                        200,
+                        {
+                            "authenticated": True,
+                            "user_id": LOOPBACK_USER_ID,
+                            "provider": LOOPBACK_PROVIDER,
+                            "display_name": "Loopback Synthetic",
+                            "username": LOOPBACK_USER_ID,
+                        },
+                    )
+                    return
+
+                if path == "/api/profiles":
+                    owner._record("GET", path, 200, True)
+                    self._send_json(
+                        200,
+                        {
+                            "profiles": [
+                                {
+                                    "name": LOOPBACK_PROFILE,
+                                    "display_name": "Default",
+                                    "bot_title": "Default",
+                                    "is_default": True,
+                                    "gateway_running": True,
+                                }
+                            ],
+                            "unfinished_deletes": [],
+                        },
+                    )
+                    return
+
+                if path == "/api/profiles/active":
+                    owner._record("GET", path, 200, True)
+                    self._send_json(200, {"active": LOOPBACK_PROFILE, "current": LOOPBACK_PROFILE})
+                    return
+
+                if path == "/api/profiles/sessions":
+                    offset = _parse_non_negative_int_param(query, "offset", 0)
+                    limit = _parse_non_negative_int_param(query, "limit", 100)
+                    if offset is None or limit is None or limit == 0:
+                        owner._record("GET", path, 400, True)
+                        self._send_json(400, {"error": "invalid_query"})
+                        return
+                    rows = [self._synthetic_session_row()] if offset == 0 else []
+                    owner._record("GET", path, 200, True)
+                    self._send_json(
+                        200,
+                        {
+                            "sessions": rows,
+                            "profile_totals": {LOOPBACK_PROFILE: 1},
+                            "errors": [],
+                            "total": 1,
+                            "offset": offset,
+                            "limit": limit,
+                        },
+                    )
+                    return
+
+                if path == "/api/sessions":
+                    offset = _parse_non_negative_int_param(query, "offset", 0)
+                    limit = _parse_non_negative_int_param(query, "limit", 40)
+                    if offset is None or limit is None or limit == 0:
+                        owner._record("GET", path, 400, True)
+                        self._send_json(400, {"error": "invalid_query"})
+                        return
+                    rows = [self._synthetic_session_row()] if offset == 0 else []
+                    owner._record("GET", path, 200, True)
+                    self._send_json(
+                        200,
+                        {
+                            "sessions": rows,
+                            "total": 1,
+                            "offset": offset,
+                            "limit": limit,
+                        },
+                    )
+                    return
+
+                if path == f"/api/sessions/{LOOPBACK_SESSION_ID}/messages":
+                    profile = (query.get("profile") or [LOOPBACK_PROFILE])[0]
+                    offset = _parse_non_negative_int_param(query, "offset", 0)
+                    limit = _parse_non_negative_int_param(query, "limit", 40)
+                    if offset is None or limit is None or limit == 0:
+                        owner._record("GET", path, 400, True)
+                        self._send_json(400, {"error": "invalid_query"})
+                        return
+                    rows = (
+                        [{"id": 1, "role": "assistant", "content": LOOPBACK_CACHED_REPLY}]
+                        if offset == 0 and profile == LOOPBACK_PROFILE
+                        else []
+                    )
+                    owner._record("GET", path, 200, True)
+                    self._send_json(
+                        200,
+                        {
+                            "profile": profile,
+                            "session_id": LOOPBACK_SESSION_ID,
+                            "pagination": {
+                                "order": "latest",
+                                "limit": limit,
+                                "offset": offset,
+                                "returned": len(rows),
+                                "has_more": False,
+                            },
+                            "messages": rows,
+                        },
+                    )
+                    return
+
+                owner._record("GET", path, 404, True)
+                self._send_json(404, {"error": "not_found"})
+
+            do_POST = _reject_method
+            do_PUT = _reject_method
+            do_DELETE = _reject_method
+            do_PATCH = _reject_method
+            do_HEAD = _reject_method
+            do_OPTIONS = _reject_method
+            do_TRACE = _reject_method
+
+        server = _LoopbackThreadingHTTPServer((LOOPBACK_HOST, 0), Handler)
+        try:
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ssl_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            server.socket = ssl_ctx.wrap_socket(server.socket, server_side=True)
+        except BaseException:
+            server.server_close()
+            raise
+        self._server = server
+        self.port = server.server_address[1]
+        require(1024 <= self.port <= 65535, f"unexpected loopback server port: {self.port}")
+
+    def _record(self, method, path, status, authenticated):
+        ts = time.monotonic()
+        with self._lock:
+            self._requests.append({
+                "method": method,
+                "path": path,
+                "status": status,
+                "authenticated": bool(authenticated),
+                "elapsed_ms": round((ts - self._run_t0) * 1000.0, 2),
+            })
+            if (
+                method == "GET"
+                and status == 200
+                and authenticated
+                and path in LOOPBACK_REQUIRED_PATHS
+                and path not in self._first_ready_ts
+            ):
+                self._first_ready_ts[path] = ts
+
+    def mark_run_start(self, t0=None):
+        start = time.monotonic() if t0 is None else t0
+        with self._lock:
+            self._run_t0 = start
+            self._requests.clear()
+            self._first_ready_ts.clear()
+
+    def gateway_ready_ms(self):
+        with self._lock:
+            if not LOOPBACK_REQUIRED_PATHS <= self._first_ready_ts.keys():
+                return None
+            ready_ts = max(self._first_ready_ts[p] for p in LOOPBACK_REQUIRED_PATHS)
+            return round(max(0.0, (ready_ts - self._run_t0) * 1000.0), 2)
+
+    def missing_required_paths(self):
+        with self._lock:
+            return sorted(LOOPBACK_REQUIRED_PATHS - self._first_ready_ts.keys())
+
+    def requests_snapshot(self):
+        with self._lock:
+            return [dict(item) for item in self._requests]
+
+    def start(self):
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            name="hermes-loopback-https",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self):
+        if self._stopped:
+            return
+        self._stopped = True
+        try:
+            if self._thread is not None:
+                self._server.shutdown()
+                self._thread.join(timeout=5)
+        finally:
+            self._server.server_close()
+
+
 def cold_start(inputs):
-    """Measure offline-seeded out-of-process cold start from dead PID to verified composer input."""
+    """Measure seeded out-of-process cold start from dead PID to verified composer input."""
     _verify_installed_apks()
     runs = inputs.get("runs", 3)
     timeout = inputs.get("timeout", 120)
+    loopback_gateway = inputs.get("loopback_gateway", False)
     require(type(runs) is int and 1 <= runs <= 10, "runs must be between 1 and 10")
     require(type(timeout) is int and 10 <= timeout <= 600, "timeout must be between 10 and 600")
+    require(type(loopback_gateway) is bool, "loopback_gateway must be a boolean")
     screen = offline_display(inputs["width"], inputs["font_scale"], inputs["night"])
     profile, cores, memory_mb = _load_avd_resources()
     resources = effective_resources(profile, cores, memory_mb)
@@ -917,13 +1343,42 @@ def cold_start(inputs):
     run_results = []
     seed_attempted = False
     primary_error = None
+    temp_dir = None
+    server = None
+    guest_port = None
+    reverse_active = False
+    clear_method = LOOPBACK_CLEAR_METHOD if loopback_gateway else COLD_START_CLEAR_METHOD
+    seed_method = LOOPBACK_SEED_METHOD if loopback_gateway else COLD_START_SEED_METHOD
+    clear_args = COLD_START_FIXTURE_ARGS
+    seed_args = COLD_START_FIXTURE_ARGS
     try:
+        if loopback_gateway:
+            temp_dir = tempfile.TemporaryDirectory(prefix="hermes-loopback-")
+            cert_path, key_path = generate_loopback_certificate(temp_dir.name)
+            pem_bytes = cert_path.read_bytes()
+            require(1 <= len(pem_bytes) <= MAX_LOOPBACK_CERT_BYTES, "loopback certificate size out of bounds")
+            cert_b64 = base64.b64encode(pem_bytes).decode("ascii")
+            require(re.fullmatch(r"[A-Za-z0-9+/=]+", cert_b64) is not None, "invalid base64 certificate")
+            token = secrets.token_urlsafe(32)
+            server = LoopbackGatewayServer(cert_path, key_path, token)
+            server.start()
+            guest_port = server.port
+            adb("reverse", f"tcp:{guest_port}", f"tcp:{guest_port}", timeout=30)
+            reverse_active = True
+            clear_args = (*COLD_START_FIXTURE_ARGS, "-e", "loopbackPort", str(guest_port))
+            seed_args = (
+                *COLD_START_FIXTURE_ARGS,
+                "-e", "loopbackPort", str(guest_port),
+                "-e", "loopbackCertB64", cert_b64,
+                "-e", "loopbackToken", token,
+            )
+
         for run_index in range(1, runs + 1):
             # Reset synthetic account/draft state before every run so ComposerDraftStore cannot leak across runs.
             shell("am", "force-stop", PACKAGE, timeout=30)
             seed_attempted = True
-            _run_instrumentation_method(COLD_START_CLEAR_METHOD, extra_args=COLD_START_FIXTURE_ARGS, timeout=120)
-            _run_instrumentation_method(COLD_START_SEED_METHOD, extra_args=COLD_START_FIXTURE_ARGS, timeout=120)
+            _run_instrumentation_method(clear_method, extra_args=clear_args, timeout=120)
+            _run_instrumentation_method(seed_method, extra_args=seed_args, timeout=120)
             shell("am", "force-stop", PACKAGE, timeout=30)
             stop_deadline = time.monotonic() + 5.0
             while _pids_for_package(PACKAGE):
@@ -980,6 +1435,8 @@ def cold_start(inputs):
                     time.sleep(0.25)
 
             t0 = time.monotonic()
+            if server is not None:
+                server.mark_run_start(t0)
             deadline = t0 + timeout
             am_out = shell(
                 "am", "start", "-W", "-S", "-n", f"{PACKAGE}/app.hermes.android.MainActivity",
@@ -1011,7 +1468,20 @@ def cold_start(inputs):
             )
             cold_to_composer_input_verified_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
-            run_results.append({
+            gateway_ready_ms = None
+            if server is not None:
+                while True:
+                    gateway_ready_ms = server.gateway_ready_ms()
+                    if gateway_ready_ms is not None:
+                        break
+                    if time.monotonic() >= deadline:
+                        missing = ", ".join(server.missing_required_paths())
+                        raise RuntimeError(
+                            f"timed out waiting for authenticated loopback cold-start sequence (missing: {missing})"
+                        )
+                    time.sleep(0.1)
+
+            entry = {
                 "run_index": run_index,
                 "probe_text": probe_text,
                 "process_was_dead_before_start": process_was_dead_before_start,
@@ -1021,9 +1491,12 @@ def cold_start(inputs):
                 "cold_to_composer_input_verified_ms": cold_to_composer_input_verified_ms,
                 "uiautomator_dump_count": dump_count,
                 "uiautomator_overhead_ms": round(dump_overhead_ms, 2),
-                "gateway_ready_ms": None,
-                "offline_mode": True,
-            })
+                "gateway_ready_ms": gateway_ready_ms,
+                "offline_mode": not loopback_gateway,
+            }
+            if server is not None:
+                entry["loopback_requests"] = server.requests_snapshot()
+            run_results.append(entry)
     except BaseException as exc:
         primary_error = exc
         raise
@@ -1039,9 +1512,24 @@ def cold_start(inputs):
             cleanup_errors.append(f"rm xml: {exc}")
         if seed_attempted:
             try:
-                _run_instrumentation_method(COLD_START_CLEAR_METHOD, extra_args=COLD_START_FIXTURE_ARGS, timeout=120)
+                _run_instrumentation_method(clear_method, extra_args=clear_args, timeout=120)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 cleanup_errors.append(f"clear seed: {exc}")
+        if reverse_active and guest_port is not None:
+            try:
+                adb("reverse", "--remove", f"tcp:{guest_port}", timeout=30)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                cleanup_errors.append(f"reverse remove: {exc}")
+        if server is not None:
+            try:
+                server.stop()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                cleanup_errors.append(f"loopback server stop: {exc}")
+        if temp_dir is not None:
+            try:
+                temp_dir.cleanup()
+            except OSError as exc:
+                cleanup_errors.append(f"temp cert cleanup: {exc}")
         if cleanup_errors:
             detail = "; ".join(cleanup_errors)
             if primary_error is None:
@@ -1050,7 +1538,11 @@ def cold_start(inputs):
                 primary_error.add_note(f"cold-start cleanup failed: {detail}")
 
     return {
-        "mode": "out_of_process_cold_start_offline_synthetic",
+        "mode": (
+            "out_of_process_cold_start_loopback_https_synthetic"
+            if loopback_gateway
+            else "out_of_process_cold_start_offline_synthetic"
+        ),
         **resources,
         "api": 34,
         "abi": "x86_64",

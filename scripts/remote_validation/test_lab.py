@@ -1,6 +1,12 @@
 """Offline checks for APK identity and instrumentation result accounting."""
+import datetime
+import http.client
 import io
+import json
+import os
 from pathlib import Path
+import shutil
+import ssl
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -2503,6 +2509,433 @@ class ColdStartTests(unittest.TestCase):
             self.assertEqual(3, len(finally_inst_calls))
             for args in finally_inst_calls:
                 self.assertEqual(("-e", "coldStartSeed", "true"), args[7:10])
+
+
+class LoopbackColdStartTests(unittest.TestCase):
+    COMPOSER_XML = (
+        "UI hierchary dumped to: /data/local/tmp/cold_ui.xml\n"
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>\n"
+        "<hierarchy rotation='0'>\n"
+        f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
+        'enabled="true" focused="true" password="false" text="perf-probe-1" bounds="[40,840][740,960]">'
+        f'<node class="android.widget.TextView" package="{device.PACKAGE}" '
+        'text="发消息" bounds="[40,840][200,960]" />'
+        "</node>\n"
+        "</hierarchy>\n"
+    )
+
+    def _inst_pass(self, method):
+        cls, test = method.split("#")
+        full_cls = "app.hermes.android." + cls
+        return (
+            f"INSTRUMENTATION_STATUS: class={full_cls}\n"
+            f"INSTRUMENTATION_STATUS: test={test}\n"
+            "INSTRUMENTATION_STATUS: numtests=1\n"
+            "INSTRUMENTATION_STATUS_CODE: 1\n"
+            f"INSTRUMENTATION_STATUS: class={full_cls}\n"
+            f"INSTRUMENTATION_STATUS: test={test}\n"
+            "INSTRUMENTATION_STATUS: numtests=1\n"
+            "INSTRUMENTATION_STATUS_CODE: 0\n"
+            "INSTRUMENTATION_CODE: -1\n"
+        )
+
+    def _find_openssl(self):
+        found = shutil.which("openssl")
+        if found:
+            return found
+        git_openssl = r"C:\Program Files\Git\usr\bin\openssl.exe"
+        return git_openssl if os.path.isfile(git_openssl) else None
+
+    def _create_loopback_cert(self, cert_dir):
+        openssl = self._find_openssl()
+        if openssl is None:
+            self.skipTest("openssl binary not available on this host")
+        with patch.object(device.shutil, "which", return_value=openssl):
+            return device.generate_loopback_certificate(cert_dir)
+
+    def _https_request(self, port, method, path, ssl_ctx, token=None):
+        conn = http.client.HTTPSConnection("127.0.0.1", port, context=ssl_ctx, timeout=5)
+        try:
+            headers = {}
+            if token is not None:
+                headers["Authorization"] = f"Bearer {token}"
+            conn.request(method, path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read().decode("utf-8")
+            return resp.status, dict(resp.getheaders()), json.loads(body) if body else None
+        finally:
+            conn.close()
+
+    def test_cli_cold_start_loopback_gateway_flag_forwarding(self):
+        base_argv = [
+            "lab.py", "--host", "lab.invalid", "--session", "a012bcde",
+            "--port", "5582", "--adb", "5072",
+        ]
+        with patch.object(lab.Lab, "worker", return_value={"mode": "ok"}) as mock_worker, \
+             patch.object(lab.sys, "argv", [*base_argv, "cold-start", "--loopback-gateway", "--runs", "2"]), \
+             patch("builtins.print"):
+            self.assertEqual(0, lab.main())
+            mock_worker.assert_called_once_with(
+                "cold-start",
+                {
+                    "runs": 2,
+                    "width": 390,
+                    "font_scale": 1,
+                    "night": "no",
+                    "timeout": 120,
+                    "loopback_gateway": True,
+                },
+                timeout=540,
+            )
+
+    def test_generate_loopback_certificate_missing_openssl_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(device.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "openssl is required"):
+                device.generate_loopback_certificate(directory)
+
+    def test_loopback_https_server_auth_methods_shapes_and_ready_tracking(self):
+        token = "ephemeral_loopback_token_for_unit_test_123456"
+        with tempfile.TemporaryDirectory() as directory:
+            cert_path, key_path = self._create_loopback_cert(directory)
+            # Only cert.pem and key.pem remain after intermediate CA files are cleaned up.
+            self.assertEqual({"cert.pem", "key.pem"}, {p.name for p in Path(directory).iterdir()})
+            raw_pem = cert_path.read_text(encoding="utf-8")
+            self.assertTrue(raw_pem.startswith("-----BEGIN CERTIFICATE-----"))
+            self.assertTrue(raw_pem.strip().endswith("-----END CERTIFICATE-----"))
+            self.assertLessEqual(cert_path.stat().st_size, device.MAX_LOOPBACK_CERT_BYTES)
+
+            openssl = self._find_openssl()
+            cert_dump = device.command(
+                openssl, "x509", "-in", str(cert_path), "-noout", "-startdate", "-enddate", "-text",
+                timeout=15,
+            )
+            self.assertIn("IP Address:127.0.0.1", cert_dump)
+            dates = {}
+            for line in cert_dump.splitlines():
+                if line.startswith(("notBefore=", "notAfter=")):
+                    key, val = line.split("=", 1)
+                    dates[key] = datetime.datetime.strptime(
+                        val.strip(), "%b %d %H:%M:%S %Y GMT"
+                    ).replace(tzinfo=datetime.timezone.utc)
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            self.assertLess(dates["notBefore"], now_utc)
+            self.assertLess(datetime.timedelta(0), dates["notAfter"] - dates["notBefore"])
+            self.assertLessEqual(dates["notAfter"] - dates["notBefore"], datetime.timedelta(hours=23))
+
+            ssl_ctx = ssl.create_default_context(cafile=str(cert_path))
+            server = device.LoopbackGatewayServer(cert_path, key_path, token)
+            server.start()
+            try:
+                server.mark_run_start()
+                self.assertIsNone(server.gateway_ready_ms())
+
+                # Public pre-auth GET routes succeed without Authorization header.
+                code, _, status_body = self._https_request(server.port, "GET", "/api/status", ssl_ctx)
+                self.assertEqual(200, code)
+                self.assertTrue(status_body["ok"])
+                self.assertTrue(status_body["gateway_running"])
+                self.assertEqual("running", status_body["gateway_state"])
+                self.assertEqual("ok", status_body["overall"])
+
+                code, _, providers_body = self._https_request(server.port, "GET", "/api/auth/providers", ssl_ctx)
+                self.assertEqual(200, code)
+                self.assertTrue(providers_body["ok"])
+                self.assertEqual("local", providers_body["providers"][0]["name"])
+
+                # Protected routes reject missing and wrong bearer tokens with 403.
+                for path in (
+                    "/api/auth/me",
+                    "/api/profiles",
+                    "/api/profiles/active",
+                    "/api/profiles/sessions",
+                    "/api/sessions",
+                    f"/api/sessions/{device.LOOPBACK_SESSION_ID}/messages",
+                ):
+                    with self.subTest(unauth_path=path):
+                        code, _, body = self._https_request(server.port, "GET", path, ssl_ctx)
+                        self.assertEqual(403, code)
+                        self.assertEqual({"error": "forbidden"}, body)
+                        code_bad, _, _ = self._https_request(server.port, "GET", path, ssl_ctx, token="wrong-token")
+                        self.assertEqual(403, code_bad)
+                self.assertIsNone(server.gateway_ready_ms())
+
+                # Mutating HTTP methods return 405 with Allow: GET regardless of token.
+                for method in ("POST", "PUT", "DELETE", "PATCH"):
+                    with self.subTest(method=method):
+                        code, headers, body = self._https_request(
+                            server.port, method, "/api/profiles", ssl_ctx, token=token
+                        )
+                        self.assertEqual(405, code)
+                        self.assertEqual("GET", headers.get("Allow"))
+                        self.assertEqual({"error": "method_not_allowed"}, body)
+
+                # Authenticated required sequence completes gateway_ready_ms only after all 3 paths.
+                code, _, me_body = self._https_request(server.port, "GET", "/api/auth/me", ssl_ctx, token=token)
+                self.assertEqual(200, code)
+                self.assertTrue(me_body["authenticated"])
+                self.assertEqual(device.LOOPBACK_USER_ID, me_body["user_id"])
+                self.assertEqual(device.LOOPBACK_PROVIDER, me_body["provider"])
+                self.assertIsNone(server.gateway_ready_ms())
+
+                code, _, profiles_body = self._https_request(server.port, "GET", "/api/profiles", ssl_ctx, token=token)
+                self.assertEqual(200, code)
+                self.assertEqual("default", profiles_body["profiles"][0]["name"])
+                self.assertIsNone(server.gateway_ready_ms())
+
+                code, _, active_body = self._https_request(server.port, "GET", "/api/profiles/active", ssl_ctx, token=token)
+                self.assertEqual(200, code)
+                self.assertEqual({"active": "default", "current": "default"}, active_body)
+                ready_ms = server.gateway_ready_ms()
+                self.assertIsNotNone(ready_ms)
+                self.assertGreaterEqual(ready_ms, 0.0)
+
+                # Directory and history endpoints return strict expected shapes and validate query params.
+                code, _, prof_sess = self._https_request(
+                    server.port, "GET", "/api/profiles/sessions?offset=0&limit=100", ssl_ctx, token=token
+                )
+                self.assertEqual(200, code)
+                self.assertEqual(1, prof_sess["total"])
+                self.assertEqual(0, prof_sess["offset"])
+                self.assertEqual(100, prof_sess["limit"])
+                self.assertEqual({"default": 1}, prof_sess["profile_totals"])
+                self.assertEqual([], prof_sess["errors"])
+
+                code, _, sessions = self._https_request(
+                    server.port, "GET", "/api/sessions?profile=default&offset=0&limit=40", ssl_ctx, token=token
+                )
+                self.assertEqual(200, code)
+                self.assertEqual(1, sessions["total"])
+                self.assertEqual(device.LOOPBACK_SESSION_ID, sessions["sessions"][0]["id"])
+
+                code, _, msgs = self._https_request(
+                    server.port,
+                    "GET",
+                    f"/api/sessions/{device.LOOPBACK_SESSION_ID}/messages?profile=default&offset=0&limit=40",
+                    ssl_ctx,
+                    token=token,
+                )
+                self.assertEqual(200, code)
+                self.assertEqual(device.LOOPBACK_SESSION_ID, msgs["session_id"])
+                self.assertEqual(1, msgs["pagination"]["returned"])
+                self.assertFalse(msgs["pagination"]["has_more"])
+                self.assertEqual(device.LOOPBACK_CACHED_REPLY, msgs["messages"][0]["content"])
+
+                code, _, _ = self._https_request(server.port, "GET", "/api/sessions?offset=abc", ssl_ctx, token=token)
+                self.assertEqual(400, code)
+
+                code, _, _ = self._https_request(server.port, "GET", "/api/unknown", ssl_ctx, token=token)
+                self.assertEqual(404, code)
+
+                # Snapshot must never leak bearer tokens or query strings.
+                snapshot = server.requests_snapshot()
+                serialized = json.dumps(snapshot)
+                self.assertNotIn(token, serialized)
+                self.assertNotIn("Authorization", serialized)
+                self.assertNotIn("offset=", serialized)
+
+                # mark_run_start resets recorded state cleanly.
+                server.mark_run_start()
+                self.assertIsNone(server.gateway_ready_ms())
+                self.assertEqual([], server.requests_snapshot())
+            finally:
+                server.stop()
+
+    def test_cold_start_loopback_gateway_success_and_cleanup_on_exception(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "cgroup"
+            group.mkdir()
+            (root / "installed.json").write_text(
+                device.json.dumps({"apks": ["a" * 64, "b" * 64]}), encoding="utf-8"
+            )
+            inputs = {
+                "runs": 1,
+                "width": 390,
+                "font_scale": 1.0,
+                "night": "no",
+                "timeout": 20,
+                "loopback_gateway": True,
+            }
+
+            class FakeLoopbackServer:
+                def __init__(self, cert_path, key_path, token):
+                    self.cert_path = Path(cert_path)
+                    self.key_path = Path(key_path)
+                    self.token = token
+                    self.port = 18443
+                    self.started = False
+                    self.stopped = False
+                    self._ready = None
+
+                def start(self):
+                    self.started = True
+
+                def mark_run_start(self, t0=None):
+                    self._ready = 42.5
+
+                def gateway_ready_ms(self):
+                    return self._ready
+
+                def missing_required_paths(self):
+                    return []
+
+                def requests_snapshot(self):
+                    return [
+                        {"method": "GET", "path": "/api/auth/me", "status": 200, "authenticated": True, "elapsed_ms": 20.0},
+                        {"method": "GET", "path": "/api/profiles", "status": 200, "authenticated": True, "elapsed_ms": 30.0},
+                        {"method": "GET", "path": "/api/profiles/active", "status": 200, "authenticated": True, "elapsed_ms": 42.5},
+                    ]
+
+                def stop(self):
+                    self.stopped = True
+
+            def fake_cert_gen(cert_dir):
+                c = Path(cert_dir) / "cert.pem"
+                k = Path(cert_dir) / "key.pem"
+                c.write_text("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", encoding="utf-8")
+                k.write_text("-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+                return c, k
+
+            created = []
+
+            def make_server(cert_path, key_path, token):
+                srv = FakeLoopbackServer(cert_path, key_path, token)
+                created.append(srv)
+                return srv
+
+            # Success path.
+            adb_calls = []
+            inst_calls = []
+            pids = iter(["", "4321"])
+
+            def fake_adb(*args, **kwargs):
+                adb_calls.append(args)
+                if args[:4] == ("shell", "-n", "pidof", device.PACKAGE):
+                    return next(pids)
+                return ""
+
+            def fake_shell(*args, **kwargs):
+                if args[:2] == ("am", "instrument"):
+                    inst_calls.append(args)
+                    return self._inst_pass(args[6].removeprefix("app.hermes.android."))
+                if args[:2] == ("am", "start"):
+                    return "Status: ok\nLaunchState: COLD\nTotalTime: 900\nWaitTime: 920\nComplete\n"
+                if "uiautomator dump" in args[0]:
+                    return self.COMPOSER_XML
+                return ""
+
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                offline_display=Mock(return_value={"width": 390, "offline": True}),
+                generate_loopback_certificate=fake_cert_gen,
+                LoopbackGatewayServer=make_server,
+                adb=fake_adb,
+                shell=fake_shell,
+            ), patch.object(device.time, "sleep"):
+                result = device.cold_start(inputs)
+
+            self.assertEqual("out_of_process_cold_start_loopback_https_synthetic", result["mode"])
+            run = result["runs"][0]
+            self.assertFalse(run["offline_mode"])
+            self.assertEqual(42.5, run["gateway_ready_ms"])
+            self.assertEqual(3, len(run["loopback_requests"]))
+            self.assertIn(("reverse", "tcp:18443", "tcp:18443"), adb_calls)
+            self.assertIn(("reverse", "--remove", "tcp:18443"), adb_calls)
+            self.assertTrue(created[0].started)
+            self.assertTrue(created[0].stopped)
+            self.assertFalse(created[0].cert_path.parent.exists())
+            self.assertEqual(
+                [
+                    device.LOOPBACK_CLEAR_METHOD,
+                    device.LOOPBACK_SEED_METHOD,
+                    device.LOOPBACK_CLEAR_METHOD,
+                ],
+                [args[6].removeprefix("app.hermes.android.") for args in inst_calls],
+            )
+            seed_args = inst_calls[1]
+            for flag in ("coldStartSeed", "loopbackPort", "loopbackCertB64", "loopbackToken"):
+                self.assertIn(flag, seed_args)
+            self.assertNotIn(created[0].token, json.dumps(result))
+
+            # Mid-run failure still runs clearLoopbackAccount, adb reverse --remove, server.stop(), and removes temp dir.
+            created.clear()
+            adb_calls.clear()
+            inst_calls.clear()
+            pids = iter(["", "4321"])
+
+            def failing_shell(*args, **kwargs):
+                if args[:2] == ("am", "instrument"):
+                    inst_calls.append(args)
+                    return self._inst_pass(args[6].removeprefix("app.hermes.android."))
+                if args[:2] == ("am", "start"):
+                    return "Status: ok\nLaunchState: WARM\nTotalTime: 100\nWaitTime: 120\nComplete\n"
+                return ""
+
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                offline_display=Mock(return_value={"width": 390, "offline": True}),
+                generate_loopback_certificate=fake_cert_gen,
+                LoopbackGatewayServer=make_server,
+                adb=fake_adb,
+                shell=failing_shell,
+            ), patch.object(device.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "expected LaunchState=COLD"):
+                    device.cold_start(inputs)
+
+            self.assertIn(("reverse", "--remove", "tcp:18443"), adb_calls)
+            self.assertTrue(created[0].stopped)
+            self.assertFalse(created[0].cert_path.parent.exists())
+            self.assertEqual(device.LOOPBACK_CLEAR_METHOD, inst_calls[-1][6].removeprefix("app.hermes.android."))
+
+            # Timeout waiting for authenticated loopback sequence fails closed and cleans up.
+            class NeverReadyServer(FakeLoopbackServer):
+                def mark_run_start(self, t0=None):
+                    self._ready = None
+
+                def missing_required_paths(self):
+                    return ["/api/auth/me"]
+
+            created.clear()
+            adb_calls.clear()
+            inst_calls.clear()
+            pids = iter(["", "4321"])
+            clock = {"t": 0.0}
+
+            def advancing_monotonic():
+                clock["t"] += 15.0
+                return clock["t"]
+
+            def make_never_ready(cert_path, key_path, token):
+                srv = NeverReadyServer(cert_path, key_path, token)
+                created.append(srv)
+                return srv
+
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                offline_display=Mock(return_value={"width": 390, "offline": True}),
+                generate_loopback_certificate=fake_cert_gen,
+                LoopbackGatewayServer=make_never_ready,
+                adb=fake_adb,
+                shell=fake_shell,
+            ), patch.object(device.time, "monotonic", side_effect=advancing_monotonic), \
+                 patch.object(device.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, r"missing: /api/auth/me"):
+                    device.cold_start(inputs)
+            self.assertIn(("reverse", "--remove", "tcp:18443"), adb_calls)
+            self.assertTrue(created[0].stopped)
+            self.assertFalse(created[0].cert_path.parent.exists())
+
+            # Non-boolean loopback_gateway fails closed.
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "loopback_gateway must be a boolean"):
+                    device.cold_start({**inputs, "loopback_gateway": "true"})
 
 
 if __name__ == "__main__":

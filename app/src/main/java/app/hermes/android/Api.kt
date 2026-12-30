@@ -55,7 +55,8 @@ class Api internal constructor(
     internal constructor(ctx: Context, bridge: PhoneAccess) :
         this(phoneOrigin, bridge.client, null, ctx.applicationContext, bridge)
 
-    constructor(ctx: Context, origin: HttpUrl) : this(ctx, origin, defaultBaseTransport)
+    constructor(ctx: Context, origin: HttpUrl) :
+        this(ctx, origin, DebugLoopbackTransport.configure(ctx, origin, defaultBaseTransport))
 
     private constructor(ctx: Context, origin: HttpUrl, transport: OkHttpClient) :
         this(origin, transport, HermesNativeAuth.forContext(ctx, origin, transport), ctx.applicationContext)
@@ -91,6 +92,7 @@ class Api internal constructor(
     }
 
     private val rawTransport: OkHttpClient = transport
+    internal val baseTransport: OkHttpClient = transport
 
     private val client =
         phone?.client ?: requireNotNull(auth).authenticated(
