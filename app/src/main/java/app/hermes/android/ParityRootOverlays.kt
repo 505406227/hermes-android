@@ -1145,6 +1145,7 @@ internal fun ParityRootOverlaysHost(
                 parity.navigation.workspace == null &&
                 parity.errorRecoveryController.recoveries.ticket(session, taskAccess) === it
         }
+    val currentTurnRunning = session.live != null && session.live?.finished == false
     val canStopRun = session.live?.let(session::canRequestStop) == true
     val supportsHold = sprint.serverQueueSupportsHold[session.key] == true
     val steerIssue =
