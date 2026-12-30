@@ -5834,6 +5834,52 @@ internal fun Root(
         job.start()
     }
 
+    fun bindPhoneControlAutoApproval(
+        stream: NativeTurnStream,
+        s: SessionState,
+        turn: LiveTurn,
+    ) {
+        stream.autoApprovePhoneControl = { liveTurn, approval, _ ->
+            val service = PhoneAssistService.activeSnapshot
+            val account = dashboardAccount
+            val profile = s.botProfile
+            if (service == null ||
+                account == null ||
+                profile.isNullOrBlank() ||
+                !state.logged ||
+                s.live !== turn ||
+                liveTurn !== turn ||
+                turn.finished ||
+                isSessionDenied(s) ||
+                !canChat(profile)
+            ) {
+                false
+            } else {
+                val subjects = resolveAllScreenControlGrantSubjects(ctx, api, account, profile)
+                val mobileGrantAutoInScope =
+                    hasActiveAutoInScopePhoneControlGrant(
+                        store = parity.mobileGrantStore,
+                        subjects = subjects,
+                        activeTaskId = liveTurn.startedAt.toString(),
+                        activeSessionId = s.sessionId,
+                    )
+                evaluatePhoneControlAutoApproval(
+                    approval = approval,
+                    turnParts = liveTurn.parts,
+                    activeGuideAccountIdentity = service.activeGuideAccountIdentity,
+                    activeGuideProfile = service.activeGuideProfile,
+                    turnAccountIdentity = account.storage.identity,
+                    turnProfile = profile,
+                    guideActiveAndUnpaused = service.activeGuidingUnpaused,
+                    guideGrant = service.activeGuideGrant,
+                    mobileGrantAutoInScope = mobileGrantAutoInScope,
+                    phoneUnlocked = service.activeGuideUnlocked,
+                    selfAppProtectedScreenActive = SelfAppControlGuard.isProtected,
+                )
+            }
+        }
+    }
+
     suspend fun observeDirectoryTurn(
         s: SessionState,
         connection: NativeGatewayConnection,
@@ -5859,6 +5905,7 @@ internal fun Root(
                 s.live = it
             }
         val native = checkNotNull(turn.native)
+        bindPhoneControlAutoApproval(native, s, turn)
         check(native.admissionId == checkpoint.admissionId)
         if (active != null && active.id == checkpoint.admissionId) {
             native.bind(active.id, active.generation)
@@ -6847,6 +6894,7 @@ internal fun Root(
                 stream.ordinaryPhonePromptFingerprint = ordinaryPhonePromptFingerprint
                 stream.userMessage = user
                 stream.onInputEvidence = { if (s.live === turn) s.reconcileLiveInput() }
+                bindPhoneControlAutoApproval(stream, s, turn)
             }
         s.live = turn
         s.invalidateStaleStop(turn)
