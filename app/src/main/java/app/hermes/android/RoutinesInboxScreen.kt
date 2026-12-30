@@ -483,7 +483,7 @@ internal fun finishInboxReplySubmit(
         onFailure = { failure ->
             state.copy(
                 sending = false,
-                error = failure.message?.takeIf { it.isNotBlank() } ?: "无法转入原会话续写，草稿已保留",
+                error = failure.message?.takeIf { it.isNotBlank() } ?: ROUTINE_CONTINUE_FAILED_MESSAGE,
             )
         },
     )
@@ -1322,13 +1322,22 @@ internal fun RoutinesInboxDetailScreen(
                         val submittedItem = item
                         val submittedAuth = latestAuthGeneration
                         val nextState = beginInboxReplySubmit(submittedItem, replyState, online)
-                        replyState = nextState
-                        if (!nextState.sending) return@FilledIconButton
+                        if (!nextState.sending) {
+                            replyState = nextState
+                            return@FilledIconButton
+                        }
                         val token = submitGuard.tryAcquire() ?: return@FilledIconButton
+                        replyState = nextState
                         val submittedDraft = nextState.draft
                         val trimmed = submittedDraft.trim()
                         scope.launch {
                             try {
+                                if (!activeHolder.active ||
+                                    !submitGuard.isActive(token) ||
+                                    latestAuthGeneration != submittedAuth
+                                ) {
+                                    return@launch
+                                }
                                 val outcome =
                                     try {
                                         onReplyAndContinue(submittedItem, trimmed)

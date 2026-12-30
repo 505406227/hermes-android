@@ -496,8 +496,7 @@ internal fun dispatchRoutineContinuation(
         if (continueWithResult != null) {
             continueWithResult(profile, sessionId, reply)
         } else {
-            // Fail closed when LocalContinueRoutineInChat is absent: never clear draft or dismiss blindly.
-            fallbackContinue(profile, sessionId, reply)
+            // Fail closed with zero side effects when LocalContinueRoutineInChat is absent.
             false
         }
     if (opened) onDismiss()

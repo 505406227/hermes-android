@@ -543,7 +543,7 @@ class RoutinesInboxTest {
         assertEquals(0, fallbackCalls)
         assertEquals(1, dismissed)
 
-        // Missing CompositionLocal fails closed (returns false, never dismisses).
+        // Missing CompositionLocal fails closed with zero side effects (no fallback call, never dismisses).
         assertFalse(
             dispatchRoutineContinuation(
                 profile = "ops",
@@ -555,7 +555,7 @@ class RoutinesInboxTest {
                 onDismiss = { dismissed++ },
             ),
         )
-        assertEquals(1, fallbackCalls)
+        assertEquals(0, fallbackCalls)
         assertEquals(1, dismissed)
     }
 
