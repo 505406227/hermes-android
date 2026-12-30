@@ -1,5 +1,6 @@
 package app.hermes.android.gateway
 
+import app.hermes.android.CalendarBatchOperation
 import app.hermes.android.CalendarDetailLevel
 import app.hermes.android.CalendarProviderBackend
 import app.hermes.android.CalendarRecurrenceScope
@@ -20,12 +21,15 @@ import app.hermes.android.MobileGrantPolicyEngine
 import app.hermes.android.MobileGrantStore
 import app.hermes.android.MobileGrantSubject
 import app.hermes.android.MobileOperationType
+import app.hermes.android.buildCalendarUpdateOperations
+import app.hermes.android.normalizeAlertReminderMinutes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -83,6 +87,7 @@ class LocalCalendarBridgeTest {
         var queryOverride: ((Set<String>, Instant, Instant, ZoneId) -> List<MobileCalendarEventRecord>)? = null
         var queryCalls = 0
         val seenUpdateScopes = mutableListOf<CalendarRecurrenceScope?>()
+        val seenUpdateInputs = mutableListOf<MobileCalendarUpdateInput>()
         val seenDeleteScopes = mutableListOf<CalendarRecurrenceScope?>()
 
         override fun hasReadPermission(): Boolean = readGranted
@@ -156,6 +161,7 @@ class LocalCalendarBridgeTest {
             beforeCommit()
             failAfterCommitAttempt?.let { throw it }
             seenUpdateScopes.add(input.recurrenceScope)
+            seenUpdateInputs.add(input)
             val existing = checkNotNull(events[input.eventId])
             val rows = rawReminders.getOrPut(existing.id) { mutableListOf() }
             if (input.reminderMinutes != null) {
@@ -166,12 +172,12 @@ class LocalCalendarBridgeTest {
                     .sorted()
                     .forEach { rows.add(1 to it) }
             }
-            val alertMinutes =
+            val rawAlert =
                 rows
                     .filter { it.first == 1 }
                     .map { it.second }
-                    .distinct()
                     .sorted()
+            val alertMinutes = normalizeAlertReminderMinutes(rawAlert)
             val updated =
                 existing.copy(
                     calendarId = input.calendarId ?: existing.calendarId,
@@ -184,6 +190,7 @@ class LocalCalendarBridgeTest {
                     timezone = input.timezone?.id ?: existing.timezone,
                     rrule = if (input.clearRrule) null else (input.rrule ?: existing.rrule),
                     reminderMinutes = alertMinutes,
+                    rawAlertReminderMinutes = rawAlert,
                 )
             events[existing.id] = updated
             onCommitted()
@@ -429,7 +436,8 @@ class LocalCalendarBridgeTest {
         assertEquals(200, moved.status)
         assertEquals(listOf("2026-12-30T08:45:00+08:00"), moved.body.getJSONArray("silenced_alert_times").toList())
         assertEquals(listOf("2026-12-30T09:45:00+08:00"), moved.body.getJSONArray("active_alert_times").toList())
-        assertEquals(listOf(0 to 30, 2 to 1440, alertMethod to 15), backend.rawReminders["e-1"])
+        assertNull(backend.seenUpdateInputs.single().reminderMinutes)
+        assertEquals(listOf(0 to 30, alertMethod to 15, 2 to 1440), backend.rawReminders["e-1"])
 
         val badDest =
             handler.handle(
@@ -1491,6 +1499,193 @@ class LocalCalendarBridgeTest {
             assertEquals(200, createRes.status)
             assertTrue(createRes.committed)
             assertTrue(createRes.onceConsumedBySelf)
+        }
+
+    @Test
+    fun reschedulePreservesRawRemindersAndPreCommitDetectsAllFieldConflicts() =
+        runBlocking {
+            val baseEvent =
+                MobileCalendarEventRecord(
+                    id = "evt-c1",
+                    calendarId = "cal-1",
+                    title = "周会",
+                    start = Instant.parse("2026-12-30T01:00:00Z"),
+                    end = Instant.parse("2026-12-30T02:00:00Z"),
+                    notes = "orig-notes",
+                    location = "Room A",
+                    timezone = "Asia/Shanghai",
+                    reminderMinutes = listOf(15),
+                    rawAlertReminderMinutes = listOf(-1, 15),
+                )
+
+            fun setup(onConfirm: (MobileCalendarEventRecord) -> Unit): Pair<FakeCalendarBackend, PhoneCalendarTaskHandler> {
+                val backend = FakeCalendarBackend()
+                backend.events[baseEvent.id] = baseEvent
+                backend.rawReminders[baseEvent.id] = mutableListOf(1 to -1, 1 to 15)
+                val store =
+                    grantStoreWith(
+                        ops = setOf(MobileOperationType.READ, MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                        localCalendarMutationsGranted = true,
+                    )
+                val grant = store.activeGrantsFor(subject, nowMs).single()
+                store.upsert(grant.copy(confirmationMode = MobileConfirmationMode.ALWAYS_ASK))
+                val handler =
+                    PhoneCalendarTaskHandler(
+                        backend = backend,
+                        grantStore = store,
+                        policyEngine = MobileGrantPolicyEngine(store),
+                        confirmer =
+                            object : LocalCalendarConfirmer {
+                                override suspend fun confirm(
+                                    request: LocalCalendarConfirmationRequest,
+                                    isCancelled: () -> Boolean,
+                                ): LocalCalendarConfirmationResult {
+                                    onConfirm(checkNotNull(backend.events[baseEvent.id]))
+                                    return LocalCalendarConfirmationResult(approved = true)
+                                }
+                            },
+                        wallClock = { nowMs },
+                    )
+                return backend to handler
+            }
+
+            // 1. Pure reschedule passes reminderMinutes=null, preserves -1 default + existing 15 + user-added 30.
+            var b1Ref: FakeCalendarBackend? = null
+            val (b1, h1) =
+                setup { current ->
+                    val b = checkNotNull(b1Ref)
+                    val nextRaw = listOf(-1, 15, 30)
+                    b.rawReminders[current.id] = nextRaw.map { alertMethod to it }.toMutableList()
+                    b.events[current.id] =
+                        current.copy(
+                            reminderMinutes = normalizeAlertReminderMinutes(nextRaw),
+                            rawAlertReminderMinutes = nextRaw,
+                        )
+                }
+            b1Ref = b1
+            val pureRes =
+                h1.handleSuspending(
+                    ownership(callId = "pr-1", idempotencyKey = "idem-pr-1"),
+                    JSONObject()
+                        .put("action", "reschedule")
+                        .put("event_id", baseEvent.id)
+                        .put("new_start", "2026-12-30T10:00:00+08:00"),
+                )
+            assertEquals(200, pureRes.status)
+            assertNull(b1.seenUpdateInputs.single().reminderMinutes)
+            val ops =
+                buildCalendarUpdateOperations(
+                    input = b1.seenUpdateInputs.single(),
+                    existing = baseEvent,
+                    eventId = 1L,
+                    fallbackZone = ZoneId.of("Asia/Shanghai"),
+                )
+            assertTrue(ops.none { it is CalendarBatchOperation.DeleteAlertReminders })
+            assertTrue(ops.none { it is CalendarBatchOperation.InsertAlertReminder })
+            assertEquals(listOf(-1, 15, 30), b1.events[baseEvent.id]?.rawAlertReminderMinutes)
+            val prevReminders =
+                pureRes.body.getJSONArray("previous_reminder_minutes").let { arr ->
+                    List(arr.length()) { arr.getInt(it) }
+                }
+            assertEquals(listOf(15), prevReminders)
+            assertEquals(2, pureRes.body.getJSONArray("active_alert_times").length())
+
+            // 2. Explicit reminder_minutes update rejects extra duplicate offset or default -1 added during confirmation.
+            for ((idx, extraRow) in listOf(15, -1).withIndex()) {
+                var beRef: FakeCalendarBackend? = null
+                val (be, he) =
+                    setup { current ->
+                        val b = checkNotNull(beRef)
+                        val nextRaw = listOf(-1, 15, extraRow).sorted()
+                        b.rawReminders[current.id] = nextRaw.map { alertMethod to it }.toMutableList()
+                        b.events[current.id] =
+                            current.copy(
+                                reminderMinutes = normalizeAlertReminderMinutes(nextRaw),
+                                rawAlertReminderMinutes = nextRaw,
+                            )
+                    }
+                beRef = be
+                val conflictRes =
+                    he.handleSuspending(
+                        ownership(callId = "rc-$idx", idempotencyKey = "idem-rc-$idx"),
+                        JSONObject()
+                            .put("action", "update")
+                            .put("event_id", baseEvent.id)
+                            .put("reminder_minutes", JSONArray(listOf(30))),
+                    )
+                assertEquals(409, conflictRes.status)
+                assertEquals("event_conflict", conflictRes.body.getString("code"))
+                assertTrue(be.seenUpdateInputs.isEmpty())
+            }
+
+            // 3. Title edit during confirmation conflicts on reschedule, update, and delete.
+            val titleCases =
+                listOf(
+                    JSONObject()
+                        .put("action", "reschedule")
+                        .put("event_id", baseEvent.id)
+                        .put("new_start", "2026-12-30T10:00:00+08:00"),
+                    JSONObject().put("action", "update").put("event_id", baseEvent.id).put("location", "Room B"),
+                    JSONObject().put("action", "delete").put("event_id", baseEvent.id),
+                )
+            for ((idx, req) in titleCases.withIndex()) {
+                var backendRef: FakeCalendarBackend? = null
+                val (bt, ht) =
+                    setup { current ->
+                        checkNotNull(backendRef).events[baseEvent.id] = current.copy(title = "用户改名")
+                    }
+                backendRef = bt
+                val conflictRes = ht.handleSuspending(ownership(callId = "tc-$idx", idempotencyKey = "idem-tc-$idx"), req)
+                assertEquals(409, conflictRes.status)
+                assertEquals("event_conflict", conflictRes.body.getString("code"))
+                assertTrue(bt.events.containsKey(baseEvent.id))
+                assertTrue(bt.seenUpdateInputs.isEmpty())
+            }
+
+            // 4. Notes/location edits conflict when overwritten on update or on delete.
+            val fieldCases =
+                listOf(
+                    Triple(
+                        JSONObject().put("action", "update").put("event_id", baseEvent.id).put("notes", "new-notes"),
+                        { ev: MobileCalendarEventRecord -> ev.copy(notes = "user-notes") },
+                        "update-notes",
+                    ),
+                    Triple(
+                        JSONObject().put("action", "update").put("event_id", baseEvent.id).put("location", "Room B"),
+                        { ev: MobileCalendarEventRecord -> ev.copy(location = "Room User") },
+                        "update-loc",
+                    ),
+                    Triple(
+                        JSONObject().put("action", "delete").put("event_id", baseEvent.id),
+                        { ev: MobileCalendarEventRecord -> ev.copy(notes = "user-notes") },
+                        "delete-notes",
+                    ),
+                    Triple(
+                        JSONObject().put("action", "delete").put("event_id", baseEvent.id),
+                        { ev: MobileCalendarEventRecord -> ev.copy(location = "Room User") },
+                        "delete-loc",
+                    ),
+                    Triple(
+                        JSONObject().put("action", "delete").put("event_id", baseEvent.id),
+                        { ev: MobileCalendarEventRecord ->
+                            ev.copy(rawAlertReminderMinutes = listOf(-1, 15, 45), reminderMinutes = listOf(15, 45))
+                        },
+                        "delete-rem",
+                    ),
+                )
+            for ((req, mutate, tag) in fieldCases) {
+                var backendRef: FakeCalendarBackend? = null
+                val (bf, hf) =
+                    setup { current ->
+                        checkNotNull(backendRef).events[baseEvent.id] = mutate(current)
+                    }
+                backendRef = bf
+                val conflictRes = hf.handleSuspending(ownership(callId = tag, idempotencyKey = "idem-$tag"), req)
+                assertEquals(409, conflictRes.status)
+                assertEquals("event_conflict", conflictRes.body.getString("code"))
+                assertTrue(bf.events.containsKey(baseEvent.id))
+                assertTrue(bf.seenUpdateInputs.isEmpty())
+            }
         }
 
     private fun JSONArray.toList(): List<String> = List(length()) { getString(it) }

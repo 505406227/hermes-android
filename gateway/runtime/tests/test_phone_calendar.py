@@ -187,6 +187,8 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
     def test_unanswered_and_failed_plugin_requests_and_model_visible_hygiene(self):
         plugin_yaml = (Path(__file__).resolve().parents[1] / "phone_calendar/plugin.yaml").read_text(encoding="utf-8")
         schema_text = json.dumps(phone_calendar.SCHEMA, ensure_ascii=False)
+        self.assertEqual(phone_calendar.SCHEMA["parameters"]["properties"]["recurrence_scope"]["enum"], ["all"])
+        self.assertNotIn("instance_start", phone_calendar.SCHEMA["parameters"]["properties"])
         forbidden = (
             "LOCAL_CALENDAR_BRIDGE",
             "CONNECTOR_V2",
@@ -292,7 +294,11 @@ class PhoneCalendarValidationTest(unittest.TestCase):
              "invalid_rrule"),
             ({"action": "update", "event_id": "e1", "clear_notes": False}, "invalid_request"),
             ({"action": "reschedule", "event_id": "e1", "new_start": "2026-12-30T10:00:00+08:00",
-              "recurrence_scope": "this_only"}, "instance_start_required"),
+              "recurrence_scope": "this_only"}, "unsupported_recurrence_scope"),
+            ({"action": "reschedule", "event_id": "e1", "new_start": "2026-12-30T10:00:00+08:00",
+              "recurrence_scope": "following"}, "unsupported_recurrence_scope"),
+            ({"action": "reschedule", "event_id": "e1", "new_start": "2026-12-30T10:00:00+08:00",
+              "instance_start": "2026-12-30T09:00:00+08:00"}, "unsupported_recurrence_scope"),
             ({"action": "delete", "event_id": "e1", "recurrence_scope": "series"}, "invalid_recurrence_scope"),
             ({"action": "list_calendars", "bot_profile": "other"}, "invalid_request"),
             ({"action": "list_calendars", "device_id": "other"}, "invalid_request"),
@@ -301,6 +307,10 @@ class PhoneCalendarValidationTest(unittest.TestCase):
                 with self.assertRaises(events.CalendarRequestError) as ctx:
                     events.prepare_request(bad)
                 self.assertEqual(ctx.exception.code, code)
+        self.assertEqual(
+            events.prepare_request({"action": "delete", "event_id": "e1", "recurrence_scope": "all"})["recurrence_scope"],
+            "all",
+        )
 
     def test_spoofed_owner_response_is_rejected_and_candidates_are_sanitized(self):
         self.assertEqual(

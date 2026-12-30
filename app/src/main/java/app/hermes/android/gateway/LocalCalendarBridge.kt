@@ -1645,18 +1645,19 @@ internal class PhoneCalendarTaskHandler(
                 ?: Duration.ofHours(1)
         val targetEnd = newEnd?.instant ?: newStart.instant.plus(baseDuration)
         val previousReminders = normalizedReminders(existing.reminderMinutes)
-        val nextReminders = requestedReminders ?: previousReminders
         val previousZone = resolvedZone(existing.timezone)
         val previousAlerts = alertPairs(existing, baseStart)
         val executorScope =
             if (target.scope == LocalCalendarRecurrenceScope.ALL) CalendarRecurrenceScope.ALL_EVENTS else null
+        // Keep reminderMinutes null when omitted so pure reschedule never deletes/recreates reminder rows
+        // (preserving Reminders.MINUTES_DEFAULT (-1) and user-added alerts).
         val input =
             MobileCalendarUpdateInput(
                 eventId = existing.id,
                 start = newStart.instant,
                 end = targetEnd,
                 timezone = explicitZone,
-                reminderMinutes = nextReminders,
+                reminderMinutes = requestedReminders,
                 recurrenceScope = executorScope,
             )
         val realWritableIds = backend.listCalendars(includeReadOnly = false).filter { it.writable }.mapTo(hashSetOf()) { it.id }
@@ -2078,12 +2079,23 @@ internal class PhoneCalendarTaskHandler(
         val live =
             backend.getEventById(expected.id)
                 ?: throw LocalCalendarTaskException(404, "event_not_found", "Target calendar event was deleted externally.")
-        val changed =
+        val sameZone = resolvedZone(live.timezone) == resolvedZone(expected.timezone)
+        val identityChanged =
             live.calendarId != expected.calendarId ||
+                live.title != expected.title ||
                 live.start != expected.start ||
                 live.end != expected.end ||
+                live.allDay != expected.allDay ||
+                !sameZone ||
                 live.rrule != expected.rrule
-        if (changed) {
+        val isDelete = operation == MobileOperationType.DELETE
+        val notesChanged = (isDelete || "notes" in requestedFields) && live.notes.orEmpty() != expected.notes.orEmpty()
+        val locationChanged =
+            (isDelete || "location" in requestedFields) && live.location.orEmpty() != expected.location.orEmpty()
+        val remindersChanged =
+            (isDelete || "reminder_minutes" in requestedFields) &&
+                live.rawAlertReminderMinutes.sorted() != expected.rawAlertReminderMinutes.sorted()
+        if (identityChanged || notesChanged || locationChanged || remindersChanged) {
             throw LocalCalendarTaskException(
                 409,
                 "event_conflict",

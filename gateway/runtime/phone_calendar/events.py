@@ -144,12 +144,13 @@ SCHEMA = {
     "description": (
         "Manages events and reminders in the Android system Calendar. "
         "Actions: list_calendars, list, find, create, reschedule, update, delete. "
-        "Timestamps (start, end, new_start, new_end, window_start, window_end, instance_start) "
+        "Timestamps (start, end, new_start, new_end, window_start, window_end) "
         "require ISO-8601 date-time strings with explicit timezone offsets (Z or +/-HH:MM). "
         "reminder_minutes is a list of integer offsets (0..40320) before event start; omitting it "
-        "on reschedule preserves existing offsets relative to new_start. "
-        "Recurring events require recurrence_scope (this_only, following, or all); this_only and "
-        "following also require instance_start. "
+        "on reschedule preserves existing reminder rows relative to new_start. "
+        "For recurring events, only recurrence_scope=\"all\" (modifying or deleting the entire series) "
+        "is currently supported; single-occurrence (this_only) and following edits are unsupported "
+        "and rejected. "
         "Results contain reminder_owner (system_calendar) and action fields such as calendars, "
         "events, event, deleted, silent, previous_start, previous_end, previous_reminder_minutes, "
         "previous_alert_times, active_alert_times, silenced_alert_times, applied_scope, "
@@ -197,12 +198,11 @@ SCHEMA = {
             },
             "recurrence_scope": {
                 "type": "string",
-                "enum": ["this_only", "following", "all"],
-                "description": "Required when rescheduling, updating, or deleting a recurring event.",
-            },
-            "instance_start": {
-                "type": "string",
-                "description": "ISO-8601 occurrence start with timezone offset for this_only or following.",
+                "enum": ["all"],
+                "description": (
+                    "Required when rescheduling, updating, or deleting a recurring event. "
+                    "Only \"all\" (entire series) is currently supported; this_only and following are unsupported."
+                ),
             },
             "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIST_LIMIT},
         },
@@ -394,25 +394,25 @@ def _validate_range(payload: dict, args: dict, start_key: str, end_key: str, req
 
 
 def _validate_recurrence_scope(payload: dict, args: dict) -> None:
-    scope = None
     if "recurrence_scope" in args and args["recurrence_scope"] is not None:
         raw_scope = args["recurrence_scope"]
-        if not isinstance(raw_scope, str) or raw_scope not in RECURRENCE_SCOPES:
+        if isinstance(raw_scope, str) and raw_scope in ("this_only", "following"):
+            raise CalendarRequestError(
+                "unsupported_recurrence_scope",
+                "Only recurrence_scope \"all\" (entire recurring series) is currently supported; "
+                "this_only and following are not supported.",
+            )
+        if not isinstance(raw_scope, str) or raw_scope != "all":
             raise CalendarRequestError(
                 "invalid_recurrence_scope",
-                "recurrence_scope must be one of: this_only, following, all.",
+                "recurrence_scope must be \"all\" (only entire-series edits are currently supported).",
             )
-        scope = raw_scope
-        payload["recurrence_scope"] = scope
-    has_instance = "instance_start" in args and args["instance_start"] is not None
-    if scope in ("this_only", "following") and not has_instance:
+        payload["recurrence_scope"] = raw_scope
+    if "instance_start" in args and args["instance_start"] is not None:
         raise CalendarRequestError(
-            "instance_start_required",
-            "instance_start with explicit timezone is required for this_only or following.",
+            "unsupported_recurrence_scope",
+            "Single-occurrence instance_start edits are not currently supported.",
         )
-    if has_instance:
-        inst_raw, _ = _parse_iso_with_tz(args["instance_start"], "instance_start")
-        payload["instance_start"] = inst_raw
 
 
 def _copy_lookup_target(payload: dict, args: dict) -> None:
