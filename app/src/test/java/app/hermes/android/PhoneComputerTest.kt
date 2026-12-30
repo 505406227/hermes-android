@@ -1919,4 +1919,203 @@ class PhoneComputerTest {
             revocable.close()
         }
     }
+
+    @Test
+    fun focusAppRaiseWindowAndSessionlessBringToFrontMatchV112() =
+        runBlocking {
+            val listWindows = script("list_windows", """{"session":"hermes-0123456789ab"}""")
+            val listWindowsNoSession = script("list_windows", """{"on_screen_only":true}""")
+            val bringNoSession = script("bring_to_front", """{"pid":3,"window_id":2}""")
+            val bringSameSession = script("bring_to_front", """{"session":"hermes-0123456789ab","pid":3,"window_id":2}""")
+            val bringOtherSession = script("bring_to_front", """{"session":"hermes-fedcba987654","pid":3,"window_id":2}""")
+            val bringNullSession = script("bring_to_front", """{"session":null,"pid":3,"window_id":2}""")
+
+            // 1. focus_app(raise_window=true) -> list_windows -> sessionless bring_to_front succeeds once; 2nd is refused.
+            val raiseSeen = mutableListOf<String>()
+            val raiseExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"focus_app","app":"Chrome","raise_window":true}""", { true }) {
+                        raiseSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(raiseExec.run(listWindows).getString("output").contains("isError"))
+            assertFalse(raiseExec.run(bringNoSession).getString("output").contains("isError"))
+            assertTrue(raiseExec.run(bringNoSession).getString("output").contains("isError"))
+            assertEquals(listOf("list_windows", "bring_to_front"), raiseSeen)
+
+            // Legacy focus_app(bring_to_front=true) also accepts sessionless bring_to_front.
+            val legacySeen = mutableListOf<String>()
+            val legacyExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"focus_app","app":"Chrome","bring_to_front":true}""", { true }) {
+                        legacySeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(legacyExec.run(listWindows).getString("output").contains("isError"))
+            assertFalse(legacyExec.run(bringNoSession).getString("output").contains("isError"))
+            assertEquals(listOf("list_windows", "bring_to_front"), legacySeen)
+
+            // 2. bring_to_front with matching session succeeds; mismatched or null session is refused.
+            val matchSeen = mutableListOf<String>()
+            val matchExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"focus_app","app":"Chrome","raise_window":true}""", { true }) {
+                        matchSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(matchExec.run(listWindows).getString("output").contains("isError"))
+            assertTrue(matchExec.run(bringOtherSession).getString("output").contains("isError"))
+            assertTrue(matchExec.run(bringNullSession).getString("output").contains("isError"))
+            assertFalse(matchExec.run(bringSameSession).getString("output").contains("isError"))
+            assertEquals(listOf("list_windows", "bring_to_front"), matchSeen)
+
+            // 3. focus_app(raise_window=false), omitted raise_window, and explicit raise_window=false overriding bring_to_front=true refuse.
+            for (spec in listOf(
+                """{"action":"focus_app","app":"Chrome","raise_window":false}""",
+                """{"action":"focus_app","app":"Chrome"}""",
+                """{"action":"focus_app","app":"Chrome","raise_window":false,"bring_to_front":true}""",
+            )) {
+                val seen = mutableListOf<String>()
+                val exec =
+                    requireNotNull(
+                        phoneComputerExecution(spec, { true }) {
+                            seen += it.name
+                            JSONObject().put("ok", true)
+                        },
+                    )
+                assertFalse(spec, exec.run(listWindows).getString("output").contains("isError"))
+                assertTrue(spec, exec.run(bringNoSession).getString("output").contains("isError"))
+                assertEquals(spec, listOf("list_windows"), seen)
+            }
+
+            // 4. focus_app(raise_window=true) allows a 2nd list_windows CLI refetch and refuses a 3rd.
+            val refetchSeen = mutableListOf<String>()
+            val refetchExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"focus_app","app":"Chrome","raise_window":true}""", { true }) {
+                        refetchSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(refetchExec.run(listWindows).getString("output").contains("isError"))
+            assertFalse(refetchExec.run(listWindows).getString("output").contains("isError"))
+            assertTrue(refetchExec.run(listWindows).getString("output").contains("isError"))
+            assertFalse(refetchExec.run(bringNoSession).getString("output").contains("isError"))
+            assertEquals(listOf("list_windows", "list_windows", "bring_to_front"), refetchSeen)
+
+            // 5. Foreground click with bring_to_front=true allows one sessionless bring_to_front before click; 2nd is refused.
+            val fgClick =
+                script(
+                    "click",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,""" +
+                        """"element_index":1,"button":"left","delivery_mode":"foreground"}""",
+                )
+            val fgSeen = mutableListOf<String>()
+            val fgExec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"delivery_mode":"foreground","bring_to_front":true}""",
+                        { true },
+                    ) {
+                        fgSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(fgExec.run(bringNoSession).getString("output").contains("isError"))
+            assertTrue(fgExec.run(bringNoSession).getString("output").contains("isError"))
+            assertFalse(fgExec.run(fgClick).getString("output").contains("isError"))
+            assertTrue(fgExec.run(bringNoSession).getString("output").contains("isError"))
+            assertEquals(listOf("bring_to_front", "click"), fgSeen)
+
+            // Failed bring_to_front before foreground click seals subsequent writes.
+            val failedFgSeen = mutableListOf<String>()
+            val failedFgExec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"delivery_mode":"foreground","bring_to_front":true}""",
+                        { true },
+                    ) {
+                        failedFgSeen += it.name
+                        computerFailure("unavailable", "focus failed")
+                    },
+                )
+            assertTrue(failedFgExec.run(bringNoSession).getString("output").contains("isError"))
+            assertTrue(failedFgExec.run(fgClick).getString("output").contains("isError"))
+            assertEquals(listOf("bring_to_front"), failedFgSeen)
+
+            // Case 2 bring_to_front after a pre-read is refused and seals subsequent click.
+            val afterPreReadSeen = mutableListOf<String>()
+            val afterPreReadExec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"delivery_mode":"foreground","bring_to_front":true}""",
+                        { true },
+                    ) {
+                        afterPreReadSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(afterPreReadExec.run(get).getString("output").contains("isError"))
+            assertTrue(afterPreReadExec.run(bringNoSession).getString("output").contains("isError"))
+            assertTrue(afterPreReadExec.run(fgClick).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state"), afterPreReadSeen)
+
+            // requestsRaiseWindow precedence: explicit raise_window overrides legacy bring_to_front.
+            assertTrue(requestsRaiseWindow(JSONObject("""{"action":"focus_app","raise_window":true,"bring_to_front":false}""")))
+            assertFalse(requestsRaiseWindow(JSONObject("""{"action":"focus_app","raise_window":false,"bring_to_front":true}""")))
+            assertTrue(requestsRaiseWindow(JSONObject("""{"action":"focus_app","bring_to_front":true}""")))
+            assertFalse(requestsRaiseWindow(JSONObject("""{"action":"focus_app"}""")))
+
+            // Background click with bring_to_front=true still refuses bring_to_front.
+            val bgSeen = mutableListOf<String>()
+            val bgExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"click","element":1,"bring_to_front":true}""", { true }) {
+                        bgSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertTrue(bgExec.run(bringNoSession).getString("output").contains("isError"))
+            assertTrue(bgSeen.isEmpty())
+
+            // 6. Non-bring_to_front calls without session are still refused.
+            val clickNoSession =
+                script("click", """{"window_id":2,"pid":3,"element_index":1,"button":"left"}""")
+            val clickSeen = mutableListOf<String>()
+            val clickExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"click","element":1}""", { true }) {
+                        clickSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertTrue(clickExec.run(clickNoSession).getString("output").contains("isError"))
+            assertTrue(clickSeen.isEmpty())
+            val listSeen = mutableListOf<String>()
+            val listExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"list_windows"}""", { true }) {
+                        listSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertTrue(listExec.run(listWindowsNoSession).getString("output").contains("isError"))
+            assertTrue(listSeen.isEmpty())
+
+            // 7. Invalid non-boolean raise_window or raise_window on non-focus_app actions is rejected.
+            for (bad in listOf(
+                """{"action":"focus_app","app":"Chrome","raise_window":"true"}""",
+                """{"action":"focus_app","app":"Chrome","raise_window":1}""",
+                """{"action":"focus_app","app":"Chrome","raise_window":null}""",
+                """{"action":"click","element":1,"raise_window":true}""",
+                """{"action":"click","element":1,"raise_window":false}""",
+                """{"action":"run_steps","raise_window":true,"steps":[{"action":"click","element":1}]}""",
+                """{"action":"run_steps","steps":[{"action":"click","element":1,"raise_window":true}]}""",
+            )) {
+                assertNull("Expected rejected: $bad", phoneComputerExecution(bad, { true }) { JSONObject() })
+            }
+        }
 }

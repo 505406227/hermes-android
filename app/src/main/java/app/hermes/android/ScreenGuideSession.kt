@@ -465,7 +465,7 @@ internal class ScreenGuideSession(
         val list = JSONArray()
         val available = allowedApps()
         val app = call.request.optString("app")
-        val focus = call.request.opt("action") == "focus_app" && call.request.opt("bring_to_front") == true
+        val focus = call.request.opt("action") == "focus_app" && requestsRaiseWindow(call.request)
         val launch = available.singleOrNull { it.label.equals(app, true) && grant.canControl(it.pkg) }
         if (page != null) {
             list.put(
@@ -493,6 +493,28 @@ internal class ScreenGuideSession(
     private fun launcherWindow(pkg: String) = 1_000_000L + pid(pkg)
 
     private suspend fun launchApp(call: PhoneComputerCall): JSONObject {
+        if (!call.request.has("app")) {
+            if (
+                call.request.opt("action") == "focus_app" ||
+                call.request.opt("bring_to_front") != true ||
+                call.request.opt("delivery_mode") != "foreground"
+            ) {
+                return restricted()
+            }
+            if (paused) return pausedError()
+            if (!live()) return restricted()
+            val front = foreground(false) ?: return stale()
+            if (paused) return pausedError()
+            if (!live()) return restricted()
+            if (
+                call.args.nativeInteger("pid") != pid(front.pkg).toLong() ||
+                (call.args.has("window_id") && call.args.nativeInteger("window_id") != front.id + 1L)
+            ) {
+                return stale()
+            }
+            if (!grant.canControl(front.pkg)) return restricted()
+            return accepted()
+        }
         val label = call.request.opt("app") as? String ?: return restricted()
         val target =
             withContext(Dispatchers.IO) {
