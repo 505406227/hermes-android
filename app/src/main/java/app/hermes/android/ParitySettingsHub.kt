@@ -962,6 +962,7 @@ internal fun ManagementOverview(
                         appVersion = appVersion,
                         index = rowIndex++,
                         count = minimalRows,
+                        currentVersionCode = updates.installedVersionCode,
                     ) { showUpdateSheet = true }
                 }
                 SettingsHomeRow(
@@ -1089,6 +1090,7 @@ internal fun ManagementOverview(
                     appVersion = appVersion,
                     index = footerIdx++,
                     count = footerRows.size,
+                    currentVersionCode = updates?.installedVersionCode ?: BuildConfig.VERSION_CODE.toLong(),
                 ) {
                     if (updates != null) showUpdateSheet = true else onOpenLocal("about")
                 }
@@ -1329,7 +1331,7 @@ private fun SettingsSearchCapsule(onClick: () -> Unit) {
             tint = scheme.onSurfaceVariant,
         )
         Text(
-            text = "搜索设置、密钥、声音、账单、日志…",
+            text = hermesString(AppStringKey.SETUP_SEARCH_HINT),
             color = scheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
@@ -1344,14 +1346,28 @@ private fun SettingsUpdateOverviewRow(
     appVersion: String,
     index: Int,
     count: Int,
+    currentVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
     onClick: () -> Unit,
 ) {
     val target = state?.release
+    val locale = LocalHermesLocale.current
+    val versionLabels =
+        remember(target?.version, target?.code, appVersion, currentVersionCode, locale) {
+            target?.let {
+                resolveUpdateVersionLabels(
+                    currentVersionName = appVersion,
+                    currentVersionCode = currentVersionCode,
+                    latestVersionName = it.version,
+                    latestVersionCode = it.code,
+                    locale = locale,
+                )
+            }
+        }
     val badge =
         when {
             state?.stage == UpdateStage.Ready -> "待安装"
             state?.stage == UpdateStage.Downloading -> if (state.progress >= 100) "校验中" else "${state.progress}%"
-            target != null -> "v${target.version}"
+            versionLabels != null -> versionLabels.overviewBadge
             else -> null
         }
     ProfileSettingsRow(
@@ -1360,7 +1376,13 @@ private fun SettingsUpdateOverviewRow(
         index = index,
         count = count,
         supportingContent = {
-            SettingsDetailText("v$appVersion")
+            SettingsDetailText(
+                if (versionLabels?.isSameUpstreamRevision == true) {
+                    "v$appVersion ($currentVersionCode)"
+                } else {
+                    "v$appVersion"
+                },
+            )
             if (badge != null) HermesTonalBadge(text = badge, tone = HermesBadgeTone.Primary)
         },
         modifier = Modifier.heightIn(min = 48.dp).testTag("manage-updates"),

@@ -116,12 +116,23 @@ internal fun SidebarUpdateBanner(
     if (state.stage == UpdateStage.Blocked) return
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
+    val locale = LocalHermesLocale.current
+    val versionLabels =
+        remember(target.version, target.code, activeUpdates.installedVersionCode, locale) {
+            resolveUpdateVersionLabels(
+                currentVersionName = BuildConfig.VERSION_NAME,
+                currentVersionCode = activeUpdates.installedVersionCode,
+                latestVersionName = target.version,
+                latestVersionCode = target.code,
+                locale = locale,
+            )
+        }
     val label =
         when (state.stage) {
-            UpdateStage.Ready -> "v${target.version} 已就绪 · 安装"
+            UpdateStage.Ready -> versionLabels.bannerReadyLabel
             UpdateStage.Downloading -> "下载更新中 · ${state.progress}%"
             UpdateStage.Paused -> "更新已暂停 · ${state.progress}%"
-            else -> "新版本 v${target.version} · 更新"
+            else -> versionLabels.bannerAvailableLabel
         }
     Row(
         modifier =
@@ -244,6 +255,19 @@ private fun AppUpdateSheet(
     val browser = LocalUriHandler.current
     val scheme = MaterialTheme.colorScheme
     val target = state.release
+    val locale = LocalHermesLocale.current
+    val versionLabels =
+        remember(target?.version, target?.code, updates.installedVersionCode, locale) {
+            target?.let {
+                resolveUpdateVersionLabels(
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    currentVersionCode = updates.installedVersionCode,
+                    latestVersionName = it.version,
+                    latestVersionCode = it.code,
+                    locale = locale,
+                )
+            }
+        }
     val export = rememberDiagnosticExport(updates = updates)
     var feedback by rememberSaveable { mutableStateOf<CheckStatus?>(null) }
     var installProblem by rememberSaveable(target?.fileId) { mutableStateOf<String?>(null) }
@@ -299,9 +323,9 @@ private fun AppUpdateSheet(
                 Column(Modifier.weight(1f)) {
                     Text("应用更新", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "当前 v${BuildConfig.VERSION_NAME}",
+                        versionLabels?.currentLabel ?: "当前 v${BuildConfig.VERSION_NAME}",
                         color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
                     )
                 }
             }
@@ -337,11 +361,19 @@ private fun AppUpdateSheet(
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
+                            val offerTitle = versionLabels?.offerTitle ?: "新版本 v${target.version}"
                             Text(
-                                "新版本 v${target.version}",
+                                offerTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            versionLabels?.offerDetail?.let { detail ->
+                                Text(
+                                    detail,
+                                    color = scheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                )
+                            }
                         }
                         HermesButton(
                             text = checkLabel,
