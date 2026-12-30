@@ -627,6 +627,19 @@ internal class PhoneEndpoint(
     }
 }
 
+private const val GRANT_TTL_MS = 180_000L
+
+// 7 min: covers upstream 300s approval wait + 90s exec timeout + 30s margin.
+private const val COMPUTER_USE_GRANT_TTL_MS = 420_000L
+
+internal enum class PhoneBridgeDiagnosticEvent {
+    CALL_ID_REPLAY,
+    GRANT_LIMIT_EXCEEDED,
+    GRANT_NOT_FOUND_OR_MISMATCH,
+    GRANT_TTL_REVOKED,
+    GRANT_INVALID_AT_EXEC,
+}
+
 /** One physical socket and one profile. A tool grant covers that tool's setup and exec scripts, never the next call. */
 internal class PhoneBridge(
     private val device: String,
@@ -657,6 +670,7 @@ internal class PhoneBridge(
     private val accountCurrent: (() -> Boolean)? = null,
     private val onComputerTurnEnded: ((String?, PhoneCallScope?, Long) -> Unit)? = null,
     val bridgeId: Long = nextId(),
+    private val onDiagnostic: ((PhoneBridgeDiagnosticEvent) -> Unit)? = null,
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
@@ -715,16 +729,22 @@ internal class PhoneBridge(
         return current() && profileAccess.current && generation.get() == ticket
     }
 
+    private fun recordDiagnostic(event: PhoneBridgeDiagnosticEvent) {
+        onDiagnostic?.invoke(event)
+        runCatching { android.util.Log.d("HermesPhoneBridge", event.name) }
+    }
+
     private inner class Grant(
         val owner: PhoneCallScope,
         val requestId: String,
         val callId: String,
         val tool: String,
         val generation: Long,
+        ttlMs: Long = GRANT_TTL_MS,
     ) {
         val key = UUID.randomUUID().toString()
         private val period = profileAccess
-        val deadline = clock() + 180_000L
+        val deadline = clock() + ttlMs
         lateinit var execution: PhoneExecution
         val executions = ConcurrentHashMap.newKeySet<String>()
 
@@ -843,7 +863,10 @@ internal class PhoneBridge(
             if (method == "device.exec") {
                 val grant =
                     grants[params.optString("grant")]?.takeIf { it.owner == owner && it.generation == ticket }
-                        ?: return error(id, 4403)
+                if (grant == null) {
+                    recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_NOT_FOUND_OR_MISMATCH)
+                    return error(id, 4403)
+                }
                 val execId = (params.opt("exec_id") as? String)?.takeIf { it.length in 1..64 } ?: return error(id, 4403)
                 if ((owner to execId) in cancelled || pending.values.any { it.execution?.id == execId }) return error(id, 4403)
                 Execution(grant, execId)
@@ -1043,9 +1066,24 @@ internal class PhoneBridge(
         val summary = p.opt("summary") as? String ?: throw SecurityException()
         val detail = (p.opt("detail") as? String).orEmpty()
         val denied = JSONObject().put("denied", true).put("reason", "Not authorized on this phone")
-        if (callId.length > 200 || grants.size >= 8) return denied
-        if (callId.isNotBlank() && !started.add(phoneTextDigest("$owner\u0000$callId"))) return denied
-        val grant = Grant(owner, requestId, callId, tool, ticket)
+        if (callId.length > 200) return denied
+        if (grants.size >= 8) {
+            recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_LIMIT_EXCEEDED)
+            return denied
+        }
+        if (callId.isNotBlank() && !started.add(phoneTextDigest("$owner\u0000$callId"))) {
+            recordDiagnostic(PhoneBridgeDiagnosticEvent.CALL_ID_REPLAY)
+            return denied
+        }
+        val grant =
+            Grant(
+                owner = owner,
+                requestId = requestId,
+                callId = callId,
+                tool = tool,
+                generation = ticket,
+                ttlMs = if (tool == "computer_use") COMPUTER_USE_GRANT_TTL_MS else GRANT_TTL_MS,
+            )
         if (tool == "computer_use") {
             if (callId.isBlank()) return denied
             grant.execution = computer?.invoke(owner, detail, grant::valid) ?: return denied
@@ -1091,7 +1129,10 @@ internal class PhoneBridge(
         }
         tasks.launch {
             delay(remaining)
-            grant.revoke()
+            if (grants[grant.key] === grant) {
+                recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_TTL_REVOKED)
+                grant.revoke()
+            }
         }
         return JSONObject().put("grant", grant.key).put("scope", "once").put("expires_in_s", remaining / 1000L)
     }
@@ -1110,13 +1151,20 @@ internal class PhoneBridge(
         if (grant.executions.size >= 128 || !grant.executions.add(id)) throw SecurityException()
         try {
             currentCoroutineContext().ensureActive()
-            if (!grant.valid() || (owner to id) in cancelled) throw SecurityException()
+            val grantValid = grant.valid()
+            if (!grantValid || (owner to id) in cancelled) {
+                if (!grantValid) recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC)
+                throw SecurityException()
+            }
             val end = grant.callId.takeIf(String::isNotBlank)?.let { onPhone(owner, it, grant.tool) }
             var completed = false
             try {
                 val result = grant.execution.execute(command, cwd, input, seconds)
                 currentCoroutineContext().ensureActive()
-                if (!grant.valid()) throw SecurityException()
+                if (!grant.valid()) {
+                    recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC)
+                    throw SecurityException()
+                }
                 completed = true
                 grant.completedSuccessfully.set(true)
                 return result
