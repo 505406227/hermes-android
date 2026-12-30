@@ -42,7 +42,8 @@ internal class PromptNoticeQueue(
 ) {
     private var observed: Set<PrivatePromptNotice>? = null
     private val posted = mutableMapOf<String, PrivatePromptNotice>()
-    private val seen = linkedSetOf<String>()
+    private val baselineOrHandledKeys = linkedSetOf<String>()
+    private val unreadForegroundPending = linkedMapOf<String, PrivatePromptNotice>()
 
     fun refresh(
         now: Set<PrivatePromptNotice>,
@@ -53,19 +54,56 @@ internal class PromptNoticeQueue(
         posted.entries.removeAll { (token, target) ->
             (target !in now).also { if (it) cancel(token) }
         }
-        // Enabling, re-opening or going into the background must not replay old requests.
-        for (item in now) {
-            val first = seen.add(item.requestKey)
-            if (!first || previous == null || !background || item in previous) continue
-            val token = UUID.randomUUID().toString()
-            if (publish(token, item)) posted[token] = item
+        // Any deferred foreground prompt that was read, resolved, expired, or replaced
+        // moves to baselineOrHandledKeys and must never replay later.
+        val pendingIterator = unreadForegroundPending.iterator()
+        while (pendingIterator.hasNext()) {
+            val (key, pendingItem) = pendingIterator.next()
+            if (pendingItem !in now || pendingItem.route?.current == false) {
+                pendingIterator.remove()
+                baselineOrHandledKeys.add(key)
+            }
+        }
+        // Baseline snapshots never notify. New unread same-turn foreground prompts wait
+        // in unreadForegroundPending and notify at most once on transition to background.
+        if (previous == null) {
+            for (item in now) baselineOrHandledKeys.add(item.requestKey)
+        } else {
+            for (item in now) {
+                val key = item.requestKey
+                if (key in baselineOrHandledKeys) continue
+                val pendingItem = unreadForegroundPending[key]
+                if (pendingItem != null) {
+                    if (pendingItem != item) {
+                        unreadForegroundPending.remove(key)
+                        baselineOrHandledKeys.add(key)
+                    } else if (background) {
+                        unreadForegroundPending.remove(key)
+                        baselineOrHandledKeys.add(key)
+                        val token = UUID.randomUUID().toString()
+                        if (publish(token, item)) posted[token] = item
+                    }
+                    continue
+                }
+                if (item in previous) {
+                    baselineOrHandledKeys.add(key)
+                    continue
+                }
+                if (!background) {
+                    unreadForegroundPending[key] = item
+                } else {
+                    baselineOrHandledKeys.add(key)
+                    val token = UUID.randomUUID().toString()
+                    if (publish(token, item)) posted[token] = item
+                }
+            }
         }
         // Bound the inactive history. Reconnecting, reading or regaining a grant must not
         // turn a recently observed question into a new prompt.
-        if (seen.size > 1024) {
+        if (baselineOrHandledKeys.size > 1024) {
             val current = now.mapTo(mutableSetOf()) { it.requestKey }
-            val iterator = seen.iterator()
-            while (seen.size > 1024 && iterator.hasNext()) {
+            val iterator = baselineOrHandledKeys.iterator()
+            while (baselineOrHandledKeys.size > 1024 && iterator.hasNext()) {
                 if (iterator.next() !in current) iterator.remove()
             }
         }
@@ -83,7 +121,8 @@ internal class PromptNoticeQueue(
     fun clear() {
         posted.keys.forEach(cancel)
         posted.clear()
-        seen.clear()
+        baselineOrHandledKeys.clear()
+        unreadForegroundPending.clear()
         observed = null
     }
 }

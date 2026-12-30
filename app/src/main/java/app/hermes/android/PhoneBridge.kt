@@ -631,6 +631,18 @@ private const val GRANT_TTL_MS = 180_000L
 
 // 7 min: covers upstream 300s approval wait + 90s exec timeout + 30s margin.
 private const val COMPUTER_USE_GRANT_TTL_MS = 420_000L
+private const val AUTHORIZE_WAIT_TIMEOUT_MS = 120_000L
+private const val MAX_REVOKED_REASONS = 256
+
+private const val OUTCOME_EXPLICIT_DENIED_CODE = "not_allowed"
+private const val OUTCOME_EXPLICIT_DENIED_REASON = "Not authorized on this phone"
+private const val OUTCOME_EXPIRED_CODE = "expired"
+private const val OUTCOME_APPROVAL_TIMEOUT_REASON = "Approval timed out before execution"
+private const val OUTCOME_GRANT_EXPIRED_REASON = "Phone approval expired before execution"
+private const val OUTCOME_INVALID_CODE = "invalid_or_unavailable"
+private const val OUTCOME_INVALID_REASON = "Phone approval is invalid or unavailable"
+private const val OUTCOME_UNKNOWN_CODE = "outcome_unknown"
+private const val OUTCOME_UNKNOWN_REASON = "outcome_unknown: execution started before interruption or invalidation"
 
 internal enum class PhoneBridgeDiagnosticEvent {
     CALL_ID_REPLAY,
@@ -638,6 +650,7 @@ internal enum class PhoneBridgeDiagnosticEvent {
     GRANT_NOT_FOUND_OR_MISMATCH,
     GRANT_TTL_REVOKED,
     GRANT_INVALID_AT_EXEC,
+    OUTCOME_UNKNOWN,
 }
 
 /** One physical socket and one profile. A tool grant covers that tool's setup and exec scripts, never the next call. */
@@ -680,6 +693,41 @@ internal class PhoneBridge(
     private val seen = ConcurrentHashMap.newKeySet<String>()
     private val started = ConcurrentHashMap.newKeySet<String>()
     private val generation = AtomicLong()
+
+    private enum class RevokeReason {
+        EXPIRED,
+        INVALID_OR_UNAVAILABLE,
+    }
+
+    private class RevokedGrant(
+        val owner: PhoneCallScope,
+        val reason: RevokeReason,
+    )
+
+    private class PhoneBridgeOutcomeException(
+        val outcomeCode: String,
+        override val message: String,
+    ) : RuntimeException(message)
+
+    private val revokedReasons =
+        object : LinkedHashMap<String, RevokedGrant>(MAX_REVOKED_REASONS + 1, 0.75f, false) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RevokedGrant>?): Boolean = size > MAX_REVOKED_REASONS
+        }
+
+    private fun rememberRevokedReason(
+        grantKey: String,
+        owner: PhoneCallScope,
+        reason: RevokeReason,
+    ) {
+        synchronized(revokedReasons) {
+            revokedReasons[grantKey] = RevokedGrant(owner, reason)
+        }
+    }
+
+    private fun lookupRevokedReason(grantKey: String): RevokedGrant? =
+        synchronized(revokedReasons) {
+            revokedReasons[grantKey]
+        }
 
     private class Pending(
         val session: String,
@@ -765,8 +813,18 @@ internal class PhoneBridge(
                 protocol.connections &&
                 protocol.allowlist
 
-        fun revoke(except: Job? = null) {
+        fun revoke(
+            except: Job? = null,
+            reason: RevokeReason = RevokeReason.INVALID_OR_UNAVAILABLE,
+        ) {
             if (!grants.remove(key, this)) return
+            val effectiveReason =
+                if (reason == RevokeReason.EXPIRED || clock() >= deadline) {
+                    RevokeReason.EXPIRED
+                } else {
+                    reason
+                }
+            rememberRevokedReason(key, owner, effectiveReason)
             val lease = fileLease
             fileLease = null
             if (lease != null) {
@@ -845,47 +903,69 @@ internal class PhoneBridge(
         val method = frame.opt("method") as? String ?: return
         val params = frame.optJSONObject("params")
         if (params == null || params.opt("device_id") != device) return error(id, 4404)
-        val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
-        if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
-        if (!deviceBridgeEnabled) return error(id, 4403)
-        if (pending.size >= 24 && method !in setOf("device.cancel", "device.release")) return error(id, 4403)
+        val sid =
+            (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() }
+                ?: return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+        if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+        if (!deviceBridgeEnabled) return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+        if (pending.size >= 24 && method !in setOf("device.cancel", "device.release")) {
+            return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+        }
         val ticket = generation.get()
         if (!phoneLock.unlocked()) {
             locked()
-            return error(id, 4403)
+            return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
         }
         // Capture the authenticated turn at receipt. A delayed worker must never
         // join a replacement turn merely because the session id stayed the same.
-        val owner = scope(sid) ?: return error(id, 4403)
-        if (!protocol.addressedTo(profile, params.opt("profile"))) return error(id, 4403)
+        val owner = scope(sid) ?: return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+        if (!protocol.addressedTo(profile, params.opt("profile"))) {
+            return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+        }
         val control = control(method, owner, params)
         val execution =
             if (method == "device.exec") {
+                val grantKey = params.optString("grant")
                 val grant =
-                    grants[params.optString("grant")]?.takeIf { it.owner == owner && it.generation == ticket }
+                    grants[grantKey]?.takeIf { it.owner == owner && it.generation == ticket }
                 if (grant == null) {
                     recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_NOT_FOUND_OR_MISMATCH)
-                    return error(id, 4403)
+                    val revoked =
+                        if (grants.containsKey(grantKey)) {
+                            null
+                        } else {
+                            lookupRevokedReason(grantKey)?.takeIf { it.owner == owner }
+                        }
+                    return if (revoked?.reason == RevokeReason.EXPIRED) {
+                        error(id, 4403, OUTCOME_GRANT_EXPIRED_REASON, OUTCOME_EXPIRED_CODE)
+                    } else {
+                        error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+                    }
                 }
-                val execId = (params.opt("exec_id") as? String)?.takeIf { it.length in 1..64 } ?: return error(id, 4403)
-                if ((owner to execId) in cancelled || pending.values.any { it.execution?.id == execId }) return error(id, 4403)
+                val execId =
+                    (params.opt("exec_id") as? String)?.takeIf { it.length in 1..64 }
+                        ?: return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+                if ((owner to execId) in cancelled || pending.values.any { it.execution?.id == execId }) {
+                    return error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+                }
                 Execution(grant, execId)
             } else {
                 null
             }
         val entered = AtomicBoolean()
+        val enteredExec = AtomicBoolean(false)
         val job =
             tasks.launch(start = CoroutineStart.LAZY) {
                 entered.set(true)
                 try {
                     if (scope(sid) != owner || !protocol.accepts(profile, params.opt("profile")) || !live(ticket)) {
-                        error(id, 4403)
+                        error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
                         return@launch
                     }
                     val result =
                         when {
                             control != null -> control
-                            execution != null -> execute(execution, params)
+                            execution != null -> execute(execution, params, enteredExec)
                             method == "device.authorize" -> authorize(id, owner, params, ticket)
                             else -> return@launch error(id, -32601)
                         }
@@ -906,9 +986,26 @@ internal class PhoneBridge(
                         send(envelope(id).put("result", result))
                     }
                 } catch (_: CancellationException) {
-                    if (supervisor.isActive) error(id, 4403)
+                    if (enteredExec.get()) {
+                        recordDiagnostic(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN)
+                        if (supervisor.isActive) error(id, 4403, OUTCOME_UNKNOWN_REASON, OUTCOME_UNKNOWN_CODE)
+                    } else if (supervisor.isActive) {
+                        error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+                    }
+                } catch (outcome: PhoneBridgeOutcomeException) {
+                    if (enteredExec.get()) {
+                        recordDiagnostic(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN)
+                        error(id, 4403, OUTCOME_UNKNOWN_REASON, OUTCOME_UNKNOWN_CODE)
+                    } else {
+                        error(id, 4403, outcome.message, outcome.outcomeCode)
+                    }
                 } catch (_: SecurityException) {
-                    error(id, 4403)
+                    if (enteredExec.get()) {
+                        recordDiagnostic(PhoneBridgeDiagnosticEvent.OUTCOME_UNKNOWN)
+                        error(id, 4403, OUTCOME_UNKNOWN_REASON, OUTCOME_UNKNOWN_CODE)
+                    } else {
+                        error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
+                    }
                 } catch (problem: FolderProblem) {
                     error(id, 4500, problem.reason)
                 } catch (_: Exception) {
@@ -918,7 +1015,7 @@ internal class PhoneBridge(
         pending[id] = Pending(sid, job, ticket, execution)
         job.invokeOnCompletion {
             pending.remove(id)
-            if (!entered.get() && supervisor.isActive) error(id, 4403)
+            if (!entered.get() && supervisor.isActive) error(id, 4403, OUTCOME_INVALID_REASON, OUTCOME_INVALID_CODE)
         }
         job.start()
     }
@@ -1055,6 +1152,11 @@ internal class PhoneBridge(
         send(envelope(id).put("result", JSONObject().put("ok", true).put("value", body)))
     }
 
+    private fun authorizeDenied(
+        code: String,
+        reason: String,
+    ): JSONObject = JSONObject().put("denied", true).put("code", code).put("reason", reason)
+
     private suspend fun authorize(
         requestId: String,
         owner: PhoneCallScope,
@@ -1065,15 +1167,18 @@ internal class PhoneBridge(
         val callId = (p.opt("tool_call_id") as? String).orEmpty()
         val summary = p.opt("summary") as? String ?: throw SecurityException()
         val detail = (p.opt("detail") as? String).orEmpty()
-        val denied = JSONObject().put("denied", true).put("reason", "Not authorized on this phone")
-        if (callId.length > 200) return denied
+        val denied = authorizeDenied(OUTCOME_EXPLICIT_DENIED_CODE, OUTCOME_EXPLICIT_DENIED_REASON)
+        val invalid = authorizeDenied(OUTCOME_INVALID_CODE, OUTCOME_INVALID_REASON)
+        val approvalTimedOut = authorizeDenied(OUTCOME_EXPIRED_CODE, OUTCOME_APPROVAL_TIMEOUT_REASON)
+        val expiredGrant = authorizeDenied(OUTCOME_EXPIRED_CODE, OUTCOME_GRANT_EXPIRED_REASON)
+        if (callId.length > 200) return invalid
         if (grants.size >= 8) {
             recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_LIMIT_EXCEEDED)
-            return denied
+            return invalid
         }
         if (callId.isNotBlank() && !started.add(phoneTextDigest("$owner\u0000$callId"))) {
             recordDiagnostic(PhoneBridgeDiagnosticEvent.CALL_ID_REPLAY)
-            return denied
+            return invalid
         }
         val grant =
             Grant(
@@ -1085,17 +1190,21 @@ internal class PhoneBridge(
                 ttlMs = if (tool == "computer_use") COMPUTER_USE_GRANT_TTL_MS else GRANT_TTL_MS,
             )
         if (tool == "computer_use") {
-            if (callId.isBlank()) return denied
+            if (callId.isBlank()) return invalid
             grant.execution = computer?.invoke(owner, detail, grant::valid) ?: return denied
         } else {
             val request = PhoneFileRequest.parse(tool, summary, detail, canWrite) ?: return denied
             if (authorizeLease != null) {
+                var leaseCallFinished = false
                 val lease =
-                    withTimeoutOrNull(120_000L) {
-                        authorizeLease.invoke(owner, requestId, request, grant.deadline) {
-                            grant.revoke()
-                        }
-                    } ?: return denied
+                    withTimeoutOrNull(AUTHORIZE_WAIT_TIMEOUT_MS) {
+                        authorizeLease
+                            .invoke(owner, requestId, request, grant.deadline) {
+                                grant.revoke()
+                            }.also { leaseCallFinished = true }
+                    }
+                if (!leaseCallFinished) return approvalTimedOut
+                if (lease == null) return invalid
                 if (!lease.allowed) return denied
                 grant.fileLease = lease
                 if (currentCoroutineContext()[Job]?.isActive != true ||
@@ -1104,14 +1213,22 @@ internal class PhoneBridge(
                     clock() >= grant.deadline ||
                     !lease.isStillValid()
                 ) {
+                    val expired = clock() >= grant.deadline
                     grant.fileLease = null
                     PhonePermissions.completeExecution(lease.requestId, succeeded = false, error = "文件授权窗口已失效")
-                    return denied
+                    return if (expired) expiredGrant else invalid
                 }
             } else {
-                if (withTimeoutOrNull(120_000L) { approve(request, grant.deadline) } != true) return denied
+                var approveFinished = false
+                val approved =
+                    withTimeoutOrNull(AUTHORIZE_WAIT_TIMEOUT_MS) {
+                        approve(request, grant.deadline).also { approveFinished = true }
+                    }
+                if (!approveFinished) return approvalTimedOut
+                if (approved != true) return denied
                 currentCoroutineContext().ensureActive()
-                if (!live(ticket) || scope(owner.session) != owner || clock() >= grant.deadline) return denied
+                if (!live(ticket) || scope(owner.session) != owner) return invalid
+                if (clock() >= grant.deadline) return expiredGrant
             }
             grant.execution =
                 createExecution?.invoke(owner, request, grant.deadline, grant::valid) { grant.revoke() }
@@ -1119,19 +1236,20 @@ internal class PhoneBridge(
         }
         grants[grant.key] = grant
         if (currentCoroutineContext()[Job]?.isActive != true || !grant.valid()) {
-            grant.revoke()
-            return denied
+            val expired = clock() >= grant.deadline
+            grant.revoke(reason = if (expired) RevokeReason.EXPIRED else RevokeReason.INVALID_OR_UNAVAILABLE)
+            return if (expired) expiredGrant else invalid
         }
         val remaining = grant.deadline - clock()
         if (remaining < 1000L) {
-            grant.revoke()
-            return denied
+            grant.revoke(reason = RevokeReason.EXPIRED)
+            return expiredGrant
         }
         tasks.launch {
             delay(remaining)
             if (grants[grant.key] === grant) {
                 recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_TTL_REVOKED)
-                grant.revoke()
+                grant.revoke(reason = RevokeReason.EXPIRED)
             }
         }
         return JSONObject().put("grant", grant.key).put("scope", "once").put("expires_in_s", remaining / 1000L)
@@ -1140,6 +1258,7 @@ internal class PhoneBridge(
     private suspend fun execute(
         operation: Execution,
         p: JSONObject,
+        enteredExec: AtomicBoolean,
     ): JSONObject {
         val grant = operation.grant
         val owner = grant.owner
@@ -1153,12 +1272,18 @@ internal class PhoneBridge(
             currentCoroutineContext().ensureActive()
             val grantValid = grant.valid()
             if (!grantValid || (owner to id) in cancelled) {
-                if (!grantValid) recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC)
-                throw SecurityException()
+                if (!grantValid) {
+                    recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC)
+                    if (clock() >= grant.deadline) {
+                        throw PhoneBridgeOutcomeException(OUTCOME_EXPIRED_CODE, OUTCOME_GRANT_EXPIRED_REASON)
+                    }
+                }
+                throw PhoneBridgeOutcomeException(OUTCOME_INVALID_CODE, OUTCOME_INVALID_REASON)
             }
             val end = grant.callId.takeIf(String::isNotBlank)?.let { onPhone(owner, it, grant.tool) }
             var completed = false
             try {
+                enteredExec.set(true)
                 val result = grant.execution.execute(command, cwd, input, seconds)
                 currentCoroutineContext().ensureActive()
                 if (!grant.valid()) {
@@ -1173,7 +1298,11 @@ internal class PhoneBridge(
             }
         } catch (e: Throwable) {
             grant.completedSuccessfully.set(false)
-            grant.revoke(currentCoroutineContext()[Job])
+            val expired = !enteredExec.get() && clock() >= grant.deadline
+            grant.revoke(
+                currentCoroutineContext()[Job],
+                if (expired) RevokeReason.EXPIRED else RevokeReason.INVALID_OR_UNAVAILABLE,
+            )
             throw e
         }
     }
@@ -1182,6 +1311,7 @@ internal class PhoneBridge(
         id: String,
         code: Int,
         why: String? = null,
+        outcomeCode: String? = null,
     ) {
         val message =
             why ?: when (code) {
@@ -1190,7 +1320,11 @@ internal class PhoneBridge(
                 -32601 -> "Method not found"
                 else -> "Could not complete the operation in the phone folder"
             }
-        send(envelope(id).put("error", JSONObject().put("code", code).put("message", message)))
+        val err = JSONObject().put("code", code).put("message", message)
+        if (outcomeCode != null) {
+            err.put("data", JSONObject().put("code", outcomeCode).put("reason", message))
+        }
+        send(envelope(id).put("error", err))
     }
 
     private fun envelope(id: String) = JSONObject().put("jsonrpc", "2.0").put("id", id)
