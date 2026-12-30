@@ -187,7 +187,9 @@ internal class DashboardSessions(
     private val createApi: (Context, HttpUrl) -> Api = ::Api,
     elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    private val discoveryTransportProvider: () -> OkHttpClient = { discoveryTransport ?: Api.defaultBaseTransport }
+    private val discoveryTransportProvider: (HttpUrl) -> OkHttpClient = { origin ->
+        discoveryTransport ?: DebugLoopbackTransport.configure(context, origin, Api.defaultBaseTransport)
+    }
     private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)
     private var loginRequests = LoginRequests(discoveryTransportProvider)

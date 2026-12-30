@@ -5,8 +5,13 @@ import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.gateway.Provider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +19,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 
 class ActivationStateTest {
     @Test
@@ -358,4 +364,52 @@ class ActivationStateTest {
         assertEquals(null, fallback.health)
         assertEquals("Check failed", fallback.connectionStatus(HermesLocale.EN).text)
     }
+
+    @Test
+    fun discoverPassesExactOriginToPerOriginTransportFactory() =
+        runTest {
+            val loopback = InetAddress.getByName("127.0.0.1")
+            val cert =
+                HeldCertificate
+                    .Builder()
+                    .addSubjectAlternativeName("127.0.0.1")
+                    .build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val trustedClient =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .build()
+            val untrustedClient = OkHttpClient()
+            val seenOrigins = mutableListOf<HttpUrl>()
+            MockWebServer().use { mockServer ->
+                mockServer.useHttps(serverKeys.sslSocketFactory(), false)
+                val body = """{"providers":[{"name":"local","display_name":"Local","supports_password":true}]}"""
+                mockServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(body),
+                )
+                mockServer.start(loopback, 0)
+                val target = DashboardServer("https://127.0.0.1:${mockServer.port}/".toHttpUrl())
+                val login =
+                    LoginRequests(
+                        transportForOrigin = { origin ->
+                            seenOrigins.add(origin)
+                            if (origin == target.origin) trustedClient else untrustedClient
+                        },
+                        services = ServiceAvailability(routes = MutableStateFlow(NetworkEnvironment(RouteKind.NONE))),
+                    )
+                try {
+                    val providers = login.discover(target)
+                    assertEquals(listOf(target.origin), seenOrigins)
+                    assertEquals(listOf(DashboardAuthProviderOption("local", "Local", true)), providers)
+                    assertEquals("/api/auth/providers", mockServer.takeRequest().path)
+                } finally {
+                    login.close()
+                }
+            }
+        }
 }
