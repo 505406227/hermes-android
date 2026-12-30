@@ -737,6 +737,27 @@ internal enum class AppStringKey(
     UPDATE_REVISION_DETAIL("parity_update_revision_detail", R.string.parity_update_revision_detail),
     UPDATE_BANNER_REVISION("parity_update_banner_revision", R.string.parity_update_banner_revision),
     UPDATE_BANNER_REVISION_READY("parity_update_banner_revision_ready", R.string.parity_update_banner_revision_ready),
+
+    // Phone-control pause & resume banner
+    PHONE_CONTROL_PAUSED_BANNER("parity_phone_control_paused_banner", R.string.parity_phone_control_paused_banner),
+    PHONE_CONTROL_RESUME("parity_phone_control_resume", R.string.parity_phone_control_resume),
+    PHONE_CONTROL_STOP("parity_phone_control_stop", R.string.parity_phone_control_stop),
+    PHONE_CONTROL_PAUSE_REASON_MANUAL(
+        "parity_phone_control_pause_reason_manual",
+        R.string.parity_phone_control_pause_reason_manual,
+    ),
+    PHONE_CONTROL_PAUSE_REASON_USER_TOUCH(
+        "parity_phone_control_pause_reason_user_touch",
+        R.string.parity_phone_control_pause_reason_user_touch,
+    ),
+    PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION(
+        "parity_phone_control_pause_reason_user_interaction",
+        R.string.parity_phone_control_pause_reason_user_interaction,
+    ),
+    PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED(
+        "parity_phone_control_pause_reason_gesture_cancelled",
+        R.string.parity_phone_control_pause_reason_gesture_cancelled,
+    ),
 }
 
 internal object AppStrings {
@@ -1447,6 +1468,14 @@ internal object AppStrings {
             AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · 构建 %2\$d → %3\$d",
             AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · 更新",
             AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s已就绪 · 安装",
+            // Phone-control pause & resume banner
+            AppStringKey.PHONE_CONTROL_PAUSED_BANNER to "手机操作已暂停 · %1\$s",
+            AppStringKey.PHONE_CONTROL_RESUME to "继续操作",
+            AppStringKey.PHONE_CONTROL_STOP to "停止",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_MANUAL to "已手动暂停",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_TOUCH to "检测到你的触碰",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION to "检测到你的操作",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED to "手势已被打断",
         )
 
     private val enCatalog: Map<AppStringKey, String> =
@@ -2171,6 +2200,14 @@ internal object AppStrings {
             AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · Build %2\$d → %3\$d",
             AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · Update",
             AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s ready · Install",
+            // Phone-control pause & resume banner
+            AppStringKey.PHONE_CONTROL_PAUSED_BANNER to "Phone control paused · %1\$s",
+            AppStringKey.PHONE_CONTROL_RESUME to "Resume",
+            AppStringKey.PHONE_CONTROL_STOP to "Stop",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_MANUAL to "Paused manually",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_TOUCH to "Touch detected",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION to "Interaction detected",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED to "Gesture interrupted",
         )
 
     private val arCatalog: Map<AppStringKey, String> =
@@ -2895,6 +2932,14 @@ internal object AppStrings {
             AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · البناء \u2066%2\$d → %3\$d\u2069",
             AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · تحديث",
             AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s جاهزة · تثبيت",
+            // Phone-control pause & resume banner
+            AppStringKey.PHONE_CONTROL_PAUSED_BANNER to "تم إيقاف التحكم بالهاتف مؤقتًا · %1\$s",
+            AppStringKey.PHONE_CONTROL_RESUME to "متابعة",
+            AppStringKey.PHONE_CONTROL_STOP to "إيقاف",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_MANUAL to "تم الإيقاف يدويًا",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_TOUCH to "تم اكتشاف لمسك",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION to "تم اكتشاف تفاعلك",
+            AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED to "تمت مقاطعة الإيماءة",
         )
 
     private val extraCoreOverrides: Map<HermesLocale, Lazy<Map<AppStringKey, String>>> =

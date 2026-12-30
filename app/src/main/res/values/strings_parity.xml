@@ -730,4 +730,12 @@
     <string name="parity_update_revision_detail">%1$s · 构建 %2$d → %3$d</string>
     <string name="parity_update_banner_revision">%1$s · 更新</string>
     <string name="parity_update_banner_revision_ready">%1$s已就绪 · 安装</string>
+    <!-- Phone-control pause & resume banner -->
+    <string name="parity_phone_control_paused_banner">手机操作已暂停 · %1$s</string>
+    <string name="parity_phone_control_resume">继续操作</string>
+    <string name="parity_phone_control_stop">停止</string>
+    <string name="parity_phone_control_pause_reason_manual">已手动暂停</string>
+    <string name="parity_phone_control_pause_reason_user_touch">检测到你的触碰</string>
+    <string name="parity_phone_control_pause_reason_user_interaction">检测到你的操作</string>
+    <string name="parity_phone_control_pause_reason_gesture_cancelled">手势已被打断</string>
 </resources>

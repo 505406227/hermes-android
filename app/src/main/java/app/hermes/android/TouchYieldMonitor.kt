@@ -17,11 +17,15 @@ import org.json.JSONObject
 internal enum class GuidePauseReason(
     val wireName: String,
     val label: String,
+    val labelStringKey: AppStringKey,
 ) {
-    Manual("manual", "已手动暂停"),
-    UserTouch("user_touch", "检测到你的触碰"),
-    UserInteraction("user_interaction", "检测到你的操作"),
-    GestureCancelled("gesture_cancelled", "手势已被打断"),
+    Manual("manual", "已手动暂停", AppStringKey.PHONE_CONTROL_PAUSE_REASON_MANUAL),
+    UserTouch("user_touch", "检测到你的触碰", AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_TOUCH),
+    UserInteraction("user_interaction", "检测到你的操作", AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION),
+    GestureCancelled("gesture_cancelled", "手势已被打断", AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED),
+    ;
+
+    fun localizedLabel(locale: HermesLocale): String = AppStrings.resolve(locale, labelStringKey)
 }
 
 internal enum class ScreenActionKind(

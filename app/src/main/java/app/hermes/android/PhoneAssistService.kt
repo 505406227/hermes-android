@@ -124,6 +124,26 @@ class PhoneAssistService : AccessibilityService() {
         internal var activeRevision by mutableIntStateOf(0)
             private set
 
+        private val inAppPromptGuard = InAppPromptGuard()
+
+        internal val inAppPromptActive: Boolean
+            get() = inAppPromptGuard.isActive
+
+        internal fun enterInAppPromptInteraction(): AutoCloseable =
+            inAppPromptGuard.enter(
+                onEntered = { runOnMain { active?.syncTouchYieldMonitoring() } },
+                onExited = {
+                    runOnMain {
+                        active?.noteInAppPromptClosed()
+                        active?.syncTouchYieldMonitoring()
+                    }
+                },
+            )
+
+        internal fun resetInAppPromptGuardForTest() {
+            inAppPromptGuard.resetForTest()
+        }
+
         internal fun bumpActiveRevision() {
             runOnMain { activeRevision++ }
         }
@@ -383,10 +403,15 @@ class PhoneAssistService : AccessibilityService() {
     private var task by mutableStateOf<Task?>(null)
     internal val guiding: Boolean get() = task?.grant != null
     internal val activeGuideSource: GuideSource? get() = task?.client?.source
+    internal val activeGuideGrant: GuideGrant? get() = task?.grant
+    internal val activeGuideAccountIdentity: String? get() = task?.owner?.storage?.identity
+    internal val activeGuideProfile: String? get() = task?.client?.source?.profile
+    internal val activeGuideUnlocked: Boolean get() = unlocked()
     internal var guidePaused by mutableStateOf(false)
         private set
     internal var guidePauseReason by mutableStateOf<GuidePauseReason?>(null)
         private set
+    private var lastTouchYieldState = TouchYieldState()
     internal val touchYield =
         TouchYieldController(ScreenActionLedger(clockMs = SystemClock::uptimeMillis)) { state ->
             onTouchYieldStateChanged(state)
@@ -661,10 +686,21 @@ class PhoneAssistService : AccessibilityService() {
         return client.resumeFromUser()
     }
 
+    private fun noteInAppPromptClosed() {
+        resumeClickGraceUntilMs = maxOf(resumeClickGraceUntilMs, SystemClock.uptimeMillis() + RESUME_UI_CLICK_GRACE_MS)
+    }
+
+    internal fun syncTouchYieldMonitoring() {
+        touchYieldSentinel.setMonitoringEnabled(
+            lastTouchYieldState.monitorEnabled && active === this && task?.client != null && !inAppPromptActive,
+        )
+    }
+
     private fun onTouchYieldStateChanged(state: TouchYieldState) {
+        lastTouchYieldState = state
         guidePaused = state.paused
         guidePauseReason = state.pauseReason
-        val enabled = state.monitorEnabled && active === this && task?.client != null
+        val enabled = state.monitorEnabled && active === this && task?.client != null && !inAppPromptActive
         touchYieldSentinel.setMonitoringEnabled(enabled)
         task?.client?.onTouchYieldStateChanged(state)
     }
@@ -682,6 +718,7 @@ class PhoneAssistService : AccessibilityService() {
         val ended = task
         task = null
         resumeClickGraceUntilMs = 0L
+        lastTouchYieldState = TouchYieldState()
         touchYield.onSessionStopped()
         touchYieldSentinel.setMonitoringEnabled(false)
         if (markAutonomousStopped && ended?.autonomous == true && ended.autonomousStopKey != null) {
@@ -844,6 +881,7 @@ class PhoneAssistService : AccessibilityService() {
         if (current.client == null || guidePaused || !touchYield.isMonitorEnabled) return
         val kind = semanticInteractionKindForEvent(type) ?: return
         val eventPkg = event.packageName?.toString()
+        if (inAppPromptActive && eventPkg == packageName) return
         if (kind == SemanticInteractionKind.Click && shouldIgnoreResumeUiClick(eventPkg)) return
         touchYield.onSemanticInteraction(kind, eventPkg, event.extractTouchYieldBounds())
     }

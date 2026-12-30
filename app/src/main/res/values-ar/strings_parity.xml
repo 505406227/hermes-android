@@ -730,4 +730,12 @@
     <string name="parity_update_revision_detail">%1$s · البناء &#x2066;%2$d → %3$d&#x2069;</string>
     <string name="parity_update_banner_revision">%1$s · تحديث</string>
     <string name="parity_update_banner_revision_ready">%1$s جاهزة · تثبيت</string>
+    <!-- Phone-control pause & resume banner -->
+    <string name="parity_phone_control_paused_banner">تم إيقاف التحكم بالهاتف مؤقتًا · %1$s</string>
+    <string name="parity_phone_control_resume">متابعة</string>
+    <string name="parity_phone_control_stop">إيقاف</string>
+    <string name="parity_phone_control_pause_reason_manual">تم الإيقاف يدويًا</string>
+    <string name="parity_phone_control_pause_reason_user_touch">تم اكتشاف لمسك</string>
+    <string name="parity_phone_control_pause_reason_user_interaction">تم اكتشاف تفاعلك</string>
+    <string name="parity_phone_control_pause_reason_gesture_cancelled">تمت مقاطعة الإيماءة</string>
 </resources>
