@@ -731,7 +731,7 @@ internal class PhoneBridge(
 
     private fun recordDiagnostic(event: PhoneBridgeDiagnosticEvent) {
         onDiagnostic?.invoke(event)
-        runCatching { android.util.Log.d("HermesPhoneBridge", event.name) }
+        runCatching { android.util.Log.d("HermesPhoneBridge", event.name) }.let { Unit }
     }
 
     private inner class Grant(
