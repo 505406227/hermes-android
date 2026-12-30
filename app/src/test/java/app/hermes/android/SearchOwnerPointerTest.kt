@@ -73,40 +73,76 @@ class SearchOwnerPointerTest {
         override fun edit(): SharedPreferences.Editor =
             object : SharedPreferences.Editor {
                 private val pending = linkedMapOf<String, Any?>()
-                private val removals = mutableSetOf<String>()
+                private val removals = linkedSetOf<String>()
                 private var cleared = false
 
                 override fun putString(
                     key: String?,
                     value: String?,
-                ) = apply { if (key != null) pending[key] = value }
+                ) = apply {
+                    if (key != null) {
+                        removals -= key
+                        pending[key] = value
+                    }
+                }
 
                 override fun putStringSet(
                     key: String?,
                     values: MutableSet<String>?,
-                ) = apply { if (key != null) pending[key] = values?.toSet() }
+                ) = apply {
+                    if (key != null) {
+                        removals -= key
+                        pending[key] = values?.toSet()
+                    }
+                }
 
                 override fun putInt(
                     key: String?,
                     value: Int,
-                ) = apply { if (key != null) pending[key] = value }
+                ) = apply {
+                    if (key != null) {
+                        removals -= key
+                        pending[key] = value
+                    }
+                }
 
                 override fun putLong(
                     key: String?,
                     value: Long,
-                ) = apply { if (key != null) pending[key] = value }
+                ) = apply {
+                    if (key != null) {
+                        removals -= key
+                        pending[key] = value
+                    }
+                }
 
                 override fun putFloat(
                     key: String?,
                     value: Float,
-                ) = apply { if (key != null) pending[key] = value }
+                ) = apply {
+                    if (key != null) {
+                        removals -= key
+                        pending[key] = value
+                    }
+                }
 
                 override fun putBoolean(
                     key: String?,
                     value: Boolean,
-                ) = apply { if (key != null) pending[key] = value }
+                ) = apply {
+                    if (key != null) {
+                        removals -= key
+                        pending[key] = value
+                    }
+                }
 
-                override fun remove(key: String?) = apply { if (key != null) removals += key }
+                override fun remove(key: String?) =
+                    apply {
+                        if (key != null) {
+                            pending.remove(key)
+                            removals += key
+                        }
+                    }
 
                 override fun clear() = apply { cleared = true }
 
@@ -519,5 +555,251 @@ class SearchOwnerPointerTest {
         assertNull(prefs.getStringSet(KEY_CLEARED_OWNERS, null))
         assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
         assertFalse(pointer.ensurePersisted(failedNext))
+    }
+
+    @Test
+    fun failedClearBlocksPendingCheckAndCleanupFromDeletingLiveOwner() {
+        val prefs = FakeSearchPrefs()
+        val lock = Any()
+        val ownerA = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = lock,
+                onRevisionBump = {},
+                generateOwner = sequenceGenerator(failedNext),
+            )
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        assertEquals(failedNext, prefs.getString(KEY_OWNER, null))
+        assertEquals(setOf(ownerA), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+
+        // Path 1A: neither pending inspection nor cleanup may delete ownerA or commit failedNext.
+        assertFalse(pointer.hasPendingClearedOwners())
+        val deletedCalls = mutableListOf<String>()
+        val deleted =
+            cleanupClearedSearchDatabases(
+                prefs = prefs,
+                lock = lock,
+                hasDatabaseFiles = { true },
+                deleteDatabase = { retired ->
+                    deletedCalls += retired
+                    true
+                },
+                ownerPointer = pointer,
+            )
+        assertTrue(deleted.isEmpty())
+        assertTrue(deletedCalls.isEmpty())
+        assertEquals(1, prefs.commitCount)
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+    }
+
+    @Test
+    fun concurrentFailedClearDuringCleanupSkipsCommitAndPreservesDurableOwner() {
+        val prefs = FakeSearchPrefs()
+        val lock = Any()
+        val ownerA = UUID.randomUUID().toString()
+        val oldOwner = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        val retryNext = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        prefs.seedCommitted(KEY_CLEARED_OWNERS, setOf(oldOwner))
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = lock,
+                onRevisionBump = {},
+                generateOwner = sequenceGenerator(failedNext, retryNext),
+            )
+        assertTrue(pointer.hasPendingClearedOwners())
+
+        // Path 1B: clear(ownerA) fails while cleanup is deleting oldOwner outside lock.
+        val deletedCalls = mutableListOf<String>()
+        var oldOwnerDeleted = false
+        val firstCleanup =
+            cleanupClearedSearchDatabases(
+                prefs = prefs,
+                lock = lock,
+                hasDatabaseFiles = { id -> id == oldOwner && !oldOwnerDeleted || id == ownerA },
+                deleteDatabase = { retired ->
+                    deletedCalls += retired
+                    assertEquals(oldOwner, retired)
+                    oldOwnerDeleted = true
+                    prefs.failNextCommit = true
+                    assertFalse(pointer.clear(ownerA))
+                    true
+                },
+                ownerPointer = pointer,
+            )
+        assertTrue(firstCleanup.isEmpty())
+        assertEquals(listOf(oldOwner), deletedCalls)
+        assertEquals(1, prefs.commitCount)
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(oldOwner), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertFalse(pointer.hasPendingClearedOwners())
+
+        // Once retry clear(ownerA) succeeds, oldOwner is idempotently pruned and ownerA is eligible.
+        assertTrue(pointer.clear(ownerA))
+        assertEquals(retryNext, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(oldOwner, ownerA), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertTrue(pointer.hasPendingClearedOwners())
+
+        val secondCleanupCalls = mutableListOf<String>()
+        val secondCleanup =
+            cleanupClearedSearchDatabases(
+                prefs = prefs,
+                lock = lock,
+                hasDatabaseFiles = { id -> id == ownerA },
+                deleteDatabase = { retired ->
+                    secondCleanupCalls += retired
+                    true
+                },
+                ownerPointer = pointer,
+            )
+        assertEquals(setOf(oldOwner, ownerA), secondCleanup)
+        assertEquals(listOf(ownerA), secondCleanupCalls)
+        assertNull(prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+    }
+
+    @Test
+    fun failedClearThenFailedRecoveryEnsureStillAllowsRetryClear() {
+        val prefs = FakeSearchPrefs()
+        val ownerA = UUID.randomUUID().toString()
+        val preRetired = UUID.randomUUID().toString()
+        val failedNext = UUID.randomUUID().toString()
+        val failedRecovery = UUID.randomUUID().toString()
+        val retryNext = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        prefs.seedCommitted(KEY_CLEARED_OWNERS, setOf(preRetired))
+        var revisions = 0
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = Any(),
+                onRevisionBump = { revisions++ },
+                generateOwner = sequenceGenerator(failedNext, failedRecovery, retryNext),
+            )
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        val (fresh, persisted) = pointer.acquire()
+        assertEquals(failedRecovery, fresh)
+        assertFalse(persisted)
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.ensurePersisted(fresh))
+        assertEquals(2, revisions)
+        assertFalse(pointer.ensurePersisted(fresh))
+        assertFalse(pointer.ensurePersisted(failedNext))
+        assertFalse(pointer.ensurePersisted(ownerA))
+        assertFalse(pointer.hasPendingClearedOwners())
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+
+        assertTrue(pointer.clear(ownerA))
+        assertEquals(3, revisions)
+        assertEquals(retryNext, prefs.getString(KEY_OWNER, null))
+        assertEquals(retryNext, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired, ownerA), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(setOf(preRetired, ownerA), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertTrue(pointer.hasPendingClearedOwners())
+    }
+
+    @Test
+    fun consecutiveFailedClearsKeepDurableOwnerAndThirdAttemptSucceeds() {
+        val prefs = FakeSearchPrefs()
+        val lock = Any()
+        val ownerA = UUID.randomUUID().toString()
+        val preRetired = UUID.randomUUID().toString()
+        val failedNext1 = UUID.randomUUID().toString()
+        val failedNext2 = UUID.randomUUID().toString()
+        val succeededNext = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        prefs.seedCommitted(KEY_CLEARED_OWNERS, setOf(preRetired))
+        var revisions = 0
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = lock,
+                onRevisionBump = { revisions++ },
+                generateOwner = sequenceGenerator(failedNext1, failedNext2, succeededNext),
+            )
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        assertEquals(1, revisions)
+        assertFalse(pointer.hasPendingClearedOwners())
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+
+        prefs.failNextCommit = true
+        assertFalse(pointer.clear(ownerA))
+        assertEquals(2, revisions)
+        assertFalse(pointer.ensurePersisted(failedNext1))
+        assertFalse(pointer.ensurePersisted(failedNext2))
+        assertFalse(pointer.ensurePersisted(ownerA))
+        assertFalse(pointer.hasPendingClearedOwners())
+        assertTrue(
+            cleanupClearedSearchDatabases(
+                prefs = prefs,
+                lock = lock,
+                hasDatabaseFiles = { true },
+                deleteDatabase = { error("Must not delete while dirty") },
+                ownerPointer = pointer,
+            ).isEmpty(),
+        )
+        assertEquals(ownerA, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+
+        assertTrue(pointer.clear(ownerA))
+        assertEquals(3, revisions)
+        assertEquals(succeededNext, prefs.getString(KEY_OWNER, null))
+        assertEquals(succeededNext, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(preRetired, ownerA), prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(setOf(preRetired, ownerA), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertTrue(pointer.hasPendingClearedOwners())
+    }
+
+    @Test
+    fun failedCleanupCommitMarksClearedOwnersDirtyUntilRecovered() {
+        val prefs = FakeSearchPrefs()
+        val lock = Any()
+        val ownerA = UUID.randomUUID().toString()
+        val oldOwner = UUID.randomUUID().toString()
+        val nextOwner = UUID.randomUUID().toString()
+        prefs.seedCommitted(KEY_OWNER, ownerA)
+        prefs.seedCommitted(KEY_CLEARED_OWNERS, setOf(oldOwner))
+        val pointer =
+            SearchOwnerPointer(
+                prefs = prefs,
+                lock = lock,
+                onRevisionBump = {},
+                generateOwner = sequenceGenerator(nextOwner),
+            )
+
+        prefs.failNextCommit = true
+        val result =
+            cleanupClearedSearchDatabases(
+                prefs = prefs,
+                lock = lock,
+                hasDatabaseFiles = { true },
+                deleteDatabase = { true },
+                ownerPointer = pointer,
+            )
+        assertTrue(result.isEmpty())
+        assertNull(prefs.getStringSet(KEY_CLEARED_OWNERS, null))
+        assertEquals(setOf(oldOwner), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertFalse(pointer.hasPendingClearedOwners())
+
+        assertTrue(pointer.clear(ownerA))
+        assertEquals(nextOwner, prefs.diskSnapshot[KEY_OWNER])
+        assertEquals(setOf(oldOwner, ownerA), prefs.diskSnapshot[KEY_CLEARED_OWNERS])
+        assertTrue(pointer.hasPendingClearedOwners())
     }
 }

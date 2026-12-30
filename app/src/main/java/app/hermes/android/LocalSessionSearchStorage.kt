@@ -55,16 +55,27 @@ internal fun cleanupClearedSearchDatabases(
     lock: Any,
     hasDatabaseFiles: (String) -> Boolean,
     deleteDatabase: (String) -> Boolean,
+    ownerPointer: SearchOwnerPointer? = null,
 ): Set<String> {
     val pending =
-        synchronized(lock) {
-            val ownerNow = readUuidOwner(prefs)
-            readClearedOwners(prefs).filter { it != ownerNow }
+        if (ownerPointer != null) {
+            ownerPointer.snapshotForCleanup() ?: return emptySet()
+        } else {
+            synchronized(lock) {
+                val ownerNow = readUuidOwner(prefs)
+                readClearedOwners(prefs).filter { it != ownerNow }
+            }
         }
     if (pending.isEmpty()) return emptySet()
     val deleted = mutableSetOf<String>()
     for (retired in pending) {
-        if (synchronized(lock) { retired == readUuidOwner(prefs) }) continue
+        val canDelete =
+            if (ownerPointer != null) {
+                ownerPointer.canDeleteRetired(retired)
+            } else {
+                synchronized(lock) { retired != readUuidOwner(prefs) }
+            }
+        if (!canDelete) continue
         val removed =
             try {
                 !hasDatabaseFiles(retired) || deleteDatabase(retired)
@@ -74,20 +85,26 @@ internal fun cleanupClearedSearchDatabases(
         if (removed) deleted += retired
     }
     if (deleted.isNotEmpty()) {
-        synchronized(lock) {
-            val remaining = readClearedOwners(prefs) - deleted
-            val editor = prefs.edit()
-            if (remaining.isEmpty()) {
-                editor.remove(KEY_CLEARED_OWNERS)
+        val committed =
+            if (ownerPointer != null) {
+                ownerPointer.commitCleanup(deleted)
             } else {
-                editor.putStringSet(KEY_CLEARED_OWNERS, remaining)
+                synchronized(lock) {
+                    val remaining = readClearedOwners(prefs) - deleted
+                    val editor = prefs.edit()
+                    if (remaining.isEmpty()) {
+                        editor.remove(KEY_CLEARED_OWNERS)
+                    } else {
+                        editor.putStringSet(KEY_CLEARED_OWNERS, remaining)
+                    }
+                    editor.commit().also { ok ->
+                        if (!ok) {
+                            Log.w(SEARCH_STORAGE_LOG_TAG, "Failed to commit cleared search owner cleanup")
+                        }
+                    }
+                }
             }
-            val committed = editor.commit()
-            if (!committed) {
-                Log.w(SEARCH_STORAGE_LOG_TAG, "Failed to commit cleared search owner cleanup")
-                return emptySet()
-            }
-        }
+        if (!committed) return emptySet()
     }
     return deleted
 }
@@ -243,13 +260,20 @@ internal fun copySearchIndex(
  * Android's `SharedPreferencesImpl.Editor.commit()` mutates the in-memory map before writing to
  * disk and returns `false` on I/O failure. This class tracks confirmed disk state and failed
  * in-memory UUIDs so handles sharing this pointer (as enforced per path by
- * [LocalSessionSearchStorage]) never treat an unpersisted in-memory write as durable and never
- * flush unconfirmed `cleared_owners` edits during recovery.
+ * [LocalSessionSearchStorage]) never treat an unpersisted in-memory write as durable, never
+ * delete or flush unconfirmed `cleared_owners` edits during cleanup, and never flush them during
+ * recovery commits.
+ *
+ * External-write tradeoff: Android exposes no reload or dirty-state API, so if an external writer
+ * commits a new `KEY_OWNER` after a failed `clear()` or `ensurePersisted()`, this pointer cannot
+ * tell whether the external commit flushed the dirty in-memory `KEY_CLEARED_OWNERS` or replaced it.
+ * It therefore updates `confirmedDiskOwner` to the new external owner while conservatively keeping
+ * `hasDirtyInMemoryClearedOwners` and `failedInMemoryOwners` until its own next commit succeeds,
+ * preventing unconfirmed owners from being deleted or prematurely retired.
  *
  * Process restart reloads `SharedPreferences` directly from disk, discarding failed in-memory
  * mutations. A separate [SearchOwnerPointer] constructed in the same process over the same
- * `SharedPreferences` instance cannot distinguish an uncommitted in-memory entry from disk state
- * because Android exposes no reload or dirty-state API.
+ * `SharedPreferences` instance cannot distinguish an uncommitted in-memory entry from disk state.
  */
 @SuppressLint("ApplySharedPref")
 internal class SearchOwnerPointer(
@@ -263,6 +287,8 @@ internal class SearchOwnerPointer(
     private var confirmedClearedOwners: Set<String> = readClearedOwners(prefs)
     private val failedInMemoryOwners = mutableSetOf<String>()
     private var hasDirtyInMemoryClearedOwners = false
+
+    private fun isDirtyLocked(): Boolean = hasDirtyInMemoryClearedOwners || failedInMemoryOwners.isNotEmpty()
 
     private fun persistedOwnerLocked(raw: String? = readUuidOwner(prefs)): String? {
         if (raw != null && raw in failedInMemoryOwners) return null
@@ -283,6 +309,53 @@ internal class SearchOwnerPointer(
             editor.putStringSet(KEY_CLEARED_OWNERS, clearedOwners)
         }
     }
+
+    fun hasPendingClearedOwners(): Boolean =
+        synchronized(lock) {
+            if (isDirtyLocked()) return@synchronized false
+            try {
+                readClearedOwners(prefs).isNotEmpty()
+            } catch (err: RuntimeException) {
+                Log.w(SEARCH_STORAGE_LOG_TAG, "Failed to inspect cleared search owners: ${err.javaClass.simpleName}")
+                false
+            }
+        }
+
+    fun snapshotForCleanup(): List<String>? =
+        synchronized(lock) {
+            if (isDirtyLocked()) return@synchronized null
+            val ownerNow = persistedOwnerLocked()
+            baseClearedOwnersLocked().filter { it != ownerNow }
+        }
+
+    fun canDeleteRetired(retired: String): Boolean =
+        synchronized(lock) {
+            if (isDirtyLocked()) return@synchronized false
+            val ownerNow = persistedOwnerLocked()
+            retired != ownerNow && retired in baseClearedOwnersLocked()
+        }
+
+    fun commitCleanup(deleted: Set<String>): Boolean =
+        synchronized(lock) {
+            if (isDirtyLocked()) {
+                // Never flush a dirty in-memory mMap (such as a failed clear()'s owner or cleared_owners) to disk.
+                return@synchronized false
+            }
+            val clearedBefore = baseClearedOwnersLocked()
+            val remaining = clearedBefore - deleted
+            val editor = prefs.edit()
+            applyClearedOwners(editor, remaining)
+            if (editor.commit()) {
+                confirmedClearedOwners = remaining
+                true
+            } else {
+                // SharedPreferencesImpl mutates mMap before returning false; stay conservative until a commit succeeds.
+                confirmedClearedOwners = clearedBefore
+                hasDirtyInMemoryClearedOwners = true
+                Log.w(SEARCH_STORAGE_LOG_TAG, "Failed to commit cleared search owner cleanup")
+                false
+            }
+        }
 
     fun acquire(): Pair<String, Boolean> =
         synchronized(lock) {
@@ -423,16 +496,11 @@ internal class LocalSessionSearchStorage(
             lock = access,
             hasDatabaseFiles = ::hasDatabaseFiles,
             deleteDatabase = { retired -> app.deleteDatabase(database(retired)) },
+            ownerPointer = access.ownerPointer,
         )
     }
 
-    private fun hasPendingClearedOwners(): Boolean =
-        try {
-            prefs.contains(KEY_CLEARED_OWNERS)
-        } catch (err: RuntimeException) {
-            Log.w(SEARCH_STORAGE_LOG_TAG, "Failed to inspect cleared search owners: ${err.javaClass.simpleName}")
-            false
-        }
+    private fun hasPendingClearedOwners(): Boolean = access.ownerPointer.hasPendingClearedOwners()
 
     suspend fun <T> use(
         retired: T,
