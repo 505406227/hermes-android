@@ -410,13 +410,26 @@ base_real=$({self.priv}realpath -e {self.base})
 test "$base_real" = "{self.private}"
 {self.priv}test ! -L {self.private}
 {self.priv}test -d {self.private}
-dir_meta=$({self.priv}stat -c %u:%g:%a {self.private})
-test "$dir_meta" = 65534:65534:700
+private_meta=$({self.priv}stat -c %u:%g:%a {self.private})
+IFS=: read -r old_uid old_gid old_mode <<<"$private_meta"
+case "$old_uid" in ''|*[!0-9]*) exit 1;; esac
+case "$old_gid" in ''|*[!0-9]*) exit 1;; esac
+test "$old_mode" = 700
+test "$old_uid" -eq "$old_gid"
+if test "$old_uid" -ne 65534; then
+  test "$old_uid" -ge 61184 -a "$old_uid" -le 65519
+  r_pw=0
+  getent passwd "$old_uid" >/dev/null || r_pw=$?
+  test "$r_pw" = 2
+  r_gr=0
+  getent group "$old_gid" >/dev/null || r_gr=$?
+  test "$r_gr" = 2
+fi
 marker={self.private}/.hermes-android-verification-v1
 {self.priv}test -f "$marker"
 {self.priv}test ! -L "$marker"
 marker_meta=$({self.priv}stat -c %u:%g:%h "$marker")
-test "$marker_meta" = 65534:65534:1
+test "$marker_meta" = "$old_uid:$old_gid:1"
 printf '%s\\n' '{self.marker_line}' | {self.priv}cmp -s - "$marker"
 listeners=$(ss -ltnH '( sport = :{port} or sport = :{int(port) + 1} or sport = :{adb} )')
 test -z "$listeners"
