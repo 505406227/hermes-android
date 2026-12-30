@@ -113,6 +113,7 @@ internal class NativeGatewaySocket(
     private val reverseOwners = mutableMapOf<String, NativeGatewayConnection>()
     private val deliveredReverse = mutableMapOf<String, NativeGatewayConnection>()
     private val seenGroupBroadcasts = LinkedHashSet<String>()
+    private val seenRevokedCalendarRequests = LinkedHashSet<String>()
     private var attaching: Binding? = null
     private val interactive = mutableMapOf<String, InteractiveOwner>()
     private var desktopKey: String? = null
@@ -506,6 +507,13 @@ internal class NativeGatewaySocket(
                                             }
                                         },
                                         replyLock = lock,
+                                        sendCommittedCalendar = { response ->
+                                            synchronized(lock) {
+                                                if (!isClosed && endpoint.selectedFast()) {
+                                                    socket?.send(response.toString())
+                                                }
+                                            }
+                                        },
                                     )
                                 val stillValidBeforeLock = access.profileAccess.current && endpoint.access() == access
                                 val installed =
@@ -1340,12 +1348,23 @@ internal class NativeGatewaySocket(
                             link.receivePluginRequest(frame)
                         } else if (requestId != null) {
                             if (deviceEndpoint?.hasCalendarSupport == true && readyEvent != null) {
-                                val authError =
-                                    JSONObject()
-                                        .put("error", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
-                                        .put("code", "authorization_revoked")
-                                val reply = JSONObject().put("ok", true).put("value", authError)
-                                webSocket.send(buildJsonRpcResultFrame(requestId, reply).toString())
+                                val reqId = deviceRequestId(frame) ?: return
+                                val sid = (params?.opt("session_id") as? String)?.takeIf { it.isNotBlank() }
+                                val validProfile = protocol?.acceptsCalendarRequest(profile, params?.opt("profile")) == true
+                                val fresh =
+                                    synchronized(lock) {
+                                        seenRevokedCalendarRequests.size < 32768 && seenRevokedCalendarRequests.add(reqId)
+                                    }
+                                if (sid == null || !fresh || !validProfile || executionScope(sid) == null) {
+                                    webSocket.send(buildJsonRpcErrorFrame(reqId, 4403, "Forbidden").toString())
+                                } else {
+                                    val authError =
+                                        JSONObject()
+                                            .put("error", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+                                            .put("code", "authorization_revoked")
+                                    val reply = JSONObject().put("ok", true).put("value", authError)
+                                    webSocket.send(buildJsonRpcResultFrame(reqId, reply).toString())
+                                }
                             } else {
                                 webSocket.send(buildJsonRpcErrorFrame(requestId, -32601, "Method not found").toString())
                             }

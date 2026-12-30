@@ -1276,9 +1276,8 @@ class PhoneBridgeTest {
                 inForeground = true
 
                 calOnly.receivePluginRequest(pluginFrame("srq-cal-bad", "create", profile = "lily"))
-                val badProfile = withTimeout(4000) { outputs.receive() }.getJSONObject("result")
-                assertTrue(badProfile.getBoolean("ok"))
-                assertEquals("authorization_revoked", badProfile.getJSONObject("value").getString("code"))
+                val badProfile = withTimeout(4000) { outputs.receive() }
+                assertEquals(4403, badProfile.getJSONObject("error").getInt("code"))
 
                 calendarOn = false
                 calOnly.receivePluginRequest(pluginFrame("srq-cal-nosub", "create"))
@@ -1364,6 +1363,20 @@ class PhoneBridgeTest {
             }
             val folderOnly = makeBridge(hasFolder = true, hasCalendar = false, hasCalendarSupport = true)
             try {
+                // Malformed (missing session_id), wrong profile, and inactive scope return 4403 (never authorization_revoked).
+                val missingSid = JSONObject(pluginFrame("srq-cal-nosid", "delete").toString())
+                missingSid.getJSONObject("params").remove("session_id")
+                folderOnly.receivePluginRequest(missingSid)
+                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+
+                folderOnly.receivePluginRequest(pluginFrame("srq-cal-bad-off", "delete", profile = "lily"))
+                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+
+                val inactiveSid = JSONObject(pluginFrame("srq-cal-closed", "delete").toString())
+                inactiveSid.getJSONObject("params").put("session_id", "closed-sid")
+                folderOnly.receivePluginRequest(inactiveSid)
+                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+
                 folderOnly.receivePluginRequest(pluginFrame("srq-cal-off", "delete"))
                 val revokedVal =
                     withTimeout(4000) { outputs.receive() }
@@ -1371,6 +1384,10 @@ class PhoneBridgeTest {
                         .getJSONObject("value")
                 assertEquals("authorization_revoked", revokedVal.getString("code"))
                 assertTrue(revokedVal.getString("error").contains("in-app calendar authorization"))
+
+                // Replayed request ID returns 4403 (never authorization_revoked).
+                folderOnly.receivePluginRequest(pluginFrame("srq-cal-off", "delete"))
+                assertEquals(4403, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
                 folderOnly.receive(
                     JSONObject()
                         .put("jsonrpc", "2.0")
@@ -1493,6 +1510,9 @@ class PhoneBridgeTest {
             val roster = PhoneProfileGrants().apply { retain(listOf("rose")) }
             val period = roster.capture("rose")
             val outputs = Channel<JSONObject>(8)
+            var activeAccess = true
+            var accountActive = true
+            var activeSessionScope: PhoneCallScope? = PhoneCallScope("c", "epoch", NativeAdmission("A", 1))
             val bridge =
                 PhoneBridge(
                     device = "cal-once-dev",
@@ -1506,14 +1526,29 @@ class PhoneBridgeTest {
                             override fun observe(onLock: () -> Unit) = AutoCloseable {}
                         },
                     profileAccess = period,
-                    current = { true },
-                    scope = { if (it == "c") PhoneCallScope(it, "epoch", NativeAdmission("A", 1)) else null },
+                    current = {
+                        resolveActiveCalendarSubject(
+                            subject.accountIdentity,
+                            subject.botProfile,
+                            subject.normalizedOrigin,
+                            store,
+                            nowMs,
+                            localCalendarHandlerEnabled = true,
+                            preferredDeviceId = subject.deviceId,
+                        ) != null
+                    },
+                    scope = { if (it == "c") activeSessionScope else null },
                     canWrite = false,
                     approve = { _, _ -> true },
                     onPhone = { _, _, _ -> {} },
                     clock = { nowMs },
                     create = { _, _, _ -> throw AssertionError("no shell exec") },
-                    send = { outputs.trySend(it) },
+                    send = { frame ->
+                        // Mirror NativeGatewaySocket.kt: normal send drops once activePhoneAccess/profileAccess clears.
+                        if (activeAccess && period.current) {
+                            outputs.trySend(frame)
+                        }
+                    },
                     deviceBridgeEnabled = false,
                     calendarEnabled = true,
                     calendarHandler = handler::handleSuspending,
@@ -1529,11 +1564,18 @@ class PhoneBridgeTest {
                         )
                     },
                     inForegroundProvider = { true },
+                    sendCommittedCalendar = { frame ->
+                        if (accountActive) {
+                            outputs.trySend(frame)
+                        }
+                    },
+                    accountCurrent = { accountActive },
                 )
             val sub =
                 store.addListener { changed ->
                     if (changed == null || changed.matches(subject)) {
                         // Mirror live MainActivity -> updatePhoneAccess -> syncPhoneAccess -> revokePhoneAccess race.
+                        activeAccess = false
                         roster.retain(emptyList())
                         bridge.close()
                     }
@@ -1632,6 +1674,61 @@ class PhoneBridgeTest {
                     assertTrue(secondVal.getString("error").contains("in-app calendar authorization"))
                 } finally {
                     afterBridge.close()
+                }
+
+                // Switched account mid-commit blocks even committed calendar replies (4403).
+                val switchedOutputs = Channel<JSONObject>(4)
+                val switchedCommitOutputs = Channel<JSONObject>(4)
+                var switchedAccountOk = true
+                val switchedRoster = PhoneProfileGrants().apply { retain(listOf("rose")) }
+                val switchedBridge =
+                    PhoneBridge(
+                        device = "cal-once-dev",
+                        profile = "rose",
+                        protocol = PhoneProtocol(false, false, false, allowlist = false),
+                        parent = this,
+                        phoneLock =
+                            object : PhoneLock {
+                                override fun unlocked() = true
+
+                                override fun observe(onLock: () -> Unit) = AutoCloseable {}
+                            },
+                        profileAccess = switchedRoster.capture("rose"),
+                        current = { switchedAccountOk },
+                        scope = { if (it == "c") activeSessionScope else null },
+                        canWrite = false,
+                        approve = { _, _ -> true },
+                        onPhone = { _, _, _ -> {} },
+                        clock = { nowMs },
+                        create = { _, _, _ -> throw AssertionError("no shell exec") },
+                        send = { switchedOutputs.trySend(it) },
+                        deviceBridgeEnabled = false,
+                        calendarEnabled = true,
+                        calendarHandler = { _, _, _ ->
+                            switchedAccountOk = false
+                            LocalCalendarResponse(200, JSONObject().put("updated", true), committed = true)
+                        },
+                        calendarSubject = { subject },
+                        inForegroundProvider = { true },
+                        sendCommittedCalendar = { switchedCommitOutputs.trySend(it) },
+                        accountCurrent = { switchedAccountOk },
+                    )
+                try {
+                    val switchFrame =
+                        JSONObject(frame.toString())
+                            .put("id", "srq-once-switched-acct")
+                            .apply {
+                                getJSONObject("params")
+                                    .getJSONObject("payload")
+                                    .put("call_id", "call-switch-acct")
+                                    .put("idempotency_key", "idem-switch-acct")
+                            }
+                    switchedBridge.receivePluginRequest(switchFrame)
+                    val switchErr = withTimeout(4000) { switchedOutputs.receive() }
+                    assertEquals(4403, switchErr.getJSONObject("error").getInt("code"))
+                    assertTrue(switchedCommitOutputs.tryReceive().isFailure)
+                } finally {
+                    switchedBridge.close()
                 }
             } finally {
                 sub.close()
