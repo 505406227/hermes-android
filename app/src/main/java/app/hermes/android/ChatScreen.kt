@@ -292,6 +292,7 @@ internal fun ChatScreen(
     scrollState: ScrollState = rememberScrollState(),
     readingLayout: ChatReadingLayout = remember(session) { ChatReadingLayout() },
     debugScrollObserver: ((ChatScrollEvent) -> Unit)? = null,
+    progressiveLongerApproval: Boolean = false,
 ) {
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
     val savedRewrite =
@@ -1122,6 +1123,7 @@ internal fun ChatScreen(
                     onSelect = { selectedPrompt = it },
                     onApproval = onApproval,
                     onClarify = onClarify,
+                    progressiveLongerApproval = progressiveLongerApproval,
                 )
             } else {
                 null
@@ -1319,6 +1321,7 @@ internal fun ChatScreen(
                 onJumpToBottom = scrollController::jumpToBottom,
                 promptHorizontalPadding = sidePad,
                 renderPromptsInline = editing != null,
+                progressiveLongerApproval = progressiveLongerApproval,
             ) {
                 RefreshableContent(
                     refreshing = pullingHistory || session.historyRetrying || session.loadingMore,
@@ -2397,6 +2400,7 @@ private fun ChatTranscriptWithPromptsHost(
     onJumpToBottom: () -> Unit,
     promptHorizontalPadding: Dp,
     renderPromptsInline: Boolean,
+    progressiveLongerApproval: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     ChatWithPrompts(
@@ -2414,6 +2418,7 @@ private fun ChatTranscriptWithPromptsHost(
         onJumpToBottom = if (showJump.value) onJumpToBottom else null,
         promptHorizontalPadding = promptHorizontalPadding,
         renderPromptsInline = renderPromptsInline,
+        progressiveLongerApproval = progressiveLongerApproval,
         content = content,
     )
 }

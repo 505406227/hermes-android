@@ -306,4 +306,94 @@ class SessionApprovalTest {
         assertTrue(modelA.scopeFacts.none { it.label == "目标" && it.value == APPROVAL_UNSPECIFIED })
         assertNull(partA.device)
     }
+
+    @Test fun approvalExpansionVisibilityCoversStandardProgressiveAndFailClosedStates() {
+        val bools = listOf(false, true)
+        for (enabled in bools) {
+            for (hasSession in bools) {
+                for (hasAlways in bools) {
+                    for (progressive in bools) {
+                        for (expanded in bools) {
+                            val result =
+                                resolveApprovalExpansionVisibility(
+                                    enabled = enabled,
+                                    hasSession = hasSession,
+                                    hasAlways = hasAlways,
+                                    progressive = progressive,
+                                    expanded = expanded,
+                                )
+                            val label =
+                                "enabled=$enabled hasSession=$hasSession hasAlways=$hasAlways " +
+                                    "progressive=$progressive expanded=$expanded"
+                            val expected =
+                                when {
+                                    !enabled || (!hasSession && !hasAlways) ->
+                                        ApprovalExpansionVisibility(
+                                            showMoreToggle = false,
+                                            showSession = false,
+                                            showAlways = false,
+                                        )
+                                    progressive && !expanded ->
+                                        ApprovalExpansionVisibility(
+                                            showMoreToggle = true,
+                                            showSession = false,
+                                            showAlways = false,
+                                        )
+                                    else ->
+                                        ApprovalExpansionVisibility(
+                                            showMoreToggle = false,
+                                            showSession = hasSession,
+                                            showAlways = hasAlways,
+                                        )
+                                }
+                            assertEquals(label, expected, result)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun progressiveDisclosureHandlesAlwaysOnlyAndOnceDenyRequestsWithoutFabricatingOptions() {
+        assertEquals(
+            ApprovalExpansionVisibility(showMoreToggle = true, showSession = false, showAlways = false),
+            resolveApprovalExpansionVisibility(
+                enabled = true,
+                hasSession = false,
+                hasAlways = true,
+                progressive = true,
+                expanded = false,
+            ),
+        )
+        assertEquals(
+            ApprovalExpansionVisibility(showMoreToggle = false, showSession = false, showAlways = true),
+            resolveApprovalExpansionVisibility(
+                enabled = true,
+                hasSession = false,
+                hasAlways = true,
+                progressive = true,
+                expanded = true,
+            ),
+        )
+        assertEquals(
+            ApprovalExpansionVisibility(showMoreToggle = false, showSession = false, showAlways = false),
+            resolveApprovalExpansionVisibility(
+                enabled = true,
+                hasSession = false,
+                hasAlways = false,
+                progressive = true,
+                expanded = false,
+            ),
+        )
+        assertEquals(
+            ApprovalExpansionVisibility(showMoreToggle = false, showSession = false, showAlways = false),
+            resolveApprovalExpansionVisibility(
+                enabled = false,
+                hasSession = true,
+                hasAlways = true,
+                progressive = true,
+                expanded = true,
+            ),
+        )
+    }
 }
