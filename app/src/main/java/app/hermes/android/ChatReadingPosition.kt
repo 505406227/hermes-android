@@ -1001,13 +1001,22 @@ internal class ChatReadingPositionStore(
         return rest.substring(start, start + len)
     }
 
+    private fun readRawEntry(key: String): String? =
+        try {
+            prefs.getString(key, null)
+        } catch (_: ClassCastException) {
+            prefs.edit().remove(key).apply()
+            synchronized(timestampCache) { timestampCache.remove(key) }
+            null
+        }
+
     fun peek(
         profile: String?,
         sessionId: String?,
     ): ChatReadingPosition? {
         val id = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val key = entryKey(profile, id)
-        val raw = prefs.getString(key, null) ?: return null
+        val raw = readRawEntry(key) ?: return null
         val decoded = decodeEntry(raw)
         if (decoded == null) {
             prefs.edit().remove(key).apply()
@@ -1036,7 +1045,7 @@ internal class ChatReadingPositionStore(
     ): ChatReadingPosition? {
         val id = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val key = entryKey(profile, id)
-        val raw = prefs.getString(key, null) ?: return null
+        val raw = readRawEntry(key) ?: return null
         val decoded = decodeEntry(raw)
         if (decoded == null) {
             prefs.edit().remove(key).apply()
