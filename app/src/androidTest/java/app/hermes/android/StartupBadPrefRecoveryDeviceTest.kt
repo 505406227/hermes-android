@@ -795,7 +795,7 @@ class StartupBadPrefRecoveryDeviceTest {
                     )
                 val job = coordinator.restoreOnce()
                 assertNotNull(job)
-                job?.join()
+                runBlocking { job?.join() }
                 assertTrue(asyncError.get() is IllegalStateException)
                 assertFalse("restoring must reset on asynchronous throw", state.restoring)
                 assertFalse("restored must remain false after crash", state.restored)
