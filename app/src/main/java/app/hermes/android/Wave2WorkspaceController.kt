@@ -16,6 +16,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.File
 
@@ -404,7 +406,10 @@ internal class Wave2WorkspaceController(
     recorder: VoiceAudioRecorderBackend? = null,
 ) {
     private val appContext = context.applicationContext
-    private val probeTransport = api.baseTransport
+    private val neutralProbeTransport = Api.defaultBaseTransport
+
+    private fun probeTransportFor(targetOrigin: HttpUrl): OkHttpClient =
+        DebugLoopbackTransport.configure(appContext, targetOrigin, neutralProbeTransport)
 
     val voiceAudio: VoiceAudioClient = api.voiceAudio()
     val kanban: KanbanClient = api.kanban(accountKey, sprint.capabilityCache)
@@ -496,7 +501,7 @@ internal class Wave2WorkspaceController(
             home = api.origin.toString(),
             authorized = ::isCurrentAuth,
             nativeGeneration = { api.nativeGateway.authenticationGeneration },
-            readHealth = { api.services.checks.status(it, probeTransport) },
+            readHealth = { api.services.checks.status(it, probeTransportFor(it.origin)) },
             readCloud = cloudDiscovery::fetchCloudMachines,
             services = { api.services },
         )
