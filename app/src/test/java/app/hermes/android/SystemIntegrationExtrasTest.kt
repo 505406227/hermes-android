@@ -428,7 +428,8 @@ class SystemIntegrationExtrasTest {
         assertNotNull(api34Spec)
         assertEquals(2, api34Spec!!.activeCount)
         assertEquals(5, api34Spec.totalToolCalls)
-        assertTrue(api34Spec.canStop)
+        // Multiple active runs (local + relay) must suppress stop so the client never guesses a task.
+        assertFalse(api34Spec.canStop)
         assertFalse(api34Spec.useApi36ProgressStyle)
         assertFalse(api34Spec.requestPromotedLiveUpdate)
 

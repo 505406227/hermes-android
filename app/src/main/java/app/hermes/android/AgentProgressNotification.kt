@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -21,6 +22,13 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+internal const val ACTION_OPEN_AGENT_PROGRESS: String = "app.hermes.android.OPEN_AGENT_PROGRESS"
+internal const val EXTRA_AGENT_PROGRESS_SERVER_ORIGIN: String = "hermes_ap_server_origin"
+internal const val EXTRA_AGENT_PROGRESS_ACCOUNT_ID: String = "hermes_ap_account_id"
+internal const val EXTRA_AGENT_PROGRESS_PROFILE_KEY: String = "hermes_ap_profile_key"
+internal const val EXTRA_AGENT_PROGRESS_SESSION_KEY: String = "hermes_ap_session_key"
+internal const val EXTRA_AGENT_PROGRESS_RUN_KEY: String = "hermes_ap_run_key"
 
 /**
  * Canonical upstream Live Activity / ongoing agent run stage matching `relay/ledger.py`
@@ -99,6 +107,7 @@ internal data class LocalAgentRunProgress(
     val progressPercent: Int? = null,
     val startedAtEpochSec: Long = 0L,
     val stoppable: Boolean = true,
+    val runKey: String? = null,
 )
 
 @Immutable
@@ -107,7 +116,230 @@ internal data class AgentProgressJumpTarget(
     val accountId: String? = null,
     val profileKey: String,
     val sessionKey: String,
+    val runKey: String? = null,
 )
+
+@Immutable
+internal data class AgentProgressJumpRoute(
+    val serverOrigin: String,
+    val accountId: String,
+    val profileKey: String,
+    val sessionKey: String,
+    val runKey: String? = null,
+)
+
+internal sealed interface AgentProgressJumpValidation {
+    data class Valid(
+        val route: AgentProgressJumpRoute,
+        val targetSessionKey: String,
+    ) : AgentProgressJumpValidation
+
+    data class Rejected(
+        val reason: String,
+    ) : AgentProgressJumpValidation
+}
+
+internal fun normalizeProgressOrigin(origin: String?): String = origin?.trim()?.trimEnd('/').orEmpty()
+
+internal fun deriveLocalAgentLiveStage(
+    toolCalls: Int,
+    hasOpenApproval: Boolean,
+    hasOpenClarification: Boolean,
+): AgentLiveStage =
+    when {
+        hasOpenApproval || hasOpenClarification -> AgentLiveStage.WAITING
+        toolCalls > 0 -> AgentLiveStage.TOOL
+        else -> AgentLiveStage.WRITING
+    }
+
+internal fun buildAgentProgressJumpRoute(target: AgentProgressJumpTarget): AgentProgressJumpRoute? {
+    val origin = normalizeProgressOrigin(target.serverOrigin)
+    val accountId = target.accountId?.trim().orEmpty()
+    val profileKey = target.profileKey.trim()
+    val sessionKey = target.sessionKey.trim()
+    if (origin.isEmpty() || accountId.isEmpty() || profileKey.isEmpty() || sessionKey.isEmpty()) {
+        return null
+    }
+    val runKey = target.runKey?.trim()?.takeIf(String::isNotEmpty)
+    return AgentProgressJumpRoute(
+        serverOrigin = origin,
+        accountId = accountId,
+        profileKey = profileKey,
+        sessionKey = sessionKey,
+        runKey = runKey,
+    )
+}
+
+internal fun parseAgentProgressJumpRoute(
+    action: String?,
+    launchedFromHistory: Boolean,
+    serverOrigin: String?,
+    accountId: String?,
+    profileKey: String?,
+    sessionKey: String?,
+    runKey: String?,
+): AgentProgressJumpRoute? {
+    if (action != ACTION_OPEN_AGENT_PROGRESS || launchedFromHistory) return null
+    val origin = normalizeProgressOrigin(serverOrigin)
+    val trimmedAccount = accountId?.trim().orEmpty()
+    val trimmedProfile = profileKey?.trim().orEmpty()
+    val trimmedSession = sessionKey?.trim().orEmpty()
+    if (origin.isEmpty() || trimmedAccount.isEmpty() || trimmedProfile.isEmpty() || trimmedSession.isEmpty()) {
+        return null
+    }
+    val trimmedRunKey = runKey?.trim()?.takeIf(String::isNotEmpty)
+    return AgentProgressJumpRoute(
+        serverOrigin = origin,
+        accountId = trimmedAccount,
+        profileKey = trimmedProfile,
+        sessionKey = trimmedSession,
+        runKey = trimmedRunKey,
+    )
+}
+
+internal fun isAgentProgressLocalRunValid(
+    routeRunKey: String?,
+    routeSessionKey: String,
+    liveRunKey: String?,
+    liveFinished: Boolean,
+): Boolean {
+    if (routeRunKey == null || routeRunKey == routeSessionKey || liveRunKey == null) return true
+    return !liveFinished && liveRunKey == routeRunKey
+}
+
+internal fun validateAgentProgressJumpRoute(
+    route: AgentProgressJumpRoute?,
+    activeAccountId: String?,
+    activeServerOrigin: String?,
+    authorizedProfiles: Set<String>?,
+    isSessionValid: (profileKey: String, sessionKey: String, runKey: String?) -> Boolean,
+    isExpiredOrDismissed: Boolean = false,
+): AgentProgressJumpValidation {
+    if (route == null) return AgentProgressJumpValidation.Rejected("missing_route")
+    if (isExpiredOrDismissed) return AgentProgressJumpValidation.Rejected("expired_or_dismissed")
+    val normActiveAccount = activeAccountId?.trim().orEmpty()
+    val normActiveOrigin = normalizeProgressOrigin(activeServerOrigin)
+    if (normActiveAccount.isEmpty() || normActiveOrigin.isEmpty()) {
+        return AgentProgressJumpValidation.Rejected("no_active_account")
+    }
+    if (route.accountId != normActiveAccount || route.serverOrigin != normActiveOrigin) {
+        return AgentProgressJumpValidation.Rejected("account_or_server_mismatch")
+    }
+    if (authorizedProfiles == null || route.profileKey !in authorizedProfiles) {
+        return AgentProgressJumpValidation.Rejected("unauthorized_bot")
+    }
+    if (!isSessionValid(route.profileKey, route.sessionKey, route.runKey)) {
+        return AgentProgressJumpValidation.Rejected("invalid_or_stale_session")
+    }
+    return AgentProgressJumpValidation.Valid(route = route, targetSessionKey = route.sessionKey)
+}
+
+/**
+ * Tracks the currently active notification route and recently dismissed/superseded routes so
+ * late taps from stale OS shade entries are rejected safely without mis-opening sessions.
+ */
+internal class AgentProgressRouteTracker(
+    private val maxDismissed: Int = 32,
+) {
+    private val lock = Any()
+    private var activeRoute: AgentProgressJumpRoute? = null
+    private val dismissedRoutes = linkedSetOf<AgentProgressJumpRoute>()
+
+    fun onPublished(route: AgentProgressJumpRoute?) {
+        synchronized(lock) {
+            val prev = activeRoute
+            if (prev != null && prev != route) {
+                recordDismissedLocked(prev)
+            }
+            if (route != null) {
+                dismissedRoutes.remove(route)
+            }
+            activeRoute = route
+        }
+    }
+
+    fun onDismissed() {
+        synchronized(lock) {
+            activeRoute?.let(::recordDismissedLocked)
+            activeRoute = null
+        }
+    }
+
+    fun isDismissedOrSuperseded(route: AgentProgressJumpRoute): Boolean =
+        synchronized(lock) {
+            route in dismissedRoutes
+        }
+
+    fun currentActiveRoute(): AgentProgressJumpRoute? = synchronized(lock) { activeRoute }
+
+    private fun recordDismissedLocked(route: AgentProgressJumpRoute) {
+        dismissedRoutes.remove(route)
+        dismissedRoutes.add(route)
+        while (dismissedRoutes.size > maxDismissed) {
+            val oldest = dismissedRoutes.iterator()
+            if (!oldest.hasNext()) break
+            oldest.next()
+            oldest.remove()
+        }
+    }
+}
+
+internal object AgentProgressJumpIntent {
+    fun createIntent(
+        context: Context,
+        target: AgentProgressJumpTarget,
+    ): Intent? {
+        val route = buildAgentProgressJumpRoute(target) ?: return null
+        return Intent(context, MainActivity::class.java)
+            .setAction(ACTION_OPEN_AGENT_PROGRESS)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_AGENT_PROGRESS_SERVER_ORIGIN, route.serverOrigin)
+            .putExtra(EXTRA_AGENT_PROGRESS_ACCOUNT_ID, route.accountId)
+            .putExtra(EXTRA_AGENT_PROGRESS_PROFILE_KEY, route.profileKey)
+            .putExtra(EXTRA_AGENT_PROGRESS_SESSION_KEY, route.sessionKey)
+            .apply {
+                if (route.runKey != null) {
+                    putExtra(EXTRA_AGENT_PROGRESS_RUN_KEY, route.runKey)
+                }
+            }
+    }
+
+    fun createPendingIntent(
+        context: Context,
+        target: AgentProgressJumpTarget,
+    ): PendingIntent? {
+        val intent = createIntent(context, target) ?: return null
+        return PendingIntent.getActivity(
+            context,
+            AgentProgressNotificationPublisher.NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    fun consume(intent: Intent?): AgentProgressJumpRoute? {
+        if (intent?.action != ACTION_OPEN_AGENT_PROGRESS) return null
+        val launchedFromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        val route =
+            parseAgentProgressJumpRoute(
+                action = intent.action,
+                launchedFromHistory = launchedFromHistory,
+                serverOrigin = intent.getStringExtra(EXTRA_AGENT_PROGRESS_SERVER_ORIGIN),
+                accountId = intent.getStringExtra(EXTRA_AGENT_PROGRESS_ACCOUNT_ID),
+                profileKey = intent.getStringExtra(EXTRA_AGENT_PROGRESS_PROFILE_KEY),
+                sessionKey = intent.getStringExtra(EXTRA_AGENT_PROGRESS_SESSION_KEY),
+                runKey = intent.getStringExtra(EXTRA_AGENT_PROGRESS_RUN_KEY),
+            )
+        // Always strip action and extras so re-delivery, rotation, or account switch never replays it.
+        intent.action = null
+        intent.removeExtra(EXTRA_AGENT_PROGRESS_SERVER_ORIGIN)
+        intent.removeExtra(EXTRA_AGENT_PROGRESS_ACCOUNT_ID)
+        intent.removeExtra(EXTRA_AGENT_PROGRESS_PROFILE_KEY)
+        intent.removeExtra(EXTRA_AGENT_PROGRESS_SESSION_KEY)
+        intent.removeExtra(EXTRA_AGENT_PROGRESS_RUN_KEY)
+        return route
+    }
+}
 
 @Immutable
 internal data class AgentProgressEntry(
@@ -123,6 +355,7 @@ internal data class AgentProgressEntry(
     val stoppable: Boolean,
     val serverOrigin: String? = null,
     val accountId: String? = null,
+    val runKey: String? = null,
 )
 
 @Immutable
@@ -424,8 +657,9 @@ internal class AgentProgressProjector(
         apiLevel: Int = Build.VERSION.SDK_INT,
         enablePromotedLiveUpdates: Boolean = true,
         nowEpochSec: Long = nowEpochSecProvider(),
+        externalActiveRunCount: Int = 0,
     ): AgentProgressNotificationSpec? {
-        val normOrigin = activeServerOrigin?.trim()?.trimEnd('/')
+        val normOrigin = activeServerOrigin?.let(::normalizeProgressOrigin)
         val entriesByKey = linkedMapOf<String, AgentProgressEntry>()
         val explicitlyIdleLocalKeys = mutableSetOf<String>()
 
@@ -455,6 +689,7 @@ internal class AgentProgressProjector(
                             stoppable = run.stoppable && run.stage.isActive,
                             serverOrigin = run.serverOrigin,
                             accountId = run.accountId,
+                            runKey = run.runKey?.trim()?.takeIf(String::isNotEmpty),
                         )
                 }
             }
@@ -548,6 +783,9 @@ internal class AgentProgressProjector(
                 AgentProgressSegmentSpec(AgentLiveStage.WRITING, 30, COLOR_STAGE_WRITING),
             )
 
+        val totalActiveCount = maxOf(activeEntries.size, entries.size, externalActiveRunCount)
+        val canStopSingleRun = totalActiveCount <= 1 && entries.size == 1 && entries.single().stoppable
+
         return AgentProgressNotificationSpec(
             title = title,
             text = textParts.joinToString(" · "),
@@ -566,8 +804,9 @@ internal class AgentProgressProjector(
                     accountId = lead.accountId,
                     profileKey = lead.profileKey,
                     sessionKey = lead.sessionKey,
+                    runKey = lead.runKey,
                 ),
-            canStop = entries.any { it.stoppable },
+            canStop = canStopSingleRun,
             useApi36ProgressStyle = useApi36,
             requestPromotedLiveUpdate = useApi36 && enablePromotedLiveUpdates,
         )
@@ -591,7 +830,7 @@ internal class AgentProgressProjector(
         private const val COLOR_STAGE_TOOL = 0xFFC04D26.toInt()
         private const val COLOR_STAGE_WRITING = 0xFF1F7A54.toInt()
 
-        private fun normalizeOrigin(origin: String): String = origin.trim().trimEnd('/')
+        private fun normalizeOrigin(origin: String): String = normalizeProgressOrigin(origin)
     }
 }
 
@@ -603,6 +842,10 @@ internal class AgentProgressNotificationPublisher(
     context: Context,
 ) {
     private val appContext = context.applicationContext
+    private val routeTracker = AgentProgressRouteTracker()
+
+    fun isRouteDismissedOrSuperseded(route: AgentProgressJumpRoute): Boolean =
+        routeTracker.isDismissedOrSuperseded(route)
 
     fun ensureChannel() {
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
@@ -634,12 +877,23 @@ internal class AgentProgressNotificationPublisher(
         ensureChannel()
         val notification = buildNotification(spec, jumpIntent, stopIntent)
         manager.notify(NOTIFICATION_ID, notification)
+        routeTracker.onPublished(buildAgentProgressJumpRoute(spec.jumpTarget))
         return true
     }
 
     fun dismiss() {
+        routeTracker.onDismissed()
         runCatching {
             appContext.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
+        runCatching {
+            PendingIntent
+                .getActivity(
+                    appContext,
+                    NOTIFICATION_ID,
+                    Intent(appContext, MainActivity::class.java).setAction(ACTION_OPEN_AGENT_PROGRESS),
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+                )?.cancel()
         }
     }
 
@@ -663,7 +917,7 @@ internal class AgentProgressNotificationPublisher(
         if (jumpIntent != null) {
             builder.setContentIntent(jumpIntent)
         }
-        if (spec.canStop && stopIntent != null) {
+        if (spec.canStop && spec.activeCount <= 1 && stopIntent != null) {
             builder.addAction(
                 Notification.Action
                     .Builder(null, "停止", stopIntent)

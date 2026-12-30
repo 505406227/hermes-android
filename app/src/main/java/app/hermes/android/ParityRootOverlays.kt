@@ -977,37 +977,60 @@ internal fun ParityRootOverlaysHost(
     // Keep-Awake & Agent Live Progress notifications bound strictly to active runs & account scope.
     val currentTurnRunning = session.live != null && session.live?.finished == false
     val activeRunKey = session.live?.startedAt?.toString() ?: session.sessionId ?: session.key
-    LaunchedEffect(currentTurnRunning, activeRunKey, commandCenterSnapshot.counts.activeRuns) {
-        if (currentTurnRunning || commandCenterSnapshot.counts.activeRuns > 0) {
+    val liveToolCallCount = session.live?.parts?.count { it is Part.Tool } ?: 0
+    val liveHasOpenApproval = session.live?.hasOpenApproval == true
+    val liveHasOpenClarification = session.live?.hasOpenClarification == true
+    val activeSessionKey = session.sessionId ?: session.key
+    val runProfileKey = session.botProfile ?: activeProfile
+    val activeRunCount = commandCenterSnapshot.counts.activeRuns
+    val activeServerOrigin = api.origin.toString().trimEnd('/')
+    LaunchedEffect(
+        currentTurnRunning,
+        activeRunKey,
+        activeRunCount,
+        liveToolCallCount,
+        liveHasOpenApproval,
+        liveHasOpenClarification,
+        activeProfile,
+        activeProfileLabel,
+        runProfileKey,
+        session.sessionId,
+        activeSessionKey,
+        authorizedBots,
+        accountKey,
+        activeServerOrigin,
+    ) {
+        if (currentTurnRunning || activeRunCount > 0) {
             parity.keepAwakeController.onRunStarted(activeRunKey)
         } else {
             parity.keepAwakeController.onRunStopped(null)
         }
-        val originStr = api.origin.toString().trimEnd('/')
         val localRuns =
             buildList {
                 if (currentTurnRunning) {
-                    val toolCalls = session.live?.parts?.count { it is Part.Tool } ?: 0
-                    val needsAttention =
-                        session.live?.hasOpenApproval == true || session.live?.hasOpenClarification == true
+                    val needsAttention = liveHasOpenApproval || liveHasOpenClarification
                     val stage =
-                        when {
-                            needsAttention -> AgentLiveStage.WAITING
-                            toolCalls > 0 -> AgentLiveStage.TOOL
-                            else -> AgentLiveStage.WRITING
-                        }
+                        deriveLocalAgentLiveStage(
+                            toolCalls = liveToolCallCount,
+                            hasOpenApproval = liveHasOpenApproval,
+                            hasOpenClarification = liveHasOpenClarification,
+                        )
                     add(
                         LocalAgentRunProgress(
-                            serverOrigin = originStr,
+                            serverOrigin = activeServerOrigin,
                             accountId = accountKey,
-                            profileKey = activeProfile,
-                            agentDisplayName = activeProfileLabel,
-                            sessionKey = session.sessionId ?: session.key,
+                            profileKey = runProfileKey,
+                            agentDisplayName =
+                                if (runProfileKey == activeProfile) activeProfileLabel else runProfileKey,
+                            sessionKey = activeSessionKey,
                             stage = stage,
-                            toolCalls = toolCalls,
+                            toolCalls = liveToolCallCount,
                             attentionNeeded = needsAttention,
                             attentionLabel = if (needsAttention) "待确认" else null,
-                            stoppable = true,
+                            // Notification stop stays disabled until a verified per-run stop receiver exists;
+                            // users tap the notification to return to the exact session and use in-app stop controls.
+                            stoppable = false,
+                            runKey = activeRunKey,
                         ),
                     )
                 }
@@ -1017,10 +1040,19 @@ internal fun ParityRootOverlaysHost(
             parity.agentProgressProjector.project(
                 localRuns = localRuns,
                 allowedProfiles = allowed,
-                activeServerOrigin = originStr,
+                activeServerOrigin = activeServerOrigin,
                 activeAccountId = accountKey,
+                externalActiveRunCount = activeRunCount,
             )
-        parity.agentProgressPublisher.publish(spec)
+        val jumpIntent =
+            spec?.let {
+                AgentProgressJumpIntent.createPendingIntent(context, it.jumpTarget)
+            }
+        parity.agentProgressPublisher.publish(
+            spec = spec,
+            jumpIntent = jumpIntent,
+            stopIntent = null,
+        )
     }
 
     DisposableEffect(accountKey) {

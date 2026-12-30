@@ -2777,10 +2777,18 @@ class MainActivity : ComponentActivity() {
         private set
     internal var pendingQuickReplyReturn by mutableStateOf<QuickReplyReturnRecord?>(null)
         private set
+    internal var pendingAgentProgressJump by mutableStateOf<AgentProgressJumpRoute?>(null)
+        private set
 
     internal fun consumeQuickReplyReturn(record: QuickReplyReturnRecord): Boolean {
         if (pendingQuickReplyReturn !== record) return false
         pendingQuickReplyReturn = null
+        return true
+    }
+
+    internal fun consumeAgentProgressJump(route: AgentProgressJumpRoute): Boolean {
+        if (pendingAgentProgressJump !== route) return false
+        pendingAgentProgressJump = null
         return true
     }
 
@@ -2834,6 +2842,7 @@ class MainActivity : ComponentActivity() {
                 assistDraft = null
                 pendingParityAction = null
                 pendingQuickReplyReturn = null
+                pendingAgentProgressJump = null
             }
             workspace = account?.let { Workspace(it) }
         }
@@ -2879,11 +2888,23 @@ class MainActivity : ComponentActivity() {
             if (savedInstanceState == null && intent.action == ACTION_OPEN_QUICK_REPLY_SESSION) {
                 receiveQuickReplyReturn(intent)
             }
+            if (intent.action == ACTION_OPEN_AGENT_PROGRESS) {
+                if (savedInstanceState == null) {
+                    receiveAgentProgressJump(intent)
+                } else {
+                    AgentProgressJumpIntent.consume(intent)
+                }
+            }
         }
         if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             receiveAssistPage(intent)
             receiveParityIntent(intent)
-            if (dashboard.account != null) receiveQuickReplyReturn(intent)
+            if (dashboard.account != null) {
+                receiveQuickReplyReturn(intent)
+                receiveAgentProgressJump(intent)
+            }
+        } else if (intent.action == ACTION_OPEN_AGENT_PROGRESS) {
+            AgentProgressJumpIntent.consume(intent)
         }
         setContent {
             val current = currentWorkspace()
@@ -3035,6 +3056,24 @@ class MainActivity : ComponentActivity() {
         receiveAssistPage(intent)
         receiveParityIntent(intent)
         receiveQuickReplyReturn(intent)
+        receiveAgentProgressJump(intent)
+    }
+
+    private fun receiveAgentProgressJump(intent: Intent?) {
+        val route = AgentProgressJumpIntent.consume(intent) ?: return
+        val active = currentWorkspace()
+        val matchesActiveAccount =
+            active != null &&
+                active.state.logged &&
+                active.account.storage.key == route.accountId &&
+                active.account.api.origin
+                    .toString()
+                    .trimEnd('/') == route.serverOrigin
+        if (matchesActiveAccount) {
+            pendingAgentProgressJump = route
+        } else {
+            Toast.makeText(this, "原任务通知已失效或不属于当前账号。", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun receiveQuickReplyReturn(intent: Intent?) {
@@ -9394,6 +9433,130 @@ internal fun Root(
                     localSessionSlot(record.profile, record.sessionId, localArchive = false),
                 )
             }
+        }
+    }
+    LaunchedEffect(
+        activity.pendingAgentProgressJump,
+        profiles.directoryVerified,
+        profiles.directoryDenied,
+        state.logged,
+        state.restored,
+        parity.agentProgressPublisher,
+    ) {
+        val route = activity.pendingAgentProgressJump ?: return@LaunchedEffect
+        if (!state.logged) {
+            if (activity.consumeAgentProgressJump(route)) {
+                Toast.makeText(ctx, "原任务通知已失效或不属于当前账号。", Toast.LENGTH_LONG).show()
+            }
+            return@LaunchedEffect
+        }
+        if (profiles.directoryDenied) {
+            if (activity.consumeAgentProgressJump(route)) {
+                Toast.makeText(ctx, "原任务通知已失效或无权访问。", Toast.LENGTH_LONG).show()
+            }
+            return@LaunchedEffect
+        }
+        if (!state.restored || !profiles.directoryVerified) return@LaunchedEffect
+        if (!activity.consumeAgentProgressJump(route)) return@LaunchedEffect
+        val authorizedSet = verifiedRoutes.filterTo(mutableSetOf()) { prof -> canListSessions(prof) }
+        val localCandidates =
+            buildList {
+                addAll(state.sessions.values)
+                if (state.sessions[state.composer.key] !== state.composer) add(state.composer)
+            }
+        val localMatches =
+            localCandidates.filter { target ->
+                target.botProfile == route.profileKey &&
+                    target.hostedRoomKey == null &&
+                    !target.stale &&
+                    !target.archivedKnown &&
+                    !isSessionDenied(target) &&
+                    (
+                        target.sessionId == route.sessionKey ||
+                            target.storedSessionId == route.sessionKey ||
+                            target.key == route.sessionKey
+                    )
+            }
+        val localTarget = localMatches.singleOrNull()
+        val dirKey = profileSessionKey(route.profileKey, route.sessionKey)
+        val dirMatches =
+            state.directory.sessions().filter { row ->
+                row.sessionId == dirKey || row.storedSessionId == dirKey
+            }
+        val dirTarget = dirMatches.singleOrNull()
+        val validation =
+            validateAgentProgressJumpRoute(
+                route = route,
+                activeAccountId = accountKey,
+                activeServerOrigin = api.origin.toString(),
+                authorizedProfiles = authorizedSet,
+                isExpiredOrDismissed = parity.agentProgressPublisher.isRouteDismissedOrSuperseded(route),
+                isSessionValid = { profileKey, sessionKey, runKey ->
+                    when {
+                        localMatches.size > 1 || dirMatches.size > 1 -> false
+                        localTarget != null -> {
+                            val live = localTarget.live
+                            val runValid =
+                                isAgentProgressLocalRunValid(
+                                    routeRunKey = runKey,
+                                    routeSessionKey = sessionKey,
+                                    liveRunKey = live?.startedAt?.toString(),
+                                    liveFinished = live?.finished == true,
+                                )
+                            val dirBlocked =
+                                dirTarget != null &&
+                                    (
+                                        dirTarget.archived ||
+                                            !dirTarget.allowsWorkspaceTarget(profileKey) {
+                                                sprint.isPhysicalSessionDenied(profileKey, it)
+                                            }
+                                    )
+                            runValid && !dirBlocked
+                        }
+                        dirTarget != null ->
+                            !dirTarget.archived &&
+                                dirTarget.allowsWorkspaceTarget(profileKey) {
+                                    sprint.isPhysicalSessionDenied(profileKey, it)
+                                } &&
+                                !sprint.isPhysicalSessionDenied(profileKey, sessionKey)
+                        else -> false
+                    }
+                },
+            )
+        if (validation !is AgentProgressJumpValidation.Valid) {
+            Toast.makeText(ctx, "原任务通知已失效或无权访问。", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
+            Toast.makeText(ctx, "请先完成当前编辑，再打开原对话。", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        val opened =
+            when {
+                localTarget != null ->
+                    openLocalEntry(
+                        ConversationReads.Entry(localTarget, localSnapshot(localTarget)),
+                    )
+                dirTarget != null -> {
+                    val sid = dirTarget.sessionId.rawSessionId().ifBlank { route.sessionKey }
+                    openWorkspaceSession(
+                        id = sid,
+                        profile = route.profileKey,
+                    ) { target, directory ->
+                        target.botProfile == route.profileKey &&
+                            target.hostedRoomKey == null &&
+                            !target.previewUnavailable &&
+                            !isSessionDenied(target) &&
+                            directory?.archived != true &&
+                            directory?.allKnownKeys()?.any {
+                                sprint.isPhysicalSessionDenied(route.profileKey, it)
+                            } != true
+                    }
+                }
+                else -> false
+            }
+        if (!opened) {
+            Toast.makeText(ctx, "未能打开原对话，请刷新列表后重试。", Toast.LENGTH_LONG).show()
         }
     }
 
