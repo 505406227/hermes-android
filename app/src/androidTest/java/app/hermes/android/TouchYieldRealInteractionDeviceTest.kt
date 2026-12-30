@@ -37,6 +37,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -399,7 +400,10 @@ class TouchYieldRealInteractionDeviceTest {
         return types
     }
 
-    private fun withLiveGuideSession(block: (PhoneAssistService, ScreenGuideSession, ScreenGuideReader) -> Unit) {
+    private fun withLiveGuideSession(
+        autonomous: Boolean = false,
+        block: (PhoneAssistService, ScreenGuideSession, ScreenGuideReader) -> Unit,
+    ) {
         val service = ensureAccessibilityBound()
         val sessions = DashboardSessions.get(targetCtx)
         val prevAccount = sessions.account
@@ -426,8 +430,8 @@ class TouchYieldRealInteractionDeviceTest {
             accountState.value = synthAccount
             service.finishSession()
             val source = GuideSource(synthAccount, "default", "TouchYieldBot")
-            val session = ScreenGuideSession(service, source, grant)
-            check(service.begin(null, null, client = session)) { "PhoneAssistService.begin failed" }
+            val session = ScreenGuideSession(service, source, grant, autonomous = autonomous)
+            check(service.begin(null, null, client = session, autonomous = autonomous)) { "PhoneAssistService.begin failed" }
             sessionRef = session
         }
         val session = requireNotNull(sessionRef)
@@ -444,9 +448,13 @@ class TouchYieldRealInteractionDeviceTest {
         }
     }
 
+    private fun withLiveAutonomousGuideSession(block: (PhoneAssistService, ScreenGuideSession, ScreenGuideReader) -> Unit) =
+        withLiveGuideSession(autonomous = true, block = block)
+
     private suspend fun invokeHandle(
         session: ScreenGuideSession,
         call: PhoneComputerCall,
+        scope: PhoneCallScope = PhoneCallScope("synth-session", "epoch-1", NativeAdmission("adm-1", 1L)),
     ): JSONObject {
         val method =
             ScreenGuideSession::class.java.getDeclaredMethod(
@@ -457,7 +465,6 @@ class TouchYieldRealInteractionDeviceTest {
                 Continuation::class.java,
             )
         method.isAccessible = true
-        val scope = PhoneCallScope("synth-session", "epoch-1", NativeAdmission("adm-1", 1L))
         val valid: () -> Boolean = { true }
         return suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
             method.invoke(session, scope, call, valid, cont)
@@ -467,7 +474,8 @@ class TouchYieldRealInteractionDeviceTest {
     private fun handleOnMain(
         session: ScreenGuideSession,
         call: PhoneComputerCall,
-    ): JSONObject = runBlocking(Dispatchers.Main) { invokeHandle(session, call) }
+        scope: PhoneCallScope = PhoneCallScope("synth-session", "epoch-1", NativeAdmission("adm-1", 1L)),
+    ): JSONObject = runBlocking(Dispatchers.Main) { invokeHandle(session, call, scope) }
 
     private fun injectTap(
         x: Float,
@@ -2120,6 +2128,102 @@ class TouchYieldRealInteractionDeviceTest {
                 Log.i(tag, line)
                 true
             }
+        }
+    }
+
+    @Test
+    fun scenario6_autonomousStandbyCrossTurnIsolationAndManualResume() {
+        val listWindows = PhoneComputerCall("list_windows", JSONObject(), "ax", false, JSONObject())
+        val scopeA = PhoneCallScope("sess-a", "ep-1", NativeAdmission("adm-a", 1L))
+        val scopeB = PhoneCallScope("sess-b", "ep-1", NativeAdmission("adm-b", 1L))
+        val scopeC = PhoneCallScope("sess-c", "ep-1", NativeAdmission("adm-c", 1L))
+        withLiveAutonomousGuideSession { service, session, _ ->
+            val (bx, by) = centerOf(buttonView)
+
+            // 1. Autonomous start stays in standby: no sentinel, monitor disabled, semantic mask cleared, tap lands without pausing.
+            assertFalse("autonomous start must not attach sentinel", isSentinelAttached(service))
+            assertFalse("autonomous start must keep monitor disabled", service.touchYield.isMonitorEnabled)
+            assertEquals(
+                "autonomous start must keep semantic mask cleared",
+                0,
+                serviceEventTypes(service) and SEMANTIC_INTERACTION_EVENT_MASK,
+            )
+            resetCounters()
+            injectTap(bx.toFloat(), by.toFloat(), holdMs = 45L)
+            Thread.sleep(200L)
+            assertEquals("standby tap must land on button", 1, buttonTaps.get())
+            assertFalse("standby tap must not pause guide", service.guidePaused)
+
+            // 2. Turn A engages monitoring and enables sentinel + semantic event mask.
+            val resA = handleOnMain(session, listWindows, scopeA)
+            assertFalse("turn A list_windows must succeed: $resA", resA.optBoolean("isError", false))
+            assertTrue("turn A must attach sentinel", isSentinelAttached(service))
+            assertTrue("turn A must enable monitor", service.touchYield.isMonitorEnabled)
+            assertEquals(
+                "turn A must enable semantic event mask",
+                SEMANTIC_INTERACTION_EVENT_MASK,
+                serviceEventTypes(service) and SEMANTIC_INTERACTION_EVENT_MASK,
+            )
+
+            // 3. Turn B also engages, then ends; Turn A must stay protected.
+            val resB = handleOnMain(session, listWindows, scopeB)
+            assertFalse("turn B list_windows must succeed: $resB", resB.optBoolean("isError", false))
+            session.onTurnEnded("sess-b", scopeB, 0L)
+            inst.waitForIdleSync()
+            Thread.sleep(100L)
+            assertTrue("turn A must remain protected after turn B ends", isSentinelAttached(service))
+            assertFalse("turn B ending must not pause guide", service.guidePaused)
+
+            // 4. Real user tap while Turn A is engaged lands, pauses with user_touch, detaches sentinel, and fails next call.
+            resetCounters()
+            injectTap(bx.toFloat(), by.toFloat(), holdMs = 45L)
+            val pausedAt = awaitPaused(service, timeoutMs = 1500L)
+            Thread.sleep(150L)
+            assertEquals("tap during turn A must land on button", 1, buttonTaps.get())
+            assertNotNull("tap during turn A must pause guide", pausedAt)
+            assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+            assertFalse("sentinel must detach while paused", isSentinelAttached(service))
+            val pausedRes = handleOnMain(session, listWindows, scopeA)
+            assertTrue("paused call must return isError=true", pausedRes.optBoolean("isError", false))
+            assertEquals("paused_by_user", pausedRes.optString("code"))
+            assertEquals("user_touch", pausedRes.optString("reason"))
+            assertTrue(
+                "tree_markdown must contain paused_by_user (user_touch): $pausedRes",
+                pausedRes.optString("tree_markdown").contains("paused_by_user (user_touch)"),
+            )
+            assertFalse("paused error must omit windows key", pausedRes.has("windows"))
+
+            // 5. Turn A ends while paused -> guide must STAY paused.
+            session.onTurnEnded("sess-a", scopeA, 0L)
+            inst.waitForIdleSync()
+            Thread.sleep(100L)
+            assertTrue("turn A ending while paused must keep guide paused", service.guidePaused)
+            assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+
+            // 6. Explicit resume returns to standby (no sentinel, monitor disabled, tap lands without pausing).
+            var resumed = false
+            inst.runOnMainSync { resumed = service.resumeGuide() }
+            assertTrue("explicit resume must return true", resumed)
+            Thread.sleep(150L)
+            assertFalse("must be unpaused after explicit resume", service.guidePaused)
+            assertFalse("must resume into standby without sentinel", isSentinelAttached(service))
+            assertFalse("must resume into standby with monitor disabled", service.touchYield.isMonitorEnabled)
+            resetCounters()
+            injectTap(bx.toFloat(), by.toFloat(), holdMs = 45L)
+            Thread.sleep(200L)
+            assertEquals("standby tap after resume must land on button", 1, buttonTaps.get())
+            assertFalse("standby tap after resume must not pause guide", service.guidePaused)
+
+            // 7. Turn C engages then ends -> cleanly back to standby.
+            val resC = handleOnMain(session, listWindows, scopeC)
+            assertFalse("turn C list_windows must succeed: $resC", resC.optBoolean("isError", false))
+            assertTrue("turn C must attach sentinel", isSentinelAttached(service))
+            session.onTurnEnded("sess-c", scopeC, 0L)
+            inst.waitForIdleSync()
+            Thread.sleep(100L)
+            assertFalse("turn C ending must detach sentinel back to standby", isSentinelAttached(service))
+            assertFalse("turn C ending must disable monitor back to standby", service.touchYield.isMonitorEnabled)
+            assertFalse("turn C ending must not pause guide", service.guidePaused)
         }
     }
 

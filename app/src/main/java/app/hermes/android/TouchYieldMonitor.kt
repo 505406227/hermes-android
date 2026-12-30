@@ -134,35 +134,57 @@ internal fun computeGestureOutsidePlanFromTimings(strokes: List<GestureStrokeTim
     return GestureOutsidePlan(expectedDownCount = expectedDownCount, maxDownStartDelayMs = maxDownStartDelayMs)
 }
 
-internal data class AutonomousTurnEndDecision(
-    val clearEngagedTurn: Boolean,
+internal data class AutonomousTurnEndResult(
+    val removedTurns: Set<PhoneCallScope>,
     val enterStandby: Boolean,
 )
 
-internal fun decideAutonomousTurnEnd(
+internal fun resolveAutonomousTurnEnd(
     closed: Boolean,
     autonomous: Boolean,
     paused: Boolean,
-    currentTurn: PhoneCallScope?,
+    engagedTurns: Map<PhoneCallScope, Long>,
     sessionId: String?,
     completedScope: PhoneCallScope?,
+    bridgeId: Long,
     leaseActive: Boolean,
-): AutonomousTurnEndDecision {
-    if (closed || !autonomous || currentTurn == null) {
-        return AutonomousTurnEndDecision(clearEngagedTurn = false, enterStandby = false)
+    activeLeaseOwner: PhoneCallScope? = null,
+): AutonomousTurnEndResult {
+    if (closed || !autonomous || engagedTurns.isEmpty()) {
+        return AutonomousTurnEndResult(emptySet(), enterStandby = false)
     }
-    val matches =
+    val matched: Set<PhoneCallScope> =
         when {
-            completedScope != null -> currentTurn == completedScope
-            sessionId != null -> currentTurn.session == sessionId && !leaseActive
-            else -> !leaseActive
+            completedScope != null ->
+                if (completedScope in engagedTurns) setOf(completedScope) else emptySet()
+            sessionId != null ->
+                engagedTurns
+                    .filter { (scope, ownerBridge) ->
+                        scope.session == sessionId &&
+                            ownerBridge == bridgeId &&
+                            (!leaseActive || activeLeaseOwner != scope)
+                    }.keys
+            else ->
+                engagedTurns
+                    .filter { (scope, ownerBridge) ->
+                        ownerBridge == bridgeId &&
+                            (!leaseActive || activeLeaseOwner != scope)
+                    }.keys
         }
-    if (!matches) {
-        return AutonomousTurnEndDecision(clearEngagedTurn = false, enterStandby = false)
+    if (matched.isEmpty()) {
+        return AutonomousTurnEndResult(emptySet(), enterStandby = false)
     }
-    val clearEngaged = !paused || completedScope != null
-    val enterStandby = !paused
-    return AutonomousTurnEndDecision(clearEngagedTurn = clearEngaged, enterStandby = enterStandby)
+    // While paused, remove ONLY exact completedScope turns (never unscoped/bridge-close guesses)
+    // and NEVER exit paused state.
+    val removed = if (paused && completedScope == null) emptySet() else matched
+    if (removed.isEmpty()) {
+        return AutonomousTurnEndResult(emptySet(), enterStandby = false)
+    }
+    val remainingEmpty = engagedTurns.keys.all { it in removed }
+    return AutonomousTurnEndResult(
+        removedTurns = removed,
+        enterStandby = !paused && remainingEmpty,
+    )
 }
 
 internal fun shouldForwardGestureCancelled(

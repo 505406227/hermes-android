@@ -380,7 +380,10 @@ internal class NativeGatewaySocket(
                         return@withLock GuideRouteStatus.Ready
                     }
                     if (access == null && lastDeclaration == null && !probe) return@withLock GuideRouteStatus.Checking
-                    revokePhoneAccess()
+                    val keepComputerTurns =
+                        access?.computer != null &&
+                            synchronized(lock) { activePhoneAccess?.computer === access.computer }
+                    revokePhoneAccess(notifyComputerTurnEnded = !keepComputerTurns)
 
                     suspend fun clearDeclaration(
                         connectionsOverride: Boolean? = null,
@@ -603,13 +606,13 @@ internal class NativeGatewaySocket(
         }
     }
 
-    internal fun revokePhoneAccess() {
+    internal fun revokePhoneAccess(notifyComputerTurnEnded: Boolean = true) {
         val old =
             synchronized(lock) {
                 activePhoneAccess = null
                 bridge.also { bridge = null }
             }
-        old?.close()
+        old?.close(notifyTurnEnded = notifyComputerTurnEnded)
     }
 
     internal fun revokeAndWithdrawPhoneAccess() {

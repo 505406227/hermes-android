@@ -37,7 +37,7 @@ class PhoneBridgeTest {
         parent: CoroutineScope,
         val profiles: Boolean = true,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
-        onComputerTurnEnded: ((String?, PhoneCallScope?) -> Unit)? = null,
+        onComputerTurnEnded: ((String?, PhoneCallScope?, Long) -> Unit)? = null,
     ) {
         var enabled = true
         var allow = true
@@ -2102,11 +2102,11 @@ class PhoneBridgeTest {
     @Test
     fun detachAndCloseForwardCompletedScopeToComputerTurnEndedCallback() =
         runBlocking {
-            val events = mutableListOf<Pair<String?, PhoneCallScope?>>()
+            val events = mutableListOf<Triple<String?, PhoneCallScope?, Long>>()
             val client =
                 Client(
                     this,
-                    onComputerTurnEnded = { sid, completed -> events += sid to completed },
+                    onComputerTurnEnded = { sid, completed, bridgeId -> events += Triple(sid, completed, bridgeId) },
                 )
             val completedScope = PhoneCallScope("c", "epoch", client.run)
             try {
@@ -2118,21 +2118,22 @@ class PhoneBridgeTest {
             }
             assertEquals(
                 listOf(
-                    "c" to completedScope,
-                    "c" to null,
-                    null to null,
+                    Triple("c", completedScope, client.link.bridgeId),
+                    Triple("c", null, client.link.bridgeId),
+                    Triple(null, null, client.link.bridgeId),
                 ),
                 events,
             )
 
-            val suppressedEvents = mutableListOf<Pair<String?, PhoneCallScope?>>()
+            val suppressedEvents = mutableListOf<Triple<String?, PhoneCallScope?, Long>>()
             val suppressedClient =
                 Client(
                     this,
-                    onComputerTurnEnded = { sid, completed -> suppressedEvents += sid to completed },
+                    onComputerTurnEnded = { sid, completed, bridgeId -> suppressedEvents += Triple(sid, completed, bridgeId) },
                 )
             suppressedClient.link.detach("c", null, notifyComputerTurnEnded = false)
             suppressedClient.link.close(notifyTurnEnded = false)
             assertTrue(suppressedEvents.isEmpty())
+            assertTrue(suppressedClient.link.bridgeId > client.link.bridgeId)
         }
 }

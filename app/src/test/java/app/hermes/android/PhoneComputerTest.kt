@@ -366,7 +366,9 @@ class PhoneComputerTest {
     @Test fun openingAnotherGrantDoesNotReviveAnEarlierRequest() =
         runBlocking {
             fun access() =
-                PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, _, _ -> error("stale call reached the screen") }
+                PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, _, _, _ ->
+                    error("stale call reached the screen")
+                }
             val issuer = access()
             val replacement = access()
             val scope = PhoneCallScope("session", "epoch", NativeAdmission("run", 1))
@@ -395,7 +397,7 @@ class PhoneComputerTest {
             val other = grants.capture("lily")
             var stops = 0
             val subscription = access.onRevoked { stops++ }
-            val issuer = PhoneComputerAccess("account", "iris", "phone", access) { _, _, _ -> error("revoked read") }
+            val issuer = PhoneComputerAccess("account", "iris", "phone", access) { _, _, _, _ -> error("revoked read") }
             val scope = PhoneCallScope("s", "e", NativeAdmission("r", 1))
             val detail = """{"action":"capture"}"""
             try {
@@ -1794,7 +1796,7 @@ class PhoneComputerTest {
 
     @Test
     fun notifyTurnEndedForwardsOnlyWhileRegisteredAndAccessCurrent() {
-        val events = mutableListOf<Pair<String?, PhoneCallScope?>>()
+        val events = mutableListOf<Triple<String?, PhoneCallScope?, Long>>()
         val grants = PhoneProfileGrants()
         grants.retain(listOf("iris"))
         val activeAccess = grants.capture("iris")
@@ -1805,8 +1807,8 @@ class PhoneComputerTest {
                 profile = "iris",
                 deviceId = "phone",
                 access = activeAccess,
-                onTurnEnded = { sid, completed -> events += sid to completed },
-                handle = { _, _, _ -> JSONObject().put("ok", true) },
+                onTurnEnded = { sid, completed, bridgeId -> events += Triple(sid, completed, bridgeId) },
+                handle = { _, _, _, _ -> JSONObject().put("ok", true) },
             )
         val replacement =
             PhoneComputerAccess(
@@ -1814,7 +1816,7 @@ class PhoneComputerTest {
                 profile = "iris",
                 deviceId = "phone-2",
                 access = PhoneProfileAccess(),
-                handle = { _, _, _ -> JSONObject().put("ok", true) },
+                handle = { _, _, _, _ -> JSONObject().put("ok", true) },
             )
         val revocable =
             PhoneComputerAccess(
@@ -1822,32 +1824,32 @@ class PhoneComputerTest {
                 profile = "iris",
                 deviceId = "phone-3",
                 access = activeAccess,
-                onTurnEnded = { sid, completed -> events += sid to completed },
-                handle = { _, _, _ -> JSONObject().put("ok", true) },
+                onTurnEnded = { sid, completed, bridgeId -> events += Triple(sid, completed, bridgeId) },
+                handle = { _, _, _, _ -> JSONObject().put("ok", true) },
             )
         try {
             // Ignored before register().
-            first.notifyTurnEnded("session-1", scope)
+            first.notifyTurnEnded("session-1", scope, 7L)
             assertTrue(events.isEmpty())
 
             first.register()
-            first.notifyTurnEnded("session-1", scope)
-            first.notifyTurnEnded(null, null)
-            assertEquals(listOf("session-1" to scope, null to null), events)
+            first.notifyTurnEnded("session-1", scope, 7L)
+            first.notifyTurnEnded(null, null, 9L)
+            assertEquals(listOf(Triple("session-1", scope, 7L), Triple(null, null, 9L)), events)
 
             first.close()
-            first.notifyTurnEnded("session-2", scope)
+            first.notifyTurnEnded("session-2", scope, 11L)
             assertEquals(2, events.size)
 
             replacement.register()
-            first.notifyTurnEnded("session-3", scope)
+            first.notifyTurnEnded("session-3", scope, 13L)
             assertEquals(2, events.size)
             replacement.close()
 
             // Ignored once profile access is revoked even if still assigned to current.
             revocable.register()
             grants.retain(emptyList())
-            revocable.notifyTurnEnded("session-4", scope)
+            revocable.notifyTurnEnded("session-4", scope, 15L)
             assertEquals(2, events.size)
         } finally {
             first.close()
