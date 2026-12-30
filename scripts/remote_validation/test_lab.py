@@ -976,5 +976,499 @@ class ProjectStorageAndSudoTests(unittest.TestCase):
             device.main()
 
 
+class DedicatedProfileTests(unittest.TestCase):
+    def make_client(self, profile="dedicated", storage="cache", sudo=False):
+        args = SimpleNamespace(
+            host="lab.invalid", identity=None, session="a012bcde",
+            port=5582, adb=5072, storage=storage, sudo=sudo, profile=profile,
+        )
+        return lab.Lab(args)
+
+    def psi_sample(self, cpu_avg10=1.0, cpu_avg60=0.5, mem_some10=0.0, mem_full10=0.0,
+                   io_some10=0.2, io_full10=0.1, total=0):
+        return {
+            "cpu": device.parse_psi(
+                f"some avg10={cpu_avg10:.2f} avg60={cpu_avg60:.2f} avg300=0.10 total={total}\n"
+            ),
+            "memory": device.parse_psi(
+                f"some avg10={mem_some10:.2f} avg60=0.00 avg300=0.00 total=0\n"
+                f"full avg10={mem_full10:.2f} avg60=0.00 avg300=0.00 total=0\n"
+            ),
+            "io": device.parse_psi(
+                f"some avg10={io_some10:.2f} avg60=0.00 avg300=0.00 total=0\n"
+                f"full avg10={io_full10:.2f} avg60=0.00 avg300=0.00 total=0\n"
+            ),
+        }
+
+    def capacity_text(self, idle=85, wait=0, si=0, so=0, mem=50000000, free=500000000,
+                      cpu10=1.5, cpu60=0.8, mem_full10=0.0, io_full10=0.1):
+        return (
+            f"METRICS {idle} {wait} {si} {so} {mem} {free}\n"
+            f"PSI cpu\nsome avg10={cpu10:.2f} avg60={cpu60:.2f} avg300=0.40 total=1000\n"
+            "PSI memory\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            f"full avg10={mem_full10:.2f} avg60=0.00 avg300=0.00 total=0\n"
+            "PSI io\nsome avg10=0.50 avg60=0.20 avg300=0.10 total=200\n"
+            f"full avg10={io_full10:.2f} avg60=0.05 avg300=0.01 total=50\n"
+        )
+
+    def assert_sudo_scoping(self, script):
+        import re
+        self.assertNotIn("sudo -n bash", script)
+        self.assertNotIn("! sudo -n", script)
+        self.assertNotIn('test -z "$(', script)
+        self.assertNotIn('test -n "$(', script)
+        self.assertNotIn('test "$(', script)
+        self.assertNotIn("! mountpoint", script)
+        self.assertIsNone(re.search(r"\bsudo\b(?! -n )", script), f"bare sudo found in:\n{script}")
+
+    def test_parse_cpu_helper(self):
+        self.assertEqual("unlimited", lab.parse_cpu("unlimited"))
+        for quota in sorted(lab.LIMITS):
+            self.assertEqual(quota, lab.parse_cpu(str(quota)))
+        for bad in ("500 ", "-150", "999", "max", "True", True):
+            with self.subTest(bad=bad), self.assertRaises(lab.argparse.ArgumentTypeError):
+                lab.parse_cpu(bad)
+
+    def test_cli_and_start_profile_validation(self):
+        base_argv = [
+            "lab.py", "--host", "lab.invalid", "--session", "a012bcde",
+            "--port", "5582", "--adb", "5072",
+        ]
+        # Invalid --profile value is rejected by argparse.
+        with patch.object(lab.sys, "argv", [*base_argv, "--profile", "turbo", "status"]), \
+             patch.object(lab.sys, "stderr", io.StringIO()), \
+             self.assertRaises(SystemExit) as ctx:
+            lab.main()
+        self.assertEqual(2, ctx.exception.code)
+
+        # Lab.__init__ validates profile directly.
+        bad_args = SimpleNamespace(
+            host="lab.invalid", identity=None, session="a012bcde",
+            port=5582, adb=5072, profile="turbo",
+        )
+        with self.assertRaisesRegex(ValueError, "invalid resource profile"):
+            lab.Lab(bad_args)
+
+        # Shared mode (default and explicit) rejects unlimited CPU, custom cores, and custom memory.
+        shared_client = self.make_client(profile="shared")
+        shared_client.capacity = Mock(return_value={})
+        shared_client.call = Mock()
+        shared_client.worker = Mock(return_value={})
+        for extra, start_kwargs, pattern in (
+            (["--cpu", "unlimited"], {"cpu": "unlimited"}, "dedicated"),
+            (["--cpu", "200", "--cores", "4"], {"cpu": 200, "cores": 4}, "dedicated"),
+            (["--cpu", "200", "--memory-mb", "2048"], {"cpu": 200, "memory_mb": 2048}, "dedicated"),
+        ):
+            with self.subTest(shared_reject=extra):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    shared_client.start(**start_kwargs)
+                with patch.object(lab.sys, "argv", [*base_argv, "start", *extra]), \
+                     self.assertRaisesRegex(ValueError, pattern):
+                    lab.main()
+                with patch.object(lab.sys, "argv", [*base_argv, "--profile", "shared", "start", *extra]), \
+                     self.assertRaisesRegex(ValueError, pattern):
+                    lab.main()
+        shared_client.call.assert_not_called()
+
+        # Dedicated mode accepts unlimited CPU, custom cores, and custom memory via both main() and start().
+        with patch.object(lab.Lab, "start", return_value={"ready": True}) as mock_start, \
+             patch.object(lab.sys, "argv", [
+                 *base_argv, "--profile", "dedicated", "start",
+                 "--cpu", "unlimited", "--cores", "4", "--memory-mb", "2048",
+             ]), \
+             patch("builtins.print"):
+            self.assertEqual(0, lab.main())
+            mock_start.assert_called_once_with("unlimited", "swiftshader", 4, 2048)
+
+        # Dedicated mode rejects out-of-range cores, memory-mb, and unsupported CPU values.
+        ded_client = self.make_client(profile="dedicated")
+        ded_client.capacity = Mock(return_value={})
+        ded_client.call = Mock()
+        for bad_kwargs, pattern in (
+            ({"cpu": "unlimited", "cores": 1}, "cores must be between 2 and 8"),
+            ({"cpu": "unlimited", "cores": 9}, "cores must be between 2 and 8"),
+            ({"cpu": "unlimited", "cores": True}, "cores must be between 2 and 8"),
+            ({"cpu": "unlimited", "memory_mb": 1024}, "memory-mb must be between 1536 and 4096"),
+            ({"cpu": "unlimited", "memory_mb": 8192}, "memory-mb must be between 1536 and 4096"),
+            ({"cpu": "unlimited", "memory_mb": True}, "memory-mb must be between 1536 and 4096"),
+            ({"cpu": 999}, "unsupported CPU quota"),
+            ({"cpu": True}, "unsupported CPU quota"),
+        ):
+            with self.subTest(dedicated_reject=bad_kwargs), \
+                 self.assertRaisesRegex(ValueError, pattern):
+                ded_client.start(**bad_kwargs)
+        for bad_cli in (
+            ["--cpu", "unlimited", "--cores", "1"],
+            ["--cpu", "unlimited", "--cores", "9"],
+            ["--cpu", "unlimited", "--memory-mb", "1024"],
+            ["--cpu", "unlimited", "--memory-mb", "8192"],
+        ):
+            with self.subTest(dedicated_cli_reject=bad_cli), \
+                 patch.object(lab.sys, "argv", [*base_argv, "--profile", "dedicated", "start", *bad_cli]), \
+                 self.assertRaises(ValueError):
+                lab.main()
+        ded_client.call.assert_not_called()
+
+    def test_dedicated_unit_properties_and_security_invariants(self):
+        security_props = (
+            "User=hav-a012bcde", "DynamicUser=yes", "UMask=0077",
+            "SupplementaryGroups=kvm", "PrivateTmp=yes", "NoNewPrivileges=yes",
+            "ProtectHome=yes", "ProtectSystem=strict", "ProtectKernelModules=yes",
+            "ProtectKernelTunables=yes", "ProtectKernelLogs=yes",
+            "ProtectControlGroups=yes", "RestrictSUIDSGID=yes",
+            "ReadOnlyPaths=/opt/android-sdk", "MemorySwapMax=0",
+            "KillMode=control-group", "TimeoutStopSec=25",
+        )
+        throttles = ("Nice=", "CPUWeight=", "IOWeight=", "IOSchedulingClass=")
+
+        for storage, sudo in (("cache", False), ("project", True)):
+            client = self.make_client(profile="dedicated", storage=storage, sudo=sudo)
+            anchor = client.unit("anchor", 10)
+            worker = client.unit("worker", 60)
+            avd_unlim = client.unit("avd", "unlimited")
+            avd_cap = client.unit("avd", 200)
+
+            for role, unit in (("anchor", anchor), ("worker", worker),
+                               ("avd_unlim", avd_unlim), ("avd_cap", avd_cap)):
+                with self.subTest(storage=storage, role=role):
+                    for prop in security_props:
+                        self.assertIn(prop, unit)
+                    for omitted in throttles:
+                        self.assertNotIn(omitted, unit)
+                    if role == "anchor":
+                        self.assertIn("PrivateNetwork=yes", unit)
+                    else:
+                        self.assertIn('NetworkNamespacePath="/proc/$pid/ns/net"', unit)
+                        if storage == "project":
+                            self.assertIn(f"ReadWritePaths={client.private}", unit)
+                        else:
+                            self.assertIn(f"CacheDirectory={client.name}", unit)
+
+            # Anchor omits CPU quota and keeps small memory cap and 6h runtime.
+            self.assertNotIn("CPUQuota=", anchor)
+            self.assertNotIn("CPUQuotaPeriodSec=", anchor)
+            self.assertIn("MemoryMax=128M", anchor)
+            self.assertIn("RuntimeMaxSec=6h", anchor)
+
+            # Worker omits CPU quota and raises memory/tasks caps.
+            self.assertNotIn("CPUQuota=", worker)
+            self.assertNotIn("CPUQuotaPeriodSec=", worker)
+            self.assertIn("MemoryMax=8G", worker)
+            self.assertIn("TasksMax=1024", worker)
+
+            # AVD with unlimited CPU omits CPUQuota completely and raises memory/tasks caps.
+            self.assertNotIn("CPUQuota=", avd_unlim)
+            self.assertNotIn("CPUQuotaPeriodSec=", avd_unlim)
+            self.assertIn("MemoryHigh=32G", avd_unlim)
+            self.assertIn("MemoryMax=40G", avd_unlim)
+            self.assertIn("TasksMax=1024", avd_unlim)
+            self.assertIn("RuntimeMaxSec=2h", avd_unlim)
+
+            # AVD with explicit integer CPU still honors CPUQuota and LIMITS memory cap.
+            self.assertIn("CPUQuota=200%", avd_cap)
+            self.assertIn("CPUQuotaPeriodSec=10ms", avd_cap)
+            self.assertIn("MemoryHigh=9G", avd_cap)
+            self.assertIn("MemoryMax=12G", avd_cap)
+            self.assertIn("TasksMax=1024", avd_cap)
+            self.assertIn("RuntimeMaxSec=2h", avd_cap)
+
+        # Shared mode unit() refuses unlimited CPU as well.
+        with self.assertRaisesRegex(ValueError, "dedicated"):
+            self.make_client(profile="shared").unit("avd", "unlimited")
+
+        # Dedicated project init/resume/start scripts stay shell-safe and sudo-scoped.
+        proj = self.make_client(profile="dedicated", storage="project", sudo=True)
+        proj.capacity = Mock(return_value={})
+        proj.call = Mock()
+        proj.worker = Mock(return_value={"ready": True})
+        proj.init()
+        self.assert_sudo_scoping(proj.call.call_args.args[0])
+        proj.resume()
+        self.assert_sudo_scoping(proj.call.call_args.args[0])
+        with patch.object(lab, "source", return_value=""):
+            proj.start("unlimited", "swangle", 4, 2048)
+        start_script = proj.call.call_args.args[0]
+        self.assert_sudo_scoping(start_script)
+        self.assertNotIn("CPUQuota=", start_script)
+
+    def test_dedicated_start_passes_resource_payloads(self):
+        client = self.make_client(profile="dedicated")
+        client.capacity = Mock(return_value={"profile": "dedicated"})
+        client.call = Mock()
+        client.worker = Mock(side_effect=[{"kvm": True}, {"ready": True, "profile": "dedicated"}])
+        with patch.object(lab, "source", return_value=""):
+            result = client.start("unlimited", "swangle", 4, 2048)
+        self.assertEqual("dedicated", result["profile"])
+        start_script = client.call.call_args.args[0]
+        self.assertIn('"gpu": "swangle"', start_script)
+        self.assertIn('"profile": "dedicated"', start_script)
+        self.assertIn('"cores": 4', start_script)
+        self.assertIn('"memory_mb": 2048', start_script)
+        self.assertEqual(
+            unittest.mock.call("wait", {"profile": "dedicated", "cores": 4, "memory_mb": 2048}, timeout=360),
+            client.worker.call_args_list[1],
+        )
+
+    def test_dedicated_capacity_allows_cpu_load_and_blocks_exhaustion(self):
+        client = self.make_client(profile="dedicated", storage="project", sudo=True)
+        # Low idle, high io_wait, and saturated CPU PSI are admitted on dedicated hosts.
+        client.call = Mock(return_value=self.capacity_text(
+            idle=5, wait=40, si=10, so=100, mem=10000000, free=30000000,
+            cpu10=95.0, cpu60=90.0, mem_full10=4.5, io_full10=14.0,
+        ))
+        cap = client.capacity()
+        self.assertEqual("dedicated", cap["profile"])
+        self.assertEqual(5, cap["idle"])
+        script = client.call.call_args.args[0]
+        self.assert_sudo_scoping(script)
+        self.assertNotIn("sudo", script)
+        self.assertIn("df -Pk /srv/hermes-android/lab", script)
+        self.assertIn('test "$mem" -gt 8388608 && test "$free" -gt 20971520', script)
+        self.assertNotIn('"$idle"', script)
+        self.assertNotIn('"$wait"', script)
+
+        # Exhaustion guardrails reject low RAM, low disk, swap thrash, or high mem/io full PSI.
+        for kwargs, pattern in (
+            ({"mem": 8388608}, "host busy"),
+            ({"free": 20971520}, "host busy"),
+            ({"si": 256}, "host busy"),
+            ({"so": 2048}, "host busy"),
+            ({"mem_full10": 5.1}, "host PSI busy"),
+            ({"io_full10": 15.1}, "host PSI busy"),
+        ):
+            with self.subTest(exhaustion=kwargs):
+                client.call = Mock(return_value=self.capacity_text(**kwargs))
+                with self.assertRaisesRegex(ValueError, pattern):
+                    client.capacity()
+
+        # Shared capacity() also records profile="shared".
+        shared = self.make_client(profile="shared")
+        shared.call = Mock(return_value=self.capacity_text())
+        self.assertEqual("shared", shared.capacity()["profile"])
+
+    def test_update_avd_resources_preserves_other_keys_and_validates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            avd_dir = Path(directory)
+            cfg = avd_dir / "config.ini"
+            cfg.write_text(
+                "AvdId=Hermes_a012bcde\nhw.cpu.ncore=2\nhw.device.name=pixel_5\nhw.ramSize=1536\nshowDeviceFrame=no\n",
+                encoding="utf-8",
+            )
+            device.update_avd_resources(avd_dir, 4, 2048)
+            raw = cfg.read_bytes()
+            self.assertNotIn(b"\r", raw)
+            self.assertEqual(
+                "AvdId=Hermes_a012bcde\nhw.cpu.ncore=4\nhw.device.name=pixel_5\nhw.ramSize=2048\nshowDeviceFrame=no\n",
+                raw.decode("utf-8"),
+            )
+            # Missing keys are appended cleanly.
+            cfg.write_text("AvdId=Hermes_a012bcde\n", encoding="utf-8")
+            device.update_avd_resources(avd_dir, 6, 3072)
+            self.assertEqual(
+                "AvdId=Hermes_a012bcde\nhw.cpu.ncore=6\nhw.ramSize=3072\n",
+                cfg.read_text(encoding="utf-8"),
+            )
+            for bad_cores, bad_mem in ((1, 2048), (9, 2048), (4, 1024), (4, 8192)):
+                with self.subTest(bad=(bad_cores, bad_mem)), self.assertRaises(RuntimeError):
+                    device.update_avd_resources(avd_dir, bad_cores, bad_mem)
+
+    def test_busy_dedicated_and_psi_triggers_dedicated(self):
+        cpu_heavy_row = {
+            "idle": 5, "wait": 50, "disk_busy": 85, "available_mib": 8000,
+            "swap_in_mib": 6, "swap_out_mib": 20, "project_swap": 0,
+            "psi": {
+                "host": {
+                    "cpu_some_avg10": 95.0, "cpu_some_pct": 99.0,
+                    "mem_some_avg10": 0.0, "mem_full_avg10": 0.0, "mem_full_pct": 0.0,
+                    "io_some_avg10": 0.0, "io_full_avg10": 0.0, "io_full_pct": 0.0,
+                },
+                "cgroup": {
+                    "cpu_some_avg10": 95.0,
+                    "mem_full_avg10": 0.0, "mem_full_pct": 0.0,
+                    "io_full_avg10": 0.0, "io_full_pct": 0.0,
+                },
+            },
+        }
+        self.assertEqual([], device.psi_triggers_dedicated(cpu_heavy_row))
+        self.assertFalse(device.busy_dedicated(cpu_heavy_row))
+        self.assertIn("host_cpu_psi", device.psi_triggers(cpu_heavy_row))
+        self.assertTrue(device.busy(cpu_heavy_row))
+
+        for field, value in (("available_mib", 6143), ("disk_busy", 91),
+                             ("swap_in_mib", 9), ("swap_out_mib", 33)):
+            with self.subTest(field=field):
+                self.assertTrue(device.busy_dedicated({**cpu_heavy_row, field: value}))
+
+        for scope, metric, val, tag in (
+            ("host", "mem_full_avg10", 4.0, "host_mem_psi"),
+            ("host", "io_full_avg10", 11.0, "host_io_psi"),
+            ("cgroup", "mem_full_avg10", 6.0, "cgroup_mem_psi"),
+            ("cgroup", "io_full_pct", 31.0, "cgroup_io_psi"),
+        ):
+            with self.subTest(scope=scope, metric=metric):
+                mutated = {
+                    **cpu_heavy_row,
+                    "psi": {
+                        "host": dict(cpu_heavy_row["psi"]["host"]),
+                        "cgroup": dict(cpu_heavy_row["psi"]["cgroup"]),
+                    },
+                }
+                mutated["psi"][scope][metric] = val
+                self.assertIn(tag, device.psi_triggers_dedicated(mutated))
+                self.assertTrue(device.busy_dedicated(mutated))
+
+    def test_supervise_dedicated_updates_config_writes_metadata_and_guards_exhaustion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            avd_dir = root / "avd" / "Hermes_a012bcde.avd"
+            avd_dir.mkdir(parents=True)
+            cfg = avd_dir / "config.ini"
+            cfg.write_text("AvdId=Hermes_a012bcde\nhw.cpu.ncore=2\nhw.ramSize=1536\n", encoding="utf-8")
+
+            base_probe = {
+                "disks": {}, "time": 10.0, "idle": 1000, "wait": 0, "total": 2000,
+                "available_mib": 12000, "swap_in": 0.0, "swap_out": 0.0, "ram_mib": 512,
+                "project_swap": 0, "usage_usec": 0, "nr_throttled": 0, "nr_periods": 10, "throttled_usec": 0,
+                "psi_host": self.psi_sample(),
+                "psi_cgroup": self.psi_sample(),
+            }
+            cpu_only = {
+                **base_probe, "time": 15.0, "idle": 1050, "total": 3000,
+                "psi_host": self.psi_sample(cpu_avg10=95.0, cpu_avg60=90.0, total=4_500_000),
+            }
+
+            # Validation rejects custom resources in shared mode.
+            with self.assertRaisesRegex(RuntimeError, "dedicated"):
+                device.supervise(5582, 5072, "swiftshader", "shared", 4, 2048)
+
+            # Survives high CPU-only load, updates config.ini, passes -cores/-memory, writes metadata.
+            fake_proc = Mock()
+            fake_proc.poll.side_effect = [None, 0]
+            fake_proc.returncode = 0
+            adb_mock = Mock()
+            cmd_mock = Mock(side_effect=["Hermes_a012bcde", "", ""])
+            with patch.multiple(
+                device, create=True, ROOT=root, INSTANCE=root / ".hermes-avd-instance",
+                NAME="Hermes_a012bcde", command=cmd_mock, adb=adb_mock,
+                probe=Mock(side_effect=[base_probe, cpu_only]),
+            ), patch.dict(device.os.environ, {"INVOCATION_ID": "a" * 32}), \
+                 patch.object(device.subprocess, "Popen", return_value=fake_proc) as popen_mock, \
+                 patch.object(device.time, "sleep"):
+                device.supervise(5582, 5072, "swiftshader", "dedicated", 4, 2048)
+
+            argv = popen_mock.call_args.args[0]
+            self.assertEqual(["-cores", "4"], argv[argv.index("-cores"):argv.index("-cores") + 2])
+            self.assertEqual(["-memory", "2048"], argv[argv.index("-memory"):argv.index("-memory") + 2])
+            self.assertIn("hw.cpu.ncore=4\n", cfg.read_text(encoding="utf-8"))
+            self.assertIn("hw.ramSize=2048\n", cfg.read_text(encoding="utf-8"))
+            meta = device.json.loads((root / ".hermes-avd-resources.json").read_text(encoding="utf-8"))
+            self.assertEqual({"profile": "dedicated", "cores": 4, "memory_mb": 2048}, meta)
+            adb_mock.assert_not_called()
+            self.assertFalse((root / "pressure-stop.json").exists())
+
+            # Immediately stops on project_swap, available_mib < 4096, and severe mem PSI.
+            stop_cases = (
+                ("project_swap", {**cpu_only, "project_swap": 4096}, None),
+                ("low_mem", {**cpu_only, "available_mib": 3500}, None),
+                ("severe_mem_psi", {
+                    **cpu_only,
+                    "psi_host": self.psi_sample(cpu_avg10=95.0, mem_some10=15.0, mem_full10=12.0, total=4_500_000),
+                }, "host_mem_psi"),
+            )
+            for label, bad_probe, expected_tag in stop_cases:
+                with self.subTest(stop_case=label):
+                    proc = Mock()
+                    proc.poll.return_value = None
+                    adb_kill = Mock()
+                    with patch.multiple(
+                        device, create=True, ROOT=root, INSTANCE=root / ".hermes-avd-instance",
+                        NAME="Hermes_a012bcde",
+                        command=Mock(side_effect=["Hermes_a012bcde", "", ""]),
+                        adb=adb_kill,
+                        probe=Mock(side_effect=[base_probe, bad_probe]),
+                    ), patch.dict(device.os.environ, {"INVOCATION_ID": "a" * 32}), \
+                         patch.object(device.subprocess, "Popen", return_value=proc), \
+                         patch.object(device.time, "sleep"):
+                        device.supervise(5582, 5072, "swiftshader", "dedicated", 4, 2048)
+                    adb_kill.assert_called_once_with("emu", "kill", timeout=8, check=False)
+                    proc.send_signal.assert_not_called()
+                    stop_data = device.json.loads((root / "pressure-stop.json").read_text(encoding="utf-8"))
+                    if expected_tag:
+                        self.assertIn(expected_tag, stop_data["psi_triggers"])
+                        self.assertNotIn("host_cpu_psi", stop_data["psi_triggers"])
+
+    def test_wait_and_test_reports_include_effective_resources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "cgroup"
+            group.mkdir()
+            (group / "cpu.max").write_text("max 100000\n", encoding="utf-8")
+            (group / "memory.max").write_text("42949672960\n", encoding="utf-8")
+
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, NAME="Hermes_a012bcde", SERIAL="emulator-5582",
+                check_device=Mock(),
+            ), patch.object(device.os, "cpu_count", return_value=16):
+                waited = device.destination("wait", {"profile": "dedicated", "cores": 4, "memory_mb": 2048})
+                self.assertEqual(
+                    {
+                        "ready": True, "name": "Hermes_a012bcde", "serial": "emulator-5582",
+                        "profile": "dedicated", "vcpu": 4, "avd_memory_mb": 2048,
+                        "visible_cpus": 16, "cpu_max": "max 100000", "memory_max": "42949672960",
+                    },
+                    waited,
+                )
+                # Empty wait payload defaults to shared/2/1536 when no metadata file exists.
+                default_waited = device.destination("wait", {})
+                self.assertEqual("shared", default_waited["profile"])
+                self.assertEqual(2, default_waited["vcpu"])
+                self.assertEqual(1536, default_waited["avd_memory_mb"])
+
+                # Partial wait payload with custom cores fails closed under default shared profile.
+                with self.assertRaisesRegex(RuntimeError, "dedicated"):
+                    device.destination("wait", {"cores": 4})
+
+                # Persist metadata and verify both wait({}) and test() report actual running resources.
+                (root / ".hermes-avd-resources.json").write_text(
+                    device.json.dumps({"profile": "dedicated", "cores": 6, "memory_mb": 3072}),
+                    encoding="utf-8",
+                )
+                persisted_waited = device.destination("wait", {})
+                self.assertEqual("dedicated", persisted_waited["profile"])
+                self.assertEqual(6, persisted_waited["vcpu"])
+                self.assertEqual(3072, persisted_waited["avd_memory_mb"])
+
+                (root / "installed.json").write_text(
+                    device.json.dumps({"apks": ["a" * 64, "b" * 64]}), encoding="utf-8"
+                )
+                fake_proc = Mock()
+                fake_proc.poll.return_value = 0
+                fake_proc.returncode = 0
+                with patch.multiple(
+                    device, create=True,
+                    installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                    offline_display=Mock(return_value={"width": 390}),
+                    probe=Mock(return_value={"time": 1.0}),
+                    ADB=["adb"],
+                ), patch.object(device.subprocess, "Popen", return_value=fake_proc):
+                    report = device.test({
+                        "classes": ["OneTest"], "width": 390, "font_scale": 1.0,
+                        "night": "no", "timeout": 60,
+                    })
+                self.assertEqual("dedicated", report["profile"])
+                self.assertEqual(6, report["vcpu"])
+                self.assertEqual(3072, report["avd_memory_mb"])
+                self.assertEqual(16, report["visible_cpus"])
+                self.assertEqual("max 100000", report["cpu_max"])
+                self.assertEqual("42949672960", report["memory_max"])
+
+                # Missing cgroup files report None instead of crashing.
+                (group / "cpu.max").unlink()
+                (group / "memory.max").unlink()
+                eff = device.effective_resources("dedicated", 4, 2048)
+                self.assertIsNone(eff["cpu_max"])
+                self.assertIsNone(eff["memory_max"])
+
+
 if __name__ == "__main__":
     unittest.main()

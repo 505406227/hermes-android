@@ -33,6 +33,31 @@ def source(filename):
     return (HERE / filename).read_text(encoding="utf-8")
 
 
+def parse_cpu(value):
+    if isinstance(value, str) and value == "unlimited":
+        return "unlimited"
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]+", str(value)):
+        raise argparse.ArgumentTypeError("CPU quota must be an allowed integer or 'unlimited'")
+    parsed = int(value)
+    if parsed not in LIMITS:
+        allowed = ", ".join(map(str, sorted(LIMITS)))
+        raise argparse.ArgumentTypeError(f"unsupported CPU quota (allowed: {allowed} or 'unlimited')")
+    return parsed
+
+
+def validate_start_options(profile, cpu, cores, memory_mb):
+    check(profile in ("shared", "dedicated"), "invalid resource profile")
+    check(cpu == "unlimited" or (type(cpu) is int and cpu in LIMITS), "unsupported CPU quota")
+    check(cpu != "unlimited" or profile == "dedicated",
+          "unlimited CPU requires --profile dedicated")
+    check(type(cores) is int and 2 <= cores <= 8, "cores must be between 2 and 8")
+    check(profile == "dedicated" or cores == 2, "custom cores require --profile dedicated")
+    check(type(memory_mb) is int and 1536 <= memory_mb <= 4096,
+          "memory-mb must be between 1536 and 4096")
+    check(profile == "dedicated" or memory_mb == 1536,
+          "custom memory-mb requires --profile dedicated")
+
+
 def local_apk(path, index, tools):
     """Both application ID and Android debug identity are mandatory before transfer."""
     path = Path(path)
@@ -72,7 +97,10 @@ class Lab:
               5040 <= args.adb < 5554, "invalid emulator or ADB ports")
         storage = getattr(args, "storage", "cache")
         check(storage in ("cache", "project"), "invalid storage mode")
+        profile = getattr(args, "profile", "shared")
+        check(profile in ("shared", "dedicated"), "invalid resource profile")
         self.storage = storage
+        self.profile = profile
         self.sudo = bool(getattr(args, "sudo", False))
         self.priv = "sudo -n " if self.sudo else ""
         self.name = "hav-" + args.session
@@ -194,11 +222,17 @@ test -n "$ns_pid" && test -n "$ns_init" && test "$ns_pid" != "$ns_init"
             "ProtectHome": "yes", "ProtectSystem": "strict", "ProtectKernelModules": "yes",
             "ProtectKernelTunables": "yes", "ProtectKernelLogs": "yes",
             "ProtectControlGroups": "yes", "RestrictSUIDSGID": "yes", "ReadOnlyPaths": SDK,
-            "Nice": 10, "CPUWeight": 10, "IOWeight": 10, "CPUQuota": f"{cpu}%",
-            "IOSchedulingClass": "idle",
-            "CPUQuotaPeriodSec": "10ms", "MemoryMax": "1200M", "MemorySwapMax": 0,
-            "TasksMax": 192, "TimeoutStopSec": 25, "KillMode": "control-group", "RuntimeMaxSec": 1200,
+            "MemorySwapMax": 0, "TasksMax": 192, "TimeoutStopSec": 25,
+            "KillMode": "control-group", "RuntimeMaxSec": 1200,
         })
+        if self.profile == "shared":
+            check(cpu != "unlimited", "unlimited CPU requires --profile dedicated")
+            props.update({
+                "Nice": 10, "CPUWeight": 10, "IOWeight": 10, "CPUQuota": f"{cpu}%",
+                "IOSchedulingClass": "idle", "CPUQuotaPeriodSec": "10ms", "MemoryMax": "1200M",
+            })
+        elif role == "worker":
+            props.update(MemoryMax="8G", TasksMax=1024)
         if self.storage == "project" and role != "anchor":
             props["ReadWritePaths"] = self.private
         options = [self.priv + "systemd-run", "--collect", "--service-type=exec", "--quiet",
@@ -215,10 +249,20 @@ test -n "$ns_pid" && test -n "$ns_init" && test "$ns_pid" != "$ns_init"
         else:
             props.update(StandardOutput="null", StandardError="null")
         if role == "avd":
-            cap = LIMITS[cpu]
             options.append("--unit=" + self.avd)
-            props.update(MemoryHigh=f"{int(cap * .8)}G", MemoryMax=f"{cap}G",
-                         RuntimeMaxSec="2h", TasksMax=512)
+            if self.profile == "dedicated":
+                if cpu == "unlimited":
+                    props.update(MemoryHigh="32G", MemoryMax="40G", RuntimeMaxSec="2h", TasksMax=1024)
+                else:
+                    check(type(cpu) is int and cpu in LIMITS, "unsupported CPU quota")
+                    cap = LIMITS[cpu]
+                    props.update(CPUQuota=f"{cpu}%", CPUQuotaPeriodSec="10ms",
+                                 MemoryHigh=f"{int(cap * .8)}G", MemoryMax=f"{cap}G",
+                                 RuntimeMaxSec="2h", TasksMax=1024)
+            else:
+                cap = LIMITS[cpu]
+                props.update(MemoryHigh=f"{int(cap * .8)}G", MemoryMax=f"{cap}G",
+                             RuntimeMaxSec="2h", TasksMax=512)
         options.extend(f"--property={key}={value}" for key, value in props.items())
         return " ".join(options)
 
@@ -233,6 +277,18 @@ test -n "$ns_pid" && test -n "$ns_init" && test "$ns_pid" != "$ns_init"
         # Operators check existing application services independently. No host network changes.
         parent_checks = self.project_parent_checks() if self.storage == "project" else ""
         df_target = PROJECT_LAB_ROOT if self.storage == "project" else "/var/cache"
+        if self.profile == "dedicated":
+            mem_floor = 8388608
+            shell_gates = (
+                f'test "$mem" -gt {mem_floor} && test "$free" -gt 20971520\n'
+                'test "$swapin" -lt 256 && test "$swapout" -lt 2048'
+            )
+        else:
+            mem_floor = 18874368
+            shell_gates = (
+                f'test "$mem" -gt {mem_floor} && test "$free" -gt 20971520\n'
+                'test "$idle" -ge 40 && test "$wait" -le 5 && test "$swapin" -lt 256 && test "$swapout" -lt 2048'
+            )
         status = self.call(f"""{parent_checks}
 for p in cpu memory io; do
   test -r "/proc/pressure/$p"
@@ -240,8 +296,7 @@ done
 read -r idle wait swapin swapout <<<"$(vmstat -w 1 3 | tail -1 | awk '{{print $15,$16,$7,$8}}')"
 mem=$(awk '/^MemAvailable:/{{print $2}}' /proc/meminfo)
 free=$(df -Pk {df_target} | awk 'NR==2 {{print $4}}')
-test "$mem" -gt 18874368 && test "$free" -gt 20971520
-test "$idle" -ge 40 && test "$wait" -le 5 && test "$swapin" -lt 256 && test "$swapout" -lt 2048
+{shell_gates}
 echo "METRICS $idle $wait $swapin $swapout $mem $free"
 for p in cpu memory io; do
   echo "PSI $p"
@@ -264,14 +319,20 @@ done
               "incomplete host capacity or PSI report")
         values = list(map(int, metrics_line.split()))
         idle, wait, si, so, mem, free = values
-        check(idle >= 40 and wait <= 5 and si < 256 and so < 2048 and mem > 18874368
-              and free > 20971520, "host busy, avoid adding work")
+        if self.profile == "dedicated":
+            check(si < 256 and so < 2048 and mem > mem_floor and free > 20971520,
+                  "host busy, avoid adding work")
+        else:
+            check(idle >= 40 and wait <= 5 and si < 256 and so < 2048 and mem > mem_floor
+                  and free > 20971520, "host busy, avoid adding work")
         try:
             psi = {name: device.parse_psi("\n".join(rows)) for name, rows in psi_raw.items()}
         except RuntimeError as exc:
             raise ValueError(f"invalid host PSI report: {exc}") from exc
-        check(device.host_psi_admitted(psi), "host PSI busy, avoid adding work")
-        return dict(idle=idle, io_wait=wait, swap_in=si, swap_out=so,
+        psi_ok = (device.host_psi_admitted_dedicated(psi) if self.profile == "dedicated"
+                  else device.host_psi_admitted(psi))
+        check(psi_ok, "host PSI busy, avoid adding work")
+        return dict(profile=self.profile, idle=idle, io_wait=wait, swap_in=si, swap_out=so,
                     available_kib=mem, disk_available_kib=free, psi=psi)
 
     def init(self):
@@ -399,19 +460,26 @@ test "$uid" -ge 61184 -a "$uid" -le 65519 -a "$uid" -eq "$gid"
 """)
         return self.worker("status")
 
-    def start(self, cpu, gpu="swiftshader"):
+    def start(self, cpu, gpu="swiftshader", cores=2, memory_mb=1536):
+        validate_start_options(self.profile, cpu, cores, memory_mb)
         check(gpu in ("swiftshader", "swangle"), "unsupported software renderer")
         before = self.capacity()
         self.worker("status")
         code = source("device.py") + "\nmain()\n"
-        args = shlex.join(self.device_args("emulator", {"gpu": gpu}))
+        if self.profile == "dedicated":
+            emulator_payload = {"gpu": gpu, "profile": self.profile, "cores": cores, "memory_mb": memory_mb}
+            wait_payload = {"profile": self.profile, "cores": cores, "memory_mb": memory_mb}
+        else:
+            emulator_payload = {"gpu": gpu}
+            wait_payload = None
+        args = shlex.join(self.device_args("emulator", emulator_payload))
         launch = self.ownership() + f"""
 avd_state=$(systemctl show {self.avd} -p LoadState --value)
 test "$avd_state" = not-found
 {self.unit("avd", cpu)} /usr/bin/python3 -I -B -c {quoted(code)} {args}
 """
         self.call(launch)
-        return {"capacity": before, **self.worker("wait", timeout=360)}
+        return {"capacity": before, **self.worker("wait", wait_payload, timeout=360)}
 
     def stop(self):
         # Read just this unit. A missing unit is already stopped, never a reason to create one.
@@ -555,14 +623,21 @@ def main():
     parser.add_argument("--adb", type=int, required=True)
     parser.add_argument("--storage", choices=("cache", "project"), default="cache",
                         help="session storage backend")
+    parser.add_argument("--profile", choices=("shared", "dedicated"), default="shared",
+                        help="host resource profile")
     parser.add_argument("--sudo", action="store_true", default=False,
                         help="use non-interactive sudo only for scoped privileged commands")
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("init", "resume", "status", "stop", "clean"):
         commands.add_parser(action)
     startup = commands.add_parser("start")
-    startup.add_argument("--cpu", type=int, choices=sorted(LIMITS), required=True)
+    startup.add_argument("--cpu", type=parse_cpu, required=True,
+                         help="CPU quota percentage or 'unlimited' with --profile dedicated")
     startup.add_argument("--gpu", choices=("swiftshader", "swangle"), default="swiftshader")
+    startup.add_argument("--cores", type=int, default=2,
+                         help="virtual CPU cores for the emulator (2-8)")
+    startup.add_argument("--memory-mb", type=int, default=1536,
+                         help="emulator RAM in MiB (1536-4096)")
     install = commands.add_parser("install")
     install.add_argument("--tools", type=Path, required=True, help="local Android build-tools directory")
     install.add_argument("--source", required=True, help="lowercase SHA-256 of frozen production source")
@@ -582,7 +657,8 @@ def main():
         payload = {key: getattr(args, key) for key in ("width", "font_scale", "night", "timeout", "classes")}
         report = lab.worker("test", payload, timeout=args.timeout + 230)
     elif args.action == "start":
-        report = lab.start(args.cpu, args.gpu)
+        validate_start_options(args.profile, args.cpu, args.cores, args.memory_mb)
+        report = lab.start(args.cpu, args.gpu, args.cores, args.memory_mb)
     elif args.action == "install":
         report = lab.install(args)
     elif args.action == "status":

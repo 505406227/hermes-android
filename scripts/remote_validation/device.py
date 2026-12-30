@@ -237,6 +237,87 @@ def host_psi_admitted(psi):
     )
 
 
+def host_psi_admitted_dedicated(psi):
+    """Pre-flight exhaustion gate on a dedicated host (ignores CPU pressure)."""
+    mem_full = psi["memory"].get("full") or {}
+    io_full = psi["io"].get("full") or {}
+    return (
+        mem_full.get("avg10", 0.0) <= 5.0
+        and io_full.get("avg10", 0.0) <= 15.0
+    )
+
+
+def validate_resources(profile="shared", cores=2, memory_mb=1536):
+    require(profile in ("shared", "dedicated"), "invalid resource profile")
+    require(type(cores) is int and 2 <= cores <= 8, "cores must be between 2 and 8")
+    require(type(memory_mb) is int and 1536 <= memory_mb <= 4096,
+            "memory_mb must be between 1536 and 4096")
+    if profile == "shared":
+        require(cores == 2 and memory_mb == 1536, "custom resources require dedicated profile")
+
+
+def update_avd_resources(avd_dir, cores, memory_mb):
+    """Update only hw.cpu.ncore and hw.ramSize in config.ini, preserving all other keys."""
+    require(type(cores) is int and 2 <= cores <= 8, "cores must be between 2 and 8")
+    require(type(memory_mb) is int and 1536 <= memory_mb <= 4096,
+            "memory_mb must be between 1536 and 4096")
+    config_path = Path(avd_dir) / "config.ini"
+    require(config_path.is_file() and not config_path.is_symlink(), "missing or linked AVD config")
+    lines = config_path.read_text(encoding="utf-8").splitlines()
+    replacements = {"hw.cpu.ncore": str(cores), "hw.ramSize": str(memory_mb)}
+    seen = set()
+    updated = []
+    for line in lines:
+        key, sep, _ = line.partition("=")
+        if sep and key in replacements:
+            updated.append(f"{key}={replacements[key]}")
+            seen.add(key)
+        else:
+            updated.append(line)
+    for key, value in replacements.items():
+        if key not in seen:
+            updated.append(f"{key}={value}")
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=config_path.parent, delete=False
+    ) as tmp:
+        tmp.write("\n".join(updated) + "\n")
+        tmp_name = tmp.name
+    os.replace(tmp_name, config_path)
+
+
+def _read_cgroup_value(filename):
+    try:
+        path = GROUP / filename
+        return path.read_text(encoding="utf-8").strip() if path.is_file() else None
+    except OSError:
+        return None
+
+
+def _load_avd_resources(profile="shared", cores=2, memory_mb=1536):
+    path = ROOT / ".hermes-avd-resources.json"
+    if path.is_file() and not path.is_symlink():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        loaded_profile = data.get("profile", profile)
+        loaded_cores = data.get("cores", cores)
+        loaded_memory = data.get("memory_mb", memory_mb)
+        validate_resources(loaded_profile, loaded_cores, loaded_memory)
+        return loaded_profile, loaded_cores, loaded_memory
+    validate_resources(profile, cores, memory_mb)
+    return profile, cores, memory_mb
+
+
+def effective_resources(profile="shared", cores=2, memory_mb=1536):
+    validate_resources(profile, cores, memory_mb)
+    return {
+        "profile": profile,
+        "vcpu": cores,
+        "avd_memory_mb": memory_mb,
+        "visible_cpus": os.cpu_count(),
+        "cpu_max": _read_cgroup_value("cpu.max"),
+        "memory_max": _read_cgroup_value("memory.max"),
+    }
+
+
 def _psi_interval(before, after, elapsed_usec):
     def pct(res, kind):
         if kind not in after[res] or kind not in before[res]:
@@ -322,16 +403,14 @@ def interval(before, after):
     return row
 
 
-def psi_triggers(row):
-    """Return exceeded Linux PSI guardrail names (empty when within budget)."""
+def psi_triggers_dedicated(row):
+    """Return exceeded memory/IO PSI guardrail names for dedicated hosts (ignores host CPU PSI)."""
     psi = row.get("psi")
     if not psi:
         return []
     reasons = []
     host = psi.get("host") or {}
     cgroup = psi.get("cgroup") or {}
-    if host.get("cpu_some_avg10", 0.0) > 45.0 or host.get("cpu_some_pct", 0.0) > 55.0:
-        reasons.append("host_cpu_psi")
     if (
         host.get("mem_some_avg10", 0.0) > 10.0
         or host.get("mem_full_avg10", 0.0) > 3.0
@@ -349,6 +428,19 @@ def psi_triggers(row):
         reasons.append("cgroup_mem_psi")
     if cgroup.get("io_full_avg10", 0.0) > 20.0 or cgroup.get("io_full_pct", 0.0) > 30.0:
         reasons.append("cgroup_io_psi")
+    return reasons
+
+
+def psi_triggers(row):
+    """Return exceeded Linux PSI guardrail names (empty when within budget)."""
+    psi = row.get("psi")
+    if not psi:
+        return []
+    reasons = []
+    host = psi.get("host") or {}
+    if host.get("cpu_some_avg10", 0.0) > 45.0 or host.get("cpu_some_pct", 0.0) > 55.0:
+        reasons.append("host_cpu_psi")
+    reasons.extend(psi_triggers_dedicated(row))
     return reasons
 
 
@@ -377,8 +469,17 @@ def busy(row):
             or bool(psi_triggers(row)))
 
 
-def supervise(serial, port, gpu):
+def busy_dedicated(row):
+    disk = row["disk_busy"]
+    return (row["available_mib"] < 6144
+            or (disk is not None and disk > 90)
+            or row["swap_in_mib"] > 8 or row["swap_out_mib"] > 32
+            or bool(psi_triggers_dedicated(row)))
+
+
+def supervise(serial, port, gpu, profile="shared", cores=2, memory_mb=1536):
     require(gpu in ("swiftshader", "swangle"), "unsupported software renderer")
+    validate_resources(profile, cores, memory_mb)
     generation = os.environ["INVOCATION_ID"]
     require(re.fullmatch(r"[a-f0-9]{32}", generation), "missing emulator invocation")
     # Publish our identity before starting ADB, including a boot which never becomes ready.
@@ -387,14 +488,28 @@ def supervise(serial, port, gpu):
     os.replace(receipt.name, INSTANCE)
     require(command("emulator", "-list-avds") == NAME and
             not command("ss", "-ltnH"), "lab already occupied")
+    avd_dir = ROOT / "avd" / (NAME + ".avd")
+    if (avd_dir / "config.ini").is_file():
+        update_avd_resources(avd_dir, cores, memory_mb)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=ROOT, delete=False
+    ) as meta:
+        meta.write(json.dumps({"profile": profile, "cores": cores, "memory_mb": memory_mb}) + "\n")
+        meta_name = meta.name
+    os.replace(meta_name, ROOT / ".hermes-avd-resources.json")
     (ROOT / "pressure-stop.json").unlink(missing_ok=True)
     command("adb", "-P", str(port), "start-server")
     proc = subprocess.Popen([
         "emulator", "-avd", NAME, "-port", str(serial), "-accel", "on",
         "-no-window", "-no-boot-anim", "-no-audio", "-no-metrics", "-no-snapshot",
         "-gpu", gpu, "-camera-back", "none", "-camera-front", "none",
-        "-feature", "-Vulkan", "-cores", "2", "-memory", "1536",
+        "-feature", "-Vulkan", "-cores", str(cores), "-memory", str(memory_mb),
     ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    is_busy = busy_dedicated if profile == "dedicated" else busy
+    get_triggers = psi_triggers_dedicated if profile == "dedicated" else psi_triggers
+    pause_mem_floor = 6144 if profile == "dedicated" else 16384
+    stop_mem_floor = 4096 if profile == "dedicated" else 13312
+    stop_swap_out = 32 if profile == "dedicated" else 12
     old, count = probe(), 0
     boot_window = time.monotonic() + 100
     while proc.poll() is None:
@@ -402,9 +517,9 @@ def supervise(serial, port, gpu):
         now = probe()
         row = interval(old, now)
         old = now
-        count = count + 1 if busy(row) else 0
+        count = count + 1 if is_busy(row) else 0
         if count == 1 and time.monotonic() < boot_window and proc.poll() is None and not (
-            row["project_swap"] or row["available_mib"] < 16384 or psi_severe(row)
+            row["project_swap"] > 0 or row["available_mib"] < pause_mem_floor or psi_severe(row)
         ):
             # A cold image read can cause a short write-back burst. Pause only this child.
             proc.send_signal(signal.SIGSTOP)
@@ -414,18 +529,19 @@ def supervise(serial, port, gpu):
                     now = probe()
                     row = interval(old, now)
                     old = now
-                    if not busy(row):
+                    if not is_busy(row):
                         count = 0
                         break
-                    if row["swap_out_mib"] > 12 or row["available_mib"] < 16384 or psi_severe(row):
+                    if (row["swap_out_mib"] > stop_swap_out
+                            or row["available_mib"] < pause_mem_floor or psi_severe(row)):
                         count = 2
                         break
                 else:
                     count = 2
             finally:
                 proc.send_signal(signal.SIGCONT)
-        if count >= 2 or row["project_swap"] or row["available_mib"] < 13312 or psi_severe(row):
-            reasons = psi_triggers(row)
+        if count >= 2 or row["project_swap"] > 0 or row["available_mib"] < stop_mem_floor or psi_severe(row):
+            reasons = get_triggers(row)
             stop_record = {**row, "psi_triggers": reasons} if reasons else row
             (ROOT / "pressure-stop.json").write_text(json.dumps(stop_record))
             adb("emu", "kill", timeout=8, check=False)
@@ -534,13 +650,14 @@ def test(inputs):
     classes = ",".join("app.hermes.android." + target for target in targets)
     screen = offline_display(inputs["width"], inputs["font_scale"], inputs["night"])
     old = probe()
+    profile, cores, memory_mb = _load_avd_resources()
+    resources = effective_resources(profile, cores, memory_mb)
     report.update(
         api=34, abi="x86_64", display=screen, session=ROOT.name, serial=SERIAL,
         mode="instrumentation, isolated emulator, synthetic data",
         started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         deadline_seconds=inputs["timeout"], selected=targets, observations=[],
-        cpu_max=(GROUP / "cpu.max").read_text().strip(),
-        memory_max=(GROUP / "memory.max").read_text().strip(),
+        **resources,
     )
     with tempfile.TemporaryFile() as log:
         p = subprocess.Popen(
@@ -605,12 +722,20 @@ def destination(action, inputs):
         stop_supervisor(inputs["pid"], inputs["generation"])
         return {"stop": True}
     if action == "wait":
+        if any(k in inputs for k in ("profile", "cores", "memory_mb")):
+            profile = inputs.get("profile", "shared")
+            cores = inputs.get("cores", 2)
+            memory_mb = inputs.get("memory_mb", 1536)
+            validate_resources(profile, cores, memory_mb)
+        else:
+            profile, cores, memory_mb = _load_avd_resources()
         for _ in range(120):
             if not GROUP.is_dir():
                 raise RuntimeError("emulator stopped, inspect status")
             try:
                 check_device()
-                return {"ready": True, "name": NAME, "serial": SERIAL}
+                return {"ready": True, "name": NAME, "serial": SERIAL,
+                        **effective_resources(profile, cores, memory_mb)}
             except (IndexError, RuntimeError, subprocess.TimeoutExpired):
                 time.sleep(2)
         raise RuntimeError("emulator did not become ready")
@@ -650,6 +775,12 @@ def main():
         prepare(value)
     marker(value)
     if action == "emulator":
-        supervise(int(serial), int(port), json.loads(options)["gpu"])
+        opts = json.loads(options)
+        supervise(
+            int(serial), int(port), opts["gpu"],
+            opts.get("profile", "shared"),
+            opts.get("cores", 2),
+            opts.get("memory_mb", 1536),
+        )
     elif action != "init":
         print(json.dumps(destination(action, json.loads(options)), ensure_ascii=True))
