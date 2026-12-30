@@ -129,7 +129,14 @@ class LabTests(unittest.TestCase):
         self.assertEqual({"kvm": True}, client.resume())
         script = client.call.call_args.args[0]
         for check in ("-p LoadState", "not-found", "getent passwd", "realpath -e",
-                      "65534:65534:700", "65534:65534:1", 'test ! -L "$marker"',
+                      "private_meta=$(stat -c %u:%g:%a /var/cache/private/hav-a012bcde)",
+                      'IFS=: read -r old_uid old_gid old_mode <<<"$private_meta"',
+                      'test "$old_mode" = 700', 'test "$old_uid" -eq "$old_gid"',
+                      'test "$old_uid" -ne 65534',
+                      'test "$old_uid" -ge 61184 -a "$old_uid" -le 65519',
+                      'getent passwd "$old_uid" >/dev/null || r_pw=$?', 'test "$r_pw" = 2',
+                      'getent group "$old_gid" >/dev/null || r_gr=$?', 'test "$r_gr" = 2',
+                      'test "$marker_meta" = "$old_uid:$old_gid:1"', 'test ! -L "$marker"',
                       "v1 hav-a012bcde 5582 5072", "cmp -s", "ss -ltnH", "sport = :5583"):
             self.assertLess(script.index(check), script.index("systemd-run"))
         client.worker.assert_called_once_with("status")
