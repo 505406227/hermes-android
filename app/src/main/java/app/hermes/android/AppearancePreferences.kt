@@ -163,21 +163,53 @@ class HermesThemePreferences(
 internal class ThemeLibrary(
     private val preferences: HermesThemePreferences,
 ) {
-    private val entryRecords = MutableStateFlow(loadInstalledEntries())
-    val installedEntries: StateFlow<List<InstalledThemeEntry>> = entryRecords.asStateFlow()
+    private val loadLock = Any()
 
-    private val entries = MutableStateFlow(entryRecords.value.map { it.spec })
-    val installed: StateFlow<List<HermesThemePackSpec>> = entries.asStateFlow()
+    @Volatile
+    private var loaded = false
+    private val entryRecords = MutableStateFlow<List<InstalledThemeEntry>>(emptyList())
+    private val entryRecordsFlow: StateFlow<List<InstalledThemeEntry>> = entryRecords.asStateFlow()
+    private val entries = MutableStateFlow<List<HermesThemePackSpec>>(emptyList())
+    private val entriesFlow: StateFlow<List<HermesThemePackSpec>> = entries.asStateFlow()
+
+    // Defer installed_specs JSON decode and per-wallpaper File.length() stats until first access.
+    private fun ensureLoaded(): List<InstalledThemeEntry> {
+        if (!loaded) {
+            synchronized(loadLock) {
+                if (!loaded) {
+                    val decoded = loadInstalledEntries()
+                    entryRecords.value = decoded
+                    entries.value = decoded.map { it.spec }
+                    loaded = true
+                }
+            }
+        }
+        return entryRecords.value
+    }
+
+    val installedEntries: StateFlow<List<InstalledThemeEntry>>
+        get() {
+            ensureLoaded()
+            return entryRecordsFlow
+        }
+
+    val installed: StateFlow<List<HermesThemePackSpec>>
+        get() {
+            ensureLoaded()
+            return entriesFlow
+        }
 
     fun selectEntry(entry: InstalledThemeEntry): Boolean = preferences.useAppearance(entry.applyTo(preferences.config))
 
     fun select(pack: HermesThemePackSpec): Boolean {
-        val matched = pack.installedKey?.let { key -> entryRecords.value.firstOrNull { it.key == key } }
+        val current = ensureLoaded()
+        val matched = pack.installedKey?.let { key -> current.firstOrNull { it.key == key } }
         return preferences.useAppearance(matched?.applyTo(preferences.config) ?: pack)
     }
 
     fun installEntries(additions: List<InstalledThemeEntry>): Boolean {
         if (additions.isEmpty()) return false
+        val current = ensureLoaded()
         val normalized =
             runCatching {
                 additions.map { entry ->
@@ -186,11 +218,11 @@ internal class ThemeLibrary(
                     entry.copy(spec = cleanSpec)
                 }
             }.getOrNull() ?: return false
-        val updated = mergeEntries(entryRecords.value, normalized)
+        val updated = mergeEntries(current, normalized)
         val selection = normalized.first().applyTo(preferences.config)
-        if (updated == entryRecords.value && selection == preferences.config) return true
+        if (updated == current && selection == preferences.config) return true
         val changes = PreferenceChanges()
-        if (updated != entryRecords.value) stageInstalled(changes, updated)
+        if (updated != current) stageInstalled(changes, updated)
         if (selection != preferences.config) preferences.stageTransfer(changes, selection)
         return synchronized(preferences.storage) { changes.save() }
     }
@@ -207,8 +239,9 @@ internal class ThemeLibrary(
         )
 
     fun removeInstalled(key: String): Boolean {
-        val remaining = entryRecords.value.filterNot { it.key == key }
-        if (remaining.size == entryRecords.value.size) return false
+        val current = ensureLoaded()
+        val remaining = current.filterNot { it.key == key }
+        if (remaining.size == current.size) return false
         val changes = PreferenceChanges()
         stageInstalled(changes, remaining)
         if (preferences.config.installedKey == key) {
@@ -221,16 +254,17 @@ internal class ThemeLibrary(
         entry: InstalledThemeEntry,
         activeConfig: HermesThemePackSpec? = null,
     ): Boolean {
+        val current = ensureLoaded()
         val normalized =
             runCatching {
                 val manifest = readThemeManifest(entry.spec.toManifestJson(includePhoto = true).toString())
                 entry.copy(spec = decodeThemeManifest(manifest, local = true).forInstallation(entry.scope))
             }.getOrNull() ?: return false
-        val updated = mergeEntries(entryRecords.value, listOf(normalized))
+        val updated = mergeEntries(current, listOf(normalized))
         val targetConfig = activeConfig ?: preferences.config
-        if (updated == entryRecords.value && targetConfig == preferences.config) return true
+        if (updated == current && targetConfig == preferences.config) return true
         val changes = PreferenceChanges()
-        if (updated != entryRecords.value) stageInstalled(changes, updated)
+        if (updated != current) stageInstalled(changes, updated)
         if (targetConfig != preferences.config) preferences.stageTransfer(changes, targetConfig)
         return synchronized(preferences.storage) { changes.save() }
     }

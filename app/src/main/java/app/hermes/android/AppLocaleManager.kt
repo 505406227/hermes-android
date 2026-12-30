@@ -251,19 +251,25 @@ internal class AppLocaleManager(
     private val _isRtl = MutableStateFlow(_layoutDirection.value == LayoutDirection.Rtl)
     val isRtl: StateFlow<Boolean> = _isRtl.asStateFlow()
 
+    private fun writeSelectedTagIfChanged(target: String?) {
+        val normalized = target?.trim()?.ifEmpty { null }
+        val existing = store.readSelectedTag()?.ifBlank { null }
+        if (existing != normalized) {
+            store.writeSelectedTag(normalized)
+        }
+    }
+
     private fun readInitialSelection(): HermesLocale {
         val osTags = bridge.getApplicationLocaleTags()
         return when {
             osTags == null -> resolveHermesLocale(store.readSelectedTag())
             osTags.isEmpty() -> {
-                if (!store.readSelectedTag().isNullOrBlank()) {
-                    store.writeSelectedTag(null)
-                }
+                writeSelectedTagIfChanged(null)
                 HermesLocale.SYSTEM
             }
             else -> {
                 val resolved = resolveHermesLocale(osTags.first())
-                store.writeSelectedTag(resolved.bcp47Tag.ifEmpty { null })
+                writeSelectedTagIfChanged(resolved.bcp47Tag)
                 resolved
             }
         }
@@ -307,7 +313,7 @@ internal class AppLocaleManager(
                     else -> resolveHermesLocale(osTags.first())
                 }
             if (osTags != null) {
-                store.writeSelectedTag(resolvedSelection.bcp47Tag.ifEmpty { null })
+                writeSelectedTagIfChanged(resolvedSelection.bcp47Tag)
             }
             val systemLocales = bridge.getSystemLocales()
             val effective = resolveEffectiveLocale(resolvedSelection, systemLocales)

@@ -55,12 +55,14 @@ class Api internal constructor(
     internal constructor(ctx: Context, bridge: PhoneAccess) :
         this(phoneOrigin, bridge.client, null, ctx.applicationContext, bridge)
 
-    constructor(ctx: Context, origin: HttpUrl) : this(ctx, origin, OkHttpClient())
+    constructor(ctx: Context, origin: HttpUrl) : this(ctx, origin, defaultBaseTransport)
 
     private constructor(ctx: Context, origin: HttpUrl, transport: OkHttpClient) :
         this(origin, transport, HermesNativeAuth.forContext(ctx, origin, transport), ctx.applicationContext)
 
     companion object {
+        internal val defaultBaseTransport: OkHttpClient by lazy { OkHttpClient() }
+
         fun newIdempotencyKey(): String = UUID.randomUUID().toString().replace("-", "")
     }
 

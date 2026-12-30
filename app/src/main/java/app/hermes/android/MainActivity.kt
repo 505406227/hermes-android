@@ -2870,6 +2870,7 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) {
                 // Best-effort startup download recovery.
             }
+            ResultReminders.cancelLegacyJob(applicationContext)
         }
         // 窗口底色与系统栏跟主题偏好一致：键盘弹出 / 冷启动 / 转场都不会闪出错误底色
         applyWindowAppearance(

@@ -54,9 +54,14 @@ internal fun DashboardServer.loginTarget(action: ServiceAction) =
  * always belongs to its caller. Only its non-sensitive outcome is recorded for the retry gate.
  */
 internal class LoginRequests(
-    private val transport: OkHttpClient,
+    private val transport: () -> OkHttpClient,
     internal val services: ServiceAvailability = ServiceAvailability(),
 ) {
+    constructor(
+        transport: OkHttpClient,
+        services: ServiceAvailability = ServiceAvailability(),
+    ) : this(transport = { transport }, services = services)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pending = SharedReads<List<DashboardAuthProviderOption>>()
 
@@ -88,7 +93,7 @@ internal class LoginRequests(
             denied(target)?.let { throw it }
             val observation = services.begin(target)
             try {
-                val result = HermesLoginProtocol(server.origin, transport).fetchAuthProviders()
+                val result = HermesLoginProtocol(server.origin, transport()).fetchAuthProviders()
                 currentCoroutineContext().ensureActive()
                 if (route != services.routeEpoch && target.path != ServicePath.LOOPBACK) {
                     throw NativeSignInException(connectionProblem(ServiceIssue.INTERRUPTED), issue = ServiceIssue.INTERRUPTED)

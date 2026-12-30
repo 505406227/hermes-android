@@ -284,39 +284,53 @@ internal class CrossDeviceInputHistoryStore(
 
     private val permissions = storage.permissions
 
-    init {
+    @Volatile
+    private var legacyImportChecked = false
+
+    // Defer the one-time legacy-import DeliveryEvidence check and fsync off init/frame 0.
+    private fun ensureLegacyImported() {
+        if (legacyImportChecked) return
         // Official builds predating optional reuse had local entries only. Preserve each
         // original profile's rows once. Never create a sync permission from this import.
         synchronized(permissions) {
-            if (!permissions.matches("legacy-import", "1")) {
-                val originals =
-                    storage.allKeys().filter { it.startsWith("h:") }.mapNotNull { key ->
-                        val json =
-                            runCatching { JSONObject(storage.getString(key) ?: return@mapNotNull null) }.getOrNull()
-                                ?: return@mapNotNull null
-                        if (json.has("bound") || json.optJSONArray("entries") == null) return@mapNotNull null
-                        val tag = (json.opt("profile_tag") as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                        key to tag
-                    }
-                if (originals.all { (key, tag) -> permissions.grant(key, tag) }) {
-                    permissions.grant("legacy-import", "1")
+            if (legacyImportChecked) return
+            if (permissions.matches("legacy-import", "1")) {
+                legacyImportChecked = true
+                return
+            }
+            val originals =
+                storage.allKeys().filter { it.startsWith("h:") }.mapNotNull { key ->
+                    val json =
+                        runCatching { JSONObject(storage.getString(key) ?: return@mapNotNull null) }.getOrNull()
+                            ?: return@mapNotNull null
+                    if (json.has("bound") || json.optJSONArray("entries") == null) return@mapNotNull null
+                    val tag = (json.opt("profile_tag") as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    key to tag
                 }
+            if (originals.all { (key, tag) -> permissions.grant(key, tag) } &&
+                permissions.grant("legacy-import", "1")
+            ) {
+                legacyImportChecked = true
             }
         }
     }
 
     private fun optionKey(scope: InputHistoryScope) = "history-options:" + scope.storageKey
 
-    fun locked(scope: InputHistoryScope): Boolean =
-        storage.getString(scope.storageKey) != null && !permissions.matches(scope.storageKey, scope.profileTag)
+    fun locked(scope: InputHistoryScope): Boolean {
+        ensureLegacyImported()
+        return storage.getString(scope.storageKey) != null && !permissions.matches(scope.storageKey, scope.profileTag)
+    }
 
     fun optionsUnverified(scope: InputHistoryScope): Boolean {
+        ensureLegacyImported()
         val key = optionKey(scope)
         val raw = storage.getString(key) ?: return false
         return !permissions.matches(key, raw)
     }
 
     fun load(scope: InputHistoryScope): List<String> {
+        ensureLegacyImported()
         val raw = storage.getString(scope.storageKey) ?: return emptyList()
         if (!permissions.matches(scope.storageKey, scope.profileTag)) return emptyList()
         return runCatching {
@@ -355,6 +369,7 @@ internal class CrossDeviceInputHistoryStore(
                     .toString()
             }
         return synchronized(permissions) {
+            ensureLegacyImported()
             if (locked(scope)) return false
             if (value == null) return clear(scope)
             if (!permissions.grant(scope.storageKey, scope.profileTag)) return false
@@ -364,12 +379,14 @@ internal class CrossDeviceInputHistoryStore(
 
     fun clear(scope: InputHistoryScope): Boolean =
         synchronized(permissions) {
+            ensureLegacyImported()
             if (!storage.commitFields(mapOf(scope.storageKey to null))) return false
             permissions.revoke(scope.storageKey)
             true
         }
 
     fun options(scope: InputHistoryScope): ComposerHistoryOptions {
+        ensureLegacyImported()
         val key = optionKey(scope)
         val raw = storage.getString(key) ?: return ComposerHistoryOptions()
         if (locked(scope) || !permissions.matches(key, raw)) return ComposerHistoryOptions()
@@ -392,6 +409,7 @@ internal class CrossDeviceInputHistoryStore(
                 .put("share", value.local && value.share)
                 .put("suggest", value.suggest)
         return synchronized(permissions) {
+            ensureLegacyImported()
             if (locked(scope)) return false
             val key = optionKey(scope)
             val raw = payload.toString()
@@ -404,6 +422,7 @@ internal class CrossDeviceInputHistoryStore(
 
     fun resetLocked(scope: InputHistoryScope): Boolean =
         synchronized(permissions) {
+            ensureLegacyImported()
             locked(scope) && discard(setOf(scope.storageKey))
         }
 
@@ -421,6 +440,7 @@ internal class CrossDeviceInputHistoryStore(
 
     fun retainProfiles(allowedProfiles: Set<String>): Boolean =
         synchronized(permissions) {
+            ensureLegacyImported()
             val allowedTags = allowedProfiles.mapTo(hashSetOf()) { phoneTextDigest("profile:$it") }
             val revoked = mutableSetOf<String>()
             for (key in storage.allKeys()) {

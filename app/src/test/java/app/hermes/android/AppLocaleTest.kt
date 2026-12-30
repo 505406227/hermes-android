@@ -34,9 +34,12 @@ class AppLocaleTest {
     private class InMemoryLocaleStore(
         var savedTag: String? = null,
     ) : LocalePreferenceStore {
+        var writeCalls = 0
+
         override fun readSelectedTag(): String? = savedTag
 
         override fun writeSelectedTag(tag: String?): Boolean {
+            writeCalls++
             savedTag = tag
             return true
         }
@@ -230,6 +233,64 @@ class AppLocaleTest {
         assertEquals(HermesLocale.AR, managerFallback.effectiveLocale.value)
         assertEquals(LayoutDirection.Rtl, managerFallback.layoutDirection.value)
         assertEquals("ar", fallbackStore.savedTag)
+    }
+
+    @Test
+    fun coldStartAndResumeSyncSkipNoOpStoreWritesAndWriteOnceOnChange() {
+        // System default already matching empty store -> 0 writes on cold start and repeated onResume sync.
+        val systemBridge = FakeSystemLocaleBridge(appTags = emptyList(), system = listOf(Locale.SIMPLIFIED_CHINESE))
+        val systemStore = InMemoryLocaleStore(savedTag = null)
+        val systemManager = AppLocaleManager(systemBridge, systemStore)
+        assertEquals(0, systemStore.writeCalls)
+        systemManager.syncFromSystem()
+        systemManager.syncFromSystem()
+        assertEquals(0, systemStore.writeCalls)
+
+        // Blank stored tag treated identically to system default -> 0 writes.
+        val blankStore = InMemoryLocaleStore(savedTag = "   ")
+        val blankManager = AppLocaleManager(systemBridge, blankStore)
+        blankManager.syncFromSystem()
+        assertEquals(0, blankStore.writeCalls)
+
+        // Explicit OS tag already matching canonical stored tag (including region variant) -> 0 writes.
+        val arBridge = FakeSystemLocaleBridge(appTags = listOf("ar-SA"), system = listOf(Locale.US))
+        val arStore = InMemoryLocaleStore(savedTag = "ar")
+        val arManager = AppLocaleManager(arBridge, arStore)
+        assertEquals(0, arStore.writeCalls)
+        arManager.syncFromSystem()
+        arManager.syncFromSystem()
+        assertEquals(0, arStore.writeCalls)
+
+        // Actual OS change writes once, and subsequent identical syncs write 0 more times.
+        arBridge.appTags = listOf("ja")
+        assertEquals(HermesLocale.JA, arManager.syncFromSystem())
+        assertEquals(1, arStore.writeCalls)
+        assertEquals("ja", arStore.savedTag)
+        arManager.syncFromSystem()
+        assertEquals(1, arStore.writeCalls)
+
+        // Clearing OS override writes null once, and repeated syncs stay at 2 writes.
+        arBridge.appTags = emptyList()
+        assertEquals(HermesLocale.EN, arManager.syncFromSystem())
+        assertEquals(2, arStore.writeCalls)
+        assertEquals(null, arStore.savedTag)
+        arManager.syncFromSystem()
+        assertEquals(2, arStore.writeCalls)
+
+        // Cold start with stale store and empty OS override clears once, then stays quiet.
+        val staleStore = InMemoryLocaleStore(savedTag = "ar")
+        val staleManager = AppLocaleManager(systemBridge, staleStore)
+        assertEquals(1, staleStore.writeCalls)
+        assertEquals(null, staleStore.savedTag)
+        staleManager.syncFromSystem()
+        assertEquals(1, staleStore.writeCalls)
+
+        // Unavailable OS bridge never writes during cold start or sync.
+        val unavailableBridge = FakeSystemLocaleBridge(appTags = null, system = listOf(Locale.US))
+        val unavailableStore = InMemoryLocaleStore(savedTag = "ar")
+        val unavailableManager = AppLocaleManager(unavailableBridge, unavailableStore)
+        unavailableManager.syncFromSystem()
+        assertEquals(0, unavailableStore.writeCalls)
     }
 
     @Test

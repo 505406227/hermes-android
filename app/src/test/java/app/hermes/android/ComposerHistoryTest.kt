@@ -500,6 +500,108 @@ class ComposerHistoryTest {
         assertTrue(CrossDeviceInputHistoryStore(previous).locked(scope))
     }
 
+    @Test fun legacyImportRunsLazilyOnceAndRetriesAfterTransientGrantFailure() {
+        val backing = mutableMapOf<String, String>()
+        val proofs = mutableMapOf<String, String>()
+        var legacyMatchCalls = 0
+        var legacyGrantCalls = 0
+        var allKeysCalls = 0
+        var failLegacyMarker = true
+        val spiedPermissions =
+            InputHistoryPermissions(
+                verify = { key, value ->
+                    if (key == "legacy-import") legacyMatchCalls++
+                    proofs[key] == value
+                },
+                issue = { key, value ->
+                    if (key == "legacy-import") {
+                        legacyGrantCalls++
+                        if (failLegacyMarker) return@InputHistoryPermissions false
+                    }
+                    proofs[key] = value
+                    true
+                },
+                remove = { key ->
+                    proofs.remove(key)
+                    true
+                },
+            )
+        val spiedStorage =
+            object : InputHistoryStorage {
+                override val permissions = spiedPermissions
+
+                override fun getString(key: String): String? = backing[key]
+
+                override fun allKeys(): Set<String> {
+                    allKeysCalls++
+                    return backing.keys.toSet()
+                }
+
+                override fun commitFields(fields: Map<String, Any?>): Boolean {
+                    for ((k, v) in fields) {
+                        if (v == null) backing.remove(k) else backing[k] = v.toString()
+                    }
+                    return true
+                }
+            }
+        val otherScope = scope.copy(profile = "beta")
+        spiedStorage.commitFields(
+            mapOf(
+                scope.storageKey to
+                    JSONObject()
+                        .put("profile_tag", scope.profileTag)
+                        .put("entries", JSONArray().put("alpha-legacy"))
+                        .toString(),
+                otherScope.storageKey to
+                    JSONObject()
+                        .put("profile_tag", otherScope.profileTag)
+                        .put("entries", JSONArray().put("beta-legacy"))
+                        .toString(),
+            ),
+        )
+
+        // Construction performs zero DeliveryEvidence checks, grants, or key scans.
+        val firstStore = CrossDeviceInputHistoryStore(spiedStorage)
+        assertEquals(0, legacyMatchCalls)
+        assertEquals(0, legacyGrantCalls)
+        assertEquals(0, allKeysCalls)
+
+        // First access attempts legacy-import; transient marker grant failure leaves retry enabled.
+        assertFalse(firstStore.locked(scope))
+        assertEquals(1, legacyMatchCalls)
+        assertEquals(1, legacyGrantCalls)
+        assertEquals(1, allKeysCalls)
+
+        // Retry succeeds once legacy-import grant is writable again.
+        failLegacyMarker = false
+        assertEquals(listOf("alpha-legacy"), firstStore.load(scope))
+        assertEquals(2, legacyMatchCalls)
+        assertEquals(2, legacyGrantCalls)
+        assertEquals(2, allKeysCalls)
+
+        // Subsequent operations on the same store never re-check or re-scan.
+        legacyMatchCalls = 0
+        legacyGrantCalls = 0
+        allKeysCalls = 0
+        assertFalse(firstStore.locked(scope))
+        assertFalse(firstStore.optionsUnverified(scope))
+        assertEquals(ComposerHistoryOptions(), firstStore.options(scope))
+        assertEquals(listOf("alpha-legacy"), firstStore.load(scope))
+        assertEquals(0, legacyMatchCalls)
+        assertEquals(0, legacyGrantCalls)
+        assertEquals(0, allKeysCalls)
+
+        // Reopened store checks marker once on first access and skips scanning allKeys().
+        val reopened = CrossDeviceInputHistoryStore(spiedStorage)
+        assertEquals(0, legacyMatchCalls)
+        assertTrue(reopened.retainProfiles(setOf(scope.profile)))
+        assertEquals(1, legacyMatchCalls)
+        assertEquals(0, legacyGrantCalls)
+        assertEquals(1, allKeysCalls) // retainProfiles' own scan only
+        assertEquals(listOf("alpha-legacy"), reopened.load(scope))
+        assertEquals(emptyList<String>(), reopened.load(otherScope))
+    }
+
     @Test fun aOneOffReadCannotLeakIntoALaterLocalWriteOrExceedTheDisplayLimit() =
         runBlocking {
             val manager = owner { _, _ -> JSONObject().put("entries", JSONArray().put("内存提问")) }

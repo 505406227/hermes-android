@@ -236,14 +236,86 @@ internal fun copySearchIndex(
     if (!editor.commit()) throw LocalDataMigrationException()
 }
 
+/**
+ * Defers the initial owner `.commit()` (`fsync`) until the first background storage operation while
+ * keeping in-process handles aligned on the same pending UUID and failing closed on pointer mismatch.
+ */
+@SuppressLint("ApplySharedPref")
+internal class SearchOwnerPointer(
+    private val prefs: SharedPreferences,
+    private val lock: Any,
+    private val onRevisionBump: () -> Unit,
+    private val generateOwner: () -> String = { UUID.randomUUID().toString() },
+) {
+    private var pendingOwner: String? = null
+
+    fun acquire(): Pair<String, Boolean> =
+        synchronized(lock) {
+            val persisted = readUuidOwner(prefs)
+            if (persisted != null) {
+                pendingOwner = null
+                persisted to true
+            } else {
+                val chosen = pendingOwner ?: generateOwner().also { pendingOwner = it }
+                chosen to false
+            }
+        }
+
+    fun ensurePersisted(owner: String): Boolean =
+        synchronized(lock) {
+            val persisted = readUuidOwner(prefs)
+            if (persisted != null) {
+                pendingOwner = null
+                return@synchronized persisted == owner
+            }
+            if (pendingOwner != owner) return@synchronized false
+            if (prefs.edit().putString(KEY_OWNER, owner).commit()) {
+                pendingOwner = null
+                true
+            } else {
+                // Fail closed: keep unpersisted owner unconfirmed so current() stays false.
+                pendingOwner = null
+                onRevisionBump()
+                false
+            }
+        }
+
+    fun clear(owner: String): Boolean =
+        synchronized(lock) {
+            val persisted = readUuidOwner(prefs)
+            val ownsUnpersisted = persisted == null && pendingOwner == owner
+            if (persisted != owner && !ownsUnpersisted) return@synchronized false
+            val nextOwner = generateOwner()
+            val pendingCleared =
+                if (persisted != null) {
+                    (readClearedOwners(prefs) + owner) - nextOwner
+                } else {
+                    readClearedOwners(prefs) - nextOwner
+                }
+            val editor = prefs.edit().putString(KEY_OWNER, nextOwner)
+            if (pendingCleared.isEmpty()) {
+                editor.remove(KEY_CLEARED_OWNERS)
+            } else {
+                editor.putStringSet(KEY_CLEARED_OWNERS, pendingCleared)
+            }
+            if (!editor.commit()) return@synchronized false
+            pendingOwner = null
+            onRevisionBump()
+            true
+        }
+}
+
 /** A handle always addresses the database of the login that created it, including writes already waiting for IO. */
 internal class LocalSessionSearchStorage(
     context: Context,
     private val name: String,
 ) {
-    private class Access {
+    private class Access(
+        prefs: SharedPreferences,
+    ) {
         val io = Mutex()
         val revision = MutableStateFlow(0L)
+        val ownerPointer = SearchOwnerPointer(prefs, this) { revision.update { it + 1 } }
     }
 
     private companion object {
@@ -253,21 +325,29 @@ internal class LocalSessionSearchStorage(
 
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(name, Context.MODE_PRIVATE)
-    private val access = synchronized(stores) { stores.getOrPut(app.getDatabasePath(name).absolutePath) { Access() } }
+    private val access = synchronized(stores) { stores.getOrPut(app.getDatabasePath(name).absolutePath) { Access(prefs) } }
     val revision get() = access.revision
 
-    @SuppressLint("ApplySharedPref")
-    val owner: String =
-        synchronized(access) {
-            readUuidOwner(prefs) ?: UUID.randomUUID().toString().also { generated ->
-                if (!prefs.edit().putString(KEY_OWNER, generated).commit()) {
-                    // Fail closed: current() remains false when owner was not persisted.
-                    access.revision.update { it + 1 }
-                }
-            }
-        }
+    @Volatile
+    private var ownerPersisted: Boolean
+    val owner: String
+
+    init {
+        val (resolvedOwner, alreadyPersisted) = access.ownerPointer.acquire()
+        owner = resolvedOwner
+        ownerPersisted = alreadyPersisted
+    }
 
     private fun current(): Boolean = owner == readUuidOwner(prefs)
+
+    private fun ensureOwner(): Boolean =
+        if (ownerPersisted) {
+            current()
+        } else {
+            access.ownerPointer.ensurePersisted(owner).also { persisted ->
+                if (persisted) ownerPersisted = true
+            }
+        }
 
     private fun database(owner: String) = "$name.$owner.db"
 
@@ -302,6 +382,7 @@ internal class LocalSessionSearchStorage(
     ): T =
         withContext(Dispatchers.IO) {
             access.io.withLock {
+                if (!ensureOwner()) return@withLock retired
                 if (hasPendingClearedOwners()) removeClearedDatabases()
                 if (!current()) return@withLock retired
                 val result = SessionSearchDatabase(app, database(owner)).use { action(it.writableDatabase) }
@@ -309,22 +390,9 @@ internal class LocalSessionSearchStorage(
             }
         }
 
-    @SuppressLint("ApplySharedPref")
     fun clear() {
-        synchronized(access) {
-            if (!current()) return
-            val retiredOwner = owner
-            val nextOwner = UUID.randomUUID().toString()
-            val pendingCleared = (readClearedOwners(prefs) + retiredOwner) - nextOwner
-            val committed =
-                prefs
-                    .edit()
-                    .putString(KEY_OWNER, nextOwner)
-                    .putStringSet(KEY_CLEARED_OWNERS, pendingCleared)
-                    .commit()
-            if (!committed) return
-            access.revision.update { it + 1 }
-        }
+        if (!access.ownerPointer.clear(owner)) return
+        if (!hasPendingClearedOwners()) return
         cleanupScope.launch {
             try {
                 access.io.withLock { removeClearedDatabases() }

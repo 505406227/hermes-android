@@ -260,6 +260,60 @@ class ThemeLibraryTest {
     }
 
     @Test
+    fun themeLibraryDefersInstalledSpecsDecodeAndWallpaperStatsUntilFirstAccess() {
+        val prefs = InMemoryThemePrefs()
+        val first = photoSpec(byteArrayOf(11, 12))
+        val second = photoSpec(byteArrayOf(13, 14))
+        val third = photoSpec(byteArrayOf(15, 16))
+        val seedPrefs = HermesThemePreferences(prefs) { true }
+        val seedLibrary = ThemeLibrary(seedPrefs)
+        assertTrue(seedLibrary.install(listOf(first, second)))
+
+        prefs.readKeys.clear()
+        val checkedWallpapers = mutableListOf<String>()
+        val reopened =
+            HermesThemePreferences(prefs) { sha ->
+                checkedWallpapers += sha
+                true
+            }
+        assertTrue("active_spec" in prefs.readKeys)
+        assertFalse("installed_specs" in prefs.readKeys)
+        val checksForActive = checkedWallpapers.size
+
+        // Construction alone must not read installed_specs or stat installed wallpapers.
+        val lazyLibrary = ThemeLibrary(reopened)
+        assertFalse("installed_specs" in prefs.readKeys)
+        assertEquals(checksForActive, checkedWallpapers.size)
+
+        // First access decodes installed_specs, checks wallpapers, and returns stable StateFlow instances.
+        val entriesFlow = lazyLibrary.installedEntries
+        val specsFlow = lazyLibrary.installed
+        assertTrue("installed_specs" in prefs.readKeys)
+        assertEquals(2, entriesFlow.value.size)
+        assertEquals(2, specsFlow.value.size)
+        assertEquals(checksForActive + 2, checkedWallpapers.size)
+
+        // Subsequent reads reuse the loaded state without re-decoding or re-statting.
+        prefs.readKeys.clear()
+        val checksAfterLoad = checkedWallpapers.size
+        assertTrue(lazyLibrary.installedEntries === entriesFlow)
+        assertTrue(lazyLibrary.installed === specsFlow)
+        assertFalse("installed_specs" in prefs.readKeys)
+        assertEquals(checksAfterLoad, checkedWallpapers.size)
+
+        // Mutating before first read still loads existing entries first so nothing is lost.
+        val beforeReadInstall = ThemeLibrary(HermesThemePreferences(prefs) { true })
+        assertTrue(beforeReadInstall.install(listOf(third)))
+        assertEquals(3, beforeReadInstall.installed.value.size)
+
+        val beforeReadRemove = ThemeLibrary(HermesThemePreferences(prefs) { true })
+        val removedKey = requireNotNull(first.forInstallation().installedKey)
+        assertTrue(beforeReadRemove.removeInstalled(removedKey))
+        assertEquals(2, beforeReadRemove.installed.value.size)
+        assertTrue(beforeReadRemove.installed.value.none { it.installedKey == removedKey })
+    }
+
+    @Test
     fun rejectedThemesCannotBeReinterpretedAsVsCodeOrOverrideExistingState() {
         val prefs = InMemoryThemePrefs()
         val store = ThemeLibrary(HermesThemePreferences(prefs))

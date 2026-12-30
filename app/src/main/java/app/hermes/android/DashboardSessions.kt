@@ -183,13 +183,14 @@ internal fun readIdentityForColdStart(readIdentity: () -> NativeAccountIdentity?
 
 internal class DashboardSessions(
     private val context: Context,
-    private val discoveryTransport: OkHttpClient = OkHttpClient(),
+    private val discoveryTransport: OkHttpClient? = null,
     private val createApi: (Context, HttpUrl) -> Api = ::Api,
     elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    private val discoveryTransportProvider: () -> OkHttpClient = { discoveryTransport ?: Api.defaultBaseTransport }
     private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)
-    private var loginRequests = LoginRequests(discoveryTransport)
+    private var loginRequests = LoginRequests(discoveryTransportProvider)
     internal var lostPhone = false
         private set
     private val phonePrefs = context.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
@@ -253,7 +254,6 @@ internal class DashboardSessions(
             val mode = if (phonePrefs.contains("setup_local")) phonePrefs.getBoolean("setup_local", false) else null
             phoneSheet = resumePhoneSetup(false, resumeHome, mode, selected == null && servers.isEmpty())
         }
-        ResultReminders.cancelLegacyJob(context)
     }
 
     private fun setupMode(local: Boolean) {
@@ -725,7 +725,7 @@ internal class DashboardSessions(
         account = next
         phonePrefs.edit { remove("setup_local") }
         loginRequests.close()
-        loginRequests = LoginRequests(discoveryTransport)
+        loginRequests = LoginRequests(discoveryTransportProvider)
         next.api.nativeGateway.activatePhoneAccess(true)
         if (next.api.phone == null) {
             phonePrefs.edit { remove("active") }
@@ -910,7 +910,7 @@ internal class DashboardSessions(
         retired.forEach { it.deactivate() }
         val previous = account ?: return
         loginRequests.close()
-        loginRequests = LoginRequests(discoveryTransport)
+        loginRequests = LoginRequests(discoveryTransportProvider)
         previous.api.nativeGateway.activatePhoneAccess(false)
         previous.lockViews()
         ComposerDraftStore(context, previous.storage).pauseUnauthorizedQueues(emptySet())
