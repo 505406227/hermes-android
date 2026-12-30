@@ -1,13 +1,28 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 class DetachedPromptTest {
     private val epoch = "a".repeat(32)
@@ -251,5 +266,209 @@ class DetachedPromptTest {
         session.lastCreateKey = saved.submission
         session.live = LiveTurn(saved.submission)
         assertFalse(PromptTakeover.eligible(session, turn))
+    }
+
+    @Test fun cleanUnknownReceiptRemainsActiveWithoutResolvingOrFinishing() =
+        runBlocking {
+            val cases =
+                listOf(
+                    row("unknown") to null,
+                    row("unknown")
+                        .put("outcome", JSONObject.NULL)
+                        .put("result", JSONObject.NULL) to null,
+                    row("unknown")
+                        .put("execution_generation", 4)
+                        .put("outcome", JSONObject.NULL)
+                        .put("result", JSONObject.NULL) to 4L,
+                )
+            for ((receipt, expectedGeneration) in cases) {
+                val checked = saved.inspect({ error("Unexpected replay") }) { receipt }
+                val stream = NativeTurnStream(saved.checkpoint)
+                val turn = LiveTurn(saved.submission).apply { native = stream }
+                val session =
+                    SessionState("local").apply {
+                        sessionId = saved.session
+                        botProfile = saved.profile
+                        nativePending = saved.checkpoint
+                        lastCreateKey = saved.submission
+                        live = turn
+                    }
+                assertEquals(DetachedPhase.Unknown, checked.phase)
+                assertNull(checked.applyTo(turn, stream))
+                assertEquals(DetachedPhase.Unknown.notice, stream.notice)
+                assertEquals(NativeRecoveryAction.Reconnect, stream.recoveryAction)
+                assertFalse(stream.inputQueued)
+                assertEquals("known", stream.admissionId)
+                assertEquals(expectedGeneration, stream.generation)
+                assertFalse(turn.finished)
+                assertTrue(PromptTakeover.eligible(session, turn))
+            }
+        }
+
+    @Test fun contradictoryUnknownReceiptsThrowUnconfirmed() =
+        runBlocking {
+            for (invalid in listOf(
+                row("unknown").put("outcome", "completed"),
+                row("unknown").put("outcome", ""),
+                row("unknown").put("result", JSONObject().put("final_response", "x")),
+                row("unknown").put("result", "text"),
+                row("unknown").apply { getJSONObject("ref").put("status", "queued") },
+                row("unknown").put("admission_id", "other"),
+                row("unknown").put("profile", "other"),
+                row("unknown").put("replay_epoch", "other"),
+                row("unknown").apply { getJSONObject("ref").put("session_id", "session-b") },
+            )) {
+                val result = runCatching { saved.inspect({ error("Unexpected replay") }) { invalid } }
+                assertTrue(result.exceptionOrNull() is NativeTurnUnconfirmed)
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test(timeout = 15_000L)
+    fun reviewDetachedPromptPreservesUnknownNoticeAndFallsBackOnNetworkFailure() =
+        runBlocking {
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            try {
+                runReviewCase(checkpoint = uncertain.checkpoint, failTicket = false) { session, stream, turn, methods ->
+                    assertEquals(DetachedPhase.Unknown.notice, stream.notice)
+                    assertEquals(NativeRecoveryAction.Reconnect, stream.recoveryAction)
+                    assertEquals("known", session.nativePending?.admissionId)
+                    assertEquals(true, session.nativePending?.maybeAccepted)
+                    assertEquals(false, session.nativePending?.inputQueued)
+                    assertFalse(stream.inputQueued)
+                    assertTrue(session.queue.paused)
+                    assertFalse(turn.finished)
+                    assertTrue(PromptTakeover.eligible(session, turn))
+                    assertFalse("prompt.resolve_unknown" in methods)
+                    assertEquals(
+                        listOf("session.events.since", "prompt.receipt"),
+                        methods.filterNot { it in setOf("client.hello", "client.capabilities") },
+                    )
+                }
+                runReviewCase(checkpoint = saved.checkpoint, failTicket = true) { session, stream, turn, methods ->
+                    assertTrue(stream.notice.orEmpty().endsWith("请检查连接或查看原会话。"))
+                    assertEquals("已受理，结果待核对。请检查连接或查看原会话。", stream.notice)
+                    assertEquals(NativeRecoveryAction.Reconnect, stream.recoveryAction)
+                    assertTrue(session.queue.paused)
+                    assertFalse(turn.finished)
+                    assertEquals(saved.checkpoint, session.nativePending)
+                    assertFalse("prompt.resolve_unknown" in methods)
+                }
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    private suspend fun runReviewCase(
+        checkpoint: NativeCheckpoint,
+        failTicket: Boolean,
+        verify: (SessionState, NativeTurnStream, LiveTurn, List<String>) -> Unit,
+    ) {
+        withDashboardTestApi { server, api ->
+            val methods = CopyOnWriteArrayList<String>()
+            val peer =
+                object : WebSocketListener() {
+                    override fun onOpen(
+                        webSocket: WebSocket,
+                        response: Response,
+                    ) {
+                        val ready =
+                            """{"jsonrpc":"2.0","method":"event",""" +
+                                """"params":{"type":"gateway.ready","payload":{"session_authority":true}}}"""
+                        webSocket.send(ready)
+                    }
+
+                    override fun onMessage(
+                        webSocket: WebSocket,
+                        text: String,
+                    ) {
+                        val request = JSONObject(text)
+                        val method = request.optString("method")
+                        methods.add(method)
+                        if (!request.has("id") || request.isNull("id")) return
+                        val result =
+                            when (method) {
+                                "session.events.since" -> page(event(row("started")))
+                                "prompt.receipt" -> row("unknown")
+                                else -> JSONObject()
+                            }
+                        webSocket.send(
+                            JSONObject()
+                                .put("jsonrpc", "2.0")
+                                .put("id", request.get("id"))
+                                .put("result", result)
+                                .toString(),
+                        )
+                    }
+
+                    override fun onClosing(
+                        webSocket: WebSocket,
+                        code: Int,
+                        reason: String,
+                    ) {
+                        webSocket.close(code, null)
+                    }
+                }
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when {
+                            request.getHeader("Upgrade").equals("websocket", ignoreCase = true) ->
+                                MockResponse()
+                                    .setHeader(WS_PROTOCOL_HEADER, GATEWAY_PROTOCOL)
+                                    .withWebSocketUpgrade(peer)
+                            failTicket -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                            else -> MockResponse().setBody("""{"ticket":"fixture","ttl_seconds":30}""")
+                        }
+                }
+            val state =
+                ChatState(
+                    ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()),
+                ).apply { logged = true }
+            val profiles =
+                BotProfileStore(
+                    BotProfileClient { _, _, _ -> error("No profile requests") },
+                    loadDirectory = { NativeProfileDirectory(saved.profile, listOf(saved.profile)) },
+                    dispatcher = Dispatchers.Unconfined,
+                )
+            try {
+                profiles.refreshDirectory()
+                val account = requireNotNull(api.taskAccountKey())
+                val controller =
+                    SprintWorkspaceController(
+                        OfflineComposerFixture(),
+                        api,
+                        account,
+                        state.appScope,
+                        { state.authGeneration },
+                        { state.logged },
+                    )
+                val access = TaskAccess(api, state, profiles, controller)
+                val session = state.trackSession(saved.session, saved.profile)
+                state.currentKey = session.key
+                session.saveComposer(ComposerQueue(listOf(QueuedPrompt("q", "next")), paused = false))
+                val stream = NativeTurnStream(checkpoint).apply { beginAt(epoch, 7L) }
+                val turn = LiveTurn(saved.submission).apply { native = stream }
+                session.nativePending = checkpoint
+                session.lastCreateKey = saved.submission
+                session.live = turn
+                assertNotNull(access.locate(session))
+                session.reviewDetachedPrompt(
+                    turn = turn,
+                    scope = state.appScope,
+                    access = access,
+                    controller = controller,
+                    manual = true,
+                    persist = { true },
+                    finish = { error("Unexpected completion") },
+                    unauthorized = { error("Unexpected 401") },
+                )
+                session.runJob?.let { job -> withTimeout(10_000L) { job.join() } }
+                verify(session, stream, turn, methods)
+            } finally {
+                state.appScope.cancel()
+                profiles.close()
+            }
+        }
     }
 }

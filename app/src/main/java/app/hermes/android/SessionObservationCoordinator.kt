@@ -169,11 +169,9 @@ internal class SessionObservationCoordinator(
                 } &&
                 !(receipt.has("execution_generation") && !receipt.isNull("execution_generation") && generation == null)
         if (!valid) return ObservationReconcileOutcome.Unconfirmed
-        return when (receipt.opt("status")) {
-            "queued" -> ObservationReconcileOutcome.StillActive(DetachedPhase.Queued)
-            "admitted", "accepted" -> ObservationReconcileOutcome.StillActive(DetachedPhase.Accepted)
-            "started", "running" -> ObservationReconcileOutcome.StillActive(DetachedPhase.Running)
-            "terminal" -> {
+        val phase = parsePromptReceiptPhase(receipt) ?: return ObservationReconcileOutcome.Unconfirmed
+        return when (phase) {
+            DetachedPhase.Terminal -> {
                 val outcome = nativeOutcome(receipt.clean("outcome")) ?: return ObservationReconcileOutcome.Unconfirmed
                 val resultObj =
                     if (receipt.has("result") && !receipt.isNull("result")) {
@@ -196,7 +194,11 @@ internal class SessionObservationCoordinator(
                 onClearedStaleObserved(session, true)
                 ObservationReconcileOutcome.ClearedTerminal(completion)
             }
-            else -> ObservationReconcileOutcome.Unconfirmed
+            DetachedPhase.Queued,
+            DetachedPhase.Accepted,
+            DetachedPhase.Running,
+            DetachedPhase.Unknown,
+            -> ObservationReconcileOutcome.StillActive(phase)
         }
     }
 

@@ -49,23 +49,7 @@ internal fun SessionState.applyObservedReceipt(
     ) {
         throw NativeTurnUnconfirmed()
     }
-    val status =
-        when (receipt.opt("status")) {
-            "queued" -> DetachedPhase.Queued
-            "admitted", "accepted" -> DetachedPhase.Accepted
-            "started", "running" -> DetachedPhase.Running
-            "terminal" -> {
-                if (nativeOutcome(receipt.clean("outcome")) == null ||
-                    receipt.has("result") &&
-                    !receipt.isNull("result") &&
-                    receipt.optJSONObject("result") == null
-                ) {
-                    throw NativeTurnUnconfirmed()
-                }
-                DetachedPhase.Terminal
-            }
-            else -> throw NativeTurnUnconfirmed()
-        }
+    val status = parsePromptReceiptPhase(receipt) ?: throw NativeTurnUnconfirmed()
     if (status == DetachedPhase.Terminal) {
         stream.markGap(turn)
         return stream.completeFromReceipt(turn, session, receipt)

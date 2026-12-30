@@ -106,23 +106,7 @@ internal data class DetachedPrompt(
         if (row.has("execution_generation") && !row.isNull("execution_generation") && generation == null) {
             throw NativeTurnUnconfirmed()
         }
-        val status =
-            when (row.opt("status")) {
-                "queued" -> DetachedPhase.Queued
-                "admitted", "accepted" -> DetachedPhase.Accepted
-                "started", "running" -> DetachedPhase.Running
-                "terminal" -> {
-                    if (nativeOutcome(row.clean("outcome")) == null ||
-                        row.has("result") &&
-                        !row.isNull("result") &&
-                        row.optJSONObject("result") == null
-                    ) {
-                        throw NativeTurnUnconfirmed()
-                    }
-                    DetachedPhase.Terminal
-                }
-                else -> throw NativeTurnUnconfirmed()
-            }
+        val status = parsePromptReceiptPhase(row) ?: throw NativeTurnUnconfirmed()
         return DetachedReceipt(this, admission, generation, status, row)
     }
 }
@@ -133,8 +117,35 @@ internal enum class DetachedPhase(
     Queued("消息已排队。可核对进度。"),
     Accepted("Hermes 已接收。可核对进度。"),
     Running("任务正在执行。接管会话可查看过程和处理请求。"),
+    Unknown("Hermes 已接收，暂时无法确认执行结果。可核对进度或接管会话。"),
     Terminal("任务已结束。"),
 }
+
+internal fun parsePromptReceiptPhase(row: JSONObject): DetachedPhase? =
+    when (row.opt("status")) {
+        "queued" -> DetachedPhase.Queued
+        "admitted", "accepted" -> DetachedPhase.Accepted
+        "started", "running" -> DetachedPhase.Running
+        "unknown" ->
+            if ((row.has("outcome") && !row.isNull("outcome")) ||
+                (row.has("result") && !row.isNull("result"))
+            ) {
+                null
+            } else {
+                DetachedPhase.Unknown
+            }
+        "terminal" ->
+            if (nativeOutcome(row.clean("outcome")) == null ||
+                row.has("result") &&
+                !row.isNull("result") &&
+                row.optJSONObject("result") == null
+            ) {
+                null
+            } else {
+                DetachedPhase.Terminal
+            }
+        else -> null
+    }
 
 internal data class DetachedReceipt(
     val origin: DetachedPrompt,
