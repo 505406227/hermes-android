@@ -96,6 +96,26 @@ internal fun matchesGuidePauseTicket(
     return true
 }
 
+internal fun shouldIgnoreSelfAppSemanticEvent(
+    kind: SemanticInteractionKind,
+    eventPkg: String?,
+    selfPkg: String,
+    nowUptimeMs: Long,
+    resumeClickGraceUntilMs: Long,
+    lastResumeAtMs: Long,
+    lastSelfAppInteractionAtMs: Long,
+): Boolean =
+    when (kind) {
+        SemanticInteractionKind.Click ->
+            nowUptimeMs < resumeClickGraceUntilMs && (eventPkg == selfPkg || eventPkg == "com.android.systemui")
+        SemanticInteractionKind.Scroll, SemanticInteractionKind.TextChange ->
+            eventPkg == selfPkg &&
+                !(
+                    lastSelfAppInteractionAtMs > lastResumeAtMs &&
+                        (nowUptimeMs - lastSelfAppInteractionAtMs) in 0L..PhoneAssistService.SELF_APP_USER_INTERACTION_WINDOW_MS
+                )
+    }
+
 internal fun PhoneAssistPolicy.taskDuration(grant: GuideGrant?): Long? =
     if (grant == null) effectiveDuration(MANUAL_ASSIST_DURATION_MS) else null
 
@@ -152,7 +172,15 @@ class PhoneAssistService : AccessibilityService() {
         private const val STOPPED_AUTONOMOUS_PREFS = "phone_assist_stopped_autonomous"
         private const val STOPPED_AUTONOMOUS_KEY = "keys"
         private const val RESUME_UI_CLICK_GRACE_MS = 250L
+        internal const val SELF_APP_USER_INTERACTION_WINDOW_MS = 500L
         private val stoppedStoreLock = Any()
+
+        @Volatile
+        private var lastSelfAppUserInteractionAtMs = 0L
+
+        internal fun noteSelfAppUserInteraction(nowUptimeMs: Long = SystemClock.uptimeMillis()) {
+            lastSelfAppUserInteractionAtMs = nowUptimeMs
+        }
 
         @Volatile
         private var stoppedAutonomousPrefs: SharedPreferences? = null
@@ -421,6 +449,7 @@ class PhoneAssistService : AccessibilityService() {
         )
     }
     private var resumeClickGraceUntilMs = 0L
+    private var lastResumeAtMs = 0L
     private var overlay: PhoneAssistOverlay? = null
     private val handler = Handler(Looper.getMainLooper())
     private val nextPage = Runnable { task?.let { collectPage(it) } }
@@ -691,11 +720,16 @@ class PhoneAssistService : AccessibilityService() {
                 expectedPauseEpoch = expectedPauseEpoch,
             )
         if (!guidePaused || !matchesTicket) return false
-        // Ignore only trailing semantic Click events of the user's own Resume tap in Hermes/SystemUI.
-        resumeClickGraceUntilMs = SystemClock.uptimeMillis() + RESUME_UI_CLICK_GRACE_MS
+        // Ignore only trailing semantic Click events of the user's own Resume tap in Hermes/SystemUI,
+        // and treat self-app Scroll/TextChange events as programmatic unless user input happens after resume.
+        val now = SystemClock.uptimeMillis()
+        val previousLastResumeAtMs = lastResumeAtMs
+        resumeClickGraceUntilMs = now + RESUME_UI_CLICK_GRACE_MS
+        lastResumeAtMs = now
         val resumed = client.resumeFromUser()
         if (!resumed) {
             resumeClickGraceUntilMs = 0L
+            lastResumeAtMs = previousLastResumeAtMs
         }
         return resumed
     }
@@ -716,11 +750,6 @@ class PhoneAssistService : AccessibilityService() {
         task?.client?.onTouchYieldStateChanged(state)
     }
 
-    private fun shouldIgnoreResumeUiClick(eventPkg: String?): Boolean {
-        if (SystemClock.uptimeMillis() >= resumeClickGraceUntilMs) return false
-        return eventPkg == packageName || eventPkg == "com.android.systemui"
-    }
-
     internal fun finishSession() {
         finishSessionInternal(markAutonomousStopped = true)
     }
@@ -736,6 +765,7 @@ class PhoneAssistService : AccessibilityService() {
         val ended = task
         task = null
         resumeClickGraceUntilMs = 0L
+        lastResumeAtMs = 0L
         guidePauseEpoch = 0L
         touchYield.onSessionStopped()
         touchYieldSentinel.setMonitoringEnabled(false)
@@ -899,7 +929,18 @@ class PhoneAssistService : AccessibilityService() {
         if (current.client == null || guidePaused || !touchYield.isMonitorEnabled) return
         val kind = semanticInteractionKindForEvent(type) ?: return
         val eventPkg = event.packageName?.toString()
-        if (kind == SemanticInteractionKind.Click && shouldIgnoreResumeUiClick(eventPkg)) return
+        if (shouldIgnoreSelfAppSemanticEvent(
+                kind = kind,
+                eventPkg = eventPkg,
+                selfPkg = packageName,
+                nowUptimeMs = SystemClock.uptimeMillis(),
+                resumeClickGraceUntilMs = resumeClickGraceUntilMs,
+                lastResumeAtMs = lastResumeAtMs,
+                lastSelfAppInteractionAtMs = lastSelfAppUserInteractionAtMs,
+            )
+        ) {
+            return
+        }
         touchYield.onSemanticInteraction(kind, eventPkg, event.extractTouchYieldBounds())
     }
 

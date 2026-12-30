@@ -220,6 +220,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserInteraction() {
         lastInteractionAt = SystemClock.elapsedRealtime()
+        PhoneAssistService.noteSelfAppUserInteraction()
         super.onUserInteraction()
     }
 

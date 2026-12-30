@@ -122,6 +122,11 @@ class PhoneAssistActivity : ComponentActivity() {
         if (!permitted(PhoneAssist.page(intent))) finish()
     }
 
+    override fun onUserInteraction() {
+        PhoneAssistService.noteSelfAppUserInteraction()
+        super.onUserInteraction()
+    }
+
     private fun permitted(page: PhoneAssistPage?): Boolean {
         if (page == null || PhoneAssist.page(intent) !== page || !PhoneAssist.policy(this).permits(page)) return false
         val source = (page as? PhoneAssistPage.Pick)?.guide ?: return true
