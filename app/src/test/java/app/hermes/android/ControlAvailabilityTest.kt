@@ -122,4 +122,207 @@ class ControlAvailabilityTest {
         assertEquals(ControlIssue.Model, state.reasoningIssue)
         assertEquals(ControlIssue.Unsupported, state.fastIssue)
     }
+
+    @Test
+    fun idleUnknownCatalogFailureIsTerminalInFirstTurnAndExistingChat() {
+        val idleUnknownCatalog =
+            resolveChoiceAvailability(
+                routeIssue = null,
+                routeLoading = false,
+                hasCatalog = false,
+                rawCatalogIssue = ControlIssue.Unknown,
+                catalogLoading = false,
+            )
+        assertNull(idleUnknownCatalog.realRouteIssue)
+        assertEquals(ControlIssue.Unknown, idleUnknownCatalog.realCatalogIssue)
+        assertTrue(idleUnknownCatalog.routeProbing)
+        assertFalse(idleUnknownCatalog.catalogProbing)
+        assertFalse(resolveFirstTurnHydrating(idleUnknownCatalog, hasSummary = false, hasCatalog = false))
+        assertFalse(resolveFirstTurnHydrating(idleUnknownCatalog, hasSummary = true, hasCatalog = false))
+        assertFalse(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = false, idleUnknownCatalog))
+        val restricted = SessionParameterState().withRestrictions(idleUnknownCatalog.realRouteIssue, idleUnknownCatalog.realCatalogIssue)
+        assertEquals(ControlIssue.Unknown, restricted.modelIssue)
+        assertEquals(ControlIssue.Unknown, restricted.reasoningIssue)
+        assertFalse(restricted.canSwitchModel)
+
+        val cachedWithFailedRefresh =
+            resolveChoiceAvailability(
+                routeIssue = null,
+                routeLoading = false,
+                hasCatalog = true,
+                rawCatalogIssue = ControlIssue.Unknown,
+                catalogLoading = false,
+            )
+        assertEquals(ControlIssue.Unknown, cachedWithFailedRefresh.realCatalogIssue)
+        assertFalse(cachedWithFailedRefresh.catalogProbing)
+        assertFalse(resolveFirstTurnHydrating(cachedWithFailedRefresh, hasSummary = false, hasCatalog = true))
+        assertFalse(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = true, cachedWithFailedRefresh))
+    }
+
+    @Test
+    fun idleUnknownRouteFailureIsTerminalWithoutActiveProbe() {
+        val idleUnknownRoute =
+            resolveChoiceAvailability(
+                routeIssue = ControlIssue.Unknown,
+                routeLoading = false,
+                hasCatalog = false,
+                rawCatalogIssue = null,
+                catalogLoading = false,
+            )
+        assertEquals(ControlIssue.Unknown, idleUnknownRoute.realRouteIssue)
+        assertNull(idleUnknownRoute.realCatalogIssue)
+        assertFalse(idleUnknownRoute.routeProbing)
+        assertTrue(idleUnknownRoute.catalogProbing)
+        assertFalse(resolveFirstTurnHydrating(idleUnknownRoute, hasSummary = false, hasCatalog = false))
+        assertFalse(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = false, idleUnknownRoute))
+
+        val loadingUnknownRoute =
+            resolveChoiceAvailability(
+                routeIssue = ControlIssue.Unknown,
+                routeLoading = true,
+                hasCatalog = false,
+                rawCatalogIssue = null,
+                catalogLoading = false,
+            )
+        assertNull(loadingUnknownRoute.realRouteIssue)
+        assertTrue(loadingUnknownRoute.routeProbing)
+        assertTrue(resolveFirstTurnHydrating(loadingUnknownRoute, hasSummary = false, hasCatalog = false))
+        assertTrue(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = false, loadingUnknownRoute))
+    }
+
+    @Test
+    fun activeCatalogLoadAndCheckingRemainHydratingUntilResolved() {
+        val loadingUnknownCatalog =
+            resolveChoiceAvailability(
+                routeIssue = null,
+                routeLoading = false,
+                hasCatalog = false,
+                rawCatalogIssue = ControlIssue.Unknown,
+                catalogLoading = true,
+            )
+        assertNull(loadingUnknownCatalog.realCatalogIssue)
+        assertTrue(loadingUnknownCatalog.catalogProbing)
+        assertTrue(resolveFirstTurnHydrating(loadingUnknownCatalog, hasSummary = true, hasCatalog = false))
+        assertTrue(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = false, loadingUnknownCatalog))
+        assertFalse(resolveExistingChatHydrating(hasKnownParams = true, hasCatalog = false, loadingUnknownCatalog))
+
+        val initialChecking =
+            resolveChoiceAvailability(
+                routeIssue = ControlIssue.Checking,
+                routeLoading = false,
+                hasCatalog = false,
+                rawCatalogIssue = ControlIssue.Checking,
+                catalogLoading = false,
+            )
+        assertNull(initialChecking.realRouteIssue)
+        assertNull(initialChecking.realCatalogIssue)
+        assertTrue(initialChecking.routeProbing)
+        assertTrue(initialChecking.catalogProbing)
+        assertTrue(resolveFirstTurnHydrating(initialChecking, hasSummary = false, hasCatalog = false))
+        assertTrue(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = false, initialChecking))
+
+        val cachedLoadingUnknown =
+            resolveChoiceAvailability(
+                routeIssue = null,
+                routeLoading = false,
+                hasCatalog = true,
+                rawCatalogIssue = ControlIssue.Unknown,
+                catalogLoading = true,
+            )
+        assertNull(cachedLoadingUnknown.realCatalogIssue)
+        assertFalse(cachedLoadingUnknown.catalogProbing)
+        assertFalse(resolveFirstTurnHydrating(cachedLoadingUnknown, hasSummary = false, hasCatalog = true))
+        assertFalse(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = true, cachedLoadingUnknown))
+    }
+
+    @Test
+    fun mixedTerminalAndProbingStatesDoNotKeepHydrating() {
+        val idleUnknownRouteLoadingCatalog =
+            resolveChoiceAvailability(
+                routeIssue = ControlIssue.Unknown,
+                routeLoading = false,
+                hasCatalog = false,
+                rawCatalogIssue = ControlIssue.Unknown,
+                catalogLoading = true,
+            )
+        assertEquals(ControlIssue.Unknown, idleUnknownRouteLoadingCatalog.realRouteIssue)
+        assertNull(idleUnknownRouteLoadingCatalog.realCatalogIssue)
+        assertFalse(idleUnknownRouteLoadingCatalog.routeProbing)
+        assertTrue(idleUnknownRouteLoadingCatalog.catalogProbing)
+        assertFalse(resolveFirstTurnHydrating(idleUnknownRouteLoadingCatalog, hasSummary = false, hasCatalog = false))
+        assertFalse(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = false, idleUnknownRouteLoadingCatalog))
+
+        val checkingRouteIdleUnknownCatalog =
+            resolveChoiceAvailability(
+                routeIssue = ControlIssue.Checking,
+                routeLoading = false,
+                hasCatalog = false,
+                rawCatalogIssue = ControlIssue.Unknown,
+                catalogLoading = false,
+            )
+        assertNull(checkingRouteIdleUnknownCatalog.realRouteIssue)
+        assertEquals(ControlIssue.Unknown, checkingRouteIdleUnknownCatalog.realCatalogIssue)
+        assertTrue(checkingRouteIdleUnknownCatalog.routeProbing)
+        assertFalse(checkingRouteIdleUnknownCatalog.catalogProbing)
+        assertFalse(resolveFirstTurnHydrating(checkingRouteIdleUnknownCatalog, hasSummary = false, hasCatalog = false))
+        assertFalse(resolveExistingChatHydrating(hasKnownParams = false, hasCatalog = false, checkingRouteIdleUnknownCatalog))
+    }
+
+    @Test
+    fun unverifiedDirectoryProbesOnlyUntilItFailsOrVerifies() {
+        assertTrue(
+            isDirectoryProbing(
+                directoryVerified = false,
+                directoryDenied = false,
+                directoryError = "",
+                directoryLoading = false,
+                online = true,
+            ),
+        )
+        assertTrue(
+            isDirectoryProbing(
+                directoryVerified = false,
+                directoryDenied = false,
+                directoryError = "暂时无法连接",
+                directoryLoading = true,
+                online = true,
+            ),
+        )
+        assertFalse(
+            isDirectoryProbing(
+                directoryVerified = false,
+                directoryDenied = false,
+                directoryError = "暂时无法连接",
+                directoryLoading = false,
+                online = true,
+            ),
+        )
+        assertFalse(
+            isDirectoryProbing(
+                directoryVerified = false,
+                directoryDenied = false,
+                directoryError = "",
+                directoryLoading = false,
+                online = false,
+            ),
+        )
+        assertFalse(
+            isDirectoryProbing(
+                directoryVerified = false,
+                directoryDenied = true,
+                directoryError = "",
+                directoryLoading = true,
+                online = true,
+            ),
+        )
+        assertFalse(
+            isDirectoryProbing(
+                directoryVerified = true,
+                directoryDenied = false,
+                directoryError = "",
+                directoryLoading = false,
+                online = true,
+            ),
+        )
+    }
 }

@@ -76,6 +76,82 @@ internal fun CachedProbeResult<*>.controlIssue(): ControlIssue? =
         CachedProbeResult.Unsupported -> ControlIssue.Unsupported
     }
 
+internal fun isDirectoryProbing(
+    directoryVerified: Boolean,
+    directoryDenied: Boolean,
+    directoryError: String,
+    directoryLoading: Boolean,
+    online: Boolean,
+): Boolean =
+    online &&
+        !directoryVerified &&
+        !directoryDenied &&
+        (directoryLoading || directoryError.isBlank())
+
+internal data class ChoiceAvailability(
+    val realRouteIssue: ControlIssue?,
+    val realCatalogIssue: ControlIssue?,
+    val routeProbing: Boolean,
+    val catalogProbing: Boolean,
+)
+
+internal fun resolveChoiceAvailability(
+    routeIssue: ControlIssue?,
+    routeLoading: Boolean,
+    hasCatalog: Boolean,
+    rawCatalogIssue: ControlIssue?,
+    catalogLoading: Boolean,
+): ChoiceAvailability {
+    val routeProbing =
+        routeIssue == null ||
+            routeIssue == ControlIssue.Checking ||
+            (routeIssue == ControlIssue.Unknown && routeLoading)
+    val realRouteIssue =
+        routeIssue?.takeUnless {
+            it == ControlIssue.Checking || (it == ControlIssue.Unknown && routeLoading)
+        }
+    val catalogProbing =
+        !hasCatalog &&
+            (
+                rawCatalogIssue == null ||
+                    rawCatalogIssue == ControlIssue.Checking ||
+                    (rawCatalogIssue == ControlIssue.Unknown && catalogLoading)
+            )
+    val realCatalogIssue =
+        rawCatalogIssue?.takeUnless {
+            it == ControlIssue.Checking || (it == ControlIssue.Unknown && catalogLoading)
+        }
+    return ChoiceAvailability(
+        realRouteIssue = realRouteIssue,
+        realCatalogIssue = realCatalogIssue,
+        routeProbing = routeProbing,
+        catalogProbing = catalogProbing,
+    )
+}
+
+internal fun resolveFirstTurnHydrating(
+    availability: ChoiceAvailability,
+    hasSummary: Boolean,
+    hasCatalog: Boolean,
+): Boolean =
+    !hasCatalog &&
+        availability.realRouteIssue == null &&
+        availability.realCatalogIssue == null &&
+        availability.routeProbing &&
+        (availability.catalogProbing || !hasSummary)
+
+internal fun resolveExistingChatHydrating(
+    hasKnownParams: Boolean,
+    hasCatalog: Boolean,
+    availability: ChoiceAvailability,
+): Boolean =
+    !hasKnownParams &&
+        !hasCatalog &&
+        availability.realRouteIssue == null &&
+        availability.realCatalogIssue == null &&
+        availability.routeProbing &&
+        availability.catalogProbing
+
 internal fun SessionParameterState.withRestrictions(
     route: ControlIssue?,
     catalog: ControlIssue?,

@@ -8932,6 +8932,30 @@ internal fun Root(
                                     sprint.sessionParameters[session.key]?.modelIssue != ControlIssue.Denied
                             }
                         val lastKnownModel = activeChatProfile?.let(sprint::lastKnownModel)
+                        val directoryProbing =
+                            isDirectoryProbing(
+                                directoryVerified = profiles.directoryVerified,
+                                directoryDenied = profiles.directoryDenied,
+                                directoryError = profiles.directoryError,
+                                directoryLoading = profiles.directoryLoading,
+                                online = networkOnline,
+                            )
+                        val activeCatalogLoading = activeChatProfile?.let { sprint.modelCatalogLoading[it] == true } == true
+                        val activeRouteLoading =
+                            if (!profiles.directoryVerified) {
+                                directoryProbing
+                            } else {
+                                activeChatProfile?.let { capabilitySnapshots[it]?.runtimeLoading == true } == true
+                            }
+                        val activeRawCatalogIssue = activeChatProfile?.let { sprint.modelCatalogIssues[it] }
+                        val activeChoiceAvailability =
+                            resolveChoiceAvailability(
+                                routeIssue = modelRouteIssue,
+                                routeLoading = activeRouteLoading,
+                                hasCatalog = readableCatalog != null,
+                                rawCatalogIssue = activeRawCatalogIssue,
+                                catalogLoading = activeCatalogLoading,
+                            )
                         val activeParamState =
                             if (currentRoom == null &&
                                 showVerifiedHistory &&
@@ -8944,16 +8968,8 @@ internal fun Root(
                             ) {
                                 val known = sprint.sessionParameters[session.key]?.takeIf { isPrivateAuthority || readableCatalog != null }
                                 val catalog = readableCatalog
-                                val rawCatalogIssue = sprint.modelCatalogIssues[activeChatProfile]
-                                val realCatalogIssue =
-                                    rawCatalogIssue?.takeUnless {
-                                        it == ControlIssue.Checking ||
-                                            it == ControlIssue.Unknown
-                                    }
-                                val realRouteIssue =
-                                    modelRouteIssue?.takeUnless {
-                                        it == ControlIssue.Checking || it == ControlIssue.Unknown
-                                    }
+                                val realCatalogIssue = activeChoiceAvailability.realCatalogIssue
+                                val realRouteIssue = activeChoiceAvailability.realRouteIssue
                                 val base =
                                     known?.forCatalog(catalog)
                                         ?: lastKnownModel?.toOptimisticParameters(
@@ -9096,6 +9112,7 @@ internal fun Root(
                                     issue = modelRouteIssue ?: capabilitySnapshots[activeChatProfile]?.runtimeIssue,
                                     recheck = { recheckModelChoices(activeChatProfile, uiAuth) },
                                     optimisticSnapshot = lastKnownModel,
+                                    routeLoading = activeRouteLoading,
                                 )
                             } else if (!minimal &&
                                 activeChatProfile != null &&
@@ -9107,9 +9124,11 @@ internal fun Root(
                                             readableCatalog != null
                                     }
                                 val hydratingSessionChoices =
-                                    knownParams == null &&
-                                        readableCatalog == null &&
-                                        modelRouteIssue in setOf(null, ControlIssue.Checking, ControlIssue.Unknown)
+                                    resolveExistingChatHydrating(
+                                        hasKnownParams = knownParams != null,
+                                        hasCatalog = readableCatalog != null,
+                                        availability = activeChoiceAvailability,
+                                    )
                                 SessionChoiceControls(
                                     state = activeParamState,
                                     preferences = sprint.modelSettings(session, activeChatProfile),
@@ -9134,7 +9153,19 @@ internal fun Root(
                                     hydrating = hydratingSessionChoices,
                                     error = sprint.parameterErrors[session.key] ?: sprint.modelCatalogErrors[activeChatProfile],
                                     pending = pendingChoice?.takeIf { isPrivateAuthority },
-                                    recheck = { recheckModelChoices(activeChatProfile, uiAuth) },
+                                    recheck = {
+                                        recheckModelChoices(activeChatProfile, uiAuth)
+                                        if (state.logged &&
+                                            state.authGeneration == uiAuth &&
+                                            state.current === session &&
+                                            !isSessionDenied(session) &&
+                                            modelRouteIssue == null &&
+                                            profiles.directoryVerified &&
+                                            canChat(activeChatProfile)
+                                        ) {
+                                            sprint.loadModelCatalog(activeChatProfile, uiAuth, force = true, onUnauthorized = ::handle401)
+                                        }
+                                    },
                                     notice = sprint.parameterErrors[session.key],
                                     checkChoice = {
                                         requestExplicitControlAttach(activeChatProfile)

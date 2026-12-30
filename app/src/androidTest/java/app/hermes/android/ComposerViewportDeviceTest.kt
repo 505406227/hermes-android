@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -253,9 +254,10 @@ class ComposerViewportDeviceTest {
                 ui.onNodeWithText(draftText).assertIsDisplayed()
                 val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
                 val editor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
+                ui.onNodeWithTag("session-model").assertDoesNotExist()
                 val model =
                     ui
-                        .onNodeWithTag("session-model")
+                        .onNodeWithTag("session-model-shimmer")
                         .assertIsDisplayed()
                         .fetchSemanticsNode()
                         .boundsInRoot
@@ -275,9 +277,17 @@ class ComposerViewportDeviceTest {
                     if (stepMs == 0L) ui.mainClock.advanceTimeByFrame() else ui.mainClock.advanceTimeBy(stepMs)
                     val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
                     val editor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
+                    val modelTag =
+                        if (next === checkingChoices) {
+                            ui.onNodeWithTag("session-model").assertDoesNotExist()
+                            "session-model-shimmer"
+                        } else {
+                            ui.onNodeWithTag("session-model-shimmer").assertDoesNotExist()
+                            "session-model"
+                        }
                     val model =
                         ui
-                            .onNodeWithTag("session-model")
+                            .onNodeWithTag(modelTag)
                             .assertIsDisplayed()
                             .fetchSemanticsNode()
                             .boundsInRoot
@@ -378,9 +388,10 @@ class ComposerViewportDeviceTest {
                 if (stepMs == 0L) ui.mainClock.advanceTimeByFrame() else ui.mainClock.advanceTimeBy(stepMs)
                 val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
                 val editor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
-                val model =
+                ui.onNodeWithTag("session-model").assertDoesNotExist()
+                val placeholder =
                     ui
-                        .onNodeWithTag("session-model")
+                        .onNodeWithTag("session-model-shimmer")
                         .assertIsDisplayed()
                         .fetchSemanticsNode()
                         .boundsInRoot
@@ -392,14 +403,15 @@ class ComposerViewportDeviceTest {
                         .boundsInRoot
                 assertTrue(editor.top >= surface.top - 1f)
                 assertTrue(editor.height >= initialEditorHeight - 1f)
-                assertTrue(editor.bottom <= model.top + 1f)
-                assertTrue(model.bottom <= action.top + 1f)
+                assertTrue(editor.bottom <= placeholder.top + 1f)
+                assertTrue(placeholder.bottom <= action.top + 1f)
             }
             ui.runOnUiThread {
                 checking = false
                 reduceMotion = true
             }
             ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("session-model-shimmer").assertDoesNotExist()
             val settledEditor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
             assertTrue(settledEditor.height >= initialEditorHeight - 1f)
         } finally {
@@ -415,6 +427,7 @@ class ComposerViewportDeviceTest {
                 .assertIsDisplayed()
                 .fetchSemanticsNode()
                 .boundsInRoot
+        ui.onNodeWithTag("session-model-shimmer").assertDoesNotExist()
         val shortModel =
             ui
                 .onNodeWithTag("session-model")
@@ -424,5 +437,100 @@ class ComposerViewportDeviceTest {
         ui.onNodeWithTag("composer-action").assertIsDisplayed()
         assertTrue(shortEditor.bottom <= shortModel.top + 1f)
         assertEquals(draftText, session.input)
+    }
+
+    @Test
+    fun unknownTerminalFailureShowsRetryControlWithoutShimmerOrAutoResend() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = ChatState()
+        val intake = AttachmentIntake(owner, ComposerAttachmentStore(context)) { _, _ -> false }
+        val draftText = "暂未连上时保留的草稿"
+        val session = SessionState("unknown-terminal").apply { input = draftText }
+        val sent = mutableListOf<String>()
+        var rechecks = 0
+        var opens = 0
+        ui.setContent {
+            val density = LocalDensity.current.density
+            HermesTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalDensity provides Density(density, 1f)) {
+                    Box(Modifier.width(390.dp).height(640.dp).padding(horizontal = 20.dp)) {
+                        ChatComposer(
+                            p = LocalPalette.current,
+                            session = session,
+                            queue = session.queue,
+                            actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
+                            runningInput = RunningInput.Queue,
+                            attachmentIntake = intake,
+                            allowSend = true,
+                            allowDraft = true,
+                            sessionChoices =
+                                SessionChoiceControls(
+                                    state = SessionParameterState().withRestrictions(null, ControlIssue.Unknown),
+                                    menu = null,
+                                    catalog = null,
+                                    summary = null,
+                                    busy = false,
+                                    hydrating = false,
+                                    recheck = { rechecks++ },
+                                    open = { opens++ },
+                                    dismiss = {},
+                                    selectModel = { _, _ -> },
+                                    selectEffort = {},
+                                ),
+                            availableHeight = 640.dp,
+                            onSend = { sent += it },
+                            onStop = { error("Unexpected stop") },
+                        )
+                    }
+                }
+            }
+        }
+        val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+        val editor =
+            ui
+                .onNodeWithTag("composer-text")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val model =
+            ui
+                .onNodeWithTag("session-model")
+                .assertIsDisplayed()
+                .assertIsNotEnabled()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val action =
+            ui
+                .onNodeWithTag("composer-action")
+                .assertIsDisplayed()
+                .assertIsEnabled()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val refresh =
+            ui
+                .onNodeWithContentDescription("刷新")
+                .assertIsDisplayed()
+                .assertIsEnabled()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        ui.onNodeWithTag("session-model-shimmer").assertDoesNotExist()
+        ui.onNodeWithText(ControlIssue.Unknown.label, useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText(draftText).assertIsDisplayed()
+        assertTrue(editor.top >= surface.top - 1f)
+        assertTrue(editor.bottom <= model.top + 1f)
+        assertTrue(editor.bottom <= refresh.top + 1f)
+        assertTrue(model.right <= action.left + 1f || model.bottom <= action.top + 1f)
+        ui.onNodeWithContentDescription("刷新").performClick()
+        ui.runOnIdle {
+            assertEquals(1, rechecks)
+            assertEquals(0, opens)
+            assertTrue(sent.isEmpty())
+            assertEquals(draftText, session.input)
+        }
+        ui.onNodeWithTag("composer-text").performTextInput("补充")
+        ui.runOnIdle {
+            assertTrue(session.input.contains(draftText) && session.input.contains("补充"))
+            assertTrue(sent.isEmpty())
+        }
     }
 }

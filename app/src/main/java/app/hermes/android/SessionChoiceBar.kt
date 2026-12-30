@@ -427,6 +427,7 @@ internal fun SessionChoiceBar(
                 setOf(
                     ControlIssue.Offline,
                     ControlIssue.Restricted,
+                    ControlIssue.Unknown,
                     ControlIssue.Denied,
                     ControlIssue.Unsupported,
                     ControlIssue.Missing,
@@ -435,9 +436,7 @@ internal fun SessionChoiceBar(
                 ) &&
                 (
                     controls.hydrating ||
-                        state.modelIssue == ControlIssue.Checking ||
-                        state.modelIssue == ControlIssue.Unknown ||
-                        state.modelIssue == null
+                        state.modelIssue == ControlIssue.Checking
                 )
         val showReasoningShimmer =
             showModelShimmer &&
@@ -465,7 +464,10 @@ internal fun SessionChoiceBar(
         fun ModelAnchorSlot(slotModifier: Modifier) {
             if (showModelShimmer) {
                 Box(
-                    modifier = slotModifier.heightIn(min = if (borderless) 38.dp else HandTarget),
+                    modifier =
+                        slotModifier
+                            .heightIn(min = if (borderless) 38.dp else HandTarget)
+                            .testTag("session-model-shimmer"),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     HermesShimmerPill(
@@ -644,10 +646,11 @@ internal fun SessionChoiceBar(
                     onClick = controls.resetFirstTurn,
                     modifier = Modifier.widthIn(max = 92.dp).testTag("first-model-reset").semantics { contentDescription = "恢复跟随 Bot" },
                 ) { Text("跟随") }
-            } else if (controls.recheck != null &&
+            }
+            if (controls.recheck != null &&
                 (
-                    state.modelIssue in setOf(ControlIssue.Offline, ControlIssue.Restricted) ||
-                        state.reasoningIssue in setOf(ControlIssue.Offline, ControlIssue.Restricted)
+                    state.modelIssue?.canCheck == true ||
+                        state.reasoningIssue?.canCheck == true
                 )
             ) {
                 HermesIconButton(AppIconName.Refresh, "刷新", controls.recheck, compact = true)
@@ -729,8 +732,17 @@ private fun ChoiceButton(
     val visibleIssue =
         issue?.takeUnless {
             (tag == "session-model" && it == ControlIssue.Unsupported) ||
-                it == ControlIssue.Checking ||
-                it == ControlIssue.Unknown
+                it == ControlIssue.Checking
+        }
+    val visibleIssueLabel =
+        when (visibleIssue) {
+            ControlIssue.Unknown -> hermesString(AppStringKey.MENU_UNKNOWN)
+            else -> visibleIssue?.label
+        }
+    val issueReason =
+        when (issue) {
+            ControlIssue.Unknown -> hermesString(AppStringKey.MENU_PAUSE_UNKNOWN)
+            else -> issue?.reason
         }
     val activeStatus = if (visibleIssue == null) status else null
     val statusColor =
@@ -743,14 +755,14 @@ private fun ChoiceButton(
     val secondaryLine =
         listOfNotNull(
             supporting?.takeIf { it.isNotBlank() },
-            visibleIssue?.label ?: activeStatus?.label,
+            visibleIssueLabel ?: activeStatus?.label,
         ).joinToString(" · ")
     val fullDescription =
         buildString {
             append(description)
-            if (issue != null) {
+            if (issueReason != null) {
                 append("，")
-                append(issue.reason)
+                append(issueReason)
             } else if (activeStatus != null && activeStatus.description.isNotBlank()) {
                 append("，")
                 append(activeStatus.description)
@@ -936,7 +948,7 @@ private fun ModelList(
     onSelect: (String, String) -> Unit,
 ) {
     val state = controls.state
-    if (state.modelIssue !in setOf(ControlIssue.Offline, ControlIssue.Restricted)) {
+    if (state.modelIssue !in setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown)) {
         WatchOpenModelCatalog(controls.catalogWatch, controls.retry)
     }
     val search = remember { TextFieldState() }
@@ -1191,8 +1203,11 @@ private fun ModelList(
         }
         val stale =
             state.modelIssue
-                ?.takeIf { it in setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Denied) }
-                ?.reason
+                ?.takeIf {
+                    it in setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown, ControlIssue.Denied)
+                }?.let {
+                    if (it == ControlIssue.Unknown) hermesString(AppStringKey.MENU_PAUSE_UNKNOWN) else it.reason
+                }
         (controls.error ?: stale ?: library?.notice)?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(it, Modifier.weight(1f).padding(6.dp), style = MaterialTheme.typography.labelMedium, color = scheme.error)

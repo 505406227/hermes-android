@@ -26,6 +26,7 @@ internal fun rememberFirstTurnChoices(
     issue: ControlIssue?,
     recheck: () -> Unit,
     optimisticSnapshot: LastKnownModelSnapshot? = null,
+    routeLoading: Boolean = false,
 ): SessionChoiceControls? {
     if (session.sessionId != null ||
         session.storedSessionId != null ||
@@ -51,13 +52,23 @@ internal fun rememberFirstTurnChoices(
             grant != null && issue != ControlIssue.Denied
         }
     val rawCatalogIssue = sprint.modelCatalogIssues[profile]
-    val routeProbing = issue == null || issue == ControlIssue.Checking || issue == ControlIssue.Unknown
-    val catalogProbing =
-        catalog == null &&
-            (rawCatalogIssue == null || rawCatalogIssue == ControlIssue.Checking || rawCatalogIssue == ControlIssue.Unknown)
-    val realRouteIssue = issue?.takeUnless { it == ControlIssue.Checking || it == ControlIssue.Unknown }
-    val realCatalogIssue = rawCatalogIssue?.takeUnless { it == ControlIssue.Checking || it == ControlIssue.Unknown }
-    val hydrating = routeProbing && (catalogProbing || summary == null)
+    val catalogLoading = sprint.modelCatalogLoading[profile] == true
+    val availability =
+        resolveChoiceAvailability(
+            routeIssue = issue,
+            routeLoading = routeLoading,
+            hasCatalog = catalog != null,
+            rawCatalogIssue = rawCatalogIssue,
+            catalogLoading = catalogLoading,
+        )
+    val realRouteIssue = availability.realRouteIssue
+    val realCatalogIssue = availability.realCatalogIssue
+    val hydrating =
+        resolveFirstTurnHydrating(
+            availability = availability,
+            hasSummary = summary != null,
+            hasCatalog = catalog != null,
+        )
     val effectiveOptimistic =
         if (chosen == null && catalog == null && realRouteIssue == null && realCatalogIssue == null) {
             optimisticSnapshot
@@ -149,10 +160,9 @@ internal fun rememberFirstTurnChoices(
             session.feedback.resolve(SessionIssue.FirstTurn)
         }
     }
-    val loading = sprint.modelCatalogLoading[profile] == true
     val unavailable =
         when {
-            chosen == null || loading -> null
+            chosen == null || catalogLoading -> null
             !chosen.allowed(profile, caps, catalog) -> "请重新选择模型或恢复跟随"
             else -> null
         }
@@ -172,8 +182,8 @@ internal fun rememberFirstTurnChoices(
         firstTurn = true,
         preferences = preferences,
         recheck = { if (issue == null) refresh() else recheck() },
-        loading = loading,
-        hydrating = hydrating && catalog == null && realRouteIssue == null && realCatalogIssue == null,
+        loading = catalogLoading,
+        hydrating = hydrating,
         error = sprint.modelCatalogErrors[profile] ?: unavailable,
         open = { target ->
             if (eligible()) {

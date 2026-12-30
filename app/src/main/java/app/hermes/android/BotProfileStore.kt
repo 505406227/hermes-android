@@ -137,6 +137,8 @@ internal class BotProfileStore(
         private set
     var directoryVerified by mutableStateOf(false)
         private set
+    var directoryLoading by mutableStateOf(false)
+        private set
     var directoryError by mutableStateOf("")
         private set
     var loginExpired by mutableStateOf(false)
@@ -338,6 +340,7 @@ internal class BotProfileStore(
 
     private suspend fun refreshDirectory(automatic: Boolean): NativeProfileDirectory =
         shared(directoryReads, "directory") {
+            directoryLoading = true
             try {
                 val next = if (automatic) foregroundDirectory() else loadDirectory()
                 checkOpen()
@@ -358,6 +361,8 @@ internal class BotProfileStore(
                     forgetDirectory()
                 }
                 throw e
+            } finally {
+                directoryLoading = false
             }
         }
 
@@ -908,6 +913,7 @@ internal class BotProfileStore(
         cache?.clear()
         directory = null
         directoryVerified = false
+        directoryLoading = false
         directoryError = ""
         directoryDenied = false
         loginExpired = false
