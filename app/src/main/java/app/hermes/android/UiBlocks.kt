@@ -538,7 +538,7 @@ internal fun formatResolvedApprovalDividerText(resolved: String): String =
         "once" -> "已允许一次"
         "deny" -> "已拒绝"
         "session" -> "本会话已允许"
-        "always" -> "已始终允许"
+        "always" -> "已提交「始终允许」"
         "invalid" -> "审批已失效"
         else -> if (resolved.startsWith("已")) resolved else "已处理"
     }

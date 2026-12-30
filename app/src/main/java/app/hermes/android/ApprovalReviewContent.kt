@@ -950,7 +950,7 @@ internal fun ApprovalExpansionConfirmPanel(
                 add(
                     ApprovalReviewFact(
                         label = "授权范围",
-                        value = if (isPermanent) "所有后续会话（永久规则）" else "当前会话同类操作",
+                        value = if (isPermanent) "当前 Bot 的后续同类操作" else "当前会话同类操作",
                     ),
                 )
                 addAll(model.contextFacts)
@@ -985,7 +985,7 @@ internal fun ApprovalExpansionConfirmPanel(
         verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
     ) {
         Text(
-            text = if (isPermanent) "高风险：确认永久允许此规则" else "确认本会话允许同类操作",
+            text = if (isPermanent) "高风险：确认始终允许同类操作" else "确认本会话允许同类操作",
             color = onContainerColor,
             style = typography.titleSmall,
             fontWeight = FontWeight.Bold,
@@ -994,7 +994,9 @@ internal fun ApprovalExpansionConfirmPanel(
         Text(
             text =
                 if (isPermanent) {
-                    "确认后将保存永久规则，Hermes 在后续所有会话中执行同类操作都将不再逐次询问，直到你在审批设置中手动撤销。"
+                    "提交后将请求服务端为当前 Bot 写入同类操作的常驻规则；设备动作可能涉及其他应用。" +
+                        "若保存失败或配置受管，本进程内仍可能继续生效。" +
+                        "客户端暂不支持直接撤销已保存规则，切回「人工审批」也不会清除，需在当前 Bot 的 Hermes 配置中手动移除。"
                 } else {
                     "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。"
                 },

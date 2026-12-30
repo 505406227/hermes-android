@@ -407,5 +407,6 @@ class ApprovalDecisionTest {
 
         // Approval divider must not claim schedule jobs are already created.
         assertEquals("已允许一次", formatResolvedApprovalDividerText("once"))
+        assertEquals("已提交「始终允许」", formatResolvedApprovalDividerText("always"))
     }
 }

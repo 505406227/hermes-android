@@ -174,7 +174,9 @@ class ApprovalProgressiveDisclosureDeviceTest {
 
         ui.onNodeWithText("始终允许").performScrollTo().performClick()
         ui.onNodeWithTag("approval-confirm-always").assertExists()
-        ui.onNodeWithText("审批设置中手动撤销", substring = true).assertExists()
+        ui.onNodeWithText("当前 Bot 的 Hermes 配置中手动移除", substring = true).assertExists()
+        ui.onNodeWithText("设备动作可能涉及其他应用", substring = true).assertExists()
+        ui.onAllNodesWithText("审批设置中手动撤销", substring = true).assertCountEquals(0)
         ui.runOnIdle { assertTrue(choices.isEmpty()) }
         ui.onNodeWithText("取消").performScrollTo().performClick()
         ui.onNodeWithTag("approval-confirm-always").assertDoesNotExist()
