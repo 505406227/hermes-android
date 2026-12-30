@@ -77,6 +77,7 @@ internal fun FirstLaunchSetupDialog(
     isReviewMode: Boolean = false,
     links: ProjectLinks = rememberProjectLinks(),
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val onboardingState by store.state.collectAsState()
