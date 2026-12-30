@@ -3,8 +3,11 @@ package app.hermes.android
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -70,8 +73,15 @@ private data class UsageInFlightKey(
     val queryParams: List<Pair<String, String?>>,
 )
 
+private sealed interface UsageFlightOutcome {
+    data class Success(val payload: JSONObject) : UsageFlightOutcome
+
+    data class Failure(val error: Exception) : UsageFlightOutcome
+}
+
 private class UsageFlight(
-    val deferred: CompletableDeferred<JSONObject> = CompletableDeferred(),
+    val deferred: Deferred<UsageFlightOutcome>,
+    var readers: Int = 0,
 )
 
 private fun canonicalQueryParams(url: HttpUrl): List<Pair<String, String?>> =
@@ -95,6 +105,7 @@ internal class AnalyticsAndPreviewClient(
     private val capabilityCache: GatewayCapabilityCache,
     private val authGeneration: () -> Long = { 0L },
     private val currentProfile: () -> String? = { null },
+    private val flightScope: CoroutineScope? = null,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -256,11 +267,48 @@ internal class AnalyticsAndPreviewClient(
             executeUsageSingleFlight(usageKey, profile, url)
         }
 
+    private fun ensureUsageAuthorityValid(
+        usageKey: GatewayCapabilityKey,
+        profile: String,
+    ) {
+        if (authGeneration() != usageKey.authGeneration) {
+            throw CancellationException("analytics auth generation changed")
+        }
+        if (profile == "current" && currentProfile() != profile) {
+            throw CancellationException("analytics profile authority changed")
+        }
+        validateProfile(profile)
+    }
+
+    private suspend fun readUsageOutcome(
+        url: HttpUrl,
+        profile: String,
+    ): UsageFlightOutcome =
+        try {
+            UsageFlightOutcome.Success(executeStrictGetObject(url, profile))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            UsageFlightOutcome.Failure(error)
+        }
+
     private suspend fun executeUsageSingleFlight(
         usageKey: GatewayCapabilityKey,
         profile: String,
         url: HttpUrl,
     ): JSONObject {
+        val sharedScope = flightScope
+        if (sharedScope == null) {
+            currentCoroutineContext().ensureActive()
+            ensureUsageAuthorityValid(usageKey, profile)
+            val outcome = readUsageOutcome(url, profile)
+            currentCoroutineContext().ensureActive()
+            ensureUsageAuthorityValid(usageKey, profile)
+            return when (outcome) {
+                is UsageFlightOutcome.Success -> outcome.payload
+                is UsageFlightOutcome.Failure -> throw outcome.error
+            }
+        }
         val flightKey =
             UsageInFlightKey(
                 origin = usageKey.dashboardOrigin,
@@ -269,48 +317,59 @@ internal class AnalyticsAndPreviewClient(
                 profile = profile,
                 queryParams = canonicalQueryParams(url),
             )
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val (flight, isLeader) =
-                usageInFlightMutex.withLock {
-                    val current = usageInFlight[flightKey]
-                    if (current != null) {
-                        current to false
+        return executeSharedUsageSingleFlight(sharedScope, flightKey, usageKey, profile, url)
+    }
+
+    private suspend fun executeSharedUsageSingleFlight(
+        scope: CoroutineScope,
+        flightKey: UsageInFlightKey,
+        usageKey: GatewayCapabilityKey,
+        profile: String,
+        url: HttpUrl,
+    ): JSONObject {
+        currentCoroutineContext().ensureActive()
+        ensureUsageAuthorityValid(usageKey, profile)
+        val flight =
+            usageInFlightMutex.withLock {
+                currentCoroutineContext().ensureActive()
+                ensureUsageAuthorityValid(usageKey, profile)
+                val existing = usageInFlight[flightKey]
+                val selected =
+                    if (existing != null && !existing.deferred.isCompleted) {
+                        existing
                     } else {
-                        UsageFlight().also { usageInFlight[flightKey] = it } to true
+                        existing?.deferred?.cancel()
+                        val task =
+                            scope.async(start = CoroutineStart.LAZY) {
+                                readUsageOutcome(url, profile)
+                            }
+                        UsageFlight(task).also { usageInFlight[flightKey] = it }
                     }
-                }
-            if (!isLeader) {
-                try {
-                    return flight.deferred.await()
-                } catch (_: CancellationException) {
-                    // Propagate only if this waiter was cancelled; if the leader was cancelled
-                    // while this waiter remains active, loop to elect a fresh leader.
-                    currentCoroutineContext().ensureActive()
-                    continue
-                }
+                selected.readers++
+                selected
             }
-            try {
-                val result = executeStrictGetObject(url, profile)
-                withContext(NonCancellable) {
-                    usageInFlightMutex.withLock {
-                        if (usageInFlight[flightKey] === flight) {
+        return try {
+            val outcome = flight.deferred.await()
+            currentCoroutineContext().ensureActive()
+            ensureUsageAuthorityValid(usageKey, profile)
+            when (outcome) {
+                is UsageFlightOutcome.Success -> outcome.payload
+                is UsageFlightOutcome.Failure -> throw outcome.error
+            }
+        } finally {
+            withContext(NonCancellable) {
+                usageInFlightMutex.withLock {
+                    flight.readers--
+                    val isCurrentEntry = usageInFlight[flightKey] === flight
+                    if (flight.readers == 0) {
+                        if (isCurrentEntry) {
                             usageInFlight.remove(flightKey)
                         }
+                        flight.deferred.cancel()
+                    } else if (isCurrentEntry && flight.deferred.isCompleted) {
+                        usageInFlight.remove(flightKey)
                     }
-                    flight.deferred.complete(result)
                 }
-                return result
-            } catch (error: Throwable) {
-                withContext(NonCancellable) {
-                    usageInFlightMutex.withLock {
-                        if (usageInFlight[flightKey] === flight) {
-                            usageInFlight.remove(flightKey)
-                        }
-                    }
-                    flight.deferred.completeExceptionally(error)
-                }
-                throw error
             }
         }
     }

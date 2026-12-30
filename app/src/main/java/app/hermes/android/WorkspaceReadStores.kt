@@ -109,7 +109,12 @@ internal suspend fun pollWorkspaceReads(
                     onUnauthorized()
                     return
                 }
-                retryMs.also { retryMs = (retryMs * 2).coerceAtMost(intervalMs) }
+                if (failure is ApiException && failure.httpCode in setOf(403, 404, 405)) {
+                    retryMs = intervalMs
+                    intervalMs
+                } else {
+                    retryMs.also { retryMs = (retryMs * 2).coerceAtMost(intervalMs) }
+                }
             }
         delay(next)
     }

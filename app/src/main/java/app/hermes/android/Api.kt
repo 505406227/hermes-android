@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Authenticator
@@ -277,6 +278,7 @@ class Api internal constructor(
     internal fun analyticsAndPreview(
         accountKey: String,
         capabilityCache: GatewayCapabilityCache,
+        flightScope: CoroutineScope? = null,
     ): AnalyticsAndPreviewClient =
         AnalyticsAndPreviewClient(
             origin = origin,
@@ -285,6 +287,7 @@ class Api internal constructor(
             capabilityCache = capabilityCache,
             authGeneration = { nativeGateway.authenticationGeneration },
             currentProfile = { nativeGateway.currentProfile },
+            flightScope = flightScope,
         )
 
     internal fun cloudDiscovery(): MultiServerAndCloudClient = MultiServerAndCloudClient(origin, client)

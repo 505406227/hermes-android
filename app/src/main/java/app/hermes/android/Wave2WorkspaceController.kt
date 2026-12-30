@@ -413,7 +413,8 @@ internal class Wave2WorkspaceController(
 
     val voiceAudio: VoiceAudioClient = api.voiceAudio()
     val kanban: KanbanClient = api.kanban(accountKey, sprint.capabilityCache)
-    val analytics: AnalyticsAndPreviewClient = api.analyticsAndPreview(accountKey, sprint.capabilityCache)
+    val analytics: AnalyticsAndPreviewClient =
+        api.analyticsAndPreview(accountKey, sprint.capabilityCache, flightScope = scope)
     val cloudDiscovery: MultiServerAndCloudClient = api.cloudDiscovery()
     val libraryServices get() = api.services
     val libraryHost get() = if (api.phone != null) "本机 Hermes" else api.origin.host
@@ -647,13 +648,8 @@ internal class Wave2WorkspaceController(
         if (lastProbedCapabilitiesScope == scopeKey) return
         lastProbedCapabilitiesScope = scopeKey
         probeAndLoadKanban(authGen = authGen, onUnauthorized = onUnauthorized)
-        if (allowedProfile != null) {
-            if (isSessionAuthority) {
-                sprint.refreshRoutinesInbox(listOf(allowedProfile), authGen, onUnauthorized)
-            }
-            analyticsOwner(allowedProfile, authGen)?.let { owner ->
-                usage.prepare(owner, online = true, onUnauthorized = onUnauthorized)
-            }
+        if (allowedProfile != null && isSessionAuthority) {
+            sprint.refreshRoutinesInbox(listOf(allowedProfile), authGen, onUnauthorized)
         }
     }
 
