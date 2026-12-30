@@ -31,8 +31,20 @@ internal class PreferenceChanges {
         fields: Map<String, Any?>,
         onSuccess: () -> Unit = {},
     ) {
-        changes.getOrPut(prefs) { linkedMapOf() }.putAll(fields)
+        val target = changes.getOrPut(prefs) { linkedMapOf() }
+        fields.forEach { (key, value) ->
+            target[key] = if (value is Set<*>) copyStringSet(value) ?: value else value
+        }
         published += onSuccess
+    }
+
+    private fun copyStringSet(value: Set<*>): MutableSet<String>? {
+        val copy = LinkedHashSet<String>(value.size)
+        for (item in value) {
+            if (item !is String) return null
+            copy.add(item)
+        }
+        return copy
     }
 
     private fun write(
@@ -46,7 +58,12 @@ internal class PreferenceChanges {
                 is Boolean -> editor.putBoolean(key, value)
                 is Int -> editor.putInt(key, value)
                 is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
                 is String -> editor.putString(key, value)
+                is Set<*> -> {
+                    val copy = copyStringSet(value) ?: error("不支持的设置类型")
+                    editor.putStringSet(key, copy)
+                }
                 else -> error("不支持的设置类型")
             }
         }
@@ -92,14 +109,25 @@ internal class PreferenceChanges {
         return true
     }
 
+    /**
+     * Roll back supported prior values identically on failure. Unrepresentable corrupted prior values
+     * (including sets with non-String elements) are omitted so healing overwrites are not blocked or re-corrupted.
+     */
     private fun writeAll(): Boolean {
         val rollback = mutableListOf<() -> Unit>()
         try {
             for ((file, fields) in changes) {
                 val all = file.all
-                val previous = fields.keys.associateWith { all[it] }
-                require(previous.values.all { it == null || it is String || it is Int || it is Long || it is Boolean })
-                rollback.add { write(file, previous) }
+                val previous = linkedMapOf<String, Any?>()
+                for (key in fields.keys) {
+                    val prior = all[key]
+                    when (prior) {
+                        null, is Boolean, is Int, is Long, is Float, is String -> previous[key] = prior
+                        is Set<*> -> copyStringSet(prior)?.let { previous[key] = it }
+                        else -> Unit
+                    }
+                }
+                if (previous.isNotEmpty()) rollback.add { write(file, previous) }
                 check(write(file, fields))
             }
         } catch (_: Exception) {

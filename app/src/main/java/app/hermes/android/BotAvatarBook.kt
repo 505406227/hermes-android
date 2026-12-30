@@ -43,7 +43,15 @@ internal class BotAvatarBook(
 
     fun choice(profile: String): AvatarSettings = selections[profile] ?: AvatarSettings()
 
-    private fun stored(key: String): AvatarSettings = prefs.getString(key, null)?.let(AvatarSettings::decode) ?: AvatarSettings()
+    private fun stored(key: String): AvatarSettings {
+        val raw =
+            try {
+                prefs.getString(key, null)
+            } catch (_: ClassCastException) {
+                null
+            }
+        return raw?.let(AvatarSettings::decode) ?: AvatarSettings()
+    }
 
     // A previous account surface can finish decoding after another instance has already saved a selection.
     private fun replace(
