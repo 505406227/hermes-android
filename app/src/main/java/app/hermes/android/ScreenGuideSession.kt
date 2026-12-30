@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Rect
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -558,7 +559,10 @@ internal class ScreenGuideSession(
         val captured = captureResult as? PixelCapture.Captured
         val latest = reader.read()
         if (!live() || latest == null || !latest.sameWindow(frame)) return stale()
-        if (captured == null && count == 0) return restricted()
+        if (captured == null && count == 0) {
+            Log.w(CAPTURE_LOG_TAG, "capture_restricted reason=no_pixels_and_zero_count elapsedMs=0 size=0x0")
+            return restricted()
+        }
         val view = PhoneComputerView(frame, pid(frame.packageName), pixels = captured?.pixels, count = count, mode = mode)
         views.keys.removeAll { it.session == owner.session }
         if (views.size >= 8) views.remove(views.keys.first())
@@ -588,6 +592,18 @@ internal class ScreenGuideSession(
         data object Restricted : PixelCapture
     }
 
+    private fun logCaptureRestricted(
+        reason: String,
+        startMs: Long,
+        width: Int = 0,
+        height: Int = 0,
+    ) {
+        Log.w(
+            CAPTURE_LOG_TAG,
+            "capture_restricted reason=$reason elapsedMs=${SystemClock.uptimeMillis() - startMs} size=${width}x$height",
+        )
+    }
+
     private suspend fun capturePixels(
         frame: PhoneFrame,
         count: Int,
@@ -596,10 +612,18 @@ internal class ScreenGuideSession(
         encodePng: Boolean = true,
         verifyBoxes: Collection<GuideVisualBox> = emptyList(),
     ): PixelCapture {
-        val wait = nextCapture - SystemClock.uptimeMillis()
+        val startMs = SystemClock.uptimeMillis()
+        val wait = nextCapture - startMs
         if (wait > 0L) delay(wait)
-        if (!live() || !canCapture) return PixelCapture.Restricted
-        val before = reader.read() ?: return PixelCapture.Restricted
+        if (!live() || !canCapture) {
+            logCaptureRestricted("not_live_or_no_capture", startMs)
+            return PixelCapture.Restricted
+        }
+        val before =
+            reader.read() ?: run {
+                logCaptureRestricted("reader_null", startMs)
+                return PixelCapture.Restricted
+            }
         if (!before.sameWindow(frame)) return PixelCapture.Stale
         val proof =
             service.visualEvidence(
@@ -607,23 +631,38 @@ internal class ScreenGuideSession(
                 null,
                 viewport = true,
                 allowSamePackageTooltip = allowSamePackageTooltip,
-            ) ?: return PixelCapture.Restricted
+            ) ?: run {
+                logCaptureRestricted("visual_evidence_null", startMs)
+                return PixelCapture.Restricted
+            }
         val area = proof.geometry.visible
         nextCapture = SystemClock.uptimeMillis() + 360L
-        val image = service.selectedImage(proof, area) ?: return PixelCapture.Restricted
+        val image =
+            service.selectedImage(proof, area) ?: run {
+                logCaptureRestricted("selected_image_null", startMs, area.width, area.height)
+                return PixelCapture.Restricted
+            }
         return try {
             val hasVisibleEditable = before.hasVisibleEditable || proof.hasVisibleEditable || frame.hasVisibleEditable
             val encoded =
-                image.encodePhoneView(
-                    frame,
-                    area,
-                    count,
-                    mark,
-                    hasVisibleEditable,
-                    encodePng = encodePng,
-                    verifyBoxes = verifyBoxes,
-                )
-                    ?: return PixelCapture.Restricted
+                when (
+                    val encodeResult =
+                        image.encodePhoneViewDetailed(
+                            frame,
+                            area,
+                            count,
+                            mark,
+                            hasVisibleEditable,
+                            encodePng = encodePng,
+                            verifyBoxes = verifyBoxes,
+                        )
+                ) {
+                    is PhoneViewEncodeResult.Encoded -> encodeResult
+                    is PhoneViewEncodeResult.Failed -> {
+                        logCaptureRestricted(encodeResult.reason, startMs, image.width, image.height)
+                        return PixelCapture.Restricted
+                    }
+                }
             val after =
                 service.visualEvidence(
                     this,
@@ -632,9 +671,13 @@ internal class ScreenGuideSession(
                     allowSamePackageTooltip = allowSamePackageTooltip,
                 )
             when {
-                !live() || !canCapture || after == null -> PixelCapture.Restricted
+                !live() || !canCapture || after == null -> {
+                    val reason = if (!live() || !canCapture) "not_live_or_no_capture" else "post_evidence_null"
+                    logCaptureRestricted(reason, startMs, image.width, image.height)
+                    PixelCapture.Restricted
+                }
                 !after.sameWindowAndSecurity(proof) -> PixelCapture.Stale
-                else -> PixelCapture.Captured(encoded.first, encoded.second)
+                else -> PixelCapture.Captured(encoded.pixels, encoded.png)
             }
         } finally {
             image.recycle()

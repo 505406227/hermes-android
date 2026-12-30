@@ -233,7 +233,18 @@ private fun Canvas.labelControls(
     }
 }
 
-internal suspend fun Bitmap.encodePhoneView(
+internal sealed interface PhoneViewEncodeResult {
+    data class Encoded(
+        val pixels: PhonePixels,
+        val png: String,
+    ) : PhoneViewEncodeResult
+
+    data class Failed(
+        val reason: String,
+    ) : PhoneViewEncodeResult
+}
+
+internal suspend fun Bitmap.encodePhoneViewDetailed(
     frame: PhoneFrame,
     area: GuideVisualBox,
     count: Int,
@@ -241,11 +252,17 @@ internal suspend fun Bitmap.encodePhoneView(
     hasVisibleEditable: Boolean = frame.hasVisibleEditable,
     encodePng: Boolean = true,
     verifyBoxes: Collection<GuideVisualBox> = emptyList(),
-): Pair<PhonePixels, String>? {
-    val fingerprint = visualFingerprint() ?: return null
+): PhoneViewEncodeResult {
+    val fingerprint = visualFingerprint() ?: return PhoneViewEncodeResult.Failed("fingerprint_null")
     // Always run local OCR safety checks so hybrid AX + Canvas/WebView views never skip scanning.
-    val lines = readVisualLines(hasVisibleEditable) ?: return null
-    if (unsafeVisualText(lines.map { it.label }, hasVisibleEditable)) return null
+    val lines =
+        when (val ocr = readVisualLinesDetailed(hasVisibleEditable)) {
+            is VisualOcrOutcome.Lines -> ocr.hits
+            is VisualOcrOutcome.Failed -> return PhoneViewEncodeResult.Failed(ocr.reason)
+        }
+    if (unsafeVisualText(lines.map { it.label }, hasVisibleEditable)) {
+        return PhoneViewEncodeResult.Failed("unsafe_visual_text")
+    }
     val requestedBoxes = LinkedHashSet<GuideVisualBox>()
     requestedBoxes.addAll(verifyBoxes)
     if (count > 0) {
@@ -263,17 +280,20 @@ internal suspend fun Bitmap.encodePhoneView(
         if (!encodePng) {
             val w = (width * scale).roundToInt().coerceAtLeast(1)
             val h = (height * scale).roundToInt().coerceAtLeast(1)
-            return@withContext PhonePixels(
-                area,
-                w,
-                h,
-                fingerprint.digest,
-                lines,
-                fingerprint.tileDigests,
-                fingerprint.cols,
-                fingerprint.rows,
-                elementDigests,
-            ) to ""
+            return@withContext PhoneViewEncodeResult.Encoded(
+                PhonePixels(
+                    area,
+                    w,
+                    h,
+                    fingerprint.digest,
+                    lines,
+                    fingerprint.tileDigests,
+                    fingerprint.cols,
+                    fingerprint.rows,
+                    elementDigests,
+                ),
+                "",
+            )
         }
         repeat(5) {
             currentCoroutineContext().ensureActive()
@@ -283,32 +303,62 @@ internal suspend fun Bitmap.encodePhoneView(
             try {
                 val canvas = Canvas(output)
                 canvas.drawBitmap(
-                    this@encodePhoneView,
+                    this@encodePhoneViewDetailed,
                     null,
                     RectF(0f, 0f, w.toFloat(), h.toFloat()),
                     Paint(Paint.FILTER_BITMAP_FLAG),
                 )
                 if (mark) canvas.labelControls(frame, area, count)
                 val bytes = ByteArrayOutputStream()
-                if (!output.compress(Bitmap.CompressFormat.PNG, 100, bytes)) return@withContext null
+                if (!output.compress(Bitmap.CompressFormat.PNG, 100, bytes)) {
+                    return@withContext PhoneViewEncodeResult.Failed("png_encode_null")
+                }
                 if (bytes.size() <= 610_000) {
-                    return@withContext PhonePixels(
-                        area,
-                        w,
-                        h,
-                        fingerprint.digest,
-                        lines,
-                        fingerprint.tileDigests,
-                        fingerprint.cols,
-                        fingerprint.rows,
-                        elementDigests,
-                    ) to Base64.getEncoder().encodeToString(bytes.toByteArray())
+                    return@withContext PhoneViewEncodeResult.Encoded(
+                        PhonePixels(
+                            area,
+                            w,
+                            h,
+                            fingerprint.digest,
+                            lines,
+                            fingerprint.tileDigests,
+                            fingerprint.cols,
+                            fingerprint.rows,
+                            elementDigests,
+                        ),
+                        Base64.getEncoder().encodeToString(bytes.toByteArray()),
+                    )
                 }
             } finally {
                 output.recycle()
             }
             scale *= 0.73f
         }
-        null
+        PhoneViewEncodeResult.Failed("png_encode_null")
     }
 }
+
+internal suspend fun Bitmap.encodePhoneView(
+    frame: PhoneFrame,
+    area: GuideVisualBox,
+    count: Int,
+    mark: Boolean,
+    hasVisibleEditable: Boolean = frame.hasVisibleEditable,
+    encodePng: Boolean = true,
+    verifyBoxes: Collection<GuideVisualBox> = emptyList(),
+): Pair<PhonePixels, String>? =
+    when (
+        val result =
+            encodePhoneViewDetailed(
+                frame,
+                area,
+                count,
+                mark,
+                hasVisibleEditable,
+                encodePng,
+                verifyBoxes,
+            )
+    ) {
+        is PhoneViewEncodeResult.Encoded -> result.pixels to result.png
+        is PhoneViewEncodeResult.Failed -> null
+    }
