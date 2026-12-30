@@ -128,8 +128,7 @@ internal fun shouldNoteSelfAppTrackballAction(actionMasked: Int): Boolean =
         else -> false
     }
 
-internal fun shouldNoteSelfAppKeyAction(action: Int): Boolean =
-    action == KeyEvent.ACTION_DOWN
+internal fun shouldNoteSelfAppKeyAction(action: Int): Boolean = action == KeyEvent.ACTION_DOWN
 
 internal fun shouldIgnoreSelfAppSemanticEvent(
     kind: SemanticInteractionKind,
