@@ -4600,46 +4600,158 @@ internal fun Root(
 
     // ------------------------------------------------------------ 会话切换
 
-    /**
-     * ＋：开一个新会话并切过去（§用户需求 1）。
-     * 旧会话的 run / 订阅 / 内容全部保持不动，绝不取消。
-     */
-    fun newChat() {
-        state.newChatFor(nextRoute(), bindInitial = groups.roomForDraft(state.composer.composerSlot) == null)
-        persistence.persist()
+    val readsRef = remember(state, state.authGeneration) { arrayOfNulls<ConversationReads>(1) }
+    val latestIsSessionDenied by rememberUpdatedState(::isSessionDenied)
+    val latestCrossesForkBoundary by rememberUpdatedState(::crossesForkBoundary)
+    val latestCanDisplayProfile by rememberUpdatedState(::canDisplayProfile)
+    val latestCanListSessions by rememberUpdatedState(::canListSessions)
+    val latestNextRoute by rememberUpdatedState(::nextRoute)
+    val latestHydrateReadingPosition by rememberUpdatedState { s: SessionState, touch: Boolean ->
+        hydrateReadingPosition(s, touch)
     }
+    val latestTouchReadingPosition by rememberUpdatedState(::touchReadingPosition)
+    val latestWatchSubagents by rememberUpdatedState { s: SessionState ->
+        watchSubagents(s)
+    }
+    val latestObserveDirectorySession by rememberUpdatedState { s: SessionState ->
+        observeDirectorySession(s)
+    }
+    val latestRevealDestinationChat by rememberUpdatedState(::revealDestinationChat)
+    val latestSetNextProfile by rememberUpdatedState<(String?) -> Unit> { profile ->
+        nextProfile = profile
+    }
+    val latestSetRequestedLocation by rememberUpdatedState<(TimelineLocation?) -> Unit> { location ->
+        requestedLocation = location
+    }
+    val sessionNavigation =
+        remember(
+            state,
+            state.authGeneration,
+            scope,
+            directoryRouter,
+            persistence,
+            groups,
+            profiles,
+            botPreferences,
+            historyLoader,
+            observationCoordinator,
+            sprint,
+            navigation,
+        ) {
+            SessionNavigationCoordinator(
+                state = state,
+                scope = scope,
+                directoryRouter = directoryRouter,
+                access =
+                    object : SessionNavigationAccess {
+                        override fun nextRoute(): String? = latestNextRoute()
+
+                        override fun canStartChat(profile: String?): Boolean = profiles.canStartChat(profile)
+
+                        override fun canDisplayProfile(profile: String?): Boolean = latestCanDisplayProfile(profile)
+
+                        override fun canListSessions(profile: String?): Boolean = latestCanListSessions(profile)
+
+                        override fun isSessionDenied(session: SessionState): Boolean = latestIsSessionDenied(session)
+
+                        override fun isPhysicalDenied(
+                            profile: String?,
+                            sessionId: String?,
+                        ): Boolean = sprint.isPhysicalSessionDenied(profile, sessionId)
+
+                        override fun crossesForkBoundary(session: SessionState): Boolean =
+                            latestCrossesForkBoundary(session)
+                    },
+                persistence =
+                    object : SessionNavigationPersistence {
+                        override fun persist(): Boolean = persistence.persist()
+
+                        override fun clearDraft(slot: String) {
+                            persistence.clearDraft(slot)
+                        }
+
+                        override fun quarantineForkSession(session: SessionState) =
+                            persistence.quarantineForkSession(session)
+                    },
+                groups =
+                    object : SessionNavigationGroups {
+                        override fun bind(
+                            draftKey: String,
+                            room: HostedGroupRoom,
+                        ) = groups.bind(draftKey, room)
+
+                        override fun roomForDraft(draftKey: String): HostedGroupRoom? = groups.roomForDraft(draftKey)
+                    },
+                reading =
+                    object : SessionNavigationReading {
+                        override fun hydrate(
+                            session: SessionState,
+                            touch: Boolean,
+                        ) = latestHydrateReadingPosition(session, touch)
+
+                        override fun touch(session: SessionState) = latestTouchReadingPosition(session)
+
+                        override fun saveNow(session: SessionState) = latestSaveReadingPosition(session)
+
+                        override fun enteringRead(entry: ConversationReads.Entry) {
+                            readsRef[0]?.entering(entry)
+                        }
+                    },
+                sync =
+                    object : SessionNavigationSync {
+                        override fun requestHistory(session: SessionState) =
+                            historyLoader.requestSessionHistory(session)
+
+                        override fun watchSubagents(session: SessionState) = latestWatchSubagents(session)
+
+                        override fun observeDirectorySession(session: SessionState) =
+                            latestObserveDirectorySession(session)
+
+                        override suspend fun reconcileObservedCheckpoint(
+                            session: SessionState,
+                            profile: String,
+                            authGen: Int,
+                            current: () -> Boolean,
+                        ): ObservationReconcileOutcome =
+                            observationCoordinator.reconcileObservedCheckpoint(session, profile, authGen, current)
+                    },
+                destination =
+                    object : SessionNavigationDestination {
+                        override fun selectBotProfile(profile: String) = botPreferences.select(profile)
+
+                        override fun setNextProfile(profile: String?) = latestSetNextProfile(profile)
+
+                        override fun setRequestedLocation(location: TimelineLocation?) =
+                            latestSetRequestedLocation(location)
+
+                        override fun setBotReturn(returnTo: HermesWorkspace.Settings?) {
+                            navigation.botReturn = returnTo
+                        }
+
+                        override fun revealDestinationChat() = latestRevealDestinationChat()
+                    },
+            )
+        }
+
+    fun newChat() = sessionNavigation.newChat()
 
     fun openBotDraft(
         target: String,
         expectedAuth: Int,
         returnTo: HermesWorkspace.Settings? = null,
     ) {
-        if (state.authGeneration != expectedAuth || !state.logged) return
-        if (!profiles.canStartChat(target)) {
-            state.hint = "此 Bot 暂时不可对话，请刷新名单"
-            return
-        }
-        val draft = state.newChatFor(target, bindInitial = groups.roomForDraft(state.composer.composerSlot) == null)
-        if (draft.botProfile != target) return
-        botPreferences.select(target)
-        nextProfile = target
-        persistence.persist()
-        revealDestinationChat()
-        navigation.botReturn = returnTo
+        sessionNavigation.openBotDraft(target, expectedAuth, returnTo)
     }
 
-    fun draftForGroup(room: HostedGroupRoom): SessionState {
-        groups.bind(room.key, room)
-        val pending = state.composer.takeIf { groups.roomForDraft(it.composerSlot)?.key == room.key }
-        return state.groupSession(room.key, room.profile, pending)
-    }
+    fun draftForGroup(room: HostedGroupRoom): SessionState = sessionNavigation.draftForGroup(room)
 
     fun selectGroup(target: SessionState) {
-        state.currentKey = target.key
-        persistence.persist()
+        sessionNavigation.selectGroup(target)
     }
 
-    fun openGroup(room: HostedGroupRoom) = selectGroup(draftForGroup(room))
+    fun openGroup(room: HostedGroupRoom) {
+        sessionNavigation.openGroup(room)
+    }
 
     fun showMeeting(
         origin: WorkgroupOrigin,
@@ -4699,50 +4811,11 @@ internal fun Root(
         persistence.persist()
     }
 
-    /** 只改“当前显示哪个会话”，不碰任何事件流 */
     fun switchTo(key: String) {
-        if (key == state.currentKey) return
-        val target = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return
-        // 离开的会话：建会话窗口留下的 s:<key> 槽位不再对应当前输入语境，清掉（P1-3）。
-        val leaving = state.sessions[state.currentKey]
-        leaving?.let(::saveReadingPositionNow)
-        persistence.clearDraft("s:" + state.currentKey)
-        // 已入库的历史直接可读，尚在运行的回合从上次阅读的字位继续。
-        target.updatedAt = System.currentTimeMillis()
-        state.currentKey = key
-        touchReadingPosition(target)
-        watchSubagents(target)
-        persistence.persist()
+        sessionNavigation.switchTo(key)
     }
 
-    fun directorySession(entry: DirectorySession): SessionState {
-        val index = directoryRouter.identityIndex()
-        val s = directoryRouter.resolveOrTrack(entry, index)
-        val crossesFork = index.crossesForkBoundary(s)
-        if (!crossesFork) {
-            if (entry.title.isNotBlank()) s.title = entry.title
-            s.applyMergedDirectorySource(index.findDirectoryEntry(s) ?: entry)
-            s.writePolicy = directoryRouter.resolveWritePolicy(s, index)
-        } else {
-            persistence.quarantineForkSession(s)
-        }
-        if (!crossesFork && s.runJob?.isActive != true && s.live?.finished != false && s.nativePending == null) {
-            val targetStored = entry.storedSessionId.rawSessionId()
-            if (directoryRouter.identityIndex().wouldCrossForkBoundary(s, targetStored)) {
-                persistence.quarantineForkSession(s)
-            } else {
-                s.useDirectoryTranscript(targetStored)
-                val postIndex = directoryRouter.identityIndex()
-                if (postIndex.crossesForkBoundary(s)) {
-                    persistence.quarantineForkSession(s)
-                } else {
-                    s.writePolicy = directoryRouter.resolveWritePolicy(s, postIndex)
-                }
-            }
-        }
-        if (s.messages.isEmpty()) hydrateReadingPosition(s, touch = false)
-        return s
-    }
+    fun directorySession(entry: DirectorySession): SessionState = sessionNavigation.directorySession(entry)
 
     fun selectDirectorySession(
         entry: DirectorySession,
@@ -4750,85 +4823,7 @@ internal fun Root(
         passive: Boolean = false,
         archived: Boolean = false,
     ) {
-        val plan = directoryRouter.planDirectoryOpen(entry, skipObserve = skipObserve || archived, passive = passive)
-        val s = plan.session
-        val isArchivedSelection = archived || entry.archived
-        val preIndex = directoryRouter.identityIndex()
-        val crossesFork = preIndex.crossesForkBoundary(s)
-        var effectiveCrossesFork = crossesFork
-        if (!crossesFork) {
-            if (entry.title.isNotBlank()) s.title = entry.title
-            s.applyMergedDirectorySource(preIndex.findDirectoryEntry(s) ?: entry)
-            if (isArchivedSelection) {
-                s.archivedKnown = true
-            } else if (!s.forkQuarantined &&
-                !preIndex.crossesForkBoundary(s) &&
-                !preIndex.isArchived(s) &&
-                preIndex.findDirectoryEntry(s)?.archived == false
-            ) {
-                s.archivedKnown = false
-            }
-            s.writePolicy =
-                s.permanentReadOnlyPolicy()
-                    ?: if (isArchivedSelection) SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) else plan.policy
-        } else {
-            persistence.quarantineForkSession(s)
-        }
-        if (!crossesFork && s.runJob?.isActive != true && s.live?.finished != false && s.nativePending == null) {
-            val targetStored = entry.storedSessionId.rawSessionId()
-            if (directoryRouter.identityIndex().wouldCrossForkBoundary(s, targetStored)) {
-                effectiveCrossesFork = true
-                persistence.quarantineForkSession(s)
-            } else {
-                s.useDirectoryTranscript(targetStored)
-                val postIndex = directoryRouter.identityIndex()
-                if (postIndex.crossesForkBoundary(s)) {
-                    effectiveCrossesFork = true
-                    persistence.quarantineForkSession(s)
-                } else {
-                    if (isArchivedSelection) {
-                        s.archivedKnown = true
-                    } else if (!s.forkQuarantined &&
-                        !postIndex.crossesForkBoundary(s) &&
-                        !postIndex.isArchived(s) &&
-                        postIndex.findDirectoryEntry(s)?.archived == false
-                    ) {
-                        s.archivedKnown = false
-                    }
-                    s.writePolicy =
-                        s.permanentReadOnlyPolicy()
-                            ?: if (isArchivedSelection) {
-                                SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
-                            } else {
-                                directoryRouter.resolveWritePolicy(s, postIndex)
-                            }
-                }
-            }
-        }
-        if (s.messages.isEmpty()) hydrateReadingPosition(s, touch = false)
-        if (!effectiveCrossesFork && plan.needsForkSnapshot) s.pendingForkSnapshot = s.sessionId
-        touchReadingPosition(s)
-        switchTo(s.key)
-        historyLoader.requestSessionHistory(s)
-        val effectiveAction = if (effectiveCrossesFork) SessionOpenAction.ReadOnlyHistoryOnly else plan.action
-        when (effectiveAction) {
-            SessionOpenAction.ReadOnlyHistoryOnly -> Unit
-            SessionOpenAction.ReconcileObservedReceipt -> {
-                val bot = s.botProfile ?: return
-                val auth = state.authGeneration
-                scope.launch {
-                    observationCoordinator.reconcileObservedCheckpoint(s, bot, auth) {
-                        state.logged &&
-                            state.authGeneration == auth &&
-                            state.sessions[s.key] === s &&
-                            !isSessionDenied(s) &&
-                            !s.forkQuarantined &&
-                            !crossesForkBoundary(s)
-                    }
-                }
-            }
-            SessionOpenAction.AttachLiveStream -> observeDirectorySession(s)
-        }
+        sessionNavigation.selectDirectorySession(entry, skipObserve, passive, archived)
     }
 
     fun openWorkspaceSession(
@@ -4841,57 +4836,18 @@ internal fun Root(
         archived: Boolean = false,
         revealChat: Boolean = true,
         beforeOpen: ((SessionState, DirectorySession?) -> Boolean)? = null,
-    ): Boolean {
-        val plan =
-            directoryRouter.planWorkspaceOpen(
-                id = id,
-                profile = profile,
-                allowRoutineContinuation = allowRoutineContinuation,
-                sourceHint = sourceHint,
-                archived = archived,
-                beforeOpen = beforeOpen,
-            ) ?: return false
-        val target = plan.session
-        val entry = plan.entry
-        target.writePolicy = plan.policy
-        if (draft != null &&
-            (!target.writePolicy.canWrite || target.placeholderSid || target.stale || !target.appendToDraft(draft))
-        ) {
-            return false
-        }
-        if (entry != null) {
-            selectDirectorySession(
-                entry,
-                skipObserve = allowRoutineContinuation || archived || !target.writePolicy.canWrite,
-                archived = archived || entry.archived,
-            )
-        } else {
-            if (rowId == null && target.messages.isEmpty()) hydrateReadingPosition(target)
-            switchTo(target.key)
-            historyLoader.requestSessionHistory(target)
-            when (plan.action) {
-                SessionOpenAction.ReadOnlyHistoryOnly -> Unit
-                SessionOpenAction.ReconcileObservedReceipt -> {
-                    val bot = target.botProfile
-                    val auth = state.authGeneration
-                    if (bot != null) {
-                        scope.launch {
-                            observationCoordinator.reconcileObservedCheckpoint(target, bot, auth) {
-                                state.logged &&
-                                    state.authGeneration == auth &&
-                                    state.sessions[target.key] === target &&
-                                    !isSessionDenied(target)
-                            }
-                        }
-                    }
-                }
-                SessionOpenAction.AttachLiveStream -> observeDirectorySession(target)
-            }
-        }
-        requestedLocation = rowId?.let { state.current.locateHistoryRow(it) }
-        if (revealChat) revealDestinationChat()
-        return true
-    }
+    ): Boolean =
+        sessionNavigation.openWorkspaceSession(
+            id = id,
+            rowId = rowId,
+            profile = profile,
+            draft = draft,
+            allowRoutineContinuation = allowRoutineContinuation,
+            sourceHint = sourceHint,
+            archived = archived,
+            revealChat = revealChat,
+            beforeOpen = beforeOpen,
+        )
 
     var pendingLibraryDraft by remember(accountLibrary) { mutableStateOf<LibraryDraft?>(null) }
     val libraryActions =
@@ -5093,17 +5049,6 @@ internal fun Root(
 
     // ------------------------------------------------------------ 冷启动恢复
 
-    val latestIsSessionDenied by rememberUpdatedState(::isSessionDenied)
-    val latestCrossesForkBoundary by rememberUpdatedState(::crossesForkBoundary)
-    val latestCanDisplayProfile by rememberUpdatedState(::canDisplayProfile)
-    val latestNextRoute by rememberUpdatedState(::nextRoute)
-    val latestHydrateReadingPosition by rememberUpdatedState { s: SessionState, touch: Boolean ->
-        hydrateReadingPosition(s, touch)
-    }
-    val latestTouchReadingPosition by rememberUpdatedState(::touchReadingPosition)
-    val latestWatchSubagents by rememberUpdatedState { s: SessionState ->
-        watchSubagents(s)
-    }
     val latestHoldDesktopDelivery by rememberUpdatedState { s: SessionState ->
         holdDesktopDelivery(s)
     }
@@ -6194,6 +6139,7 @@ internal fun Root(
                     api.nativeGateway.authenticationGeneration == unreadAuthentication
             }
         }
+    readsRef[0] = reads
 
     fun entryMatchesCurrent(entry: DirectorySession): Boolean =
         directoryRouter.identityIndex().findLocalSession(entry, state.sessions.values) === state.current
@@ -6210,45 +6156,9 @@ internal fun Root(
     fun openLocalEntryAt(
         entry: ConversationReads.Entry,
         location: TimelineLocation?,
-    ): Boolean {
-        val key = entry.target.key
-        val target = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return false
-        if (!entry.matches(target) || isSessionDenied(target) || !canListSessions(target.botProfile)) return false
-        if (location != null && !location.belongsTo(target)) return false
-        switchTo(key)
-        if (state.current !== target) return false
-        if (target.hostedRoomKey == null) {
-            target.writePolicy = directoryRouter.resolveWritePolicy(target)
-        }
-        if (location != null) {
-            requestedLocation = location
-        } else {
-            if (target.hostedRoomKey == null) historyLoader.requestSessionHistory(target)
-            when (directoryRouter.planLocalOpen(target, hasExplicitLocation = false)) {
-                SessionOpenAction.ReadOnlyHistoryOnly -> Unit
-                SessionOpenAction.ReconcileObservedReceipt -> {
-                    val bot = target.botProfile
-                    val auth = state.authGeneration
-                    if (bot != null) {
-                        scope.launch {
-                            observationCoordinator.reconcileObservedCheckpoint(target, bot, auth) {
-                                state.logged &&
-                                    state.authGeneration == auth &&
-                                    state.sessions[target.key] === target &&
-                                    !isSessionDenied(target)
-                            }
-                        }
-                    }
-                }
-                SessionOpenAction.AttachLiveStream -> observeDirectorySession(target)
-            }
-        }
-        revealDestinationChat()
-        reads.entering(entry)
-        return true
-    }
+    ): Boolean = sessionNavigation.openLocalEntryAt(entry, location)
 
-    fun openLocalEntry(entry: ConversationReads.Entry): Boolean = openLocalEntryAt(entry, null)
+    fun openLocalEntry(entry: ConversationReads.Entry): Boolean = sessionNavigation.openLocalEntry(entry)
 
     @Composable
     fun RecheckConversations(current: SessionState? = null) {
@@ -7289,50 +7199,7 @@ internal fun Root(
         if (tab == HomeTab.Management) select() else inStandardMode(actionLabel(tab.titleKey), open = ::select)
     }
 
-    fun chooseRecentPrivate() {
-        fun allowed(target: SessionState): Boolean =
-            target.hostedRoomKey == null &&
-                groups.roomForDraft(target.composerSlot) == null &&
-                !isExternalChannelSource(target.sourceChannel) &&
-                !target.directoryViewOnly &&
-                !target.stale &&
-                !target.placeholderSid &&
-                !isSessionDenied(target) &&
-                target.botProfile != null &&
-                canListSessions(target.botProfile)
-
-        val latest =
-            state.sessions.values
-                .filter(::allowed)
-                .maxByOrNull { it.updatedAt }
-        if (allowed(state.current) && (state.current !== state.composer || state.composer.hasComposerDraft)) return
-        val recent =
-            state.directory
-                .sessions()
-                .asSequence()
-                .filterNot { it.archived || it.isExternalChannel || it.isUnknownSource }
-                .filter { entry ->
-                    val owner = entry.sessionId.sessionProfile()
-                    canChat(owner) &&
-                        canListSessions(owner) &&
-                        entry.allKnownKeys().none { sprint.isPhysicalSessionDenied(owner, it) } &&
-                        directoryRouter.identityIndex().findLocalSession(entry, state.sessions.values)?.let(::allowed) != false
-                }.maxByOrNull { it.lastActiveAt }
-        if (recent != null && (latest == null || recent.lastActiveAt > latest.updatedAt)) {
-            // Opening the app in minimal mode does not imply consent to resume the most recent server job.
-            selectDirectorySession(recent, passive = true)
-        } else if (latest != null) {
-            switchTo(latest.key)
-            historyLoader.requestSessionHistory(latest)
-        } else if (!allowed(state.current)) {
-            state.newChatFor(
-                nextRoute()?.takeIf(::canDisplayProfile),
-                bindInitial =
-                    groups.roomForDraft(state.composer.composerSlot) == null,
-            )
-            persistence.persist()
-        }
-    }
+    fun chooseRecentPrivate() = sessionNavigation.chooseRecentPrivate()
 
     fun changeMode(
         mode: UsageMode,
