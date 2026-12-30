@@ -21,14 +21,22 @@ internal data class ProcessGroup(
 internal class FoldedProcessRow(
     private val index: Int,
     private val cells: List<ProcessGroup?>,
+    private val steps: List<ProcessStep?>,
     private val opened: MutableMap<String, Boolean>,
 ) {
-    fun header(part: Int): ProcessGroup? = cells[part]?.takeIf { it.firstRow == index && it.firstPart == part }
+    fun header(part: Int): ProcessGroup? = cells.getOrNull(part)?.takeIf { it.firstRow == index && it.firstPart == part }
 
-    fun showsDetail(part: Int): Boolean = cells[part]?.let { opened[it.key] == true } ?: true
+    fun showsDetail(part: Int): Boolean = cells.getOrNull(part)?.let { opened[it.key] == true } ?: true
+
+    fun matches(parts: List<Part>): Boolean =
+        cells.size == parts.size &&
+            steps.size == parts.size &&
+            parts.indices.all { parts[it].processStep() == steps[it] }
 
     fun isVisible(parts: List<Part>): Boolean =
-        cells.isEmpty() || cells.indices.any { parts.getOrNull(it) !is Part.Subagent && (header(it) != null || showsDetail(it)) }
+        cells.isEmpty() ||
+            !matches(parts) ||
+            cells.indices.any { parts.getOrNull(it) !is Part.Subagent && (header(it) != null || showsDetail(it)) }
 
     fun isVisible(): Boolean = cells.isEmpty() || cells.indices.any { header(it) != null || showsDetail(it) }
 
@@ -37,7 +45,17 @@ internal class FoldedProcessRow(
     }
 }
 
-private data class ProcessStep(
+internal data class LiveFoldedDisplaySnapshot(
+    val projection: LivePartProjection,
+    val fold: FoldedProcessRow?,
+)
+
+internal class ProcessFoldsState(
+    val stored: List<FoldedProcessRow>,
+    val live: State<LiveFoldedDisplaySnapshot>,
+)
+
+internal data class ProcessStep(
     val toolId: String = "",
     val failed: Boolean = false,
     val delegated: Boolean = false,
@@ -65,13 +83,21 @@ internal fun Part.isRunningProcess(): Boolean =
         else -> false
     }
 
-private data class ProcessSource(
+internal data class ProcessSource(
     val key: String,
     val parts: List<ProcessStep?>,
     val user: Boolean = false,
 )
 
-private fun SubagentTimelineMessage.processSource(index: Int, pending: NativeTurnStream?): ProcessSource {
+internal data class LiveProcessShape(
+    val source: ProcessSource,
+    val activity: String?,
+)
+
+private fun SubagentTimelineMessage.processSource(
+    index: Int,
+    pending: NativeTurnStream?,
+): ProcessSource {
     val m = message
     val user = m.role == "user"
     val submission = if (user && pending?.ownsInput(m) == true) pending.userMessage?.localSubmissionId else null
@@ -84,45 +110,143 @@ private fun SubagentTimelineMessage.processSource(index: Int, pending: NativeTur
     return ProcessSource("${m.role}/$key", parts, user = user)
 }
 
+internal fun buildStoredProcessSources(
+    history: List<SubagentTimelineMessage>,
+    pending: NativeTurnStream?,
+): List<ProcessSource> = history.mapIndexed { index, row -> row.processSource(index, pending) }
+
+internal fun buildLiveProcessShape(
+    live: LiveTurn,
+    parts: List<Part>,
+): LiveProcessShape {
+    val key = live.native?.admissionId?.let { id -> "turn/$id" } ?: "time/${live.startedAt}"
+    val activity = if (live.finished) null else liveProcessLabel(parts)
+    return LiveProcessShape(
+        source = ProcessSource("assistant/$key", parts.map(Part::processStep)),
+        activity = activity,
+    )
+}
+
+internal fun buildLiveFoldedRow(
+    storedSources: List<ProcessSource>,
+    shape: LiveProcessShape,
+    opened: MutableMap<String, Boolean>,
+): FoldedProcessRow {
+    val cells = foldProcessRows(storedSources + shape.source, shape.activity)
+    return FoldedProcessRow(
+        index = storedSources.size,
+        cells = cells[storedSources.size],
+        steps = shape.source.parts,
+        opened = opened,
+    )
+}
+
+internal fun buildLiveFoldedDisplaySnapshot(
+    storedSources: List<ProcessSource>,
+    live: LiveTurn?,
+    projection: LivePartProjection,
+    mode: TranscriptDisplayMode,
+    opened: MutableMap<String, Boolean>,
+): LiveFoldedDisplaySnapshot {
+    if (mode != TranscriptDisplayMode.Collapsed || live == null) {
+        return LiveFoldedDisplaySnapshot(projection = projection, fold = null)
+    }
+    val shape = buildLiveProcessShape(live, projection.parts)
+    return LiveFoldedDisplaySnapshot(
+        projection = projection,
+        fold = buildLiveFoldedRow(storedSources, shape, opened),
+    )
+}
+
+internal fun buildStoredFoldedRows(
+    storedSources: List<ProcessSource>,
+    liveShape: LiveProcessShape?,
+    opened: MutableMap<String, Boolean>,
+): List<FoldedProcessRow> {
+    val allSources = if (liveShape == null) storedSources else storedSources + liveShape.source
+    val allCells = foldProcessRows(allSources, liveShape?.activity)
+    return storedSources.indices.map { index ->
+        FoldedProcessRow(index, allCells[index], storedSources[index].parts, opened)
+    }
+}
+
 @Composable
 internal fun rememberProcessFolds(
     display: TranscriptDisplayChoice,
     history: List<SubagentTimelineMessage>,
     live: LiveTurn?,
     projection: State<LivePartProjection>,
-): List<FoldedProcessRow> {
-    if (display.mode != TranscriptDisplayMode.Collapsed) return emptyList()
+): ProcessFoldsState {
+    if (display.mode != TranscriptDisplayMode.Collapsed) {
+        val liveSnapshot =
+            remember(projection) {
+                derivedStateOf { LiveFoldedDisplaySnapshot(projection = projection.value, fold = null) }
+            }
+        return ProcessFoldsState(emptyList(), liveSnapshot)
+    }
     val opened = remember(display.revision) { mutableStateMapOf<String, Boolean>() }
     val pending = live?.native
-    val stored = remember(history, pending, pending?.projectedRowId, pending?.confirmedInputRow) {
-        history.mapIndexed { index, row -> row.processSource(index, pending) }
-    }
+    val storedSources =
+        remember(history, pending, pending?.projectedRowId, pending?.confirmedInputRow) {
+            buildStoredProcessSources(history, pending)
+        }
     // A new step can extend a disclosure in a stored row. Appended text within the same
     // part leaves its shape and activity unchanged, so it only updates the live row.
-    val current by remember(live, projection) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            live?.let {
-                val key = it.native?.admissionId?.let { id -> "turn/$id" } ?: "time/${it.startedAt}"
-                val parts = projection.value.parts
-                val activity = if (it.finished) null else liveProcessLabel(parts)
-                ProcessSource("assistant/$key", parts.map(Part::processStep)) to activity
+    val liveShapeState =
+        remember(live, projection) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                live?.let { buildLiveProcessShape(it, projection.value.parts) }
             }
         }
-    }
-    val source = current?.first
-    val cells =
-        remember(stored, current) {
-            foldProcessRows(if (source == null) stored else stored + source, current?.second)
+    val shape by liveShapeState
+    val storedCells =
+        remember(storedSources, shape) {
+            val currentShape = shape
+            val all =
+                foldProcessRows(
+                    if (currentShape == null) storedSources else storedSources + currentShape.source,
+                    currentShape?.activity,
+                )
+            all.subList(0, storedSources.size)
         }
     // A new segment may extend a disclosure in an earlier row. Only give those rows
     // new fold handles. Replacing all of them would invalidate every stored message.
-    return cells.mapIndexed { index, parts ->
-        remember(index, parts, display.revision) { FoldedProcessRow(index, parts, opened) }
-    }
+    val storedRows =
+        storedCells.mapIndexed { index, parts ->
+            val steps = storedSources[index].parts
+            remember(index, parts, steps, display.revision) { FoldedProcessRow(index, parts, steps, opened) }
+        }
+    val liveSnapshot =
+        if (live == null) {
+            remember(projection) {
+                derivedStateOf { LiveFoldedDisplaySnapshot(projection = projection.value, fold = null) }
+            }
+        } else {
+            // Derive the live fold from liveShapeState so text deltas inside an existing Part.Text
+            // reuse the cached FoldedProcessRow without re-folding stored history or recomposing
+            // ChatScreen, while structural changes still resolve atomically inside the same snapshot.
+            val liveFoldState =
+                remember(storedSources, liveShapeState, display.revision) {
+                    derivedStateOf {
+                        liveShapeState.value?.let { currentShape ->
+                            buildLiveFoldedRow(storedSources, currentShape, opened)
+                        }
+                    }
+                }
+            remember(projection, liveFoldState) {
+                derivedStateOf {
+                    LiveFoldedDisplaySnapshot(
+                        projection = projection.value,
+                        fold = liveFoldState.value,
+                    )
+                }
+            }
+        }
+    return ProcessFoldsState(storedRows, liveSnapshot)
 }
 
 /** Consecutive process parts can arrive in one live turn or in several physical history rows. */
-private fun foldProcessRows(
+internal fun foldProcessRows(
     sources: List<ProcessSource>,
     activity: String?,
 ): List<List<ProcessGroup?>> {

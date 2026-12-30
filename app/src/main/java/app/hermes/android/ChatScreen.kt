@@ -1438,7 +1438,7 @@ internal fun ChatScreen(
                             var previousRole: String? = null
                             for (prevIdx in renderSlice.window.startIndex - 1 downTo 0) {
                                 val prevMsg = timeline[prevIdx].message
-                                if (folds.getOrNull(prevIdx)?.isVisible(prevMsg.parts) == false) continue
+                                if (folds.stored.getOrNull(prevIdx)?.isVisible(prevMsg.parts) == false) continue
                                 if (prevMsg.role == "assistant" &&
                                     prevMsg.parts.isNotEmpty() &&
                                     prevMsg.parts.all { it is Part.Subagent }
@@ -1450,7 +1450,7 @@ internal fun ChatScreen(
                             }
                             for (idx in renderSlice.window.range) {
                                 val entry = timeline[idx]
-                                val fold = folds.getOrNull(idx)
+                                val fold = folds.stored.getOrNull(idx)
                                 val m = entry.message
                                 if (fold?.isVisible(m.parts) == false) continue
                                 if (questionsOnlyReadingMode && m.role != "user") continue
@@ -1736,10 +1736,12 @@ internal fun ChatScreen(
                             }
 
                             if (live != null) {
-                                val fold = folds.getOrNull(timeline.size)
-                                val visible = fold?.isVisible() != false || live.native?.notice != null
-                                if (previousRole != null && visible) {
-                                    Spacer(Modifier.height(if (previousRole == "user") 5.dp else 10.dp))
+                                if (previousRole != null) {
+                                    LiveLeadingSpacer(
+                                        height = if (previousRole == "user") 5.dp else 10.dp,
+                                        live = live,
+                                        liveSnapshot = folds.live,
+                                    )
                                 }
                                 val position =
                                     ReadingRow(
@@ -1754,8 +1756,7 @@ internal fun ChatScreen(
                                             p = p,
                                             live = live,
                                             files = replyFiles[timeline.size],
-                                            projected = projection,
-                                            fold = fold,
+                                            liveSnapshot = folds.live,
                                             moaProgress = moaProgress,
                                             onRetry = onRetry,
                                             onReviewRunning = onReviewRunning,
@@ -2475,6 +2476,7 @@ private fun TimelineParts(
     onTogglePart: (Int) -> Unit,
     content: @Composable (Int, Part) -> Unit,
 ) {
+    val effectiveFold = fold?.takeIf { it.matches(parts) }
     var index = 0
     var bodyNumber = 0
     while (index < parts.size) {
@@ -2483,14 +2485,14 @@ private fun TimelineParts(
         index++
         if (part is Part.Subagent) continue
         if (live && part.pendingQuestionOrApproval()) continue
-        if (fold != null) {
-            fold.header(start)?.let { group ->
+        if (effectiveFold != null) {
+            effectiveFold.header(start)?.let { group ->
                 ReadingSection("process:${group.key}") {
-                    val open = fold.showsDetail(start)
-                    ProcessSummary(p, group, open) { fold.toggle(group) }
+                    val open = effectiveFold.showsDetail(start)
+                    ProcessSummary(p, group, open) { effectiveFold.toggle(group) }
                 }
             }
-            if (!fold.showsDetail(start)) continue
+            if (!effectiveFold.showsDetail(start)) continue
         }
         when (part) {
             is Part.Reasoning -> {
@@ -2939,12 +2941,28 @@ private fun HistoryPart(
 }
 
 @Composable
+private fun LiveLeadingSpacer(
+    height: Dp,
+    live: LiveTurn,
+    liveSnapshot: State<LiveFoldedDisplaySnapshot>,
+) {
+    val visible by
+        remember(live, liveSnapshot) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                liveSnapshot.value.fold?.isVisible() != false || live.native?.notice != null
+            }
+        }
+    if (visible) {
+        Spacer(Modifier.height(height))
+    }
+}
+
+@Composable
 private fun LiveItem(
     p: Palette,
     live: LiveTurn,
     files: PrivateReplyFiles?,
-    projected: State<LivePartProjection>,
-    fold: FoldedProcessRow?,
+    liveSnapshot: State<LiveFoldedDisplaySnapshot>,
     moaProgress: MoaTurnProgress,
     onReviewRunning: ((LiveTurn) -> Unit)?,
     onTakeOver: ((LiveTurn) -> Unit)?,
@@ -2958,8 +2976,10 @@ private fun LiveItem(
     externalPreviews: Map<String, LinkPreviewState> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
-    val projection = projected.value
+    val snapshot = liveSnapshot.value
+    val projection = snapshot.projection
     val parts = projection.parts
+    val fold = snapshot.fold
     Column(
         Modifier.fillMaxWidth().assistantReadingSurface().hermesEnter(!live.finished),
         verticalArrangement = Arrangement.spacedBy(8.dp),
