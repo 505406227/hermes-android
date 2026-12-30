@@ -741,7 +741,7 @@ class ProjectStorageAndSudoTests(unittest.TestCase):
         with patch.object(lab.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"ok")) as mock_run:
             self.assertEqual("ok", raw_client.call("true"))
             ssh_cmd = mock_run.call_args.args[0]
-        self.assertTrue(ssh_cmd[-1].startswith("bash -ec "))
+        self.assertEqual("bash -es", ssh_cmd[-1])
         self.assertNotIn("sudo", ssh_cmd)
 
     def test_cache_mode_with_sudo_scopes_private_paths_only(self):
@@ -1468,6 +1468,41 @@ class DedicatedProfileTests(unittest.TestCase):
                 eff = device.effective_resources("dedicated", 4, 2048)
                 self.assertIsNone(eff["cpu_max"])
                 self.assertIsNone(eff["memory_max"])
+
+    def test_call_streams_large_scripts_via_bash_es_stdin(self):
+        client = self.make_client(profile="dedicated", storage="project", sudo=True)
+        large_script = "echo " + ("x" * 40000)
+        with patch.object(
+            lab.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"ok\n")
+        ) as mock_run:
+            self.assertEqual("ok", client.call(large_script))
+            cmd = mock_run.call_args.args[0]
+            self.assertEqual("bash -es", cmd[-1])
+            self.assertTrue(all(len(part) < 1000 for part in cmd))
+            self.assertEqual(
+                ("set -euo pipefail\n" + large_script).encode("utf-8"),
+                mock_run.call_args.kwargs["input"],
+            )
+
+        with patch.object(
+            lab.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"ok\n")
+        ) as mock_run:
+            self.assertEqual("ok", client.call("echo ok", data=b"payload"))
+            cmd = mock_run.call_args.args[0]
+            self.assertTrue(cmd[-1].startswith("bash -ec "))
+            self.assertIn("echo ok", cmd[-1])
+            self.assertEqual(b"payload", mock_run.call_args.kwargs["input"])
+
+        client.capacity = Mock(return_value={})
+        client.call = Mock()
+        client.worker = Mock(return_value={"ready": True})
+        client.init()
+        self.assertIn("</dev/null sudo -n systemd-run ", client.call.call_args.args[0])
+        client.resume()
+        self.assertIn("</dev/null sudo -n systemd-run ", client.call.call_args.args[0])
+        with patch.object(lab, "source", return_value=""):
+            client.start("unlimited", "swangle", 4, 2048)
+        self.assertIn("</dev/null sudo -n systemd-run ", client.call.call_args.args[0])
 
 
 if __name__ == "__main__":
