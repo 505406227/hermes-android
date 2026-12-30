@@ -639,7 +639,7 @@ class SessionNavigationCoordinatorTest {
         assertFalse(coordinator.openLocalEntryAt(validEntry, foreignLocation))
         assertTrue(reading.entered.isEmpty())
 
-        target.accessRevision++
+        target.holdForAccessLoss()
         assertFalse(coordinator.openLocalEntry(validEntry))
         val freshEntry = ConversationReads.Entry(target, UnreadSnapshot(count = 1))
 
