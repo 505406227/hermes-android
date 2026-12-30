@@ -135,6 +135,14 @@ internal fun isSameUpstreamRevision(
         latestVersionCode > currentVersionCode
 }
 
+internal fun resolveCurrentVersionLabel(
+    currentVersionName: String,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String {
+    val currentDisplay = currentVersionName.trim().replace(leadingVersionPrefix, "")
+    return AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_VERSION, currentDisplay)
+}
+
 internal fun resolveUpdateVersionLabels(
     currentVersionName: String,
     currentVersionCode: Long,
@@ -154,11 +162,11 @@ internal fun resolveUpdateVersionLabels(
     if (!sameRevision) {
         return UpdateVersionLabels(
             isSameUpstreamRevision = false,
-            currentLabel = "当前 v$currentDisplay",
-            offerTitle = "新版本 v$latestDisplay",
+            currentLabel = resolveCurrentVersionLabel(currentVersionName, locale),
+            offerTitle = AppStrings.resolve(locale, AppStringKey.UPDATE_NEW_VERSION_TITLE, latestDisplay),
             offerDetail = null,
-            bannerAvailableLabel = "新版本 v$latestDisplay · 更新",
-            bannerReadyLabel = "v$latestDisplay 已就绪 · 安装",
+            bannerAvailableLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_NEW_VERSION, latestDisplay),
+            bannerReadyLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_NEW_VERSION_READY, latestDisplay),
             overviewBadge = "v$latestDisplay",
         )
     }

@@ -737,6 +737,10 @@ internal enum class AppStringKey(
     UPDATE_REVISION_DETAIL("parity_update_revision_detail", R.string.parity_update_revision_detail),
     UPDATE_BANNER_REVISION("parity_update_banner_revision", R.string.parity_update_banner_revision),
     UPDATE_BANNER_REVISION_READY("parity_update_banner_revision_ready", R.string.parity_update_banner_revision_ready),
+    UPDATE_CURRENT_VERSION("parity_update_current_version", R.string.parity_update_current_version),
+    UPDATE_NEW_VERSION_TITLE("parity_update_new_version_title", R.string.parity_update_new_version_title),
+    UPDATE_BANNER_NEW_VERSION("parity_update_banner_new_version", R.string.parity_update_banner_new_version),
+    UPDATE_BANNER_NEW_VERSION_READY("parity_update_banner_new_version_ready", R.string.parity_update_banner_new_version_ready),
 }
 
 internal object AppStrings {
@@ -1447,6 +1451,10 @@ internal object AppStrings {
             AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · 构建 %2\$d → %3\$d",
             AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · 更新",
             AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s已就绪 · 安装",
+            AppStringKey.UPDATE_CURRENT_VERSION to "当前 v%1\$s",
+            AppStringKey.UPDATE_NEW_VERSION_TITLE to "新版本 v%1\$s",
+            AppStringKey.UPDATE_BANNER_NEW_VERSION to "新版本 v%1\$s · 更新",
+            AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "v%1\$s 已就绪 · 安装",
         )
 
     private val enCatalog: Map<AppStringKey, String> =
@@ -2171,6 +2179,10 @@ internal object AppStrings {
             AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · Build %2\$d → %3\$d",
             AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · Update",
             AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s ready · Install",
+            AppStringKey.UPDATE_CURRENT_VERSION to "Current v%1\$s",
+            AppStringKey.UPDATE_NEW_VERSION_TITLE to "New version v%1\$s",
+            AppStringKey.UPDATE_BANNER_NEW_VERSION to "New version v%1\$s · Update",
+            AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "v%1\$s ready · Install",
         )
 
     private val arCatalog: Map<AppStringKey, String> =
@@ -2895,6 +2907,10 @@ internal object AppStrings {
             AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · البناء \u2066%2\$d → %3\$d\u2069",
             AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · تحديث",
             AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s جاهزة · تثبيت",
+            AppStringKey.UPDATE_CURRENT_VERSION to "الحالي v%1\$s",
+            AppStringKey.UPDATE_NEW_VERSION_TITLE to "إصدار جديد v%1\$s",
+            AppStringKey.UPDATE_BANNER_NEW_VERSION to "إصدار جديد v%1\$s · تحديث",
+            AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "v%1\$s جاهز · تثبيت",
         )
 
     private val extraCoreOverrides: Map<HermesLocale, Lazy<Map<AppStringKey, String>>> =

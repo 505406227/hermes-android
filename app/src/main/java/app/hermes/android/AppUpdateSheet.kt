@@ -323,7 +323,7 @@ private fun AppUpdateSheet(
                 Column(Modifier.weight(1f)) {
                     Text("应用更新", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        versionLabels?.currentLabel ?: "当前 v${BuildConfig.VERSION_NAME}",
+                        versionLabels?.currentLabel ?: resolveCurrentVersionLabel(BuildConfig.VERSION_NAME, locale),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium.tabular(),
                     )
@@ -361,7 +361,13 @@ private fun AppUpdateSheet(
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
-                            val offerTitle = versionLabels?.offerTitle ?: "新版本 v${target.version}"
+                            val offerTitle =
+                                versionLabels?.offerTitle
+                                    ?: AppStrings.resolve(
+                                        locale,
+                                        AppStringKey.UPDATE_NEW_VERSION_TITLE,
+                                        target.version.trim().removePrefix("v").removePrefix("V"),
+                                    )
                             Text(
                                 offerTitle,
                                 style = MaterialTheme.typography.titleMedium,

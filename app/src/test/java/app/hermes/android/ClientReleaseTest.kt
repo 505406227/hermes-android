@@ -451,15 +451,63 @@ class ClientReleaseTest {
             assertFalse("Unexpected Han text: $value", value.any { it in '一'..'龥' })
         }
 
-        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            val nextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, locale)
-            assertFalse(nextVersion.isSameUpstreamRevision)
-            assertEquals("当前 v1.1.2", nextVersion.currentLabel)
-            assertEquals("新版本 v1.2.0", nextVersion.offerTitle)
-            assertNull(nextVersion.offerDetail)
-            assertEquals("新版本 v1.2.0 · 更新", nextVersion.bannerAvailableLabel)
-            assertEquals("v1.2.0 已就绪 · 安装", nextVersion.bannerReadyLabel)
-            assertEquals("v1.2.0", nextVersion.overviewBadge)
+        val zhNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, HermesLocale.ZH_CN)
+        assertFalse(zhNextVersion.isSameUpstreamRevision)
+        assertEquals("当前 v1.1.2", zhNextVersion.currentLabel)
+        assertEquals("新版本 v1.2.0", zhNextVersion.offerTitle)
+        assertNull(zhNextVersion.offerDetail)
+        assertEquals("新版本 v1.2.0 · 更新", zhNextVersion.bannerAvailableLabel)
+        assertEquals("v1.2.0 已就绪 · 安装", zhNextVersion.bannerReadyLabel)
+        assertEquals("v1.2.0", zhNextVersion.overviewBadge)
+
+        val enNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, HermesLocale.EN)
+        assertFalse(enNextVersion.isSameUpstreamRevision)
+        assertEquals("Current v1.1.2", enNextVersion.currentLabel)
+        assertEquals("New version v1.2.0", enNextVersion.offerTitle)
+        assertNull(enNextVersion.offerDetail)
+        assertEquals("New version v1.2.0 · Update", enNextVersion.bannerAvailableLabel)
+        assertEquals("v1.2.0 ready · Install", enNextVersion.bannerReadyLabel)
+        assertEquals("v1.2.0", enNextVersion.overviewBadge)
+
+        val arNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, HermesLocale.AR)
+        assertFalse(arNextVersion.isSameUpstreamRevision)
+        assertEquals("الحالي v1.1.2", arNextVersion.currentLabel)
+        assertEquals("إصدار جديد v1.2.0", arNextVersion.offerTitle)
+        assertNull(arNextVersion.offerDetail)
+        assertEquals("إصدار جديد v1.2.0 · تحديث", arNextVersion.bannerAvailableLabel)
+        assertEquals("v1.2.0 جاهز · تثبيت", arNextVersion.bannerReadyLabel)
+        assertEquals("v1.2.0", arNextVersion.overviewBadge)
+
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("1.1.2", HermesLocale.ZH_CN))
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("v1.1.2", HermesLocale.ZH_CN))
+        val enCurrentPlain = resolveCurrentVersionLabel("1.1.2", HermesLocale.EN)
+        val enCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", HermesLocale.EN)
+        assertEquals("Current v1.1.2", enCurrentPlain)
+        assertEquals("Current v1.1.2", enCurrentPrefixed)
+        val arCurrentPlain = resolveCurrentVersionLabel("1.1.2", HermesLocale.AR)
+        val arCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", HermesLocale.AR)
+        assertEquals("الحالي v1.1.2", arCurrentPlain)
+        assertEquals("الحالي v1.1.2", arCurrentPrefixed)
+
+        val nextVersionLocalizedSamples =
+            listOf(
+                enNextVersion.currentLabel,
+                enNextVersion.offerTitle,
+                enNextVersion.bannerAvailableLabel,
+                enNextVersion.bannerReadyLabel,
+                enNextVersion.overviewBadge,
+                arNextVersion.currentLabel,
+                arNextVersion.offerTitle,
+                arNextVersion.bannerAvailableLabel,
+                arNextVersion.bannerReadyLabel,
+                arNextVersion.overviewBadge,
+                enCurrentPlain,
+                enCurrentPrefixed,
+                arCurrentPlain,
+                arCurrentPrefixed,
+            )
+        for (value in nextVersionLocalizedSamples) {
+            assertFalse("Unexpected Han text: $value", value.any { it in '一'..'龥' })
         }
 
         assertEquals(
