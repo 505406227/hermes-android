@@ -10,12 +10,13 @@
 
 ### 当前状态
 
-- **公开版**：GitHub Releases `Latest` 为 **`v1.0.8-50`**；构建 `51`、`52` 为已撤回草稿（`52` 崩溃已于 `418b32de` 修复）。
+- **公开版**：GitHub Releases `Latest` 为 **`v1.0.8-50`**；构建 `51`、`52` 为已撤回草稿（`52` 崩溃已于原 `418b32de`[同树 `0b69cfdd`] 修复）。
 - **冻结个人 ARM64 包 `53`**：原始提交 **`c7a0971b`**（未改动），产物
   `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256
   `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`。
   签名授权**仅限 `53`**（禁公开发布、严禁重签/重发、暂无新签名授权）。
   试用仅限本机恢复聊天覆盖升级：请避免新填本地密钥，暂勿启用手机操控。
+- **历史同树对照**：原包 53=`c7a0971b`（现主线同树 `428fd852`）、冷启动修复 `418b32de`（同树 `0b69cfdd`）、原 `756871f9`（同树 `4bec2bfe`）。
 - **当前 `main`**：**`0bd32e77`**（`0bd32e7722df5bae44c1ce9b2a31bc6347e53ce6`）。
   作者/提交者署名校正已于 `5aba4d12`（`f777aace`）完成。
   [`app/build.gradle.kts`](../app/build.gradle.kts) 配置为 `minSdk = 34` / `targetSdk = 36`、
