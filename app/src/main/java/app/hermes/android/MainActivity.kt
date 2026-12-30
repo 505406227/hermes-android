@@ -6882,7 +6882,8 @@ internal fun Root(
                     navigation.showDetail(HermesWorkspace.Library(artifact.profile, artifact.id))
                 }
             },
-            allowSessionApproval = !minimal && canChat(targetProfile) && isPrivateAuthorityContract(chatContracts[targetProfile]),
+            allowSessionApproval = canChat(targetProfile) && isPrivateAuthorityContract(chatContracts[targetProfile]),
+            progressiveLongerApproval = minimal,
             current = ::currentReview,
             onStop = { item ->
                 if (currentReview()) {
@@ -11021,8 +11022,8 @@ internal fun Root(
                                                             currentRoom?.let { requestedGroupEvent = GroupEventLocation(it.key, eventId) }
                                                         },
                                                         onSourceRevealed = { if (requestedLocation === it) requestedLocation = null },
-                                                        allowSessionApproval =
-                                                            !minimal && isPrivateAuthority && session.hostedRoomKey == null,
+                                                        allowSessionApproval = isPrivateAuthority && session.hostedRoomKey == null,
+                                                        progressiveLongerApproval = minimal,
                                                         onApproval = {
                                                             turn,
                                                             part,
