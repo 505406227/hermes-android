@@ -5,8 +5,10 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.browser.customtabs.CustomTabsIntent
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.ByteArrayOutputStream
 
 internal inline fun safeLaunchActivityContract(
     onLaunch: () -> Unit,
@@ -105,4 +107,35 @@ internal fun shareRedactedLogText(
         fallbackCopy(safeText)
         false
     }
+}
+
+internal fun readDocumentBytesBounded(
+    context: Context,
+    uri: Uri,
+    maxBytes: Long,
+): Pair<String, ByteArray> {
+    val fileName =
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.trim()?.takeIf(String::isNotEmpty) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.trim()
+            ?.takeIf(String::isNotEmpty) ?: "document.bin"
+    val bytes =
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= maxBytes) { "文件超过允许的最大读取上限" }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalStateException("无法读取所选文件")
+    return fileName to bytes
 }
