@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -305,6 +306,21 @@ class PhoneControlAutoApprovalTest {
                 activeSessionId = "sess-7",
             ),
         )
+    }
+
+    @Test
+    fun failsClosedWhenAnySiblingSubjectGrantRecordIsUnreadable() {
+        val storage = InMemoryMobileGrantStorage()
+        val initialStore = MobileGrantStore(storage) { baseWallMs }
+        MobileExecutionCoordinator(initialStore).updateGrant(phoneControlGrant(grantId = "g-healthy"), baseWallMs)
+        val unreadableSibling = defaultSubject.copy(deviceId = "dev-corrupt")
+        val corruptRaw = JSONObject().put("schema_version", 2).put("grants", "corrupted").toString()
+        storage.write(unreadableSibling.storageKey(), corruptRaw)
+
+        val reopened = MobileGrantStore(storage) { baseWallMs }
+        assertTrue(reopened.isUnreadable(unreadableSibling))
+        assertTrue(hasActiveAutoInScopePhoneControlGrant(reopened, listOf(defaultSubject), baseWallMs))
+        assertFalse(hasActiveAutoInScopePhoneControlGrant(reopened, listOf(defaultSubject, unreadableSibling), baseWallMs))
     }
 
     @Test

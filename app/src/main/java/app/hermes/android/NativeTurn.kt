@@ -1468,6 +1468,7 @@ internal class NativeTurnStream(
             }
         }
         for (row in prompts) {
+            // Replayed approvals intentionally stay manual (fail-closed) after reconnect.
             approvals[row]?.takeIf { it.requestId in openApprovals }?.let(turn::addApproval)
             questions[row]?.let(turn::showClarification)
         }
@@ -1526,7 +1527,8 @@ internal class NativeTurnStream(
                                     !stopping &&
                                     connection === activeConn &&
                                     activeConn.subscription?.sessionId == sid &&
-                                    requestId !in settledApprovalIds,
+                                    requestId !in settledApprovalIds &&
+                                    autoApprovePhoneControl?.invoke(turn, part, activeConn) == true,
                             )
                         }
                     when (status) {

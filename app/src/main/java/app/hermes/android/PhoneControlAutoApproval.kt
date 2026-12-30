@@ -105,6 +105,8 @@ internal fun hasActiveAutoInScopePhoneControlGrant(
 ): Boolean {
     if (subjects.isEmpty()) return false
     val distinctSubjects = subjects.distinctBy { it.storageKey() }
+    // Fail closed if any candidate subject record is corrupted/unreadable so a hidden DENY cannot be bypassed.
+    if (distinctSubjects.any { store.isUnreadable(it) }) return false
     val allActive =
         distinctSubjects.flatMap { subject ->
             store

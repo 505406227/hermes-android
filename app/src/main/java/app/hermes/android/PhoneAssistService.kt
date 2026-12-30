@@ -121,6 +121,10 @@ class PhoneAssistService : AccessibilityService() {
         var active by mutableStateOf<PhoneAssistService?>(null)
             private set
 
+        @Volatile
+        internal var activeSnapshot: PhoneAssistService? = null
+            private set
+
         internal var activeRevision by mutableIntStateOf(0)
             private set
 
@@ -401,14 +405,22 @@ class PhoneAssistService : AccessibilityService() {
     }
 
     private var task by mutableStateOf<Task?>(null)
+
+    @Volatile
+    private var taskSnapshot: Task? = null
     internal val guiding: Boolean get() = task?.grant != null
     internal val activeGuideSource: GuideSource? get() = task?.client?.source
-    internal val activeGuideGrant: GuideGrant? get() = task?.grant
-    internal val activeGuideAccountIdentity: String? get() = task?.owner?.storage?.identity
-    internal val activeGuideProfile: String? get() = task?.client?.source?.profile
+    internal val activeGuideGrant: GuideGrant? get() = taskSnapshot?.grant
+    internal val activeGuideAccountIdentity: String? get() = taskSnapshot?.owner?.storage?.identity
+    internal val activeGuideProfile: String? get() = taskSnapshot?.client?.source?.profile
     internal val activeGuideUnlocked: Boolean get() = unlocked()
+    internal val activeGuidingUnpaused: Boolean
+        get() = taskSnapshot?.grant != null && !guidePausedSnapshot && !touchYield.isPaused
     internal var guidePaused by mutableStateOf(false)
         private set
+
+    @Volatile
+    private var guidePausedSnapshot: Boolean = false
     internal var guidePauseReason by mutableStateOf<GuidePauseReason?>(null)
         private set
     private var lastTouchYieldState = TouchYieldState()
@@ -463,6 +475,7 @@ class PhoneAssistService : AccessibilityService() {
         initStoppedAutonomousStore(this)
         if (active !== this) active?.finishSessionInternal(markAutonomousStopped = false)
         active = this
+        activeSnapshot = this
         bumpActiveRevision()
         accessibilityButtonController.registerAccessibilityButtonCallback(shortcut, handler)
         if (screenOff == null) {
@@ -643,6 +656,7 @@ class PhoneAssistService : AccessibilityService() {
                 expiresAtWallMs = expiresAtWallMs,
             )
         task = current
+        taskSnapshot = current
         if (duration != null) {
             handler.postDelayed(expire, duration)
             scheduleRefresh(250L)
@@ -699,6 +713,7 @@ class PhoneAssistService : AccessibilityService() {
     private fun onTouchYieldStateChanged(state: TouchYieldState) {
         lastTouchYieldState = state
         guidePaused = state.paused
+        guidePausedSnapshot = state.paused
         guidePauseReason = state.pauseReason
         val enabled = state.monitorEnabled && active === this && task?.client != null && !inAppPromptActive
         touchYieldSentinel.setMonitoringEnabled(enabled)
@@ -717,6 +732,8 @@ class PhoneAssistService : AccessibilityService() {
     private fun finishSessionInternal(markAutonomousStopped: Boolean) {
         val ended = task
         task = null
+        taskSnapshot = null
+        guidePausedSnapshot = false
         resumeClickGraceUntilMs = 0L
         lastTouchYieldState = TouchYieldState()
         touchYield.onSessionStopped()
@@ -907,6 +924,7 @@ class PhoneAssistService : AccessibilityService() {
         finishSessionInternal(markAutonomousStopped = false)
         if (active === this) {
             active = null
+            activeSnapshot = null
             SessionBubbleHost.closeIfAccessibilityOverlay()
             accessibilityButtonController.unregisterAccessibilityButtonCallback(shortcut)
         }

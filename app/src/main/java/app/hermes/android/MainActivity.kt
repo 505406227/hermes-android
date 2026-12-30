@@ -5840,7 +5840,7 @@ internal fun Root(
         turn: LiveTurn,
     ) {
         stream.autoApprovePhoneControl = { liveTurn, approval, _ ->
-            val service = PhoneAssistService.active
+            val service = PhoneAssistService.activeSnapshot
             val account = dashboardAccount
             val profile = s.botProfile
             if (service == null ||
@@ -5870,7 +5870,7 @@ internal fun Root(
                     activeGuideProfile = service.activeGuideProfile,
                     turnAccountIdentity = account.storage.identity,
                     turnProfile = profile,
-                    guideActiveAndUnpaused = service.guiding && !service.guidePaused,
+                    guideActiveAndUnpaused = service.activeGuidingUnpaused,
                     guideGrant = service.activeGuideGrant,
                     mobileGrantAutoInScope = mobileGrantAutoInScope,
                     phoneUnlocked = service.activeGuideUnlocked,
