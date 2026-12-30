@@ -127,11 +127,17 @@ private fun addSessionSourceColumn(db: SQLiteDatabase) {
     }
 }
 
+private val preserveCorruptSearchDatabase =
+    DatabaseErrorHandler {
+        // Preserve the corrupt file and avoid DefaultDatabaseErrorHandler, which may delete attached or sibling DBs.
+        Log.w(SEARCH_STORAGE_LOG_TAG, "Search database corruption detected; preserving file")
+    }
+
 // Older Android releases expose close() without implementing AutoCloseable. Both .use sites need the interface.
 private class SessionSearchDatabase(
     context: Context,
     name: String,
-    errorHandler: DatabaseErrorHandler? = null,
+    errorHandler: DatabaseErrorHandler,
 ) : SQLiteOpenHelper(context, name, null, SESSION_SEARCH_DB_VERSION, errorHandler),
     Closeable {
     override fun onCreate(db: SQLiteDatabase) {
@@ -511,7 +517,10 @@ internal class LocalSessionSearchStorage(
                 if (!ensureOwner()) return@withLock retired
                 if (hasPendingClearedOwners()) removeClearedDatabases()
                 if (!current()) return@withLock retired
-                val result = SessionSearchDatabase(app, database(owner)).use { action(it.writableDatabase) }
+                val result =
+                    SessionSearchDatabase(app, database(owner), preserveCorruptSearchDatabase).use {
+                        action(it.writableDatabase)
+                    }
                 if (current()) result else retired
             }
         }

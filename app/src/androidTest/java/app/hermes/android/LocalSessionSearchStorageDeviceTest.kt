@@ -12,6 +12,7 @@ import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -236,6 +237,251 @@ class LocalSessionSearchStorageDeviceTest {
             context.deleteSharedPreferences(scope.chatFile)
             context.cacheDir.resolve(suffix).deleteRecursively()
             context.filesDir.resolve(suffix).deleteRecursively()
+        }
+    }
+
+    private fun removeDbSidecars(
+        context: Context,
+        dbName: String,
+    ) {
+        for (ext in listOf("-wal", "-shm", "-journal")) {
+            context.getDatabasePath("$dbName$ext").delete()
+        }
+    }
+
+    @Test
+    fun corruptedGarbageDatabaseFailsClosedWithoutDeletingOrLeakingSiblingDatabases() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "")
+        val corruptScope = testScope("corrupt-garbage-$suffix")
+        val siblingScope = testScope("sibling-intact-$suffix")
+        val corruptNamespace = corruptScope.searchDatabaseName
+        val siblingNamespace = siblingScope.searchDatabaseName
+        val corruptSearch = LocalSessionSearch(context, corruptNamespace)
+        val siblingSearch = LocalSessionSearch(context, siblingNamespace)
+        val corruptOwner = corruptSearch.databaseOwner
+        val siblingOwner = siblingSearch.databaseOwner
+        val corruptDb = "$corruptNamespace.$corruptOwner.db"
+        val siblingDb = "$siblingNamespace.$siblingOwner.db"
+        val siblingUuidDb = "$corruptNamespace.${UUID.randomUUID()}.db"
+        val corruptKey = profileSessionKey("default", "sess-corrupt-garbage")
+        val siblingKey = profileSessionKey("default", "sess-sibling-intact")
+        val corruptEntry =
+            DirectorySession(
+                sessionId = corruptKey,
+                aliases = emptySet(),
+                title = "corruptgarbageentry",
+                startedAt = 100L,
+                running = false,
+            )
+        val siblingEntry =
+            DirectorySession(
+                sessionId = siblingKey,
+                aliases = emptySet(),
+                title = "siblingintactentry",
+                startedAt = 200L,
+                running = false,
+            )
+        try {
+            runBlocking {
+                val corruptRead = corruptSearch.beginHistoryRead(corruptKey, 0)
+                assertTrue(corruptSearch.recordDirectory(listOf(corruptEntry), snapshot = true))
+                assertTrue(
+                    corruptSearch.recordHistory(
+                        storedSessionId = corruptKey,
+                        messages = listOf(SessionMessage("assistant", "corruptneedlealpha", serverId = 301L)),
+                        latestPageHasMore = false,
+                        read = corruptRead,
+                    ),
+                )
+                assertTrue(corruptSearch.search("corruptneedlealpha").isNotEmpty())
+
+                val siblingRead = siblingSearch.beginHistoryRead(siblingKey, 0)
+                assertTrue(siblingSearch.recordDirectory(listOf(siblingEntry), snapshot = true))
+                assertTrue(
+                    siblingSearch.recordHistory(
+                        storedSessionId = siblingKey,
+                        messages = listOf(SessionMessage("assistant", "siblingneedleomega", serverId = 401L)),
+                        latestPageHasMore = false,
+                        read = siblingRead,
+                    ),
+                )
+                assertTrue(siblingSearch.search("siblingneedleomega").isNotEmpty())
+            }
+            context.openOrCreateDatabase(siblingUuidDb, Context.MODE_PRIVATE, null).use { db ->
+                db.execSQL("CREATE TABLE keep_marker (v TEXT NOT NULL)")
+                db.execSQL("INSERT INTO keep_marker (v) VALUES ('preserve-uuid-sibling')")
+            }
+
+            val corruptFile = context.getDatabasePath(corruptDb)
+            assertTrue(corruptFile.exists())
+            removeDbSidecars(context, corruptDb)
+            val garbage = ByteArray(4096) { index -> ((index * 31) + 7).toByte() }
+            corruptFile.writeBytes(garbage)
+
+            val reopened = LocalSessionSearch(context, corruptNamespace)
+            assertEquals(corruptOwner, reopened.databaseOwner)
+            val pointerPrefs = context.getSharedPreferences(corruptNamespace, Context.MODE_PRIVATE)
+            assertEquals(corruptOwner, pointerPrefs.getString(KEY_OWNER, null))
+
+            for (handle in listOf(corruptSearch, reopened)) {
+                runBlocking {
+                    assertTrue(handle.directoryPreview().isEmpty())
+                    assertNull(handle.historyPreview(corruptKey))
+                    assertNull(handle.offlineContent())
+                    assertTrue(handle.search("corruptneedlealpha").isEmpty())
+                    assertTrue(handle.search("siblingneedleomega").isEmpty())
+                    assertFalse(
+                        handle.recordHistory(
+                            storedSessionId = corruptKey,
+                            messages = listOf(SessionMessage("assistant", "aftercorruptionwrite", serverId = 302L)),
+                            latestPageHasMore = false,
+                        ),
+                    )
+                }
+            }
+
+            assertEquals(corruptOwner, pointerPrefs.getString(KEY_OWNER, null))
+            assertTrue("Corrupt DB file must be preserved, not silently deleted", corruptFile.exists())
+            assertTrue("Corrupt DB bytes must remain intact for diagnostics", garbage.contentEquals(corruptFile.readBytes()))
+            assertTrue("Unproven sibling UUID DB must survive corruption handling", context.getDatabasePath(siblingUuidDb).exists())
+            SQLiteDatabase
+                .openDatabase(context.getDatabasePath(siblingUuidDb).absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+                .use { db ->
+                    db.rawQuery("SELECT v FROM keep_marker", null).use { cursor ->
+                        assertTrue(cursor.moveToFirst())
+                        assertEquals("preserve-uuid-sibling", cursor.getString(0))
+                    }
+                }
+            assertTrue("Sibling account DB must survive corruption handling", context.getDatabasePath(siblingDb).exists())
+            runBlocking {
+                assertEquals(listOf(siblingKey), siblingSearch.directoryPreview().map { it.storedSessionId })
+                assertEquals(
+                    listOf("siblingneedleomega"),
+                    siblingSearch.historyPreview(siblingKey)?.messages?.map { it.content },
+                )
+                assertTrue(siblingSearch.search("siblingneedleomega").any { it.entry.storedSessionId == siblingKey })
+            }
+        } finally {
+            context.getSharedPreferences(corruptNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
+                context.deleteDatabase("$corruptNamespace.$it.db")
+            }
+            context.getSharedPreferences(siblingNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
+                context.deleteDatabase("$siblingNamespace.$it.db")
+            }
+            context.deleteDatabase(corruptDb)
+            context.deleteDatabase(siblingUuidDb)
+            context.deleteDatabase(siblingDb)
+            context.deleteSharedPreferences(corruptNamespace)
+            context.deleteSharedPreferences(siblingNamespace)
+            context.deleteSharedPreferences(corruptScope.chatFile)
+            context.deleteSharedPreferences(siblingScope.chatFile)
+        }
+    }
+
+    @Test
+    fun truncatedDatabaseFailsClosedAndPreservesOwnerPointerAndSiblingRows() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "")
+        val corruptScope = testScope("corrupt-trunc-$suffix")
+        val siblingScope = testScope("sibling-trunc-$suffix")
+        val corruptNamespace = corruptScope.searchDatabaseName
+        val siblingNamespace = siblingScope.searchDatabaseName
+        val corruptSearch = LocalSessionSearch(context, corruptNamespace)
+        val siblingSearch = LocalSessionSearch(context, siblingNamespace)
+        val corruptOwner = corruptSearch.databaseOwner
+        val siblingOwner = siblingSearch.databaseOwner
+        val corruptDb = "$corruptNamespace.$corruptOwner.db"
+        val siblingDb = "$siblingNamespace.$siblingOwner.db"
+        val corruptKey = profileSessionKey("default", "sess-corrupt-trunc")
+        val siblingKey = profileSessionKey("default", "sess-sibling-trunc")
+        val corruptEntry =
+            DirectorySession(
+                sessionId = corruptKey,
+                aliases = emptySet(),
+                title = "corrupttruncatedentry",
+                startedAt = 110L,
+                running = false,
+            )
+        val siblingEntry =
+            DirectorySession(
+                sessionId = siblingKey,
+                aliases = emptySet(),
+                title = "siblingtruncatedentry",
+                startedAt = 210L,
+                running = false,
+            )
+        try {
+            runBlocking {
+                val corruptRead = corruptSearch.beginHistoryRead(corruptKey, 0)
+                assertTrue(corruptSearch.recordDirectory(listOf(corruptEntry), snapshot = true))
+                assertTrue(
+                    corruptSearch.recordHistory(
+                        storedSessionId = corruptKey,
+                        messages = listOf(SessionMessage("assistant", "truncatedneedlebeta", serverId = 501L)),
+                        latestPageHasMore = false,
+                        read = corruptRead,
+                    ),
+                )
+                val siblingRead = siblingSearch.beginHistoryRead(siblingKey, 0)
+                assertTrue(siblingSearch.recordDirectory(listOf(siblingEntry), snapshot = true))
+                assertTrue(
+                    siblingSearch.recordHistory(
+                        storedSessionId = siblingKey,
+                        messages = listOf(SessionMessage("assistant", "siblingtruncatedintact", serverId = 601L)),
+                        latestPageHasMore = false,
+                        read = siblingRead,
+                    ),
+                )
+            }
+
+            val corruptFile = context.getDatabasePath(corruptDb)
+            assertTrue(corruptFile.length() > 512L)
+            removeDbSidecars(context, corruptDb)
+            val truncated = corruptFile.readBytes().copyOf(512)
+            corruptFile.writeBytes(truncated)
+
+            val pointerPrefs = context.getSharedPreferences(corruptNamespace, Context.MODE_PRIVATE)
+            runBlocking {
+                assertTrue(corruptSearch.directoryPreview().isEmpty())
+                assertNull(corruptSearch.historyPreview(corruptKey))
+                assertNull(corruptSearch.offlineContent())
+                assertTrue(corruptSearch.search("truncatedneedlebeta").isEmpty())
+                assertTrue(corruptSearch.search("siblingtruncatedintact").isEmpty())
+                assertFalse(
+                    corruptSearch.recordHistory(
+                        storedSessionId = corruptKey,
+                        messages = listOf(SessionMessage("assistant", "posttruncatewrite", serverId = 502L)),
+                        latestPageHasMore = false,
+                    ),
+                )
+            }
+
+            assertEquals(corruptOwner, pointerPrefs.getString(KEY_OWNER, null))
+            assertTrue("Truncated DB file must be preserved", corruptFile.exists())
+            assertTrue("Truncated DB bytes must remain intact", truncated.contentEquals(corruptFile.readBytes()))
+            assertTrue("Sibling account DB must survive truncation handling", context.getDatabasePath(siblingDb).exists())
+            runBlocking {
+                assertEquals(listOf(siblingKey), siblingSearch.directoryPreview().map { it.storedSessionId })
+                assertEquals(
+                    listOf("siblingtruncatedintact"),
+                    siblingSearch.historyPreview(siblingKey)?.messages?.map { it.content },
+                )
+                assertTrue(siblingSearch.search("siblingtruncatedintact").any { it.entry.storedSessionId == siblingKey })
+            }
+        } finally {
+            context.getSharedPreferences(corruptNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
+                context.deleteDatabase("$corruptNamespace.$it.db")
+            }
+            context.getSharedPreferences(siblingNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
+                context.deleteDatabase("$siblingNamespace.$it.db")
+            }
+            context.deleteDatabase(corruptDb)
+            context.deleteDatabase(siblingDb)
+            context.deleteSharedPreferences(corruptNamespace)
+            context.deleteSharedPreferences(siblingNamespace)
+            context.deleteSharedPreferences(corruptScope.chatFile)
+            context.deleteSharedPreferences(siblingScope.chatFile)
         }
     }
 }
