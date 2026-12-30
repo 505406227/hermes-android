@@ -1819,6 +1819,71 @@ internal object MobileConnectorBackgroundRegistry {
     }
 
     @Synchronized
+    internal fun isSlotHeldByAnother(subject: MobileGrantSubject): Boolean {
+        val existing = bindingRef.get()
+        val activeRuntime = runtimeRef.get()
+        if (existing != null && !existing.subject.matches(subject)) {
+            val otherRunning = activeRuntime != null && activeRuntime.isRunning && activeRuntime.isBoundTo(existing)
+            return existing.current || otherRunning
+        }
+        return existing == null && activeRuntime != null && activeRuntime.isRunning
+    }
+
+    /**
+     * Attaches [binding] only when the single background receiver slot is empty, already owned
+     * by the same subject, or no longer active/current. Never overwrites another Bot's active
+     * binding, persisted metadata, start intents, or running runtime.
+     *
+     * Returns `true` if [binding] now owns the slot, or `false` if another Bot kept ownership.
+     */
+    @Synchronized
+    fun attachBindingIfSlotAvailable(
+        binding: ConnectorBackgroundBinding,
+        context: Context? = null,
+        metadataStore: ConnectorBindingMetadataStore? = null,
+    ): Boolean {
+        check(binding.current) { "原 Bot 的本机授权已停用" }
+        if (isSlotHeldByAnother(binding.subject)) {
+            return false
+        }
+        attachBinding(
+            binding = binding,
+            context = context,
+            metadataStore = metadataStore,
+        )
+        return true
+    }
+
+    @Synchronized
+    internal fun refreshMetadataIfSameBinding(
+        subject: MobileGrantSubject,
+        deviceId: String,
+        store: MobileGrantStore,
+        context: Context? = null,
+        metadataStore: ConnectorBindingMetadataStore? = null,
+    ): Boolean {
+        val existing = bindingRef.get() ?: return false
+        if (!existing.subject.matches(subject) ||
+            existing.deviceId != deviceId ||
+            !existing.store.sharesBackingRuntimeWith(store) ||
+            !existing.current
+        ) {
+            return false
+        }
+        val persistedStore = metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext)
+        if (persistedStore != null) {
+            val saved =
+                runCatching {
+                    persistedStore.save(ConnectorPersistedBindingMeta.fromSubject(subject, deviceId))
+                }.getOrDefault(false)
+            if (saved) {
+                persistedStoreRef.set(persistedStore)
+            }
+        }
+        return true
+    }
+
+    @Synchronized
     fun clearBinding(
         subject: MobileGrantSubject? = null,
         context: Context? = null,
@@ -1982,8 +2047,7 @@ internal object MobileConnectorBackgroundRegistry {
             )
         if (grantStore.isRetired(subject)) return null
         return try {
-            attachBinding(restored, metadataStore = metadataStore)
-            restored
+            if (attachBindingIfSlotAvailable(restored, metadataStore = metadataStore)) restored else null
         } catch (_: IllegalStateException) {
             null
         }
@@ -2380,8 +2444,12 @@ internal object MobileConnectorBackgroundRegistry {
 
     @Synchronized
     fun invalidateStartIntents(subject: MobileGrantSubject? = null) {
+        val latest = latestStartTarget.get()
+        if (subject != null && latest != null && !latest.second.matches(subject)) {
+            return
+        }
         startSequence.incrementAndGet()
-        if (subject == null || latestStartTarget.get()?.second?.matches(subject) == true) {
+        if (subject == null || latest?.second?.matches(subject) == true) {
             latestStartTarget.set(null)
         }
     }

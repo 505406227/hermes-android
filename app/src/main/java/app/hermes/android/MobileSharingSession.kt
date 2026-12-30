@@ -541,7 +541,7 @@ internal class MobileSharingSession(
             eligibility.canRunInBackground &&
             !enrollment.paused
         ) {
-            MobileConnectorBackgroundRegistry.nudgeRunning()
+            MobileConnectorBackgroundRegistry.nudgeRunningRuntimeFor(expectedSubject)
             return
         }
         val binding =
@@ -579,15 +579,18 @@ internal class MobileSharingSession(
         currentCoroutineContext().ensureActive()
         if (eligibility.canRunInBackground && !enrollment.paused && enrollment.registered && !liveStore.isRetired(expectedSubject)) {
             activeSubject = expectedSubject
-            attachBackgroundConnectorBinding(
-                subject = expectedSubject,
-                binding = binding,
-                client = client,
-                store = liveStore,
-                coordinator = liveCoordinator,
-                enrollment = enrollment,
-            )
-            runCatching { MobileConnectorBackgroundService.startIfEligible(context, expectedSubject) }
+            val slotAcquired =
+                attachBackgroundConnectorBinding(
+                    subject = expectedSubject,
+                    binding = binding,
+                    client = client,
+                    store = liveStore,
+                    coordinator = liveCoordinator,
+                    enrollment = enrollment,
+                )
+            if (slotAcquired) {
+                runCatching { MobileConnectorBackgroundService.startIfEligible(context, expectedSubject) }
+            }
         }
     }
 
@@ -1111,7 +1114,7 @@ internal class MobileSharingSession(
         coordinator: MobileExecutionCoordinator,
         enrollment: MobileRegistration,
         onAuthExpired: () -> Unit = {},
-    ) {
+    ): Boolean {
         val eligibility =
             evaluateConnectorBackgroundEligibility(
                 store = store,
@@ -1130,21 +1133,19 @@ internal class MobileSharingSession(
                     clearPersisted = !enrollment.paused,
                 )
             }
-            return
+            return false
         }
-        val existing = MobileConnectorBackgroundRegistry.currentBinding()
-        if (existing != null &&
-            existing.subject.matches(subject) &&
-            existing.deviceId == binding.id &&
-            existing.store.sharesBackingRuntimeWith(store) &&
-            existing.current
+        if (MobileConnectorBackgroundRegistry.refreshMetadataIfSameBinding(
+                subject = subject,
+                deviceId = binding.id,
+                store = store,
+                context = context,
+            )
         ) {
-            runCatching {
-                ConnectorBindingMetadataStore.forContext(context).save(
-                    ConnectorPersistedBindingMeta.fromSubject(subject, binding.id),
-                )
-            }
-            return
+            return true
+        }
+        if (MobileConnectorBackgroundRegistry.isSlotHeldByAnother(subject)) {
+            return false
         }
         val dispatcher =
             MobileBackgroundRequestDispatcher.forContext(
@@ -1182,7 +1183,7 @@ internal class MobileSharingSession(
                 sessionEpochProvider = bgSessionEpoch,
             )
         checkAccess()
-        MobileConnectorBackgroundRegistry.attachBinding(
+        return MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(
             binding =
                 ConnectorBackgroundBinding(
                     subject = subject,
