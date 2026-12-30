@@ -472,6 +472,7 @@ internal class PhoneEndpoint(
                 }
             },
             computer = access.computer?.let { it::execution },
+            onComputerTurnEnded = access.computer?.let { it::notifyTurnEnded },
             onPhone = { scope, call, name ->
                 phoneToolExecution(context, owner, profile, scope, call, name)
             },
@@ -651,6 +652,7 @@ internal class PhoneBridge(
     private val inForegroundProvider: () -> Boolean = { false },
     private val sendCommittedCalendar: ((JSONObject) -> Unit)? = null,
     private val accountCurrent: (() -> Boolean)? = null,
+    private val onComputerTurnEnded: ((String?, PhoneCallScope?) -> Unit)? = null,
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
@@ -759,14 +761,20 @@ internal class PhoneBridge(
         }
     }
 
-    fun close() {
+    fun close(notifyTurnEnded: Boolean = true) {
         supervisor.cancel()
         grants.values.toList().forEach { it.revoke() }
+        if (notifyTurnEnded) onComputerTurnEnded?.invoke(null, null)
     }
 
-    fun detach(sid: String) {
+    fun detach(
+        sid: String,
+        completedScope: PhoneCallScope? = null,
+        notifyComputerTurnEnded: Boolean = true,
+    ) {
         pending.values.filter { it.session == sid }.forEach { it.job.cancel() }
         grants.values.filter { it.owner.session == sid }.forEach { it.revoke() }
+        if (notifyComputerTurnEnded) onComputerTurnEnded?.invoke(sid, completedScope)
     }
 
     fun withdraw(

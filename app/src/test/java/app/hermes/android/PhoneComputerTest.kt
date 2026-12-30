@@ -1752,4 +1752,107 @@ class PhoneComputerTest {
             assertFalse(setReq.has("delivery_mode"))
             assertEquals("foreground", typeReq.optString("delivery_mode"))
         }
+
+    @Test
+    fun computerFailureIncludesTreeMarkdownForErrors() {
+        val noWindow = computerFailure("no_window", "No permitted foreground window is available.")
+        assertTrue(noWindow.getBoolean("isError"))
+        assertFalse(noWindow.getBoolean("ok"))
+        assertEquals("no_window", noWindow.getString("code"))
+        assertEquals("No permitted foreground window is available.", noWindow.getString("message"))
+        assertEquals("no_window: No permitted foreground window is available.", noWindow.getString("tree_markdown"))
+
+        val detailed = computerFailure("paused_by_user", "Paused.", detailCode = "paused_by_user (manual)")
+        assertEquals("paused_by_user (manual): Paused.", detailed.getString("tree_markdown"))
+    }
+
+    @Test
+    fun phoneComputerExecutionPreservesTreeMarkdownForRefusedAndHandlerErrors() =
+        runBlocking {
+            val driver =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"capture","mode":"ax"}""", { true }) {
+                        pausedByUserFailure(GuidePauseReason.Manual)
+                    },
+                )
+            val refused = driver.run("other")
+            assertEquals(1, refused.getInt("exit_code"))
+            val refusedJson = JSONObject(refused.getString("output"))
+            assertEquals("unavailable", refusedJson.getString("code"))
+            assertEquals("unavailable: This phone cannot perform this request.", refusedJson.getString("tree_markdown"))
+
+            val handlerError = driver.run(get)
+            assertEquals(0, handlerError.getInt("exit_code"))
+            val handlerJson = JSONObject(handlerError.getString("output"))
+            assertEquals("paused_by_user", handlerJson.getString("code"))
+            assertEquals("manual", handlerJson.getString("reason"))
+            assertEquals(
+                "paused_by_user (manual): Screen control is paused. Resume explicitly to continue.",
+                handlerJson.getString("tree_markdown"),
+            )
+        }
+
+    @Test
+    fun notifyTurnEndedForwardsOnlyWhileRegisteredAndAccessCurrent() {
+        val events = mutableListOf<Pair<String?, PhoneCallScope?>>()
+        val grants = PhoneProfileGrants()
+        grants.retain(listOf("iris"))
+        val activeAccess = grants.capture("iris")
+        val scope = PhoneCallScope("session-1", "epoch-1", NativeAdmission("run-1", 1))
+        val first =
+            PhoneComputerAccess(
+                owner = "account",
+                profile = "iris",
+                deviceId = "phone",
+                access = activeAccess,
+                onTurnEnded = { sid, completed -> events += sid to completed },
+                handle = { _, _, _ -> JSONObject().put("ok", true) },
+            )
+        val replacement =
+            PhoneComputerAccess(
+                owner = "account",
+                profile = "iris",
+                deviceId = "phone-2",
+                access = PhoneProfileAccess(),
+                handle = { _, _, _ -> JSONObject().put("ok", true) },
+            )
+        val revocable =
+            PhoneComputerAccess(
+                owner = "account",
+                profile = "iris",
+                deviceId = "phone-3",
+                access = activeAccess,
+                onTurnEnded = { sid, completed -> events += sid to completed },
+                handle = { _, _, _ -> JSONObject().put("ok", true) },
+            )
+        try {
+            // Ignored before register().
+            first.notifyTurnEnded("session-1", scope)
+            assertTrue(events.isEmpty())
+
+            first.register()
+            first.notifyTurnEnded("session-1", scope)
+            first.notifyTurnEnded(null, null)
+            assertEquals(listOf("session-1" to scope, null to null), events)
+
+            first.close()
+            first.notifyTurnEnded("session-2", scope)
+            assertEquals(2, events.size)
+
+            replacement.register()
+            first.notifyTurnEnded("session-3", scope)
+            assertEquals(2, events.size)
+            replacement.close()
+
+            // Ignored once profile access is revoked even if still assigned to current.
+            revocable.register()
+            grants.retain(emptyList())
+            revocable.notifyTurnEnded("session-4", scope)
+            assertEquals(2, events.size)
+        } finally {
+            first.close()
+            replacement.close()
+            revocable.close()
+        }
+    }
 }

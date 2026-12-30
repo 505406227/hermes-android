@@ -37,6 +37,7 @@ class PhoneBridgeTest {
         parent: CoroutineScope,
         val profiles: Boolean = true,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onComputerTurnEnded: ((String?, PhoneCallScope?) -> Unit)? = null,
     ) {
         var enabled = true
         var allow = true
@@ -112,6 +113,7 @@ class PhoneBridgeTest {
                 },
                 send = { outputs.trySend(it) },
                 dispatcher = dispatcher,
+                onComputerTurnEnded = onComputerTurnEnded,
             )
 
         private var serial = 0
@@ -2095,5 +2097,42 @@ class PhoneBridgeTest {
                     swBridge.close()
                 }
             }
+        }
+
+    @Test
+    fun detachAndCloseForwardCompletedScopeToComputerTurnEndedCallback() =
+        runBlocking {
+            val events = mutableListOf<Pair<String?, PhoneCallScope?>>()
+            val client =
+                Client(
+                    this,
+                    onComputerTurnEnded = { sid, completed -> events += sid to completed },
+                )
+            val completedScope = PhoneCallScope("c", "epoch", client.run)
+            try {
+                client.link.detach("c", completedScope)
+                client.link.detach("c", null, notifyComputerTurnEnded = false)
+                client.link.detach("c")
+            } finally {
+                client.link.close()
+            }
+            assertEquals(
+                listOf(
+                    "c" to completedScope,
+                    "c" to null,
+                    null to null,
+                ),
+                events,
+            )
+
+            val suppressedEvents = mutableListOf<Pair<String?, PhoneCallScope?>>()
+            val suppressedClient =
+                Client(
+                    this,
+                    onComputerTurnEnded = { sid, completed -> suppressedEvents += sid to completed },
+                )
+            suppressedClient.link.detach("c", null, notifyComputerTurnEnded = false)
+            suppressedClient.link.close(notifyTurnEnded = false)
+            assertTrue(suppressedEvents.isEmpty())
         }
 }
