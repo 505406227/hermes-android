@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
@@ -118,7 +119,25 @@ class StartupBadPrefRecoveryDeviceTest {
         prepareSavedRoom: (String) -> (() -> String)? = { null },
         onHistoryBegin: (() -> Unit)? = null,
     ): ColdStartRestoreCoordinator {
-        val api = Api(phoneOrigin, OkHttpClient(), auth = null, photoContext = context)
+        val origin = "https://w8c.invalid/".toHttpUrl()
+        val transport = OkHttpClient.Builder().addInterceptor { error("Synthetic test must not use network") }.build()
+        val identity = NativeAccountIdentity(UUID.randomUUID().toString(), "test")
+        val creds =
+            object : NativeCredentialStore {
+                private val value =
+                    NativeCredentials(
+                        accessToken = UUID.randomUUID().toString(),
+                        refreshToken = UUID.randomUUID().toString(),
+                        expiresAtSeconds = System.currentTimeMillis() / 1000 + 3600L,
+                        userId = identity.userId,
+                        provider = identity.provider,
+                    )
+
+                override fun read() = value
+
+                override fun write(credentials: NativeCredentials?) = error("Synthetic test must not persist credentials")
+            }
+        val api = Api(origin, transport, HermesNativeAuth(origin, transport, creds))
         val loader =
             SessionHistoryLoader(
                 api = api,
@@ -435,11 +454,11 @@ class StartupBadPrefRecoveryDeviceTest {
                     phoneLock = lock,
                 ),
             )
-            assertFalse(raw.contains("mo_current_editor:${storage.key}"))
-            assertFalse(raw.contains(KEY_CURRENT))
-
+            // Because mo_current_room is present (wrong-typed Float), prebind fails closed early before reading editor/current.
             val startup = PhoneStartupCache(context, home, lock)
             assertTrue(startup.resolution is PhoneStartupResolution.Unavailable)
+            assertFalse(raw.contains("mo_current_editor:${storage.key}"))
+            assertFalse(raw.contains(KEY_CURRENT))
             assertFalse(raw.contains("mo_current_room:${storage.key}"))
             assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
             assertEquals("preserve-me", raw.getString("mo_composer_draft:$slot", null))
