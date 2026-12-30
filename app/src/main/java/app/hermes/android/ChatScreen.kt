@@ -1421,6 +1421,7 @@ internal fun ChatScreen(
                                                 session.readingPosition = it
                                             } != null
                                     },
+                                    readingLayout = reading,
                                 )
                             var previousRole: String? = null
                             for (prevIdx in renderSlice.window.startIndex - 1 downTo 0) {

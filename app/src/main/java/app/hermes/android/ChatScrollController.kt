@@ -135,8 +135,10 @@ internal class ChatScrollController(
         if (captured != null) {
             session.readingPosition = captured
             lastAnchoredPosition = captured
+            needsAnchoredCapture = false
+        } else {
+            needsAnchoredCapture = true
         }
-        needsAnchoredCapture = false
         return captured
     }
 
@@ -172,7 +174,7 @@ internal class ChatScrollController(
                     if (session.readingPosition == null && lastAnchoredPosition != null) {
                         session.readingPosition = lastAnchoredPosition
                     }
-                    needsAnchoredCapture = false
+                    needsAnchoredCapture = session.readingPosition == null
                     restoredPx?.let { dispatchScroll(it, ChatScrollReason.ReadingRestore) }
                 }
                 is ChatScrollMode.RevealingSource -> {
@@ -236,7 +238,10 @@ internal class ChatScrollController(
             return
         }
         if (mode is ChatScrollMode.AnchoredReading) {
-            if (reason == ChatScrollReason.StreamAdvance && needsAnchoredCapture && !scrollState.isScrollInProgress) {
+            if (reason == ChatScrollReason.StreamAdvance &&
+                (needsAnchoredCapture || session.readingPosition == null) &&
+                !scrollState.isScrollInProgress
+            ) {
                 captureAnchoredPosition()
             }
             return
@@ -320,7 +325,7 @@ internal class ChatScrollController(
         val captured = reading.capture(scrollState.value, scrollState.viewportSize)
         session.readingPosition = captured
         lastAnchoredPosition = captured
-        needsAnchoredCapture = false
+        needsAnchoredCapture = captured == null
         mode = ChatScrollMode.AnchoredReading
     }
 
@@ -346,13 +351,13 @@ internal class ChatScrollController(
         val captured = reading.capture(scrollState.value, scrollState.viewportSize)
         session.readingPosition = captured
         lastAnchoredPosition = captured
-        needsAnchoredCapture = false
+        needsAnchoredCapture = captured == null
         mode = ChatScrollMode.AnchoredReading
     }
 
     fun syncAnchoredReading() {
         if (mode !is ChatScrollMode.AnchoredReading) return
-        if (needsAnchoredCapture) {
+        if (needsAnchoredCapture || session.readingPosition == null) {
             if (!scrollState.isScrollInProgress) captureAnchoredPosition()
             return
         }

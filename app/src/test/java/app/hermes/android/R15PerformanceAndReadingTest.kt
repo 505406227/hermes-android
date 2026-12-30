@@ -609,6 +609,68 @@ class R15PerformanceAndReadingTest {
         assertEquals(0, shiftedRoot.localPositionOfCalls)
     }
 
+    @Test
+    fun readingLayoutMarksDirtyWhenNestedSectionShiftsWithinUnmovedMessage() {
+        val layout = ChatReadingLayout()
+        val root = FakeLayoutCoordinates(y = 0f, height = 1200)
+        val rowCoords = FakeLayoutCoordinates(y = 100f, height = 400)
+        val bodyCoords = FakeLayoutCoordinates(y = 120f, height = 200)
+        val pageCoords = FakeLayoutCoordinates(y = 220f, height = 60)
+        layout.contentPlaced(root)
+
+        val rowToken = Any()
+        val bodyToken = Any()
+        val pageToken = Any()
+        val row = ReadingRow("assistant", server = 99L, admission = "adm-99", time = 777L)
+        layout.placed(rowToken, row, null, rowCoords)
+        layout.placed(bodyToken, row, readingBodyKey(0, "包含分页的长回复"), bodyCoords, parentToken = rowToken)
+        layout.placed(pageToken, row, "page:1", pageCoords, parentToken = rowToken)
+
+        assertEquals(220, layout.previewTop(777L))
+        root.localPositionOfCalls = 0
+        assertEquals(220, layout.previewTop(777L))
+        assertEquals(0, root.localPositionOfCalls)
+
+        // Enclosing message stays at y=100, while body:* shifts down by +80px with nested page:1 moving to y=300.
+        // Only bodyToken receives placed(); marksDirty must be set so previewTop refreshes page:1 accurately.
+        bodyCoords.y = 200f
+        pageCoords.y = 300f
+        layout.placed(bodyToken, row, readingBodyKey(0, "包含分页的长回复"), bodyCoords, parentToken = rowToken)
+
+        root.localPositionOfCalls = 0
+        assertEquals(300, layout.previewTop(777L))
+        assertTrue(root.localPositionOfCalls > 0)
+        root.localPositionOfCalls = 0
+        assertEquals(300, layout.previewTop(777L))
+        assertEquals(0, root.localPositionOfCalls)
+    }
+
+    @Test
+    fun transcriptWindowControllerDistinguishesBlockedByAnchorFromComplete() {
+        val rows = (1L..62L).map { ReadingRow(if (it % 2L == 1L) "user" else "assistant", it, null, it * 10L) }
+        val keys = transcriptRowKeys(rows)
+        val controller = TranscriptWindowController()
+        val frame1 = controller.computeWindow(keys, anchorIndex = null)
+        controller.commit(frame1, keys)
+
+        assertEquals(
+            TranscriptExpandResult.BlockedByAnchor,
+            controller.expandStep(keys.size, allowUpwardPrepend = { false }),
+        )
+        assertFalse(controller.isComplete(keys.size))
+        assertEquals(
+            TranscriptExpandResult.Expanded,
+            controller.expandStep(keys.size, allowUpwardPrepend = { true }),
+        )
+        while (!controller.isComplete(keys.size)) {
+            controller.commit(controller.computeWindow(keys, anchorIndex = null), keys)
+            if (!controller.isComplete(keys.size)) {
+                assertEquals(TranscriptExpandResult.Expanded, controller.expandStep(keys.size))
+            }
+        }
+        assertEquals(TranscriptExpandResult.Complete, controller.expandStep(keys.size))
+    }
+
     private class FakeLayoutCoordinates(
         var y: Float,
         var height: Int,

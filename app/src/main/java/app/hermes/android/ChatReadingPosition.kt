@@ -428,8 +428,11 @@ internal class ChatReadingLayout {
         if (previous != null) sections.remove(previous)
         marks[token] = mark
         if (token is ReadingTextSection) sections[mark] = token
-        if (propagateToChildren && previous != null && previous.top != top) {
+        val topChanged = previous != null && previous.top != top
+        if (topChanged && (propagateToChildren || part != null)) {
             marksDirty = true
+        }
+        if (propagateToChildren && topChanged) {
             val delta = top - previous.top
             childrenByParent[token]?.forEach { childToken ->
                 val childMark = marks[childToken] ?: return@forEach
@@ -841,17 +844,29 @@ internal class TranscriptWindowController {
         totalCount: Int,
         batchSize: Int = TRANSCRIPT_EXPAND_BATCH,
         allowUpwardPrepend: () -> Boolean = { true },
-    ): Boolean {
-        if (isComplete(totalCount)) return false
+    ): Boolean = expandStep(totalCount, batchSize, allowUpwardPrepend) == TranscriptExpandResult.Expanded
+
+    internal fun expandStep(
+        totalCount: Int,
+        batchSize: Int = TRANSCRIPT_EXPAND_BATCH,
+        allowUpwardPrepend: () -> Boolean = { true },
+    ): TranscriptExpandResult {
+        if (isComplete(totalCount)) return TranscriptExpandResult.Complete
         val next = expandTranscriptWindow(committedWindow, totalCount, batchSize)
-        if (next == committedWindow) return false
+        if (next == committedWindow) return TranscriptExpandResult.Complete
         if (next.startIndex < committedWindow.startIndex && !allowUpwardPrepend()) {
-            return false
+            return TranscriptExpandResult.BlockedByAnchor
         }
         committedWindow = next
         expandTick++
-        return true
+        return TranscriptExpandResult.Expanded
     }
+}
+
+internal enum class TranscriptExpandResult {
+    Expanded,
+    BlockedByAnchor,
+    Complete,
 }
 
 internal data class TranscriptRenderSlice(
@@ -870,6 +885,7 @@ internal fun rememberTranscriptRenderSlice(
     following: Boolean = true,
     ensureAnchorBeforePrepend: () -> Boolean = { true },
     revealLocal: ChatMsg? = null,
+    readingLayout: ChatReadingLayout? = null,
 ): TranscriptRenderSlice {
     val rows = remember(timeline) { timeline.map { it.readingRow() } }
     val rowKeys = remember(rows) { transcriptRowKeys(rows) }
@@ -892,7 +908,22 @@ internal fun rememberTranscriptRenderSlice(
             }
             withFrameNanos { }
             if (scrollState.isScrollInProgress) continue
-            if (!controller.expandOnce(rowKeys.size, allowUpwardPrepend = canPrependSafely)) break
+            when (controller.expandStep(rowKeys.size, allowUpwardPrepend = canPrependSafely)) {
+                TranscriptExpandResult.Expanded -> Unit
+                TranscriptExpandResult.Complete -> break
+                TranscriptExpandResult.BlockedByAnchor -> {
+                    val lastRev = readingLayout?.revision
+                    val lastScroll = scrollState.value
+                    val lastViewport = scrollState.viewportSize
+                    val lastInProgress = scrollState.isScrollInProgress
+                    snapshotFlow {
+                        scrollState.isScrollInProgress != lastInProgress ||
+                            scrollState.viewportSize != lastViewport ||
+                            scrollState.value != lastScroll ||
+                            (readingLayout != null && readingLayout.revision != lastRev)
+                    }.first { it }
+                }
+            }
         }
     }
     return TranscriptRenderSlice(active, rowKeys)
