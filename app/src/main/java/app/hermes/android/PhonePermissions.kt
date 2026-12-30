@@ -81,6 +81,23 @@ internal class PhoneFileExecutionLease(
     val denialCode: String? = null,
     val denialReason: String? = null,
 ) {
+    fun withDenial(
+        code: String?,
+        reason: String?,
+    ): PhoneFileExecutionLease =
+        PhoneFileExecutionLease(
+            allowed = allowed,
+            autonomous = autonomous,
+            requestId = requestId,
+            handle = handle,
+            coordinator = coordinator,
+            childLeases = childLeases,
+            nowWallMs = nowWallMs,
+            onFinish = onFinish,
+            denialCode = code ?: denialCode,
+            denialReason = reason ?: denialReason,
+        )
+
     fun isStillValid(): Boolean {
         if (!allowed) return false
         if (childLeases.isNotEmpty()) {
@@ -572,7 +589,12 @@ internal suspend fun executeMultiRootAcquisition(
                 }
             if (!lease.allowed) {
                 cleanupChildren("未通过全部目录授权")
-                return deniedFallback()
+                val fallback = deniedFallback()
+                return if (lease.denialCode != null || lease.denialReason != null) {
+                    fallback.withDenial(lease.denialCode, lease.denialReason)
+                } else {
+                    fallback
+                }
             }
             val invalidMidLoop =
                 synchronized(childLock) {

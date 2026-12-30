@@ -1204,7 +1204,7 @@ internal class PhoneBridge(
                             }.also { leaseCallFinished = true }
                     }
                 if (!leaseCallFinished) return approvalTimedOut
-                if (lease == null) return approvalTimedOut
+                if (lease == null) return invalid
                 if (!lease.allowed) {
                     val code = lease.denialCode ?: PHONE_OUTCOME_EXPLICIT_DENIED_CODE
                     val reason = lease.denialReason ?: PHONE_OUTCOME_EXPLICIT_DENIED_REASON

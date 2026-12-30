@@ -2822,7 +2822,7 @@ class PhoneBridgeTest {
                                 .getJSONObject("result")
                         assertTrue(res.getBoolean("denied"))
                         when (label) {
-                            "internal-timeout", "null-lease" -> {
+                            "internal-timeout" -> {
                                 assertEquals(PHONE_OUTCOME_EXPIRED_CODE, res.getString("code"))
                                 assertEquals(PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON, res.getString("reason"))
                             }
@@ -2830,7 +2830,7 @@ class PhoneBridgeTest {
                                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, res.getString("code"))
                                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, res.getString("reason"))
                             }
-                            "queue-full-or-dismiss" -> {
+                            "null-lease", "queue-full-or-dismiss" -> {
                                 assertEquals(PHONE_OUTCOME_INVALID_CODE, res.getString("code"))
                                 assertEquals(PHONE_OUTCOME_INVALID_REASON, res.getString("reason"))
                             }
@@ -2936,6 +2936,62 @@ class PhoneBridgeTest {
             } finally {
                 postExpiredClient.link.close()
                 runCurrent()
+            }
+        }
+
+    @Test
+    fun executeMultiRootAcquisitionPropagatesChildDenialOutcome() =
+        runBlocking {
+            val activeLeases = java.util.concurrent.ConcurrentHashMap<String, PhoneFileExecutionLease>()
+            val roots = listOf("content://demo/a" to false, "content://demo/b" to false)
+            for ((code, reason) in listOf(
+                PHONE_OUTCOME_EXPLICIT_DENIED_CODE to PHONE_OUTCOME_EXPLICIT_DENIED_REASON,
+                PHONE_OUTCOME_EXPIRED_CODE to PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON,
+            )) {
+                val result =
+                    executeMultiRootAcquisition(
+                        roots = roots,
+                        requestId = "multi-$code",
+                        activeLeases = activeLeases,
+                        onRevoked = {},
+                        acquireOne = { idx, _, _, childId, _ ->
+                            if (idx == 0) {
+                                PhoneFileExecutionLease(
+                                    allowed = true,
+                                    autonomous = false,
+                                    requestId = childId,
+                                    handle = null,
+                                    coordinator = null,
+                                    onFinish = { activeLeases.remove(childId) },
+                                ).also { activeLeases[childId] = it }
+                            } else {
+                                PhoneFileExecutionLease(
+                                    allowed = false,
+                                    autonomous = false,
+                                    requestId = childId,
+                                    handle = null,
+                                    coordinator = null,
+                                    denialCode = code,
+                                    denialReason = reason,
+                                )
+                            }
+                        },
+                        deniedFallback = {
+                            PhoneFileExecutionLease(
+                                allowed = false,
+                                autonomous = false,
+                                requestId = "multi-$code",
+                                handle = null,
+                                coordinator = null,
+                                denialCode = PHONE_OUTCOME_INVALID_CODE,
+                                denialReason = PHONE_OUTCOME_INVALID_REASON,
+                            )
+                        },
+                    )
+                assertFalse(result.allowed)
+                assertEquals(code, result.denialCode)
+                assertEquals(reason, result.denialReason)
+                assertTrue(activeLeases.isEmpty())
             }
         }
 }
