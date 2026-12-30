@@ -8,15 +8,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
-private inline fun <T> cancellableRunCatching(block: () -> T): Result<T> =
-    try {
-        Result.success(block())
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (err: Throwable) {
-        Result.failure(err)
-    }
-
 /**
  * Identity scope that owns a live voice handshake and any Nous-credits `release_id`.
  * Release requests MUST NEVER cross server origin, account, auth generation, or profile boundaries.
