@@ -449,16 +449,19 @@ class GuideVisualTest {
 
     @Test
     fun computeOcrInputSizeDownscalesLargeFramesAndPreservesSmallOnes() {
-        assertEquals(576 to 1280, computeOcrInputSize(1080, 2400))
-        assertEquals(1280 to 576, computeOcrInputSize(2400, 1080))
+        assertTrue(MAX_OCR_LONG_SIDE >= MAX_PHONE_VIEW_LONG_SIDE)
+        assertEquals(MAX_PHONE_VIEW_LONG_SIDE, MAX_OCR_LONG_SIDE)
+        assertEquals(655 to 1456, computeOcrInputSize(1080, 2400))
+        assertEquals(1456 to 655, computeOcrInputSize(2400, 1080))
         assertEquals(452 to 189, computeOcrInputSize(452, 189))
-        assertEquals(1280 to 720, computeOcrInputSize(1280, 720))
+        assertEquals(1456 to 720, computeOcrInputSize(1456, 720))
         assertEquals(0 to 100, computeOcrInputSize(0, 100))
         assertEquals(100 to 0, computeOcrInputSize(100, 0))
         assertEquals(-10 to 200, computeOcrInputSize(-10, 200))
         assertEquals(1080 to 2400, computeOcrInputSize(1080, 2400, maxLongSide = 0))
         assertEquals(1080 to 2400, computeOcrInputSize(1080, 2400, maxLongSide = -1))
-        assertEquals(1280 to 1, computeOcrInputSize(10000, 1))
+        assertEquals(1456 to 1, computeOcrInputSize(10000, 1))
+        assertEquals(576 to 1280, computeOcrInputSize(1080, 2400, maxLongSide = 1280))
     }
 
     @Test
@@ -468,7 +471,7 @@ class GuideVisualTest {
         for (reason in listOf("ocr_timeout", "ocr_client_error", "ocr_task_failed", "unsafe_visual_text")) {
             assertEquals(reason, VisualOcrOutcome.Failed(reason).reason)
         }
-        val pixels = PhonePixels(GuideVisualBox(0, 0, 1080, 2400), 576, 1280, "digest", listOf(sampleHit))
+        val pixels = PhonePixels(GuideVisualBox(0, 0, 1080, 2400), 655, 1456, "digest", listOf(sampleHit))
         val encoded = PhoneViewEncodeResult.Encoded(pixels, "cG5n")
         assertSame(pixels, encoded.pixels)
         assertEquals("cG5n", encoded.png)

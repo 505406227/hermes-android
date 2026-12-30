@@ -26,7 +26,7 @@ import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 internal const val CAPTURE_LOG_TAG = "ScreenGuideCapture"
-internal const val MAX_OCR_LONG_SIDE = 1280
+internal const val MAX_OCR_LONG_SIDE = MAX_PHONE_VIEW_LONG_SIDE
 
 internal sealed interface VisualOcrOutcome {
     data class Lines(
@@ -99,6 +99,7 @@ private fun releaseChineseRecognizer(
 private class OcrInput(
     source: Bitmap,
     private val hasVisibleEditable: Boolean = false,
+    private val maxLongSide: Int = MAX_OCR_LONG_SIDE,
 ) {
     val width = source.width
     val height = source.height
@@ -124,7 +125,7 @@ private class OcrInput(
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             for (rect in strips) canvas.drawBitmap(source, null, rect, paint)
         } else {
-            val (scaledW, scaledH) = computeOcrInputSize(width, height)
+            val (scaledW, scaledH) = computeOcrInputSize(width, height, maxLongSide)
             if (scaledW != width || scaledH != height) {
                 val scaled = Bitmap.createScaledBitmap(source, scaledW, scaledH, true)
                 bitmap =
@@ -180,7 +181,8 @@ private class OcrInput(
  */
 internal suspend fun Bitmap.readVisualLinesDetailed(
     hasVisibleEditable: Boolean = false,
-    timeoutMs: Long = 20_000L,
+    timeoutMs: Long = 28_000L,
+    maxLongSide: Int = MAX_OCR_LONG_SIDE,
 ): VisualOcrOutcome {
     val startMs = SystemClock.uptimeMillis()
     val origW = width
@@ -190,7 +192,7 @@ internal suspend fun Bitmap.readVisualLinesDetailed(
     val outcome =
         withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.Default) {
-                val batch = OcrInput(this@readVisualLinesDetailed, hasVisibleEditable)
+                val batch = OcrInput(this@readVisualLinesDetailed, hasVisibleEditable, maxLongSide)
                 val input = batch.bitmap
                 inputW.set(input.width)
                 inputH.set(input.height)

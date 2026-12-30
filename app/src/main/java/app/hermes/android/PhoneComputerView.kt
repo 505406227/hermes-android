@@ -17,6 +17,8 @@ import java.util.UUID
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal const val MAX_PHONE_VIEW_LONG_SIDE = 1456
+
 internal fun PhoneElement.box(): GuideVisualBox? {
     val values = bounds.split(' ').map { it.toIntOrNull() ?: return null }
     if (values.size != 4) return null
@@ -276,7 +278,7 @@ internal suspend fun Bitmap.encodePhoneViewDetailed(
     }
     val elementDigests = boxDigests(requestedBoxes)
     return withContext(Dispatchers.Default) {
-        var scale = min(1f, 1456f / maxOf(width, height))
+        var scale = min(1f, MAX_PHONE_VIEW_LONG_SIDE.toFloat() / maxOf(width, height))
         if (!encodePng) {
             val w = (width * scale).roundToInt().coerceAtLeast(1)
             val h = (height * scale).roundToInt().coerceAtLeast(1)
