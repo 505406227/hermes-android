@@ -205,7 +205,7 @@ internal fun Context.stopMobileProfile(
             runCatching {
                 val reg = MobileRegistration(this, account.storage, profile, false)
                 val deviceId = reg.activeDeviceId ?: return@runCatching
-                MobileGrantStore.forContext(this).bumpSessionEpoch(
+                val subject =
                     MobileGrantSubject(
                         serverOrigin =
                             account.api.origin
@@ -214,8 +214,9 @@ internal fun Context.stopMobileProfile(
                         accountIdentity = account.storage.identity,
                         deviceId = deviceId,
                         botProfile = profile,
-                    ),
-                )
+                    )
+                MobileGrantStore.forContext(this).bumpSessionEpoch(subject)
+                MobileConnectorBackgroundRegistry.invalidateStartIntents(subject)
             }
         }
     }

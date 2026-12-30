@@ -71,6 +71,86 @@ internal const val EXTRA_START_BOT_PROFILE = "start_bot_profile"
 internal const val EXTRA_START_SEQUENCE = "start_sequence"
 internal const val EXTRA_START_SESSION_EPOCH = "start_session_epoch"
 
+internal fun resolveConnectorBgStartIntentSubject(
+    intentOrigin: String?,
+    intentAccountIdentity: String?,
+    intentDeviceId: String?,
+    intentBotProfile: String?,
+): MobileGrantSubject? {
+    if (intentOrigin.isNullOrBlank() ||
+        intentAccountIdentity.isNullOrBlank() ||
+        intentDeviceId.isNullOrBlank() ||
+        intentBotProfile.isNullOrBlank()
+    ) {
+        return null
+    }
+    return runCatching {
+        MobileGrantSubject(
+            serverOrigin = intentOrigin.trim().removeSuffix("/"),
+            accountIdentity = intentAccountIdentity,
+            deviceId = intentDeviceId,
+            botProfile = intentBotProfile,
+        )
+    }.getOrNull()
+}
+
+internal fun invalidateConnectorBgStartIfRejected(
+    intentOrigin: String?,
+    intentAccountIdentity: String?,
+    intentDeviceId: String?,
+    intentBotProfile: String?,
+    intentStartSequence: Long,
+    bindingSubject: MobileGrantSubject?,
+) {
+    if (intentStartSequence <= 0L) return
+    val target =
+        resolveConnectorBgStartIntentSubject(
+            intentOrigin = intentOrigin,
+            intentAccountIdentity = intentAccountIdentity,
+            intentDeviceId = intentDeviceId,
+            intentBotProfile = intentBotProfile,
+        )
+            ?: bindingSubject
+            ?: return
+    MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(target, intentStartSequence)
+}
+
+internal fun dispatchConnectorBgStartIntent(
+    subject: MobileGrantSubject,
+    resetEpoch: Long,
+    startAction: (seq: Long) -> Unit,
+): Boolean {
+    val seq = MobileConnectorBackgroundRegistry.beginStartIntent(subject)
+    return try {
+        startAction(seq)
+        true
+    } catch (_: ForegroundServiceStartNotAllowedException) {
+        MobileConnectorBackgroundRegistry.markFgsUnavailable(
+            reason = ConnectorFgsUnavailableReason.SYSTEM_REFUSED,
+            expectedResetEpoch = resetEpoch,
+        )
+        MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(subject, seq)
+        false
+    } catch (_: SecurityException) {
+        MobileConnectorBackgroundRegistry.markFgsUnavailable(
+            reason = ConnectorFgsUnavailableReason.SYSTEM_REFUSED,
+            expectedResetEpoch = resetEpoch,
+        )
+        MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(subject, seq)
+        false
+    } catch (_: IllegalStateException) {
+        MobileConnectorBackgroundRegistry.markFgsUnavailable(
+            reason = ConnectorFgsUnavailableReason.SYSTEM_REFUSED,
+            expectedResetEpoch = resetEpoch,
+        )
+        MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(subject, seq)
+        false
+    } catch (error: Exception) {
+        MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(subject, seq)
+        throw error
+    }
+}
+
 internal fun shouldApplyConnectorBgStart(
     intentOrigin: String?,
     intentAccountIdentity: String?,
@@ -1767,6 +1847,11 @@ internal fun handleLegacyShortServiceTimeout(
     }
 }
 
+internal class ConnectorBindingMetadataSaveException(
+    message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
 /**
  * Process-local + cold-start resilient registry decoupling [MobileConnectorBackgroundService]
  * and [MobileConnectorWakeHandler] from `MainActivity.kt`.
@@ -1777,16 +1862,23 @@ internal object MobileConnectorBackgroundRegistry {
     private val persistedStoreRef = AtomicReference<ConnectorBindingMetadataStore?>(null)
     private val activeRuntimeSubjectFlow = MutableStateFlow<MobileGrantSubject?>(null)
     val activeRuntimeSubject: StateFlow<MobileGrantSubject?> = activeRuntimeSubjectFlow.asStateFlow()
+    private val pendingStartSubjectFlow = MutableStateFlow<MobileGrantSubject?>(null)
+    val pendingStartSubject: StateFlow<MobileGrantSubject?> = pendingStartSubjectFlow.asStateFlow()
 
     private fun publishRuntimeSubject() {
         val active = runtimeRef.get()
         val current = bindingRef.get()
-        activeRuntimeSubjectFlow.value =
+        val runningSubject =
             if (active != null && active.isRunning && current != null && active.isBoundTo(current)) {
                 current.subject
             } else {
                 null
             }
+        activeRuntimeSubjectFlow.value = runningSubject
+        val pending = pendingStartSubjectFlow.value
+        if (runningSubject != null && pending != null && pending.matches(runningSubject)) {
+            pendingStartSubjectFlow.value = null
+        }
     }
 
     @Synchronized
@@ -1803,8 +1895,14 @@ internal object MobileConnectorBackgroundRegistry {
         check(binding.current) { "原 Bot 的本机授权已停用" }
         val persistedStore = metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext)
         if (persistedStore != null) {
-            check(persistedStore.save(ConnectorPersistedBindingMeta.fromSubject(binding.subject, binding.deviceId))) {
-                "未能保存后台连接，请检查本机存储"
+            val saved =
+                try {
+                    persistedStore.save(ConnectorPersistedBindingMeta.fromSubject(binding.subject, binding.deviceId))
+                } catch (error: Exception) {
+                    throw ConnectorBindingMetadataSaveException("未能保存后台连接，请检查本机存储", error)
+                }
+            if (!saved) {
+                throw ConnectorBindingMetadataSaveException("未能保存后台连接，请检查本机存储")
             }
             persistedStoreRef.set(persistedStore)
         }
@@ -1891,33 +1989,41 @@ internal object MobileConnectorBackgroundRegistry {
         clearPersisted: Boolean = true,
         coordinator: MobileExecutionCoordinator? = null,
         nowWallMs: Long = System.currentTimeMillis(),
+        onBindingCleared: () -> Unit = {},
     ) {
         val current = bindingRef.get()
-        if (subject == null || current?.subject?.matches(subject) == true) {
-            current?.let { it.store.bumpSessionEpoch(it.subject) }
-            bindingRef.set(null)
-            runtimeRef.getAndSet(null)?.close()
-        }
-        invalidateStartIntents(subject)
-        val cleared = clearForegroundHandoff(subject)
-        if (cleared.isNotEmpty()) {
-            cleared.groupBy { it.subject }.forEach { (entrySubject, entries) ->
-                val fenceCoordinator =
-                    current?.takeIf { it.subject.matches(entrySubject) }?.coordinator
-                        ?: coordinator?.takeIf { subject == null || subject.matches(entrySubject) }
-                        ?: context?.let { MobileExecutionCoordinator(MobileGrantStore.forContext(it)) }
-                fenceCoordinator?.recordRevokedFence(entrySubject, entries.map { it.request.id }, nowWallMs)
+        try {
+            if (subject == null || current?.subject?.matches(subject) == true) {
+                current?.let { it.store.bumpSessionEpoch(it.subject) }
+                bindingRef.set(null)
+                val oldRuntime = runtimeRef.getAndSet(null)
+                if (current != null) {
+                    onBindingCleared()
+                }
+                oldRuntime?.close()
             }
-        }
-        if (clearPersisted) {
-            val persistedStore =
-                metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext) ?: persistedStoreRef.get()
-            persistedStore?.clear(subject)
-            if (subject == null && persistedStore === persistedStoreRef.get()) {
-                persistedStoreRef.set(null)
+            invalidateStartIntents(subject)
+            val cleared = clearForegroundHandoff(subject)
+            if (cleared.isNotEmpty()) {
+                cleared.groupBy { it.subject }.forEach { (entrySubject, entries) ->
+                    val fenceCoordinator =
+                        current?.takeIf { it.subject.matches(entrySubject) }?.coordinator
+                            ?: coordinator?.takeIf { subject == null || subject.matches(entrySubject) }
+                            ?: context?.let { MobileExecutionCoordinator(MobileGrantStore.forContext(it)) }
+                    fenceCoordinator?.recordRevokedFence(entrySubject, entries.map { it.request.id }, nowWallMs)
+                }
             }
+            if (clearPersisted) {
+                val persistedStore =
+                    metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext) ?: persistedStoreRef.get()
+                persistedStore?.clear(subject)
+                if (subject == null && persistedStore === persistedStoreRef.get()) {
+                    persistedStoreRef.set(null)
+                }
+            }
+        } finally {
+            publishRuntimeSubject()
         }
-        publishRuntimeSubject()
     }
 
     @Synchronized
@@ -2439,6 +2545,7 @@ internal object MobileConnectorBackgroundRegistry {
     fun beginStartIntent(subject: MobileGrantSubject): Long {
         val seq = startSequence.incrementAndGet()
         latestStartTarget.set(seq to subject)
+        pendingStartSubjectFlow.value = subject
         return seq
     }
 
@@ -2451,6 +2558,10 @@ internal object MobileConnectorBackgroundRegistry {
         startSequence.incrementAndGet()
         if (subject == null || latest?.second?.matches(subject) == true) {
             latestStartTarget.set(null)
+        }
+        val pending = pendingStartSubjectFlow.value
+        if (subject == null || pending?.matches(subject) == true) {
+            pendingStartSubjectFlow.value = null
         }
     }
 
@@ -2466,6 +2577,10 @@ internal object MobileConnectorBackgroundRegistry {
         startSequence.incrementAndGet()
         if (latest != null && latest.second.matches(subject)) {
             latestStartTarget.set(null)
+        }
+        val pending = pendingStartSubjectFlow.value
+        if (pending != null && pending.matches(subject)) {
+            pendingStartSubjectFlow.value = null
         }
     }
 
@@ -2704,6 +2819,14 @@ class MobileConnectorBackgroundService : Service() {
             // startIfEligible is the primary gate blocking startForegroundService while unavailable.
             // If a late or direct startForegroundService intent still arrives here, do NOT attempt
             // an unavailable dataSync promotion; log safely, hand off to fallback, and stop.
+            invalidateConnectorBgStartIfRejected(
+                intentOrigin = startOrigin,
+                intentAccountIdentity = startAccount,
+                intentDeviceId = startDevice,
+                intentBotProfile = startProfile,
+                intentStartSequence = startSeq,
+                bindingSubject = binding?.subject,
+            )
             Log.w(
                 CONNECTOR_BG_LOG_TAG,
                 "dataSync FGS unavailable; skipping foreground promotion " +
@@ -2731,6 +2854,14 @@ class MobileConnectorBackgroundService : Service() {
                 latestStartSequence = latestSeq,
             )
         if (!startAllowed || binding == null) {
+            invalidateConnectorBgStartIfRejected(
+                intentOrigin = startOrigin,
+                intentAccountIdentity = startAccount,
+                intentDeviceId = startDevice,
+                intentBotProfile = startProfile,
+                intentStartSequence = startSeq,
+                bindingSubject = binding?.subject,
+            )
             val hasRunning = synchronized(serviceLock) { runtime != null }
             if (!hasRunning) {
                 shutdownSelf(startedAsForeground)
@@ -2748,6 +2879,7 @@ class MobileConnectorBackgroundService : Service() {
                 writableCalendarIds = binding.writableCalendarIds(),
             )
         if (!eligibility.canRunNow) {
+            MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, startSeq.takeIf { it > 0L })
             shutdownSelf(startedAsForeground)
             return START_NOT_STICKY
         }
@@ -2759,6 +2891,7 @@ class MobileConnectorBackgroundService : Service() {
         val (existing, existingGen, existingToken) = existingInfo
         if (existing != null && existing.isRunning && existing.isBoundTo(binding)) {
             if (!promoteForeground(eligibility, binding.subject, existingGen, existingToken)) {
+                MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, startSeq.takeIf { it > 0L })
                 shutdownSelf(
                     startedAsForeground = false,
                     expectedRuntime = existing,
@@ -2773,6 +2906,7 @@ class MobileConnectorBackgroundService : Service() {
                     if (startSeq > 0L) activeStartSequence = startSeq
                 }
             }
+            MobileConnectorBackgroundRegistry.notifyRuntimeStateChanged()
             existing.nudgePoll()
             return START_NOT_STICKY
         }
@@ -2792,6 +2926,7 @@ class MobileConnectorBackgroundService : Service() {
                 old
             }
         if (!promoteForeground(eligibility, binding.subject, generation, stopToken)) {
+            MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, recordedSeq.takeIf { it > 0L })
             if (previous != null) {
                 previous.close()
                 MobileConnectorBackgroundRegistry.detachRuntimeIf(previous)
@@ -2844,6 +2979,7 @@ class MobileConnectorBackgroundService : Service() {
         if (created.start()) {
             MobileConnectorBackgroundRegistry.attachRuntime(created)
         } else {
+            MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, recordedSeq.takeIf { it > 0L })
             shutdownSelf(
                 startedAsForeground = false,
                 expectedRuntime = created,
@@ -3227,43 +3363,23 @@ class MobileConnectorBackgroundService : Service() {
                     writableCalendarIds = binding.writableCalendarIds(),
                 )
             if (!eligibility.canRunNow) return false
-            val seq = MobileConnectorBackgroundRegistry.beginStartIntent(binding.subject)
             val epoch = binding.sessionEpochProvider()
             val resetEpoch = MobileConnectorBackgroundRegistry.currentFgsResetEpoch()
-            val intent =
-                Intent(ACTION_CONNECTOR_BG_START)
-                    .setComponent(ComponentName(context, MobileConnectorBackgroundService::class.java))
-                    .putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
-                    .putExtra(EXTRA_START_ORIGIN, binding.subject.normalizedOrigin)
-                    .putExtra(EXTRA_START_ACCOUNT_IDENTITY, binding.subject.accountIdentity)
-                    .putExtra(EXTRA_START_DEVICE_ID, binding.subject.deviceId)
-                    .putExtra(EXTRA_START_BOT_PROFILE, binding.subject.botProfile)
-                    .putExtra(EXTRA_START_SEQUENCE, seq)
-                    .putExtra(EXTRA_START_SESSION_EPOCH, epoch)
-            return try {
+            return dispatchConnectorBgStartIntent(
+                subject = binding.subject,
+                resetEpoch = resetEpoch,
+            ) { seq ->
+                val intent =
+                    Intent(ACTION_CONNECTOR_BG_START)
+                        .setComponent(ComponentName(context, MobileConnectorBackgroundService::class.java))
+                        .putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+                        .putExtra(EXTRA_START_ORIGIN, binding.subject.normalizedOrigin)
+                        .putExtra(EXTRA_START_ACCOUNT_IDENTITY, binding.subject.accountIdentity)
+                        .putExtra(EXTRA_START_DEVICE_ID, binding.subject.deviceId)
+                        .putExtra(EXTRA_START_BOT_PROFILE, binding.subject.botProfile)
+                        .putExtra(EXTRA_START_SEQUENCE, seq)
+                        .putExtra(EXTRA_START_SESSION_EPOCH, epoch)
                 context.applicationContext.startForegroundService(intent)
-                true
-            } catch (_: ForegroundServiceStartNotAllowedException) {
-                MobileConnectorBackgroundRegistry.markFgsUnavailable(
-                    reason = ConnectorFgsUnavailableReason.SYSTEM_REFUSED,
-                    expectedResetEpoch = resetEpoch,
-                )
-                MobileConnectorBackgroundRegistry.invalidateStartIntents(binding.subject)
-                false
-            } catch (_: SecurityException) {
-                MobileConnectorBackgroundRegistry.markFgsUnavailable(
-                    reason = ConnectorFgsUnavailableReason.SYSTEM_REFUSED,
-                    expectedResetEpoch = resetEpoch,
-                )
-                MobileConnectorBackgroundRegistry.invalidateStartIntents(binding.subject)
-                false
-            } catch (_: IllegalStateException) {
-                MobileConnectorBackgroundRegistry.markFgsUnavailable(
-                    reason = ConnectorFgsUnavailableReason.SYSTEM_REFUSED,
-                    expectedResetEpoch = resetEpoch,
-                )
-                MobileConnectorBackgroundRegistry.invalidateStartIntents(binding.subject)
-                false
             }
         }
 

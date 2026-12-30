@@ -119,8 +119,10 @@ internal data class BackgroundSwitchResult(
     val outcome: BackgroundSlotOutcome,
     val previousHolderProfile: String? = null,
     val attached: Boolean = false,
-    val started: Boolean = false,
+    val startRequested: Boolean = false,
     val stoppedPrevious: Boolean = false,
+    val saveFailed: Boolean = false,
+    val failureReason: String? = null,
 )
 
 /**
@@ -135,11 +137,16 @@ internal fun switchBackgroundReceiverSlot(
     metadataStore: ConnectorBindingMetadataStore? = null,
     context: Context? = null,
     onStopService: () -> Unit = {},
+    onPreviousStopped: () -> Unit = {},
     startTarget: () -> Boolean,
     nowWallMs: Long = System.currentTimeMillis(),
 ): BackgroundSwitchResult {
     if (!targetBinding.current) {
-        return BackgroundSwitchResult(BackgroundSlotOutcome.START_REFUSED)
+        return BackgroundSwitchResult(
+            outcome = BackgroundSlotOutcome.START_REFUSED,
+            previousHolderProfile = expectedPreviousHolder?.botProfile,
+            failureReason = "目标 Bot 当前不可用",
+        )
     }
     val eligibility =
         evaluateConnectorBackgroundEligibility(
@@ -155,12 +162,20 @@ internal fun switchBackgroundReceiverSlot(
         return BackgroundSwitchResult(
             outcome = BackgroundSlotOutcome.START_REFUSED,
             previousHolderProfile = expectedPreviousHolder?.botProfile,
+            failureReason = "当前不满足后台接收条件",
         )
     }
     var stoppedPrevious = false
     var previousProfile: String? = expectedPreviousHolder?.botProfile
     val attached =
         synchronized(MobileConnectorBackgroundRegistry) {
+            if (!targetBinding.current) {
+                return BackgroundSwitchResult(
+                    outcome = BackgroundSlotOutcome.START_REFUSED,
+                    previousHolderProfile = expectedPreviousHolder?.botProfile,
+                    failureReason = "目标 Bot 当前不可用",
+                )
+            }
             val liveHolder =
                 MobileConnectorBackgroundRegistry.currentBinding()?.subject
                     ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value
@@ -175,23 +190,67 @@ internal fun switchBackgroundReceiverSlot(
                         )
                     }
                 }
+            previousProfile = holderToClear?.botProfile
             if (holderToClear != null) {
-                previousProfile = holderToClear.botProfile
-                MobileConnectorBackgroundRegistry.clearBinding(
-                    subject = holderToClear,
+                try {
+                    MobileConnectorBackgroundRegistry.clearBinding(
+                        subject = holderToClear,
+                        context = context,
+                        metadataStore = metadataStore,
+                        clearPersisted = false,
+                        nowWallMs = nowWallMs,
+                        onBindingCleared = {
+                            stoppedPrevious = true
+                            onPreviousStopped()
+                        },
+                    )
+                    if (!stoppedPrevious) {
+                        stoppedPrevious = true
+                        onPreviousStopped()
+                    }
+                } catch (error: Exception) {
+                    return BackgroundSwitchResult(
+                        outcome = BackgroundSlotOutcome.START_REFUSED,
+                        previousHolderProfile = previousProfile,
+                        attached = false,
+                        startRequested = false,
+                        stoppedPrevious = stoppedPrevious,
+                        failureReason = error.message?.takeIf(String::isNotBlank) ?: "停止原 Bot 后台绑定时出错",
+                    )
+                }
+                try {
+                    onStopService()
+                } catch (error: Exception) {
+                    return BackgroundSwitchResult(
+                        outcome = BackgroundSlotOutcome.START_REFUSED,
+                        previousHolderProfile = previousProfile,
+                        attached = false,
+                        startRequested = false,
+                        stoppedPrevious = true,
+                        failureReason = error.message?.takeIf(String::isNotBlank) ?: "停止原 Bot 后台服务时出错",
+                    )
+                }
+            }
+            try {
+                MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(
+                    binding = targetBinding,
                     context = context,
                     metadataStore = metadataStore,
-                    clearPersisted = false,
-                    nowWallMs = nowWallMs,
                 )
-                onStopService()
-                stoppedPrevious = true
+            } catch (error: Exception) {
+                val holderNow =
+                    MobileConnectorBackgroundRegistry.currentBinding()?.subject?.botProfile
+                        ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value?.botProfile
+                return BackgroundSwitchResult(
+                    outcome = BackgroundSlotOutcome.START_REFUSED,
+                    previousHolderProfile = if (stoppedPrevious) previousProfile else (holderNow ?: previousProfile),
+                    attached = false,
+                    startRequested = false,
+                    stoppedPrevious = stoppedPrevious,
+                    saveFailed = error is ConnectorBindingMetadataSaveException,
+                    failureReason = error.message?.takeIf(String::isNotBlank) ?: "接入本 Bot 后台绑定失败",
+                )
             }
-            MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(
-                binding = targetBinding,
-                context = context,
-                metadataStore = metadataStore,
-            )
         }
     if (!attached) {
         val holderNow =
@@ -199,17 +258,27 @@ internal fun switchBackgroundReceiverSlot(
                 ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value?.botProfile
         return BackgroundSwitchResult(
             outcome = BackgroundSlotOutcome.HELD_BY_OTHER_BOT,
-            previousHolderProfile = holderNow,
+            previousHolderProfile = holderNow ?: previousProfile,
+            attached = false,
+            startRequested = false,
             stoppedPrevious = stoppedPrevious,
         )
     }
-    val started = runCatching(startTarget).getOrDefault(false)
+    var startFailureReason: String? = null
+    val startRequested =
+        try {
+            startTarget()
+        } catch (error: Exception) {
+            startFailureReason = error.message?.takeIf(String::isNotBlank) ?: "发起后台启动请求时出错"
+            false
+        }
     return BackgroundSwitchResult(
-        outcome = if (started) BackgroundSlotOutcome.ACQUIRED else BackgroundSlotOutcome.START_REFUSED,
+        outcome = if (startRequested) BackgroundSlotOutcome.ACQUIRED else BackgroundSlotOutcome.START_REFUSED,
         previousHolderProfile = previousProfile,
         attached = true,
-        started = started,
+        startRequested = startRequested,
         stoppedPrevious = stoppedPrevious,
+        failureReason = startFailureReason,
     )
 }
 
@@ -258,6 +327,10 @@ internal class MobileSharingSession(
     var lastBackgroundSlotOutcome: BackgroundSlotOutcome = BackgroundSlotOutcome.NOT_APPLICABLE
         private set
     var lastBackgroundSlotHolderProfile: String? = null
+        private set
+    var lastBackgroundSwitchResult: BackgroundSwitchResult? = null
+        private set
+    var lastBackgroundSwitchStoppedPrevious: Boolean = false
         private set
 
     init {
@@ -1311,6 +1384,8 @@ internal class MobileSharingSession(
      */
     suspend fun switchBackgroundToCurrentBot(expectedPreviousHolder: MobileGrantSubject?): BackgroundSwitchResult {
         var switchResult = BackgroundSwitchResult(BackgroundSlotOutcome.START_REFUSED)
+        lastBackgroundSwitchResult = null
+        lastBackgroundSwitchStoppedPrevious = false
         receiver.use {
             require(!listening)
             val enrollment = MobileRegistration(context, account.storage, profile, false, originalProfile)
@@ -1398,9 +1473,12 @@ internal class MobileSharingSession(
                     screenUnlocked = phone.unlocked(),
                     context = context,
                     onStopService = { MobileConnectorBackgroundService.stop(context) },
+                    onPreviousStopped = { lastBackgroundSwitchStoppedPrevious = true },
                     startTarget = { MobileConnectorBackgroundService.startIfEligible(context, subject) },
                     nowWallMs = clockWallMs(),
                 )
+            lastBackgroundSwitchResult = switchResult
+            lastBackgroundSwitchStoppedPrevious = switchResult.stoppedPrevious
             lastBackgroundSlotOutcome = switchResult.outcome
             lastBackgroundSlotHolderProfile =
                 when (switchResult.outcome) {
