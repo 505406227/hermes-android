@@ -956,6 +956,8 @@ internal class ScreenGuideSession(
                 var currentFrame = frame
                 var fallbackOutcome: JSONObject? = null
                 val triedTargets = mutableSetOf<Pair<String, String>>()
+
+                fun withPriorSteps(res: JSONObject): JSONObject = if (fallbackOutcome != null) res.put("steps_executed", 1) else res
                 for (candIdx in defaultCandidates.indices) {
                     val originalCand = defaultCandidates[candIdx]
                     val stepFrame = currentFrame
@@ -978,13 +980,13 @@ internal class ScreenGuideSession(
                             if ((matched.path to matched.bounds) in triedTargets) continue
                             matched
                         }
-                    if (paused) return pausedError()
+                    if (paused) return withPriorSteps(pausedError())
                     if (!live() || !service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)) {
-                        return pausedOr(::restricted)
+                        return withPriorSteps(pausedOr(::restricted))
                     }
                     triedTargets.add(stepTarget.path to stepTarget.bounds)
                     val firstRes = submit(stepFrame, stepTarget, step, null)
-                    if (firstRes.optBoolean("isError", false)) return firstRes
+                    if (firstRes.optBoolean("isError", false)) return withPriorSteps(firstRes)
                     val hasMoreCandidates = candIdx < defaultCandidates.lastIndex
                     if (!hasMoreCandidates && amount == 1) {
                         return accepted().put("steps_executed", 1)
@@ -1075,12 +1077,15 @@ internal class ScreenGuideSession(
                                     ?: stepTarget.box()
                             val didProgress = didAxScrollProgress(stepFrame, nextFrame, stepTarget.box(), nextBox)
                             val reachedEdge = accepted().put("steps_executed", 1).put("reached_edge", true)
-                            if (hasMoreCandidates && !didProgress) {
-                                currentFrame = nextFrame
-                                if (fallbackOutcome == null || !fallbackOutcome.optBoolean("no_progress_observed")) {
-                                    fallbackOutcome = reachedEdge
+                            if (!didProgress) {
+                                if (hasMoreCandidates) {
+                                    currentFrame = nextFrame
+                                    if (fallbackOutcome == null || !fallbackOutcome.optBoolean("no_progress_observed")) {
+                                        fallbackOutcome = reachedEdge
+                                    }
+                                    continue
                                 }
-                                continue
+                                return fallbackOutcome?.takeIf { it.optBoolean("no_progress_observed") } ?: reachedEdge
                             }
                             return reachedEdge
                         }
