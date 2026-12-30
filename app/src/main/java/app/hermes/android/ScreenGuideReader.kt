@@ -27,6 +27,29 @@ internal fun GuideGrant.allowsStep(
             -> true
         }
 
+internal fun resolveScrollSteps(
+    actions: Set<Int>,
+    scrollDownId: Int,
+    scrollUpId: Int,
+    scrollLeftId: Int,
+    scrollRightId: Int,
+    scrollForwardId: Int = Node.ACTION_SCROLL_FORWARD,
+    scrollBackwardId: Int = Node.ACTION_SCROLL_BACKWARD,
+): Set<PhoneStep> =
+    buildSet {
+        val hasVerticalDirectional = scrollDownId in actions || scrollUpId in actions
+        val hasHorizontalDirectional = scrollLeftId in actions || scrollRightId in actions
+        val hasDirectional = hasVerticalDirectional || hasHorizontalDirectional
+        if (scrollDownId in actions || (!hasDirectional && scrollForwardId in actions)) {
+            add(PhoneStep.Forward)
+        }
+        if (scrollUpId in actions || (!hasDirectional && scrollBackwardId in actions)) {
+            add(PhoneStep.Backward)
+        }
+        if (scrollLeftId in actions) add(PhoneStep.ScrollLeft)
+        if (scrollRightId in actions) add(PhoneStep.ScrollRight)
+    }
+
 internal enum class PhoneSubmission { Accepted, Stale, Unconfirmed, NeedsReverify }
 
 private val whitespaceRunRegex = Regex("""\s+""")
@@ -703,14 +726,15 @@ internal class ScreenGuideReader(
                                     if (allowedClick && Node.ACTION_LONG_CLICK in actions) add(PhoneStep.LongClick)
                                 }
                                 PhoneRole.Scroll -> {
-                                    if (Node.ACTION_SCROLL_FORWARD in actions || AccessibilityAction.ACTION_SCROLL_DOWN.id in actions) {
-                                        add(PhoneStep.Forward)
-                                    }
-                                    if (Node.ACTION_SCROLL_BACKWARD in actions || AccessibilityAction.ACTION_SCROLL_UP.id in actions) {
-                                        add(PhoneStep.Backward)
-                                    }
-                                    if (AccessibilityAction.ACTION_SCROLL_LEFT.id in actions) add(PhoneStep.ScrollLeft)
-                                    if (AccessibilityAction.ACTION_SCROLL_RIGHT.id in actions) add(PhoneStep.ScrollRight)
+                                    addAll(
+                                        resolveScrollSteps(
+                                            actions = actions,
+                                            scrollDownId = AccessibilityAction.ACTION_SCROLL_DOWN.id,
+                                            scrollUpId = AccessibilityAction.ACTION_SCROLL_UP.id,
+                                            scrollLeftId = AccessibilityAction.ACTION_SCROLL_LEFT.id,
+                                            scrollRightId = AccessibilityAction.ACTION_SCROLL_RIGHT.id,
+                                        ),
+                                    )
                                 }
                                 PhoneRole.Editor -> {
                                     if (!canFill || node.hasSensitiveEditableLabel()) return@buildSet

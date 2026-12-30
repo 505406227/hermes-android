@@ -97,6 +97,32 @@ internal fun didAxScrollProgress(
     }
 }
 
+internal fun rankDefaultScrollTargets(
+    elements: List<PhoneElement>,
+    step: PhoneStep,
+): List<PhoneElement> {
+    val candidates = elements.filter { step in it.steps }
+    if (candidates.size <= 1) return candidates
+    val isVertical = step == PhoneStep.Forward || step == PhoneStep.Backward
+
+    fun span(element: PhoneElement): Long {
+        val box = element.box() ?: return 0L
+        return (if (isVertical) box.height else box.width).coerceAtLeast(0).toLong()
+    }
+    val maxSpan = candidates.maxOf(::span)
+    if (maxSpan <= 0L) return candidates
+    val substantial = ArrayList<PhoneElement>(candidates.size)
+    val smaller = ArrayList<PhoneElement>(candidates.size)
+    for (candidate in candidates) {
+        if (span(candidate) * 100L >= maxSpan * 35L) {
+            substantial.add(candidate)
+        } else {
+            smaller.add(candidate)
+        }
+    }
+    return substantial + smaller
+}
+
 internal fun resolvePreReadMode(callMode: String): String = callMode
 
 internal fun shouldCaptureVisualSafetyPixels(
@@ -551,22 +577,36 @@ internal class ScreenGuideSession(
         mode: String = call.mode,
     ): JSONObject {
         views.remove(owner)
-        val count =
+        val maxElements = (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 250).toInt()
+        var activeFrame = frame
+        var activeCount =
             if (mode == "vision") {
                 0
             } else {
-                minOf(
-                    frame.elements.size,
-                    (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 250).toInt(),
-                )
+                minOf(activeFrame.elements.size, maxElements)
             }
         val includeWireScreenshot = shouldIncludeWireScreenshot(mode, call.args.opt("include_screenshot"))
         val needSafetyPixels = shouldCaptureVisualSafetyPixels(mode, canCapture)
+        if (mode == "ax" && !needSafetyPixels && activeCount == 0) {
+            for (attempt in 0 until 5) {
+                delay(300L)
+                if (paused) return pausedError()
+                if (!live()) return stale()
+                val refreshed = reader.read() ?: return pausedOr(::stale)
+                if (!refreshed.sameWindow(activeFrame)) return stale()
+                val refreshedCount = minOf(refreshed.elements.size, maxElements)
+                if (refreshedCount > 0) {
+                    activeFrame = refreshed
+                    activeCount = refreshedCount
+                    break
+                }
+            }
+        }
         val captureResult =
             if (needSafetyPixels) {
                 capturePixels(
-                    frame,
-                    if (includeWireScreenshot || mode == "som") count else 0,
+                    activeFrame,
+                    if (includeWireScreenshot || mode == "som") activeCount else 0,
                     mark = includeWireScreenshot && mode == "som",
                     allowSamePackageTooltip = true,
                     encodePng = includeWireScreenshot,
@@ -583,16 +623,31 @@ internal class ScreenGuideSession(
         }
         val captured = captureResult as? PixelCapture.Captured
         val latest = reader.read()
-        if (!live() || latest == null || !latest.sameWindow(frame)) return stale()
-        if (captured == null && count == 0) {
+        if (!live() || latest == null || !latest.sameWindow(activeFrame)) return stale()
+        if (captured == null && activeCount == 0) {
+            if (mode == "ax") {
+                Log.w(CAPTURE_LOG_TAG, "capture_empty_ax_tree elapsedMs=0 size=0x0")
+                return computerFailure(
+                    "view_not_ready",
+                    "Screen content is still loading or exposes no readable elements yet. " +
+                        "Wait briefly and retry, or capture with mode=\"som\".",
+                )
+            }
             Log.w(CAPTURE_LOG_TAG, "capture_restricted reason=no_pixels_and_zero_count elapsedMs=0 size=0x0")
             return restricted()
         }
-        val view = PhoneComputerView(frame, pid(frame.packageName), pixels = captured?.pixels, count = count, mode = mode)
+        val view =
+            PhoneComputerView(
+                activeFrame,
+                pid(activeFrame.packageName),
+                pixels = captured?.pixels,
+                count = activeCount,
+                mode = mode,
+            )
         views.keys.removeAll { it.session == owner.session }
         if (views.size >= 8) views.remove(views.keys.first())
         views[owner] = view
-        return view.encode(title(frame.packageName), if (includeWireScreenshot) captured?.png else null, mode)
+        return view.encode(title(activeFrame.packageName), if (includeWireScreenshot) captured?.png else null, mode)
     }
 
     private suspend fun picture(
@@ -881,6 +936,142 @@ internal class ScreenGuideSession(
                 "right" -> PhoneStep.ScrollRight
                 else -> return restricted()
             }
+        if (item == null) {
+            val defaultCandidates = rankDefaultScrollTargets(frame.elements, step)
+            if (defaultCandidates.isNotEmpty()) {
+                var currentFrame = frame
+                var fallbackOutcome: JSONObject? = null
+                for (candIdx in defaultCandidates.indices) {
+                    val originalCand = defaultCandidates[candIdx]
+                    val stepFrame = currentFrame
+                    val stepTarget =
+                        if (candIdx == 0) {
+                            originalCand
+                        } else {
+                            val idx = locateTargetElementIndex(originalCand, stepFrame.elements) ?: continue
+                            val matched = stepFrame.elements[idx]
+                            val origBox = originalCand.box()
+                            val matchedBox = matched.box()
+                            if (matched.role != originalCand.role ||
+                                step !in matched.steps ||
+                                origBox == null ||
+                                matchedBox == null ||
+                                guideBoxIoU(origBox, matchedBox) < MIN_ELEMENT_IOU
+                            ) {
+                                continue
+                            }
+                            matched
+                        }
+                    if (paused) return pausedError()
+                    if (!live() || !service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)) {
+                        return pausedOr(::restricted)
+                    }
+                    val firstRes = submit(stepFrame, stepTarget, step, null)
+                    if (firstRes.optBoolean("isError", false)) return firstRes
+                    val hasMoreCandidates = candIdx < defaultCandidates.lastIndex
+                    if (!hasMoreCandidates && amount == 1) {
+                        return accepted().put("steps_executed", 1)
+                    }
+                    delay(160L)
+                    if (paused) return pausedError()
+                    val refreshed = reader.read()
+                    val permitted = service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)
+                    when (val next = decideNextScrollStep(stepFrame, stepTarget, step, refreshed, live(), permitted)) {
+                        is NextScrollDecision.Continue -> {
+                            val nextFrame = requireNotNull(refreshed)
+                            val nextBox = next.target.box() ?: stepTarget.box()
+                            val didProgress = didAxScrollProgress(stepFrame, nextFrame, stepTarget.box(), nextBox)
+                            if (!didProgress) {
+                                val noProgress = accepted().put("steps_executed", 1).put("no_progress_observed", true)
+                                if (hasMoreCandidates) {
+                                    currentFrame = nextFrame
+                                    fallbackOutcome = noProgress
+                                    continue
+                                }
+                                return noProgress
+                            }
+                            if (amount == 1) return accepted().put("steps_executed", 1)
+                            var executed = 1
+                            var prevFrame = nextFrame
+                            var prevBox = nextBox
+                            var pendingFrame: PhoneFrame? = nextFrame
+                            var pendingTarget: PhoneElement? = next.target
+
+                            fun failAx(res: JSONObject): JSONObject = res.put("steps_executed", executed)
+
+                            for (i in 1 until amount) {
+                                val iterFrame: PhoneFrame
+                                val iterTarget: PhoneElement
+                                if (pendingFrame != null && pendingTarget != null) {
+                                    iterFrame = pendingFrame
+                                    iterTarget = pendingTarget
+                                    pendingFrame = null
+                                    pendingTarget = null
+                                } else {
+                                    delay(160L)
+                                    if (paused) return failAx(pausedError())
+                                    val iterRefreshed = reader.read()
+                                    val iterPermitted =
+                                        service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)
+                                    when (
+                                        val iterNext =
+                                            decideNextScrollStep(
+                                                stepFrame,
+                                                stepTarget,
+                                                step,
+                                                iterRefreshed,
+                                                live(),
+                                                iterPermitted,
+                                            )
+                                    ) {
+                                        is NextScrollDecision.Continue -> {
+                                            val curFrame = requireNotNull(iterRefreshed)
+                                            val curBox = iterNext.target.box() ?: prevBox
+                                            if (!didAxScrollProgress(prevFrame, curFrame, prevBox, curBox)) {
+                                                return accepted()
+                                                    .put("steps_executed", executed)
+                                                    .put("no_progress_observed", true)
+                                            }
+                                            prevFrame = curFrame
+                                            prevBox = curBox
+                                            iterFrame = curFrame
+                                            iterTarget = iterNext.target
+                                        }
+                                        NextScrollDecision.ReachedEdge -> {
+                                            return accepted().put("steps_executed", executed).put("reached_edge", true)
+                                        }
+                                        NextScrollDecision.Stale -> return failAx(pausedOr(::stale))
+                                        NextScrollDecision.Restricted -> return failAx(pausedOr(::restricted))
+                                    }
+                                }
+                                val res = submit(iterFrame, iterTarget, step, null)
+                                if (res.optBoolean("isError", false)) return failAx(res)
+                                executed++
+                            }
+                            return accepted().put("steps_executed", executed)
+                        }
+                        NextScrollDecision.ReachedEdge -> {
+                            val nextFrame = requireNotNull(refreshed)
+                            val nextBox =
+                                locateTargetElementIndex(stepTarget, nextFrame.elements)
+                                    ?.let { nextFrame.elements[it].box() }
+                                    ?: stepTarget.box()
+                            val didProgress = didAxScrollProgress(stepFrame, nextFrame, stepTarget.box(), nextBox)
+                            val reachedEdge = accepted().put("steps_executed", 1).put("reached_edge", true)
+                            if (hasMoreCandidates && !didProgress) {
+                                currentFrame = nextFrame
+                                fallbackOutcome = reachedEdge
+                                continue
+                            }
+                            return reachedEdge
+                        }
+                        NextScrollDecision.Stale -> return pausedOr(::stale)
+                        NextScrollDecision.Restricted -> return pausedOr(::restricted)
+                    }
+                }
+                if (fallbackOutcome != null) return fallbackOutcome
+            }
+        }
         val axTarget =
             if (item != null) {
                 val liveIdx = locateTargetElementIndex(item, frame.elements) ?: return stale()
@@ -896,7 +1087,7 @@ internal class ScreenGuideSession(
                 }
                 matched
             } else {
-                frame.elements.firstOrNull { step in it.steps }
+                null
             }
         if (axTarget != null) {
             var executed = 0

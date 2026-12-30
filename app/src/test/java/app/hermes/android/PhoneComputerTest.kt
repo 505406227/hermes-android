@@ -2143,4 +2143,98 @@ class PhoneComputerTest {
             assertFalse(strictExec.run(bringNoSession).getString("output").contains("isError"))
             assertEquals(listOf("list_windows", "bring_to_front"), strictSeen)
         }
+
+    @Test
+    fun resolveScrollStepsDistinguishesHorizontalDirectionalAndLegacyActions() {
+        val actionForward = 0x00001000
+        val actionBackward = 0x00002000
+        val actionUp = 0x01020038
+        val actionLeft = 0x01020039
+        val actionDown = 0x0102003a
+        val actionRight = 0x0102003b
+
+        fun resolve(vararg ids: Int): Set<PhoneStep> =
+            resolveScrollSteps(
+                actions = ids.toSet(),
+                scrollDownId = actionDown,
+                scrollUpId = actionUp,
+                scrollLeftId = actionLeft,
+                scrollRightId = actionRight,
+                scrollForwardId = actionForward,
+                scrollBackwardId = actionBackward,
+            )
+
+        assertEquals(setOf(PhoneStep.ScrollRight), resolve(actionForward, actionRight))
+        assertEquals(
+            setOf(PhoneStep.ScrollLeft, PhoneStep.ScrollRight),
+            resolve(actionForward, actionBackward, actionLeft, actionRight),
+        )
+        assertEquals(
+            setOf(PhoneStep.Forward, PhoneStep.Backward),
+            resolve(actionDown, actionUp, actionForward),
+        )
+        assertEquals(
+            setOf(PhoneStep.Forward, PhoneStep.Backward),
+            resolve(actionForward, actionBackward),
+        )
+        assertEquals(emptySet<PhoneStep>(), resolve())
+    }
+
+    @Test
+    fun rankDefaultScrollTargetsPrefersSubstantialContainersInOrderAndUsesAxisSpan() {
+        val innerList =
+            PhoneElement(
+                path = "0.1",
+                role = PhoneRole.Scroll,
+                label = "Inner",
+                bounds = "0 100 714 1271",
+                steps = setOf(PhoneStep.Forward, PhoneStep.Backward),
+            )
+        val outerList =
+            PhoneElement(
+                path = "0.2",
+                role = PhoneRole.Scroll,
+                label = "Outer",
+                bounds = "0 0 714 1456",
+                steps = setOf(PhoneStep.Forward, PhoneStep.Backward),
+            )
+        assertEquals(
+            listOf(innerList, outerList),
+            rankDefaultScrollTargets(listOf(innerList, outerList), PhoneStep.Forward),
+        )
+
+        val tinyStrip =
+            PhoneElement(
+                path = "0.0",
+                role = PhoneRole.Scroll,
+                label = "Strip",
+                bounds = "0 0 714 69",
+                steps = setOf(PhoneStep.Forward, PhoneStep.Backward),
+            )
+        assertEquals(
+            listOf(innerList, tinyStrip),
+            rankDefaultScrollTargets(listOf(tinyStrip, innerList), PhoneStep.Forward),
+        )
+
+        val narrowHorizontal =
+            PhoneElement(
+                path = "0.3",
+                role = PhoneRole.Scroll,
+                label = "Narrow",
+                bounds = "0 0 120 800",
+                steps = setOf(PhoneStep.ScrollRight),
+            )
+        val wideHorizontal =
+            PhoneElement(
+                path = "0.4",
+                role = PhoneRole.Scroll,
+                label = "Wide",
+                bounds = "0 0 700 200",
+                steps = setOf(PhoneStep.ScrollRight),
+            )
+        assertEquals(
+            listOf(wideHorizontal, narrowHorizontal),
+            rankDefaultScrollTargets(listOf(narrowHorizontal, wideHorizontal, innerList), PhoneStep.ScrollRight),
+        )
+    }
 }
