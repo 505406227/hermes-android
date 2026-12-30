@@ -3854,9 +3854,25 @@ private fun ParityMobileGrantsRoute(
         remember(api.origin, dashboardAccount, activeProfile, enrollmentRefreshTick, registrationRevision) {
             resolveEnrolledMobileGrantSubject(context, api, dashboardAccount, activeProfile)
         }
+    val localCalendarSubject =
+        remember(api.origin, api.phone, dashboardAccount, activeProfile, subject) {
+            if (subject == null && api.phone != null && dashboardAccount != null) {
+                localCalendarFallbackSubject(
+                    owner = dashboardAccount.storage.identity,
+                    profile = activeProfile,
+                    serverOrigin =
+                        api.origin
+                            .toString()
+                            .trimEnd('/'),
+                )
+            } else {
+                null
+            }
+        }
     var availableCalendars by remember(activeProfile) { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
     var availableFolderRoots by remember(dashboardAccount, activeProfile) { mutableStateOf<List<String>>(emptyList()) }
-    var policySyncJob by remember(subject) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var calendarMigrationError by remember(subject, activeProfile) { mutableStateOf<String?>(null) }
+    var policySyncJob by remember(subject, localCalendarSubject) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     suspend fun refreshLocalTargets() {
         availableCalendars =
@@ -3891,11 +3907,36 @@ private fun ParityMobileGrantsRoute(
     }
 
     LaunchedEffect(subject, dashboardAccount, activeProfile, enrollmentRefreshTick, showPairingPanel, resume) {
+        if (subject != null && api.phone != null) {
+            val migration =
+                withContext(Dispatchers.IO) {
+                    cancellableRunCatching {
+                        consolidateLocalCalendarGrantsIntoEnrolled(mobileGrantStore, mobileCoordinator, subject)
+                    }
+                }
+            val migrationErr = migration.exceptionOrNull()
+            if (migrationErr != null) {
+                calendarMigrationError = "旧的本机日历授权未能自动合并，请检查授权记录后再试。"
+            } else {
+                calendarMigrationError = null
+                if ((migration.getOrNull() ?: 0) > 0) {
+                    cancellableRunCatching { api.nativeGateway.updatePhoneAccess(activeProfile) }
+                }
+            }
+        } else {
+            calendarMigrationError = null
+        }
         refreshLocalTargets()
     }
 
     ProfileSettingsLayout("手机能力授权与执行账本", onBack) {
         if (subject != null) {
+            calendarMigrationError?.let { msg ->
+                SettingsNoticeCard(
+                    text = msg,
+                    tone = HermesBadgeTone.Warning,
+                )
+            }
             MobileGrantPolicyOverview(
                 subject = subject,
                 store = mobileGrantStore,
@@ -3905,12 +3946,16 @@ private fun ParityMobileGrantsRoute(
                 activeTaskId = activeTaskId,
                 activeSessionId = sessionId,
                 botDisplayName = activeProfileLabel,
+                localCalendarHandlerEnabled = api.phone != null,
                 onPolicyChanged = {
                     val account = dashboardAccount ?: return@MobileGrantPolicyOverview
                     policySyncJob?.cancel()
                     policySyncJob =
                         scope.launch {
                             refreshLocalTargets()
+                            cancellableRunCatching {
+                                api.nativeGateway.updatePhoneAccess(activeProfile)
+                            }
                             cancellableRunCatching {
                                 MobileSharingSession(
                                     context = context,
@@ -3941,6 +3986,26 @@ private fun ParityMobileGrantsRoute(
                 store = mobileGrantStore,
                 coordinator = mobileCoordinator,
             )
+            if (localCalendarSubject != null) {
+                LocalCalendarOnlyGrantsSection(
+                    subject = localCalendarSubject,
+                    store = mobileGrantStore,
+                    coordinator = mobileCoordinator,
+                    availableCalendars = availableCalendars,
+                    activeTaskId = activeTaskId,
+                    activeSessionId = sessionId,
+                    onPolicyChanged = {
+                        policySyncJob?.cancel()
+                        policySyncJob =
+                            scope.launch {
+                                refreshLocalTargets()
+                                cancellableRunCatching {
+                                    api.nativeGateway.updatePhoneAccess(activeProfile)
+                                }
+                            }
+                    },
+                )
+            }
             SettingsNoticeCard(
                 text = "当前 Bot（$activeProfileLabel）尚未完成手机配对。完成本机配对后，还可管理日历、提醒、通讯录、健康、定位等自主授权策略。",
                 tone = HermesBadgeTone.Warning,

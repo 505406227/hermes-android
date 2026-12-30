@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import app.hermes.android.gateway.IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE
+import app.hermes.android.gateway.LocalCalendarBridgeProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -111,6 +113,7 @@ internal class NativeGatewaySocket(
     private val reverseOwners = mutableMapOf<String, NativeGatewayConnection>()
     private val deliveredReverse = mutableMapOf<String, NativeGatewayConnection>()
     private val seenGroupBroadcasts = LinkedHashSet<String>()
+    private val seenRevokedCalendarRequests = LinkedHashSet<String>()
     private var attaching: Binding? = null
     private val interactive = mutableMapOf<String, InteractiveOwner>()
     private var desktopKey: String? = null
@@ -366,10 +369,11 @@ internal class NativeGatewaySocket(
                 if (!authority) return@withLock GuideRouteStatus.Unsupported
                 try {
                     val access = endpoint.access()
+                    val wantsDeviceBridge = access?.hasDeviceBridge == true
                     if (access != null &&
                         activePhoneAccess == access &&
                         bridge != null &&
-                        protocol?.let { it.supported && it.profiles && it.connections && it.allowlist } == true
+                        (!wantsDeviceBridge || protocol?.let { it.supported && it.profiles && it.connections && it.allowlist } == true)
                     ) {
                         return@withLock GuideRouteStatus.Ready
                     }
@@ -408,7 +412,7 @@ internal class NativeGatewaySocket(
                         }
                         return succeeded
                     }
-                    if (lastDeclaration != null && access != null && lastDeclaration != access.deviceId) {
+                    if (lastDeclaration != null && access != null && (!access.hasDeviceBridge || lastDeclaration != access.deviceId)) {
                         if (!clearDeclaration(null)) return@withLock GuideRouteStatus.Offline
                     }
                     var declaredInFlight = false
@@ -428,7 +432,12 @@ internal class NativeGatewaySocket(
                                             protocol = it
                                             deviceRequests = true
                                         }
-                                val status = contract.route()
+                                val status =
+                                    if (access?.hasDeviceBridge == false && access.hasCalendar) {
+                                        GuideRouteStatus.Ready
+                                    } else {
+                                        contract.route()
+                                    }
                                 if (status == GuideRouteStatus.Unsupported || status == GuideRouteStatus.UpgradeRequired) {
                                     pendingClear = true
                                     return@withTimeoutOrNull status
@@ -447,31 +456,35 @@ internal class NativeGatewaySocket(
                                     pendingClear = true
                                     return@withTimeoutOrNull GuideRouteStatus.Reselect
                                 }
-                                val descriptor = contract.describe(access, endpoint.profile)
-                                val result =
-                                    request(
-                                        null,
-                                        "client.capabilities",
-                                        JSONObject().put("server_requests", true).put("device", descriptor),
-                                        beforeSend = {
-                                            if (!access.profileAccess.current || !endpoint.selectedFast()) {
-                                                pendingClear = true
-                                                throw permissionDenied()
-                                            }
-                                            lastDeclaration = access.deviceId
-                                            lastDeclarationConnections = contract.connections
-                                            declaredInFlight = true
-                                        },
-                                    )
-                                if (isClosed) return@withTimeoutOrNull GuideRouteStatus.Offline
-                                val actual = PhoneProtocol.read(result)
-                                if (actual != contract) {
-                                    protocol = actual
-                                    lastDeclarationConnections = actual.connections
+                                if (access.hasDeviceBridge) {
+                                    val descriptor = contract.describe(access, endpoint.profile)
+                                    val result =
+                                        request(
+                                            null,
+                                            "client.capabilities",
+                                            JSONObject().put("server_requests", true).put("device", descriptor),
+                                            beforeSend = {
+                                                if (!access.profileAccess.current || !endpoint.selectedFast()) {
+                                                    pendingClear = true
+                                                    throw permissionDenied()
+                                                }
+                                                lastDeclaration = access.deviceId
+                                                lastDeclarationConnections = contract.connections
+                                                declaredInFlight = true
+                                            },
+                                        )
+                                    if (isClosed) return@withTimeoutOrNull GuideRouteStatus.Offline
+                                    val actual = PhoneProtocol.read(result)
+                                    if (actual != contract) {
+                                        protocol = actual
+                                        lastDeclarationConnections = actual.connections
+                                        pendingClear = true
+                                        pendingClearConnections = actual.connections
+                                        return@withTimeoutOrNull actual.route().takeIf { it != GuideRouteStatus.Ready }
+                                            ?: GuideRouteStatus.Offline
+                                    }
+                                } else if (lastDeclaration != null) {
                                     pendingClear = true
-                                    pendingClearConnections = actual.connections
-                                    return@withTimeoutOrNull actual.route().takeIf { it != GuideRouteStatus.Ready }
-                                        ?: GuideRouteStatus.Offline
                                 }
                                 if (endpoint.access() != access) {
                                     pendingClear = true
@@ -494,6 +507,13 @@ internal class NativeGatewaySocket(
                                             }
                                         },
                                         replyLock = lock,
+                                        sendCommittedCalendar = { response ->
+                                            synchronized(lock) {
+                                                if (!isClosed && endpoint.selectedFast()) {
+                                                    socket?.send(response.toString())
+                                                }
+                                            }
+                                        },
                                     )
                                 val stillValidBeforeLock = access.profileAccess.current && endpoint.access() == access
                                 val installed =
@@ -592,7 +612,7 @@ internal class NativeGatewaySocket(
 
     internal fun revokeAndWithdrawPhoneAccess() {
         revokePhoneAccess()
-        if (!isClosed && lastDeclaration != null) {
+        if (!isClosed && (lastDeclaration != null || deviceEndpoint?.access()?.hasCalendar == true)) {
             lifetime.launch {
                 val first = syncPhoneAccess()
                 if (first != GuideRouteStatus.Ready && !isClosed && lastDeclaration != null && deviceEndpoint?.access() == null) {
@@ -1309,6 +1329,45 @@ internal class NativeGatewaySocket(
                                     .put("error", JSONObject().put("code", 4403).put("message", "Phone access disabled"))
                                     .toString(),
                             )
+                        }
+                    }
+                    "plugin.request" -> {
+                        val requestId = extractJsonRpcRequestId(frame)
+                        val params = frame.optJSONObject("params")
+                        val isCalendar =
+                            params?.opt("plugin") == LocalCalendarBridgeProtocol.PLUGIN_ID &&
+                                params.opt("name") == LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME
+                        if (!isCalendar) {
+                            if (requestId != null && (method == null || !routeInteractive(frame))) {
+                                webSocket.send(buildJsonRpcNotShownErrorFrame(requestId, method = method).toString())
+                            }
+                            return
+                        }
+                        val link = bridge
+                        if (link != null && readyEvent != null && activePhoneAccess?.hasCalendar == true) {
+                            link.receivePluginRequest(frame)
+                        } else if (requestId != null) {
+                            if (deviceEndpoint?.hasCalendarSupport == true && readyEvent != null) {
+                                val reqId = deviceRequestId(frame) ?: return
+                                val sid = (params?.opt("session_id") as? String)?.takeIf { it.isNotBlank() }
+                                val validProfile = protocol?.acceptsCalendarRequest(profile, params?.opt("profile")) == true
+                                val fresh =
+                                    synchronized(lock) {
+                                        seenRevokedCalendarRequests.size < 32768 && seenRevokedCalendarRequests.add(reqId)
+                                    }
+                                if (sid == null || !fresh || !validProfile || executionScope(sid) == null) {
+                                    webSocket.send(buildJsonRpcErrorFrame(reqId, 4403, "Forbidden").toString())
+                                } else {
+                                    val authError =
+                                        JSONObject()
+                                            .put("error", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+                                            .put("code", "authorization_revoked")
+                                    val reply = JSONObject().put("ok", true).put("value", authError)
+                                    webSocket.send(buildJsonRpcResultFrame(reqId, reply).toString())
+                                }
+                            } else {
+                                webSocket.send(buildJsonRpcErrorFrame(requestId, -32601, "Method not found").toString())
+                            }
                         }
                     }
                     else -> {

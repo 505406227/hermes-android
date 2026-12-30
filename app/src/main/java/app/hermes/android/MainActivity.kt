@@ -13256,6 +13256,7 @@ internal fun Root(
                                                             openResult == null &&
                                                             canChat(activeChatProfile),
                                                     hasExplicitActionChatSession = mobileActions?.current != null,
+                                                    activeSessionId = session.sessionId,
                                                 )
 
                                                 fun readingAllowed() =

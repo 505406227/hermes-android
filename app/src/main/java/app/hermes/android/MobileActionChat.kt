@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
@@ -42,11 +44,15 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import app.hermes.android.gateway.LocalCalendarConfirmationHub
+import app.hermes.android.gateway.LocalCalendarConfirmationRequest
+import app.hermes.android.gateway.LocalCalendarConfirmationResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -1019,6 +1025,12 @@ internal fun rememberMobileActionChat(
     return controller
 }
 
+private class LocalCalendarPendingPrompt(
+    val request: LocalCalendarConfirmationRequest,
+    val isCancelled: () -> Boolean,
+    val decision: CompletableDeferred<LocalCalendarConfirmationResult> = CompletableDeferred(),
+)
+
 /**
  * Keeps foreground-only or ALWAYS_ASK paired grants active while the user is inside an ordinary
  * private chat with that Bot, without forcing an extra trip to Settings. Never overrides explicit
@@ -1030,6 +1042,7 @@ internal fun ForegroundMobileGrantReceiver(
     profile: String?,
     inPrivateChatForeground: Boolean,
     hasExplicitActionChatSession: Boolean,
+    activeSessionId: String? = null,
 ) {
     if (account == null || profile.isNullOrBlank()) return
     val context = LocalContext.current
@@ -1047,6 +1060,7 @@ internal fun ForegroundMobileGrantReceiver(
     var screenUnlocked by remember(phone) { mutableStateOf(phone.unlocked()) }
     var pendingAction by remember(account, profile) { mutableStateOf<ChatForegroundActionConsent?>(null) }
     var pendingDelivery by remember(account, profile) { mutableStateOf<ChatResultDeliveryPrompt?>(null) }
+    var pendingLocalCalendar by remember(account, profile) { mutableStateOf<LocalCalendarPendingPrompt?>(null) }
     val subject =
         remember(account, profile, registrationRevision) {
             registration.activeDeviceId?.let { deviceId ->
@@ -1065,6 +1079,7 @@ internal fun ForegroundMobileGrantReceiver(
     var ownedRevision by remember(account, profile, subject) { mutableIntStateOf(0) }
     val deliveryWindow = remember(account, profile) { AtomicLong() }
     val currentHasExplicitActionChat by rememberUpdatedState(hasExplicitActionChatSession)
+    val currentActiveSessionId by rememberUpdatedState(activeSessionId)
 
     fun maybeHandoffToBackground() {
         val activeSubject = subject ?: return
@@ -1093,6 +1108,110 @@ internal fun ForegroundMobileGrantReceiver(
         }
     }
 
+    DisposableEffect(account, profile, inPrivateChatForeground, lifecycle, phone, grantStore) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val runOnMain: (() -> Unit) -> Unit = { action ->
+            if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+        }
+        val cancelLocalPrompt: (String) -> Unit = { reason ->
+            runOnMain {
+                pendingLocalCalendar?.decision?.complete(
+                    LocalCalendarConfirmationResult(approved = false, reasonCode = reason),
+                )
+                pendingLocalCalendar = null
+            }
+        }
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                    cancelLocalPrompt("confirmation_unavailable")
+                }
+            }
+        val lock =
+            phone.observe {
+                if (!phone.unlocked()) cancelLocalPrompt("confirmation_unavailable")
+            }
+        val grantSub =
+            grantStore.addListener { changed ->
+                runOnMain {
+                    val active = pendingLocalCalendar ?: return@runOnMain
+                    val targetSubject = active.request.ownership.subject
+                    val targetGrantId =
+                        active.request.requireConfirmation.grant
+                            ?.grantId
+                    if (changed != null && !changed.matches(targetSubject)) return@runOnMain
+                    val stillActive =
+                        !grantStore.isRetired(targetSubject) &&
+                            (
+                                targetGrantId == null ||
+                                    grantStore.isGrantStillActive(
+                                        targetSubject,
+                                        targetGrantId,
+                                        localCalendarHandlerEnabled = true,
+                                    )
+                            )
+                    if (!stillActive) {
+                        cancelLocalPrompt("confirmation_unavailable")
+                    }
+                }
+            }
+        lifecycle.addObserver(observer)
+        val reg =
+            LocalCalendarConfirmationHub.registerHost(
+                accountIdentity = account.storage.identity,
+                profile = profile,
+                isActive = {
+                    inPrivateChatForeground &&
+                        lifecycle.currentState == Lifecycle.State.RESUMED &&
+                        phone.unlocked()
+                },
+                activeSessionIdProvider = { currentActiveSessionId },
+            ) { req, isCancelled ->
+                val reqSession = req.ownership.sessionId
+                val matchesSession = reqSession.isBlank() || currentActiveSessionId == reqSession
+                if (!inPrivateChatForeground ||
+                    lifecycle.currentState != Lifecycle.State.RESUMED ||
+                    !phone.unlocked() ||
+                    !matchesSession
+                ) {
+                    LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable")
+                } else if (isCancelled()) {
+                    LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled")
+                } else {
+                    val prompt = LocalCalendarPendingPrompt(req, isCancelled)
+                    runOnMain { pendingLocalCalendar = prompt }
+                    try {
+                        prompt.decision.await()
+                    } finally {
+                        runOnMain {
+                            if (pendingLocalCalendar === prompt) pendingLocalCalendar = null
+                        }
+                    }
+                }
+            }
+        onDispose {
+            reg.close()
+            grantSub.close()
+            lock.close()
+            lifecycle.removeObserver(observer)
+            cancelLocalPrompt("confirmation_unavailable")
+        }
+    }
+    LaunchedEffect(pendingLocalCalendar, activeSessionId) {
+        val active = pendingLocalCalendar ?: return@LaunchedEffect
+        val requiredSession = active.request.ownership.sessionId
+        if (requiredSession.isNotBlank() && activeSessionId != requiredSession) {
+            active.decision.complete(LocalCalendarConfirmationResult(approved = false, reasonCode = "confirmation_unavailable"))
+            return@LaunchedEffect
+        }
+        while (!active.decision.isCompleted) {
+            if (active.isCancelled()) {
+                active.decision.complete(LocalCalendarConfirmationResult(approved = false, reasonCode = "cancelled"))
+                break
+            }
+            delay(100L)
+        }
+    }
     DisposableEffect(grantStore, subject) {
         val sub =
             grantStore.addListener { changed ->
@@ -1262,6 +1381,39 @@ internal fun ForegroundMobileGrantReceiver(
         account.api.origin
             .toString()
             .removeSuffix("/")
+    pendingLocalCalendar?.let { prompt ->
+        val req = prompt.request
+        val claimed =
+            remember(req.id, req.action, req.ownership) {
+                MobileClaimedRequest(
+                    id = req.id,
+                    profile = req.ownership.subject.botProfile,
+                    deviceId = req.ownership.subject.deviceId,
+                    operation = req.action,
+                    arguments = JSONObject(),
+                    status = "pending",
+                    createdAt = 0.0,
+                    expiresAt = req.review.deadline / 1_000.0,
+                    lease = "",
+                )
+            }
+        MobileForegroundActionConfirmDialog(
+            host = host,
+            profile = profile,
+            request = claimed,
+            requireConfirmation = req.requireConfirmation,
+            properties = secureProps,
+            onDecision = { decision ->
+                prompt.decision.complete(
+                    LocalCalendarConfirmationResult(
+                        approved = decision.approved,
+                        selectedCalendarId = decision.selectedCalendarId,
+                        reasonCode = if (decision.approved) null else "user_cancelled",
+                    ),
+                )
+            },
+        )
+    }
     pendingAction?.let { fg ->
         MobileForegroundActionConfirmDialog(
             host = host,

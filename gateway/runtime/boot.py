@@ -16,6 +16,7 @@ STATE = HOME / "gateway_state.json"
 CLI = [sys.executable, "-I", "-B", "-S", "-u", "-X", "utf8", "/runtime/cli.py", "gateway"]
 VALID_API_MODES = frozenset(("chat_completions", "anthropic_messages", "codex_responses"))
 CONNECTOR_PLUGIN = "hermes-mobile-app-connector"
+CALENDAR_PLUGIN = "phone_calendar"
 OWNERSHIP_FILE = ".phone-app-managed.json"
 sys.path[:0] = ["/runtime", "/deps"]
 
@@ -119,7 +120,53 @@ def _is_legacy_app_entry(entry):
     return 1024 <= port <= 65535
 
 
-def _save_managed_providers(app_profiles):
+def _load_seeded_plugins():
+    path = HOME / OWNERSHIP_FILE
+    if not path.exists():
+        return set(), False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set(), True
+    if not isinstance(raw, dict):
+        return set(), True
+    seeded = raw.get("seeded_plugins")
+    if seeded is None:
+        return set(), False
+    if not isinstance(seeded, list):
+        return set(), True
+    return {item for item in seeded if isinstance(item, str) and item}, False
+
+
+def _seed_phone_calendar_on_upgrade(cfg, seeded_plugins, ledger_corrupt=False):
+    if ledger_corrupt or CALENDAR_PLUGIN in seeded_plugins:
+        return seeded_plugins
+    plugins_cfg = cfg.get("plugins")
+    if not isinstance(plugins_cfg, dict):
+        return seeded_plugins
+    disabled = plugins_cfg.get("disabled")
+    if disabled is not None and not isinstance(disabled, list):
+        return seeded_plugins
+    disabled_set = {item for item in disabled if isinstance(item, str)} if isinstance(disabled, list) else set()
+    if CALENDAR_PLUGIN in disabled_set:
+        return seeded_plugins | {CALENDAR_PLUGIN}
+    enabled = plugins_cfg.get("enabled")
+    if not isinstance(enabled, list):
+        return seeded_plugins
+    if CALENDAR_PLUGIN in enabled:
+        return seeded_plugins | {CALENDAR_PLUGIN}
+    if "phone_documents" in enabled or CONNECTOR_PLUGIN in enabled:
+        enabled.append(CALENDAR_PLUGIN)
+        toolsets_cfg = cfg.get("platform_toolsets")
+        if isinstance(toolsets_cfg, dict) and isinstance(toolsets_cfg.get("cli"), list):
+            cli_tools = toolsets_cfg["cli"]
+            if CALENDAR_PLUGIN not in cli_tools:
+                cli_tools.append(CALENDAR_PLUGIN)
+        return seeded_plugins | {CALENDAR_PLUGIN}
+    return seeded_plugins
+
+
+def _save_managed_providers(app_profiles, seeded_plugins=None):
     path = HOME / OWNERSHIP_FILE
     payload = {
         "version": 1,
@@ -128,6 +175,8 @@ def _save_managed_providers(app_profiles):
             for entry in app_profiles
         },
     }
+    if seeded_plugins:
+        payload["seeded_plugins"] = sorted(seeded_plugins)
     tmp = path.with_suffix(".partial")
     tmp.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
@@ -221,18 +270,27 @@ def configure(data):
     if first_init:
         # Leave tools.tool_search and auxiliary.title_generation at Hermes's native defaults.
         cfg = dict(
-            platform_toolsets=dict(cli=["todo", "memory", "session_search", "phone_documents", "skills", "computer_use"]),
+            platform_toolsets=dict(
+                cli=["todo", "memory", "session_search", "phone_documents", CALENDAR_PLUGIN, "skills", "computer_use"],
+            ),
             terminal=dict(cwd=str(USER)),
-            plugins=dict(enabled=["phone_documents", CONNECTOR_PLUGIN]),
+            plugins=dict(enabled=["phone_documents", CALENDAR_PLUGIN, CONNECTOR_PLUGIN]),
             skills=dict(external_dirs=["/app/skills"]),
             custom_providers=app_profiles,
             model=initial_model,
         )
+        seeded_plugins = {CALENDAR_PLUGIN}
     else:
         cfg = profile_yaml().load(path.read_text(encoding="utf-8"))
         if not isinstance(cfg, dict):
             raise ValueError("config")
         # Preserve user edits to platform_toolsets, skills, and plugins across restarts.
+        prior_seeded, ledger_corrupt = _load_seeded_plugins()
+        seeded_plugins = (
+            prior_seeded | {CALENDAR_PLUGIN}
+            if ledger_corrupt
+            else _seed_phone_calendar_on_upgrade(cfg, prior_seeded, ledger_corrupt=False)
+        )
         managed_providers, has_ledger = _load_managed_providers()
         allow_legacy = not has_ledger
         existing_raw = cfg.get("custom_providers")
@@ -295,11 +353,12 @@ def configure(data):
         webapp_cfg = {}
         cfg["webapp"] = webapp_cfg
     webapp_cfg["enabled"] = False
+    # Persist seeded_plugins before swapping config.yaml so a failed save never re-enables a user-removed plugin.
+    _save_managed_providers(app_profiles, seeded_plugins)
     tmp = path.with_suffix(".partial")
     with tmp.open("w", encoding="utf-8") as output:
         profile_yaml().dump(cfg, output)
     tmp.replace(path)
-    _save_managed_providers(app_profiles)
 
 
 def connect(gateway, diagnostics):

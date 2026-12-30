@@ -81,7 +81,17 @@ val verifyPrebuiltRuntime =
                 .get()
                 .asFile
         inputs.file(archive)
-        inputs.files(rootProject.fileTree("gateway/runtime") { include("*.py", "phone_documents/*.py", "phone_documents/plugin.yaml") })
+        inputs.files(
+            rootProject.fileTree("gateway/runtime") {
+                include(
+                    "*.py",
+                    "phone_documents/*.py",
+                    "phone_documents/plugin.yaml",
+                    "phone_calendar/*.py",
+                    "phone_calendar/plugin.yaml",
+                )
+            },
+        )
         outputs.file(stamp)
         workingDir(rootProject.projectDir)
         commandLine(

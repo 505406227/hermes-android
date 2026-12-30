@@ -68,6 +68,9 @@ def mobile_files():
     plugin = ROOT / "phone_documents"
     for name in ("__init__.py", "plugin.yaml", "office.py", "feeds.py", "attachments.py", "folder.py"):
         yield "app/plugins/phone_documents/" + name, plugin / name, 0o644
+    cal_plugin = ROOT / "phone_calendar"
+    for name in ("__init__.py", "plugin.yaml", "events.py"):
+        yield "app/plugins/phone_calendar/" + name, cal_plugin / name, 0o644
 
 
 def verify(archive):

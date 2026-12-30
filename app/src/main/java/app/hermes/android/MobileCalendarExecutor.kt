@@ -295,6 +295,7 @@ internal data class MobileCalendarEventRecord(
     val reminderMinutes: List<Int> = emptyList(),
     val availability: String = "busy",
     val status: String = "confirmed",
+    val rawAlertReminderMinutes: List<Int> = reminderMinutes,
 ) {
     fun toWireJson(): JSONObject =
         JSONObject().apply {
@@ -592,6 +593,8 @@ internal fun buildCalendarUpdateOperations(
         }
     }
 }
+
+internal fun normalizeAlertReminderMinutes(rawAlertMinutes: List<Int>): List<Int> = rawAlertMinutes.filter { it >= 0 }.distinct().sorted()
 
 internal fun <R> executeCalendarBatchWithOrdering(
     operations: List<CalendarBatchOperation>,
@@ -1298,7 +1301,7 @@ internal class AndroidCalendarProviderBackend(
                                 accountName = cursor.getString(2).orEmpty(),
                                 accountType = cursor.getString(3).orEmpty(),
                                 writable = access >= Calendars.CAL_ACCESS_CONTRIBUTOR,
-                                primary = cursor.getInt(5) == 1,
+                                primary = !cursor.isNull(5) && cursor.getInt(5) == 1,
                                 color = if (cursor.isNull(6)) null else cursor.getInt(6),
                             ),
                         )
@@ -1359,6 +1362,7 @@ internal class AndroidCalendarProviderBackend(
                         val eventZone = resolveCalendarEventZone(cursor.getString(8), zone)
                         val beginMs = normalizeCalendarInstanceTime(cursor.getLong(5), allDay, eventZone)
                         val endMs = normalizeCalendarInstanceTime(cursor.getLong(6), allDay, eventZone)
+                        val rawReminders = queryEventRemindersRaw(eventId)
                         add(
                             MobileCalendarEventRecord(
                                 id = eventId.toString(),
@@ -1371,9 +1375,10 @@ internal class AndroidCalendarProviderBackend(
                                 location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
                                 timezone = eventZone.id,
                                 rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
-                                reminderMinutes = queryEventReminders(eventId),
+                                reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
                                 availability = mapAvailability(cursor.getInt(10)),
                                 status = mapStatus(cursor.getInt(11)),
+                                rawAlertReminderMinutes = rawReminders,
                             ),
                         )
                     }
@@ -1417,6 +1422,7 @@ internal class AndroidCalendarProviderBackend(
                     }
                 val startMs = normalizeCalendarInstanceTime(rawStartMs, allDay, eventZone)
                 val endMs = normalizeCalendarInstanceTime(rawEndMs, allDay, eventZone)
+                val rawReminders = queryEventRemindersRaw(numericId)
                 MobileCalendarEventRecord(
                     id = cursor.getLong(0).toString(),
                     calendarId = cursor.getLong(1).toString(),
@@ -1428,9 +1434,10 @@ internal class AndroidCalendarProviderBackend(
                     location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
                     timezone = eventZone.id,
                     rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
-                    reminderMinutes = queryEventReminders(numericId),
+                    reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
                     availability = mapAvailability(cursor.getInt(10)),
                     status = mapStatus(cursor.getInt(11)),
+                    rawAlertReminderMinutes = rawReminders,
                 )
             }
         }
@@ -1633,7 +1640,7 @@ internal class AndroidCalendarProviderBackend(
             throw IllegalStateException("Calendar permission not granted", error)
         }
 
-    private fun queryEventReminders(eventId: Long): List<Int> =
+    private fun queryEventRemindersRaw(eventId: Long): List<Int> =
         resolver
             .query(
                 Reminders.CONTENT_URI,
@@ -1644,10 +1651,9 @@ internal class AndroidCalendarProviderBackend(
             )?.use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        val minutes = cursor.getInt(0)
-                        if (minutes >= 0) add(minutes)
+                        add(cursor.getInt(0))
                     }
-                }.distinct()
+                }
             }.orEmpty()
 
     private fun mapAvailability(value: Int): String =

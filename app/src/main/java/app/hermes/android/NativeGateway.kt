@@ -1,5 +1,11 @@
 package app.hermes.android
 
+import app.hermes.android.gateway.DurableLocalCalendarIdempotencyLedger
+import app.hermes.android.gateway.LocalCalendarConfirmationHub
+import app.hermes.android.gateway.LocalCalendarOwnership
+import app.hermes.android.gateway.LocalCalendarResponse
+import app.hermes.android.gateway.PhoneCalendarTaskHandler
+import app.hermes.android.gateway.SharedPrefsLocalCalendarReceiptStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -1360,6 +1366,31 @@ internal class NativeGateway private constructor(
                     family.deviceContext?.let { app ->
                         val bot = checkNotNull(routeProfile)
                         val authGen = family.generation
+                        val isOnDevice = family.phone != null
+                        val serverOrigin = origin.toString().trimEnd('/')
+                        val grantStore = if (isOnDevice) MobileGrantStore.forContext(app) else null
+                        val calendarHandler: (suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? =
+                            if (isOnDevice && grantStore != null) {
+                                val taskHandler =
+                                    PhoneCalendarTaskHandler(
+                                        backend = AndroidCalendarProviderBackend(app),
+                                        grantStore = grantStore,
+                                        policyEngine = MobileGrantPolicyEngine(grantStore),
+                                        ledger =
+                                            DurableLocalCalendarIdempotencyLedger(
+                                                SharedPrefsLocalCalendarReceiptStorage(app, account),
+                                            ),
+                                        activeScopeCheck = { ownership ->
+                                            family.phoneAccessActive &&
+                                                family.accountIdentity() == ownership.subject.accountIdentity &&
+                                                phoneProfileAccess(ownership.subject.botProfile).current
+                                        },
+                                        confirmer = LocalCalendarConfirmationHub,
+                                    )
+                                taskHandler::handleSuspending
+                            } else {
+                                null
+                            }
                         PhoneEndpoint(
                             app,
                             account,
@@ -1369,6 +1400,29 @@ internal class NativeGateway private constructor(
                             selectedFast = {
                                 family.phoneAccessActive && family.generation == authGen && family.accountActiveSnapshot()
                             },
+                            serverOrigin = serverOrigin,
+                            calendarSubjectProvider = {
+                                if (grantStore != null) {
+                                    val preferredDeviceId =
+                                        family.storage?.let { storage ->
+                                            runCatching {
+                                                MobileRegistration(app, storage, bot, previous = false).activeDeviceId
+                                            }.getOrNull()
+                                        }
+                                    resolveActiveCalendarSubject(
+                                        account,
+                                        bot,
+                                        serverOrigin,
+                                        grantStore,
+                                        localCalendarHandlerEnabled = true,
+                                        preferredDeviceId = preferredDeviceId,
+                                    )
+                                } else {
+                                    null
+                                }
+                            },
+                            calendarHandler = calendarHandler,
+                            inForegroundProvider = { AndroidUpdates.isAppProcessForeground(app) },
                         )
                     },
             )

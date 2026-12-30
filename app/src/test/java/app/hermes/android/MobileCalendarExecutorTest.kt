@@ -836,4 +836,74 @@ class MobileCalendarExecutorTest {
         assertEquals(Instant.parse("2026-05-10T00:00:00Z").toEpochMilli(), endOnlyUpdate.dtStartMs)
         assertEquals(Instant.parse("2026-05-12T00:00:00Z").toEpochMilli(), endOnlyUpdate.dtEndMs)
     }
+
+    @Test
+    fun nonPrimaryLocalCalendarsNeverShowPrimaryBadge() {
+        val localNonPrimary =
+            MobileCalendarInfo(
+                id = "10",
+                providerId = 10L,
+                title = "工作",
+                accountName = "",
+                accountType = "LOCAL",
+                writable = true,
+                primary = false,
+            )
+        val localUnsetPrimary =
+            MobileCalendarInfo(
+                id = "11",
+                providerId = 11L,
+                title = "个人",
+                accountName = "",
+                accountType = "LOCAL",
+                writable = true,
+            )
+        val localPrimary =
+            MobileCalendarInfo(
+                id = "12",
+                providerId = 12L,
+                title = "默认",
+                accountName = "",
+                accountType = "LOCAL",
+                writable = true,
+                primary = true,
+            )
+        val all = listOf(localNonPrimary, localUnsetPrimary, localPrimary)
+        assertFalse(formatCalendarTargetDisplayLabelZh(localNonPrimary, all).contains("主日历"))
+        assertFalse(formatCalendarTargetDisplayLabelZh(localUnsetPrimary, all).contains("主日历"))
+        assertTrue(formatCalendarTargetDisplayLabelZh(localPrimary, all).contains(" · 主日历"))
+    }
+
+    @Test
+    fun pureRescheduleEmitsZeroReminderOpsAndNormalizeFiltersDefaultMinusOne() {
+        val raw = listOf(-1, 15, 15, 0, 30)
+        assertEquals(listOf(0, 15, 30), normalizeAlertReminderMinutes(raw))
+        val existing =
+            MobileCalendarEventRecord(
+                id = "7",
+                calendarId = "1",
+                title = "Standup",
+                start = Instant.parse("2026-12-30T01:00:00Z"),
+                end = Instant.parse("2026-12-30T01:30:00Z"),
+                timezone = "Asia/Shanghai",
+                reminderMinutes = normalizeAlertReminderMinutes(raw),
+                rawAlertReminderMinutes = raw,
+            )
+        val ops =
+            buildCalendarUpdateOperations(
+                input =
+                    MobileCalendarUpdateInput(
+                        eventId = "7",
+                        start = Instant.parse("2026-12-30T02:00:00Z"),
+                        end = Instant.parse("2026-12-30T02:30:00Z"),
+                        reminderMinutes = null,
+                    ),
+                existing = existing,
+                eventId = 7L,
+                fallbackZone = shanghai,
+            )
+        assertTrue(ops.any { it is CalendarBatchOperation.UpdateEvent })
+        assertTrue(ops.none { it is CalendarBatchOperation.DeleteAlertReminders })
+        assertTrue(ops.none { it is CalendarBatchOperation.InsertAlertReminder })
+    }
 }

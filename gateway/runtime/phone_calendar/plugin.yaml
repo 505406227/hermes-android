@@ -1,0 +1,5 @@
+name: phone_calendar
+version: "1.0.0"
+description: Android system Calendar events and reminders.
+provides_tools:
+  - phone_calendar

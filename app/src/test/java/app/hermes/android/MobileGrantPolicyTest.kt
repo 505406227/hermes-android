@@ -2929,8 +2929,108 @@ class MobileGrantPolicyTest {
         for (capability in dataSyncCapabilities) {
             val note = backgroundPolicyFor(capability).backgroundNote
             assertTrue("Expected 24-hour rolling quota copy for $capability: $note", note.contains("24 小时滚动窗口内累计 6 小时"))
-            assertTrue("Expected Android 14+ dataSync label for $capability: $note", note.contains("Android 14+ dataSync"))
+            assertTrue("Expected Android 15+ wording for $capability: $note", note.contains("Android 15 及以上"))
+            assertFalse("Must not claim Android 14+ limit for $capability: $note", note.contains("Android 14+"))
+            assertFalse("Must not leak dataSync jargon in UI copy for $capability: $note", note.contains("dataSync"))
             assertFalse("Must not say single-run 6h cap for $capability: $note", note.contains("6 小时单次上限"))
         }
+    }
+
+    @Test
+    fun localCalendarMutationsRequireExplicitOptInAndNeverAutoExpandLegacyOrRemoteScope() {
+        val nowMs = 1_767_000_000_000L
+        val subject = MobileGrantSubject("https://phone.local", "acct-1", "dev-1", "default")
+        assertEquals(listOf(MobileOperationType.READ, MobileOperationType.CREATE), supportedOperationsFor(MobileCapability.CALENDAR))
+        assertEquals(
+            listOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.UPDATE, MobileOperationType.DELETE),
+            supportedOperationsFor(MobileCapability.CALENDAR, localCalendarHandlerEnabled = true),
+        )
+
+        // Legacy persisted grant with UPDATE/DELETE but no localCalendarMutationsGranted flag MUST NOT auto-expand.
+        val legacyJson =
+            MobileCapabilityGrant(
+                grantId = "legacy-cal",
+                subject = subject,
+                capability = MobileCapability.CALENDAR,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs - 1_000L,
+            ).toJson()
+        assertFalse(legacyJson.has("local_calendar_mutations_granted"))
+        val legacy = checkNotNull(MobileCapabilityGrant.fromJson(legacyJson))
+        assertFalse(legacy.localCalendarMutationsGranted)
+        assertEquals(setOf(MobileOperationType.READ), legacy.effectiveSupportedOperations(localCalendarHandlerEnabled = true))
+
+        val legacyStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        legacyStore.upsert(legacy)
+        val legacyEngine = MobileGrantPolicyEngine(legacyStore)
+        val updateReq =
+            MobileActionAccessRequest(
+                subject = subject,
+                capability = MobileCapability.CALENDAR,
+                operation = MobileOperationType.UPDATE,
+                actionName = "phone_calendar.reschedule",
+                requestId = "req-upd",
+                nowWallMs = nowMs,
+                requestedCalendarIds = setOf("cal-1"),
+                writableCalendarIds = setOf("cal-1"),
+                osPermissionGranted = true,
+            )
+        assertTrue(legacyEngine.evaluate(updateReq, localCalendarHandlerEnabled = true) is MobileGrantDecision.RequireConfirmation)
+        assertTrue(legacyEngine.evaluate(updateReq, localCalendarHandlerEnabled = false) is MobileGrantDecision.Deny)
+
+        // Remote editor (localCalendarHandlerEnabled = false) strips UPDATE/DELETE and clears opt-in flag.
+        val remoteSaved =
+            checkNotNull(
+                buildSanitizedEditorGrant(
+                    grantId = "remote-cal",
+                    subject = subject,
+                    capability = MobileCapability.CALENDAR,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                    dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    nowWallMs = nowMs,
+                    localCalendarHandlerEnabled = false,
+                ),
+            )
+        assertFalse(remoteSaved.localCalendarMutationsGranted)
+        assertEquals(setOf(MobileOperationType.READ), remoteSaved.allowedOperations)
+
+        // Local editor (localCalendarHandlerEnabled = true) persists explicit opt-in, while connector wire stays READ/CREATE-only.
+        val localSaved =
+            checkNotNull(
+                buildSanitizedEditorGrant(
+                    grantId = "local-cal",
+                    subject = subject,
+                    capability = MobileCapability.CALENDAR,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                    dataScope = MobileDataScope(calendarIds = setOf("cal-1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    operationConfirmationOverrides = mapOf(MobileOperationType.DELETE to MobileConfirmationMode.ALWAYS_ASK),
+                    nowWallMs = nowMs,
+                    localCalendarHandlerEnabled = true,
+                ),
+            )
+        assertTrue(localSaved.localCalendarMutationsGranted)
+        assertEquals(
+            setOf(MobileOperationType.UPDATE, MobileOperationType.DELETE),
+            localSaved.effectiveSupportedOperations(localCalendarHandlerEnabled = true),
+        )
+        assertTrue(localSaved.effectiveSupportedOperations(localCalendarHandlerEnabled = false).isEmpty())
+        assertTrue(ConnectorWireRegistration.fromActiveGrants(listOf(localSaved)).grants.isEmpty())
+
+        val roundTripped = checkNotNull(MobileCapabilityGrant.fromJson(localSaved.toJson()))
+        assertTrue(roundTripped.localCalendarMutationsGranted)
+        val localStore = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        localStore.upsert(roundTripped)
+        val localEngine = MobileGrantPolicyEngine(localStore)
+        assertTrue(localEngine.evaluate(updateReq, localCalendarHandlerEnabled = true) is MobileGrantDecision.AllowAutonomous)
+        assertTrue(localEngine.evaluate(updateReq, localCalendarHandlerEnabled = false) is MobileGrantDecision.Deny)
+        val deleteReq = updateReq.copy(operation = MobileOperationType.DELETE, actionName = "phone_calendar.delete", requestId = "req-del")
+        assertTrue(localEngine.evaluate(deleteReq, localCalendarHandlerEnabled = true) is MobileGrantDecision.RequireConfirmation)
     }
 }

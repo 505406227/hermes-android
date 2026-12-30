@@ -4,6 +4,10 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.system.Os
+import app.hermes.android.gateway.IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE
+import app.hermes.android.gateway.LocalCalendarBridgeProtocol
+import app.hermes.android.gateway.LocalCalendarOwnership
+import app.hermes.android.gateway.LocalCalendarResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -42,10 +46,23 @@ internal data class PhoneProtocol(
         claimed: Any?,
     ): Boolean = addressedTo(expected, claimed)
 
+    /**
+     * Upstream v1.1.2 `gateway/session_plugin_rpc.py:95` sends `plugin.request` scoped by
+     * `_plugin_home_scope(owner_home)` without injecting a `profile` key. An omitted `profile`
+     * is bound to this per-profile socket; a present mismatched `profile` is always refused.
+     */
+    fun acceptsCalendarRequest(
+        expected: String,
+        claimed: Any?,
+    ): Boolean = claimed == null || (claimed is String && claimed == expected)
+
     fun describe(
         access: PhoneBridgeAccess,
         profile: String,
     ): JSONObject {
+        check(access.hasDeviceBridge) {
+            "Calendar-only access must not declare a UserDeviceDescriptor"
+        }
         val kernel = Os.uname()
         check(kernel.sysname == "Linux")
         return JSONObject().apply {
@@ -61,10 +78,13 @@ internal data class PhoneProtocol(
             put("temp_dir", "/tmp")
             put(
                 "shell",
-                if (access.folder != null) {
-                    "just-bash 3.6.5 (virtual Bash, selected folder only, no host execution or network)"
-                } else {
-                    "Android screen driver only"
+                when {
+                    access.folder != null ->
+                        "just-bash 3.6.5 (virtual Bash, selected folder only, no host execution or network)"
+                    access.computer != null ->
+                        "Android screen driver only"
+                    else ->
+                        error("Calendar-only access must not declare a UserDeviceDescriptor")
                 },
             )
             put("shell_available", access.folder != null)
@@ -96,10 +116,252 @@ internal data class PhoneBridgeAccess(
     val computer: PhoneComputerAccess?,
     val profileAccess: PhoneProfileAccess,
     val mountedRoots: List<PhoneMountedRoot> = emptyList(),
+    val calendarDeviceId: String? = null,
 ) {
-    val deviceId = folder?.deviceId ?: requireNotNull(computer).deviceId
+    val hasDeviceBridge: Boolean
+        get() = folder != null || computer != null
+
+    val hasCalendar: Boolean
+        get() = !calendarDeviceId.isNullOrBlank()
+
+    val deviceId: String =
+        folder?.deviceId
+            ?: computer?.deviceId
+            ?: calendarDeviceId?.takeIf(String::isNotBlank)
+            ?: error("PhoneBridgeAccess requires folder, computer, or calendar access")
+
     val folderBinding: PhoneBridgeFolderBinding?
         get() = folder?.let { PhoneBridgeFolderBinding(it, mountedRoots) }
+}
+
+internal fun resolveActiveCalendarSubject(
+    owner: String,
+    profile: String,
+    serverOrigin: String?,
+    store: MobileGrantStore,
+    nowWallMs: Long = System.currentTimeMillis(),
+    localCalendarHandlerEnabled: Boolean = false,
+    preferredDeviceId: String? = null,
+): MobileGrantSubject? {
+    val normalizedOrigin = serverOrigin?.trim()?.removeSuffix("/")?.takeIf { it.isNotBlank() }
+    val fallbackId = normalizedOrigin?.let { localCalendarDeterministicDeviceId(it, owner, profile) }
+    if (normalizedOrigin != null) {
+        if (store.isUnreadable(localCalendarFallbackSubject(owner, profile, normalizedOrigin))) return null
+        if (!preferredDeviceId.isNullOrBlank()) {
+            if (store.isUnreadable(MobileGrantSubject(normalizedOrigin, owner, preferredDeviceId, profile))) return null
+        }
+    }
+    val scopeSubjects =
+        store.registeredSubjects().filter { subject ->
+            subject.accountIdentity == owner &&
+                subject.botProfile == profile &&
+                (normalizedOrigin == null || subject.normalizedOrigin == normalizedOrigin)
+        }
+    val candidates =
+        if (!preferredDeviceId.isNullOrBlank()) {
+            scopeSubjects.filter { it.deviceId == preferredDeviceId || (fallbackId != null && it.deviceId == fallbackId) }
+        } else {
+            scopeSubjects
+        }
+    // Fail closed if any candidate (fallback or enrolled) is unreadable or holds an active CALENDAR DENY.
+    val blocked =
+        candidates.any { subject ->
+            store.isUnreadable(subject) ||
+                store.activeGrantsFor(subject, nowWallMs).any {
+                    it.capability == MobileCapability.CALENDAR && it.duration == MobileGrantDuration.DENY
+                }
+        }
+    if (blocked) return null
+    val matching =
+        candidates.filter { subject ->
+            store.activeGrantsFor(subject, nowWallMs).any {
+                it.capability == MobileCapability.CALENDAR && it.isPermittingAt(nowWallMs, localCalendarHandlerEnabled)
+            }
+        }
+    if (matching.isEmpty()) return null
+    if (matching.size == 1) return matching.single()
+    if (!preferredDeviceId.isNullOrBlank()) {
+        matching.firstOrNull { it.deviceId == preferredDeviceId }?.let { return it }
+    }
+    if (fallbackId != null) {
+        matching.firstOrNull { it.deviceId != fallbackId }?.let { return it }
+    }
+    return matching.firstOrNull()
+}
+
+internal fun calendarDeviceIdForSubject(subject: MobileGrantSubject): String =
+    subject.deviceId.takeIf(String::isNotBlank) ?: phoneTextDigest("calendar\u0000${subject.storageKey()}").take(32)
+
+internal fun localCalendarDeterministicDeviceId(
+    serverOrigin: String,
+    owner: String,
+    profile: String,
+): String {
+    val normalizedOrigin = serverOrigin.trim().removeSuffix("/")
+    return phoneTextDigest("local-calendar\u0000$normalizedOrigin\u0000$owner\u0000$profile").take(32)
+}
+
+internal fun localCalendarFallbackSubject(
+    owner: String,
+    profile: String,
+    serverOrigin: String,
+): MobileGrantSubject {
+    val normalizedOrigin = serverOrigin.trim().removeSuffix("/")
+    return MobileGrantSubject(
+        serverOrigin = normalizedOrigin,
+        accountIdentity = owner,
+        deviceId = localCalendarDeterministicDeviceId(normalizedOrigin, owner, profile),
+        botProfile = profile,
+    )
+}
+
+/**
+ * Resolves or provisions the deterministic local on-device [MobileGrantSubject] so unpaired
+ * on-device calendar-only users (`api.phone != null`) can configure calendar grants without
+ * `CONNECTOR_V2` pairing, matching [resolveActiveCalendarSubject] identically.
+ */
+internal fun resolveLocalCalendarGrantSubject(
+    owner: String,
+    profile: String,
+    serverOrigin: String,
+    store: MobileGrantStore,
+    nowWallMs: Long = System.currentTimeMillis(),
+): MobileGrantSubject {
+    resolveActiveCalendarSubject(
+        owner = owner,
+        profile = profile,
+        serverOrigin = serverOrigin,
+        store = store,
+        nowWallMs = nowWallMs,
+        localCalendarHandlerEnabled = true,
+    )?.let { return it }
+    val normalizedOrigin = serverOrigin.trim().removeSuffix("/")
+    store
+        .registeredSubjects()
+        .firstOrNull { subject ->
+            subject.accountIdentity == owner &&
+                subject.botProfile == profile &&
+                subject.normalizedOrigin == normalizedOrigin
+        }?.let { return it }
+    return localCalendarFallbackSubject(owner, profile, normalizedOrigin)
+}
+
+private val LOCAL_CALENDAR_MIGRATION_LOCK = Any()
+
+internal fun deterministicMigratedCalendarGrantId(
+    legacyDeviceId: String,
+    sourceGrantId: String,
+): String =
+    if (sourceGrantId.startsWith("migrated-local-cal-")) {
+        sourceGrantId
+    } else {
+        "migrated-local-cal-${phoneTextDigest("$legacyDeviceId\u0000$sourceGrantId").take(24)}"
+    }
+
+/**
+ * Consolidates pre-existing `CALENDAR` grants (including `DENY` rules) stored under the unpaired
+ * deterministic fallback subject into the newly paired [enrolledSubject] for the exact same
+ * `(accountIdentity, botProfile, normalizedOrigin)`, using a single process-wide lock and
+ * deterministic origin-keyed IDs so repeats, mid-exit retries, and concurrent runs cannot
+ * duplicate a grant or resurrect a revoked grant.
+ */
+internal fun consolidateLocalCalendarGrantsIntoEnrolled(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator?,
+    enrolledSubject: MobileGrantSubject,
+    nowWallMs: Long = System.currentTimeMillis(),
+): Int =
+    synchronized(LOCAL_CALENDAR_MIGRATION_LOCK) {
+        val owner = enrolledSubject.accountIdentity
+        val profile = enrolledSubject.botProfile
+        val origin = enrolledSubject.normalizedOrigin
+        val fallbackDeviceId = localCalendarDeterministicDeviceId(origin, owner, profile)
+        if (enrolledSubject.deviceId == fallbackDeviceId) return@synchronized 0
+        if (store.isUnreadable(enrolledSubject)) {
+            throw UnreadableMobileGrantStoreException(enrolledSubject)
+        }
+        val legacySubjects =
+            store.registeredSubjects().filter { candidate ->
+                candidate.accountIdentity == owner &&
+                    candidate.botProfile == profile &&
+                    candidate.normalizedOrigin == origin &&
+                    candidate.deviceId == fallbackDeviceId
+            }
+        if (legacySubjects.isEmpty()) return@synchronized 0
+        legacySubjects.firstOrNull { store.isUnreadable(it) }?.let { unreadable ->
+            throw UnreadableMobileGrantStoreException(unreadable)
+        }
+        val revokeGrant: (MobileGrantSubject, String, Long) -> Unit =
+            if (coordinator != null) {
+                { subject, grantId, at -> coordinator.revokeGrant(subject, grantId, at) }
+            } else {
+                { subject, grantId, at -> store.revokeGrant(subject, grantId, at) }
+            }
+        val existingById =
+            store
+                .grantsFor(enrolledSubject, includeInactive = true, nowWallMs = nowWallMs)
+                .associateBy { it.grantId }
+                .toMutableMap()
+        var migrated = 0
+        for (legacy in legacySubjects) {
+            val activeCalendarGrants =
+                store
+                    .activeGrantsFor(legacy, nowWallMs)
+                    .filter { it.capability == MobileCapability.CALENDAR }
+            for (grant in activeCalendarGrants) {
+                val targetGrantId = deterministicMigratedCalendarGrantId(legacy.deviceId, grant.grantId)
+                if (targetGrantId in existingById) {
+                    // Already migrated (mid-exit crash recovery) or previously revoked (never resurrect).
+                    revokeGrant(legacy, grant.grantId, nowWallMs)
+                    continue
+                }
+                val copied =
+                    grant.copy(
+                        grantId = targetGrantId,
+                        subject = enrolledSubject,
+                    )
+                store.upsert(copied)
+                try {
+                    revokeGrant(legacy, grant.grantId, nowWallMs)
+                } catch (err: Throwable) {
+                    if (grant.duration != MobileGrantDuration.DENY) {
+                        runCatching { revokeGrant(enrolledSubject, targetGrantId, nowWallMs) }
+                    }
+                    throw err
+                }
+                existingById[targetGrantId] = copied
+                migrated++
+            }
+        }
+        migrated
+    }
+
+internal fun revokeLocalCalendarFallbackGrants(
+    store: MobileGrantStore,
+    coordinator: MobileExecutionCoordinator?,
+    enrolledSubject: MobileGrantSubject,
+    nowWallMs: Long = System.currentTimeMillis(),
+) {
+    synchronized(LOCAL_CALENDAR_MIGRATION_LOCK) {
+        val fallback =
+            localCalendarFallbackSubject(
+                enrolledSubject.accountIdentity,
+                enrolledSubject.botProfile,
+                enrolledSubject.normalizedOrigin,
+            )
+        if (fallback.deviceId == enrolledSubject.deviceId) return
+        val hasActive =
+            store
+                .activeGrantsFor(fallback, nowWallMs)
+                .any { it.capability == MobileCapability.CALENDAR }
+        if (hasActive || store.isUnreadable(fallback)) {
+            if (coordinator != null) {
+                coordinator.revokeCapability(fallback, MobileCapability.CALENDAR, nowWallMs)
+            } else {
+                store.revokeCapability(fallback, MobileCapability.CALENDAR, nowWallMs)
+            }
+        }
+    }
 }
 
 internal interface PhoneExecution {
@@ -121,16 +383,32 @@ internal class PhoneEndpoint(
     val profileAccess: () -> PhoneProfileAccess,
     val selectedFast: () -> Boolean,
     val serverOrigin: String? = null,
+    private val calendarSubjectProvider: () -> MobileGrantSubject? = {
+        resolveActiveCalendarSubject(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
+    },
+    private val calendarHandler: (suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
+    private val inForegroundProvider: () -> Boolean = { AndroidUpdates.isAppProcessForeground(context) },
 ) {
     val folders = PhoneFolders(context)
+
+    internal val hasCalendarSupport: Boolean
+        get() = calendarHandler != null
 
     fun access(): PhoneBridgeAccess? {
         val period = profileAccess()
         if (!selected() || !period.current) return null
         val binding = folders.resolveBridgeBinding(owner, profile, serverOrigin, MobileGrantStore.forContext(context))
         val computer = PhoneComputerAccess.lookup(owner, profile)
-        if (!period.current || !selected() || (binding == null && computer == null)) return null
-        return PhoneBridgeAccess(binding?.primary, computer, period, binding?.mountedRoots.orEmpty())
+        val calendarDeviceId =
+            if (calendarHandler != null) calendarSubjectProvider()?.let(::calendarDeviceIdForSubject) else null
+        if (!period.current || !selected() || (binding == null && computer == null && calendarDeviceId == null)) return null
+        return PhoneBridgeAccess(
+            folder = binding?.primary,
+            computer = computer,
+            profileAccess = period,
+            mountedRoots = binding?.mountedRoots.orEmpty(),
+            calendarDeviceId = calendarDeviceId,
+        )
     }
 
     fun connect(
@@ -140,6 +418,7 @@ internal class PhoneEndpoint(
         session: (String) -> PhoneCallScope?,
         send: (JSONObject) -> Unit,
         replyLock: Any = Any(),
+        sendCommittedCalendar: ((JSONObject) -> Unit)? = null,
     ): PhoneBridge =
         PhoneBridge(
             access.deviceId,
@@ -155,7 +434,11 @@ internal class PhoneEndpoint(
                             folders.resolveBridgeBinding(owner, profile, serverOrigin, MobileGrantStore.forContext(context)) ==
                             access.folderBinding
                     ) &&
-                    (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile))
+                    (access.computer == null || access.computer === PhoneComputerAccess.lookup(owner, profile)) &&
+                    (
+                        !access.hasCalendar ||
+                            calendarSubjectProvider()?.let(::calendarDeviceIdForSubject) == access.calendarDeviceId
+                    )
             },
             scope = session,
             canWrite = access.folder?.edit == true,
@@ -330,6 +613,13 @@ internal class PhoneEndpoint(
                     }
                 }
             },
+            deviceBridgeEnabled = access.hasDeviceBridge,
+            calendarEnabled = access.hasCalendar,
+            calendarHandler = calendarHandler,
+            calendarSubject = calendarSubjectProvider,
+            inForegroundProvider = inForegroundProvider,
+            sendCommittedCalendar = sendCommittedCalendar,
+            accountCurrent = selectedFast,
         )
 }
 
@@ -354,6 +644,13 @@ internal class PhoneBridge(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val authorizeLease: (suspend (PhoneCallScope, String, PhoneFileRequest, Long, () -> Unit) -> PhoneFileExecutionLease?)? = null,
     private val createExecution: ((PhoneCallScope, PhoneFileRequest, Long, () -> Boolean, () -> Unit) -> PhoneExecution)? = null,
+    private val deviceBridgeEnabled: Boolean = true,
+    private val calendarEnabled: Boolean = false,
+    private val calendarHandler: (suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
+    private val calendarSubject: (() -> MobileGrantSubject?)? = null,
+    private val inForegroundProvider: () -> Boolean = { false },
+    private val sendCommittedCalendar: ((JSONObject) -> Unit)? = null,
+    private val accountCurrent: (() -> Boolean)? = null,
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
@@ -369,6 +666,7 @@ internal class PhoneBridge(
         val job: Job,
         val generation: Long,
         val execution: Execution?,
+        val isCalendar: Boolean = false,
     )
 
     private class Execution(
@@ -378,20 +676,29 @@ internal class PhoneBridge(
 
     init {
         val watcher = phoneLock.observe(::locked)
-        val revoke = profileAccess.onRevoked(::locked)
+        val revoke = profileAccess.onRevoked(::profileRevoked)
         supervisor.invokeOnCompletion {
             revoke.dispose()
             watcher.close()
         }
     }
 
-    // Keep the folder selection and socket. Retire every permission issued before
-    // this boundary, including approvals and calls that have not started running.
+    // Keep the folder selection and socket. Retire every non-calendar permission issued before
+    // this boundary, including approvals and calls that have not started running. Calendar calls
+    // honor per-grant `allowScreenLocked` inside LocalCalendarBridge rather than blanket refusal.
     private fun locked() {
         val ended = generation.getAndIncrement()
-        pending.values.filter { it.generation <= ended }.forEach { it.job.cancel() }
+        pending.values.filter { !it.isCalendar && it.generation <= ended }.forEach { it.job.cancel() }
         grants.values.filter { it.generation <= ended }.forEach { it.revoke() }
     }
+
+    private fun profileRevoked() {
+        generation.incrementAndGet()
+        pending.values.forEach { it.job.cancel() }
+        grants.values.forEach { it.revoke() }
+    }
+
+    private fun calendarLive(): Boolean = supervisor.isActive && profileAccess.current && current()
 
     private fun live(ticket: Long): Boolean {
         if (!supervisor.isActive || !profileAccess.current || generation.get() != ticket) return false
@@ -508,6 +815,7 @@ internal class PhoneBridge(
         if (params == null || params.opt("device_id") != device) return error(id, 4404)
         val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
         if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
+        if (!deviceBridgeEnabled) return error(id, 4403)
         if (pending.size >= 24 && method !in setOf("device.cancel", "device.release")) return error(id, 4403)
         val ticket = generation.get()
         if (!phoneLock.unlocked()) {
@@ -548,7 +856,7 @@ internal class PhoneBridge(
                         }
                     currentCoroutineContext().ensureActive()
                     if (!live(ticket)) throw SecurityException()
-                    val token = execution?.grant?.key ?: (result.opt("grant") as? String)
+                    val token = execution?.grant?.key ?: result.opt("grant") as? String
                     // Use the same lock as stop, detach and incoming control frames.
                     // Never hand bytes from a retired execution to a replacement turn.
                     synchronized(replyLock) {
@@ -578,6 +886,138 @@ internal class PhoneBridge(
             if (!entered.get() && supervisor.isActive) error(id, 4403)
         }
         job.start()
+    }
+
+    private class CalendarPreDispatchAuthException(
+        val code: String,
+        override val message: String,
+    ) : RuntimeException(message)
+
+    /**
+     * Handles upstream v1.1.2 `plugin.request` calls (`phone_calendar` / `calendar.execute`)
+     * without requiring a `UserDeviceDescriptor`, so calendar-only users never receive
+     * unsolicited `DEVICE_TOOL_NAMES` file tools (`tools/user_device/descriptor.py:38-43`).
+     *
+     * Explicit pre-dispatch authorization refusals return `{"ok": true, "value": {error, code}}`
+     * so `session_plugin_rpc.py` stops fallback and preserves the exact refusal instead of
+     * collapsing into `reason="failed"` (which mutating calls treat as `outcome_unknown`).
+     */
+    fun receivePluginRequest(frame: JSONObject) {
+        val id = deviceRequestId(frame) ?: return
+        val params = frame.optJSONObject("params") ?: return error(id, 4403)
+        if (params.opt("plugin") != LocalCalendarBridgeProtocol.PLUGIN_ID ||
+            params.opt("name") != LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME ||
+            calendarHandler == null
+        ) {
+            return error(id, -32601)
+        }
+        val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
+        if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
+        if (pending.size >= 24) return error(id, 4403)
+        val ticket = generation.get()
+        val owner = scope(sid) ?: return error(id, 4403)
+        if (!protocol.acceptsCalendarRequest(profile, params.opt("profile"))) {
+            return error(id, 4403)
+        }
+        val payload = params.optJSONObject("payload") ?: return error(id, 4403)
+        if (payload.has("device_id") && payload.opt("device_id") != device) return error(id, 4404)
+        if (!calendarEnabled) {
+            return sendCalendarAuthError(id, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+        }
+        val entered = AtomicBoolean()
+        val job =
+            tasks.launch(start = CoroutineStart.LAZY) {
+                entered.set(true)
+                try {
+                    if (scope(sid) != owner ||
+                        !protocol.acceptsCalendarRequest(profile, params.opt("profile")) ||
+                        !calendarLive()
+                    ) {
+                        sendCalendarAuthError(id, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+                        return@launch
+                    }
+                    val response = executeCalendar(owner, payload)
+                    val deliverAfterSelfConsume = response.committed || response.onceConsumedBySelf
+                    if (!deliverAfterSelfConsume) {
+                        currentCoroutineContext().ensureActive()
+                        if (!calendarLive()) throw SecurityException()
+                    }
+                    val reply = JSONObject().put("ok", true).put("value", response.body)
+                    synchronized(replyLock) {
+                        val valid =
+                            if (deliverAfterSelfConsume) {
+                                (accountCurrent?.invoke() ?: current()) && scope(sid) == owner
+                            } else {
+                                pending[id]?.job?.isActive == true &&
+                                    profileAccess.current &&
+                                    current() &&
+                                    scope(sid) == owner
+                            }
+                        if (!valid) throw SecurityException()
+                        val sink = if (deliverAfterSelfConsume) (sendCommittedCalendar ?: send) else send
+                        sink(envelope(id).put("result", reply))
+                    }
+                } catch (authError: CalendarPreDispatchAuthException) {
+                    sendCalendarAuthError(id, authError.code, authError.message)
+                } catch (_: CancellationException) {
+                    if (supervisor.isActive) error(id, 4403)
+                } catch (_: SecurityException) {
+                    error(id, 4403)
+                } catch (_: Exception) {
+                    error(id, 4500)
+                }
+            }
+        pending[id] = Pending(sid, job, ticket, null, isCalendar = true)
+        job.invokeOnCompletion {
+            pending.remove(id)
+            if (!entered.get() && supervisor.isActive) {
+                sendCalendarAuthError(id, "cancelled", "Calendar request was cancelled before execution.")
+            }
+        }
+        job.start()
+    }
+
+    private suspend fun executeCalendar(
+        owner: PhoneCallScope,
+        envelope: JSONObject,
+    ): LocalCalendarResponse {
+        val handler =
+            calendarHandler
+                ?: throw CalendarPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+        val subject =
+            calendarSubject?.invoke()
+                ?: throw CalendarPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+        if (subject.botProfile != profile) {
+            throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization does not match this Bot.")
+        }
+        val callId = (envelope.opt("call_id") as? String).orEmpty()
+        val idempotencyKey = (envelope.opt("idempotency_key") as? String).orEmpty()
+        val channel = (envelope.opt("channel") as? String).orEmpty()
+        val requestJson = envelope.optJSONObject("request") ?: throw SecurityException()
+        val ownership =
+            LocalCalendarOwnership(
+                subject = subject,
+                sessionId = owner.session,
+                taskId = owner.run.id,
+                callId = callId,
+                idempotencyKey = idempotencyKey,
+                channel = channel,
+                inForeground = inForegroundProvider(),
+                screenUnlocked = phoneLock.unlocked(),
+                turnEpoch = owner.epoch,
+            )
+        return handler(ownership, requestJson) {
+            !calendarLive() || scope(owner.session) != owner
+        }
+    }
+
+    private fun sendCalendarAuthError(
+        id: String,
+        code: String,
+        message: String,
+    ) {
+        val body = JSONObject().put("error", message).put("code", code)
+        send(envelope(id).put("result", JSONObject().put("ok", true).put("value", body)))
     }
 
     private suspend fun authorize(

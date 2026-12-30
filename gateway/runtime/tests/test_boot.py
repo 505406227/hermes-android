@@ -226,8 +226,11 @@ class ConfigTests(unittest.TestCase):
             entry = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="Provider A")
             boot.configure({**entry, "profiles": [entry]})
             saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
-            self.assertEqual(saved["plugins"]["enabled"], ["phone_documents", "hermes-mobile-app-connector"])
-            for item in ("phone_documents", "skills", "computer_use"):
+            self.assertEqual(
+                saved["plugins"]["enabled"],
+                ["phone_documents", "phone_calendar", "hermes-mobile-app-connector"],
+            )
+            for item in ("phone_documents", "phone_calendar", "skills", "computer_use"):
                 self.assertIn(item, saved["platform_toolsets"]["cli"])
             self.assertEqual(saved["skills"]["external_dirs"], ["/app/skills"])
             self.assertEqual(saved["model"]["default"], "model-a")
@@ -257,6 +260,100 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(saved["model"], {"provider": "openrouter", "default": "anthropic/claude-sonnet-4.6"})
             self.assertEqual(saved["gateway"], {"managed_workers": False, "multiplex_profiles": True, "custom_flag": "keep"})
             self.assertEqual(saved["webapp"], {"enabled": False, "port_hint": 9000})
+
+    def test_upgrade_seeds_phone_calendar_once_and_preserves_user_disabled_plugins(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            entry = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="Provider A")
+
+            # Upgrade from pre-phone_calendar default config enables phone_calendar once.
+            existing = {
+                "platform_toolsets": {"cli": ["todo", "memory", "session_search", "phone_documents", "skills", "computer_use"]},
+                "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"]},
+            }
+            cfg.write_text(json.dumps(existing), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(
+                saved["plugins"]["enabled"],
+                ["phone_documents", "hermes-mobile-app-connector", "phone_calendar"],
+            )
+            self.assertIn("phone_calendar", saved["platform_toolsets"]["cli"])
+
+            # Subsequent removal by user is respected and never re-added.
+            saved["plugins"]["enabled"].remove("phone_calendar")
+            saved["platform_toolsets"]["cli"].remove("phone_calendar")
+            cfg.write_text(json.dumps(saved), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            restarted = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", restarted["plugins"]["enabled"])
+            self.assertNotIn("phone_calendar", restarted["platform_toolsets"]["cli"])
+
+            # Upgrade where user explicitly disabled phone_calendar stays disabled.
+            ledger.unlink(missing_ok=True)
+            explicit_off = {
+                "platform_toolsets": {"cli": ["todo", "memory", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"], "disabled": ["phone_calendar"]},
+            }
+            cfg.write_text(json.dumps(explicit_off), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_off = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved_off["plugins"]["enabled"], ["phone_documents", "hermes-mobile-app-connector"])
+            self.assertEqual(saved_off["plugins"]["disabled"], ["phone_calendar"])
+            self.assertNotIn("phone_calendar", saved_off["platform_toolsets"]["cli"])
+
+            # Upgrade where user disabled phone_documents but kept connector keeps phone_documents disabled.
+            ledger.unlink(missing_ok=True)
+            docs_off = {
+                "platform_toolsets": {"cli": ["todo", "memory"]},
+                "plugins": {"enabled": ["hermes-mobile-app-connector"], "disabled": ["phone_documents"]},
+            }
+            cfg.write_text(json.dumps(docs_off), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_docs_off = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved_docs_off["plugins"]["disabled"], ["phone_documents"])
+            self.assertEqual(saved_docs_off["plugins"]["enabled"], ["hermes-mobile-app-connector", "phone_calendar"])
+            self.assertIn("phone_calendar", saved_docs_off["platform_toolsets"]["cli"])
+
+            # Corrupt ledger fails closed (never auto-seeds phone_calendar on either boot 1 or boot 2).
+            ledger.write_text("{corrupt", encoding="utf8")
+            corrupt_cfg = {
+                "platform_toolsets": {"cli": ["todo", "memory", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"]},
+            }
+            cfg.write_text(json.dumps(corrupt_cfg), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_corrupt = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_corrupt["plugins"]["enabled"])
+            self.assertNotIn("phone_calendar", saved_corrupt["platform_toolsets"]["cli"])
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_corrupt_2 = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_corrupt_2["plugins"]["enabled"])
+
+            # Already in plugins.enabled without toolset entry must not re-append to platform_toolsets.cli.
+            ledger.unlink(missing_ok=True)
+            no_toolset = {
+                "platform_toolsets": {"cli": ["todo", "memory", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "phone_calendar", "hermes-mobile-app-connector"]},
+            }
+            cfg.write_text(json.dumps(no_toolset), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_no_toolset = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_no_toolset["platform_toolsets"]["cli"])
+
+            # Non-list plugins.disabled fails closed without enabling phone_calendar.
+            ledger.unlink(missing_ok=True)
+            bad_disabled = {
+                "platform_toolsets": {"cli": ["todo", "memory", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"], "disabled": {"phone_calendar": True}},
+            }
+            cfg.write_text(json.dumps(bad_disabled), encoding="utf8")
+            boot.configure({**entry, "profiles": [entry], "apply_model": False})
+            saved_bad_disabled = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", saved_bad_disabled["plugins"]["enabled"])
+            self.assertNotIn("phone_calendar", saved_bad_disabled["platform_toolsets"]["cli"])
 
     def test_cold_start_preserves_selected_app_provider_b_and_refreshes_transport(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \

@@ -44,7 +44,7 @@ internal fun Context.writableMobileCalendars(): List<WritableCalendar> {
                     val name = rows.getString(1).orEmpty().ifBlank { "日历" }
                     val account = rows.getString(2).orEmpty()
                     val type = rows.getString(3).orEmpty()
-                    val primary = !rows.isNull(4) && rows.getInt(4) != 0
+                    val primary = !rows.isNull(4) && rows.getInt(4) == 1
                     if (id <= 0 || name.any(Char::isISOControl)) continue
                     val info =
                         MobileCalendarInfo(

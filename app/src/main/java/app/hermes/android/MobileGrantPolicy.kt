@@ -198,7 +198,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = false,
-                backgroundNote = "离开应用后可按授权范围响应日历请求；后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
+                backgroundNote = "离开应用后可按授权范围响应日历请求；Android 15 及以上系统对后台同步服务有 24 小时滚动窗口内累计 6 小时上限。",
                 lockScreenNote = "需先开启后台执行；锁屏期间仅按上述最小日历范围响应，撤权后立即停止。",
             )
         MobileCapability.REMINDERS ->
@@ -206,7 +206,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = false,
-                backgroundNote = "离开应用后可响应本应用私有提醒与闹钟请求；后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
+                backgroundNote = "离开应用后可响应本应用私有提醒与闹钟请求；Android 15 及以上系统对后台同步服务有 24 小时滚动窗口内累计 6 小时上限。",
                 lockScreenNote = "需先开启后台执行；锁屏期间按本应用提醒范围响应，撤权后立即停止。",
             )
         MobileCapability.CONTACTS ->
@@ -214,7 +214,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = true,
-                backgroundNote = "联系人属敏感个人数据，离开应用后仅返回已勾选字段；后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
+                backgroundNote = "联系人属敏感个人数据，离开应用后仅返回已勾选字段；Android 15 及以上系统对后台同步服务有 24 小时滚动窗口内累计 6 小时上限。",
                 lockScreenNote = "需先开启后台执行；允许锁屏查询联系人属高敏感设置，请确认后再开启。",
             )
         MobileCapability.HEALTH ->
@@ -222,7 +222,7 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 supportsBackground = true,
                 supportsScreenLocked = true,
                 isSensitive = true,
-                backgroundNote = "后台读取健康汇总需另授 Health Connect 后台读取权限；写入通常受系统前台限制，且后台连接服务受 Android 14+ dataSync 前台服务 24 小时滚动窗口内累计 6 小时上限约束。",
+                backgroundNote = "后台读取健康汇总需另授 Health Connect 后台读取权限；写入通常受系统前台限制，且 Android 15 及以上系统对后台同步服务有 24 小时滚动窗口内累计 6 小时上限。",
                 lockScreenNote = "需先开启后台执行并授予 Health Connect 后台读取权限；健康数据属高敏感信息，请谨慎开启。",
             )
         MobileCapability.LOCATION ->
@@ -327,8 +327,24 @@ internal fun resolveCapabilityAvailability(
  * - Enforces `allowScreenLocked` strictly requires `allowBackground` AND capability support.
  */
 internal fun supportedOperationsFor(capability: MobileCapability): List<MobileOperationType> =
+    supportedOperationsFor(capability, localCalendarHandlerEnabled = false)
+
+internal fun supportedOperationsFor(
+    capability: MobileCapability,
+    localCalendarHandlerEnabled: Boolean,
+): List<MobileOperationType> =
     when (capability) {
-        MobileCapability.CALENDAR -> listOf(MobileOperationType.READ, MobileOperationType.CREATE)
+        MobileCapability.CALENDAR ->
+            if (localCalendarHandlerEnabled) {
+                listOf(
+                    MobileOperationType.READ,
+                    MobileOperationType.CREATE,
+                    MobileOperationType.UPDATE,
+                    MobileOperationType.DELETE,
+                )
+            } else {
+                listOf(MobileOperationType.READ, MobileOperationType.CREATE)
+            }
         MobileCapability.REMINDERS ->
             listOf(
                 MobileOperationType.READ,
@@ -366,6 +382,7 @@ internal fun buildSanitizedEditorGrant(
     boundTaskId: String? = null,
     boundSessionId: String? = null,
     hostProvidesTaskLifecycle: Boolean = false,
+    localCalendarHandlerEnabled: Boolean = false,
 ): MobileCapabilityGrant? {
     if (capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD) {
         return null
@@ -389,7 +406,7 @@ internal fun buildSanitizedEditorGrant(
             boundSessionId = null,
         )
     }
-    val validOps = selectedOperations.intersect(supportedOperationsFor(capability).toSet())
+    val validOps = selectedOperations.intersect(supportedOperationsFor(capability, localCalendarHandlerEnabled).toSet())
     if (validOps.isEmpty()) return null
     if (capability == MobileCapability.DEVICE_EXECUTION && duration == MobileGrantDuration.ONCE) {
         return null
@@ -505,6 +522,10 @@ internal fun buildSanitizedEditorGrant(
         customDurationMs = effectiveCustomDurationMs,
         boundTaskId = if (duration == MobileGrantDuration.DURING_TASK) boundTaskId else null,
         boundSessionId = if (duration == MobileGrantDuration.DURING_TASK) boundSessionId else null,
+        localCalendarMutationsGranted =
+            capability == MobileCapability.CALENDAR &&
+                localCalendarHandlerEnabled &&
+                validOps.any { it == MobileOperationType.UPDATE || it == MobileOperationType.DELETE },
     )
 }
 
@@ -961,6 +982,7 @@ internal data class MobileCapabilityGrant(
     val revokedAtWallMs: Long? = null,
     val consumedAtWallMs: Long? = null,
     val revocationGeneration: Long = 0L,
+    val localCalendarMutationsGranted: Boolean = false,
 ) {
     init {
         require(grantId.isNotBlank()) { "grantId must not be blank" }
@@ -986,28 +1008,41 @@ internal data class MobileCapabilityGrant(
         duration == MobileGrantDuration.TIMED_CUSTOM &&
             (expiresAtWallMs == null || nowWallMs >= expiresAtWallMs)
 
-    fun effectiveSupportedOperations(): Set<MobileOperationType> = allowedOperations.intersect(supportedOperationsFor(capability).toSet())
+    fun effectiveSupportedOperations(localCalendarHandlerEnabled: Boolean = false): Set<MobileOperationType> {
+        val base = supportedOperationsFor(capability, localCalendarHandlerEnabled).toSet()
+        val allowed =
+            if (capability == MobileCapability.CALENDAR && !localCalendarMutationsGranted) {
+                base - setOf(MobileOperationType.UPDATE, MobileOperationType.DELETE)
+            } else {
+                base
+            }
+        return allowedOperations.intersect(allowed)
+    }
 
-    fun hasLegacyUnsupportedOperationsOnly(): Boolean =
+    fun hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled: Boolean = false): Boolean =
         duration != MobileGrantDuration.DENY &&
             allowedOperations.isNotEmpty() &&
-            effectiveSupportedOperations().isEmpty()
+            effectiveSupportedOperations(localCalendarHandlerEnabled).isEmpty()
 
     /** True if this policy entry is currently in force (including active explicit DENY rules). */
     fun isActiveAt(nowWallMs: Long): Boolean = !isRevoked && !isConsumed && !isExpired(nowWallMs)
 
     /** True ONLY if this entry actively permits execution (explicitly excludes DENY and legacy-only rules). */
-    fun isPermittingAt(nowWallMs: Long): Boolean =
+    fun isPermittingAt(
+        nowWallMs: Long,
+        localCalendarHandlerEnabled: Boolean = false,
+    ): Boolean =
         duration != MobileGrantDuration.DENY &&
             isActiveAt(nowWallMs) &&
-            effectiveSupportedOperations().isNotEmpty()
+            effectiveSupportedOperations(localCalendarHandlerEnabled).isNotEmpty()
 
     internal fun coversRequestAt(
         request: MobileActionAccessRequest,
         nowWallMs: Long,
+        localCalendarHandlerEnabled: Boolean = false,
     ): Boolean =
-        isPermittingAt(nowWallMs) &&
-            request.operation in effectiveSupportedOperations() &&
+        isPermittingAt(nowWallMs, localCalendarHandlerEnabled) &&
+            request.operation in effectiveSupportedOperations(localCalendarHandlerEnabled) &&
             dataScope.matches(request) is ScopeMatchResult.InScope &&
             coversOmittedCalendarCreate(request) &&
             matchesTask(request.taskId, request.sessionId) &&
@@ -1028,9 +1063,11 @@ internal data class MobileCapabilityGrant(
     fun effectiveConfirmationMode(operation: MobileOperationType): MobileConfirmationMode =
         operationConfirmationOverrides[operation] ?: confirmationMode
 
-    fun hasAnyAlwaysAskOperation(): Boolean =
+    fun hasAnyAlwaysAskOperation(localCalendarHandlerEnabled: Boolean = false): Boolean =
         confirmationMode == MobileConfirmationMode.ALWAYS_ASK ||
-            effectiveSupportedOperations().any { effectiveConfirmationMode(it) == MobileConfirmationMode.ALWAYS_ASK }
+            effectiveSupportedOperations(localCalendarHandlerEnabled).any {
+                effectiveConfirmationMode(it) == MobileConfirmationMode.ALWAYS_ASK
+            }
 
     fun matchesTask(
         taskId: String?,
@@ -1071,6 +1108,7 @@ internal data class MobileCapabilityGrant(
             if (revokedAtWallMs != null) put("revoked_at_wall_ms", revokedAtWallMs)
             if (consumedAtWallMs != null) put("consumed_at_wall_ms", consumedAtWallMs)
             put("revocation_generation", revocationGeneration)
+            if (localCalendarMutationsGranted) put("local_calendar_mutations_granted", true)
         }
 
     companion object {
@@ -1115,6 +1153,7 @@ internal data class MobileCapabilityGrant(
                     revokedAtWallMs = json.optLongOrNull("revoked_at_wall_ms"),
                     consumedAtWallMs = json.optLongOrNull("consumed_at_wall_ms"),
                     revocationGeneration = json.optLong("revocation_generation", 0L),
+                    localCalendarMutationsGranted = json.optBoolean("local_calendar_mutations_granted", false),
                 )
             }.getOrNull()
     }
@@ -1209,7 +1248,10 @@ internal class MobileGrantPolicyEngine(
     private val store: MobileGrantStore,
     private val coordinator: MobileExecutionCoordinator? = null,
 ) {
-    fun evaluate(request: MobileActionAccessRequest): MobileGrantDecision {
+    fun evaluate(
+        request: MobileActionAccessRequest,
+        localCalendarHandlerEnabled: Boolean = false,
+    ): MobileGrantDecision {
         val revoked =
             store.isRetired(request.subject) ||
                 coordinator?.isRequestRevoked(request.subject, request.requestId, request.nowWallMs) == true ||
@@ -1226,7 +1268,7 @@ internal class MobileGrantPolicyEngine(
                 "缺少 Android 系统权限，请先在系统授权页授予后再操作。",
             )
         }
-        if (request.operation !in supportedOperationsFor(request.capability)) {
+        if (request.operation !in supportedOperationsFor(request.capability, localCalendarHandlerEnabled)) {
             return MobileGrantDecision.Deny(
                 DenialReason.EXPLICITLY_DENIED,
                 "当前版本不支持「${request.capability.label} · ${request.operation.label}」操作",
@@ -1263,7 +1305,8 @@ internal class MobileGrantPolicyEngine(
             )
         }
 
-        val operationGrants = matchingTaskGrants.filter { request.operation in it.effectiveSupportedOperations() }
+        val operationGrants =
+            matchingTaskGrants.filter { request.operation in it.effectiveSupportedOperations(localCalendarHandlerEnabled) }
         if (operationGrants.isEmpty()) {
             return MobileGrantDecision.RequireConfirmation(
                 ConfirmationReason.OPERATION_NOT_GRANTED,
@@ -2062,12 +2105,17 @@ internal class MobileExecutionCoordinator(
                     false
                 } else {
                     val recheckReq = handle.originalRequest.copy(nowWallMs = nowWallMs)
-                    when (val decision = evaluator.evaluate(recheckReq)) {
+                    val localCal =
+                        saved.capability == MobileCapability.CALENDAR && saved.localCalendarMutationsGranted
+                    when (val decision = evaluator.evaluate(recheckReq, localCalendarHandlerEnabled = localCal)) {
                         is MobileGrantDecision.Deny -> true
                         is MobileGrantDecision.AllowAutonomous -> false
                         is MobileGrantDecision.RequireConfirmation ->
                             handle.autonomous ||
-                                (handle.grantId == saved.grantId && !saved.coversRequestAt(recheckReq, nowWallMs)) ||
+                                (
+                                    handle.grantId == saved.grantId &&
+                                        !saved.coversRequestAt(recheckReq, nowWallMs, localCalendarHandlerEnabled = localCal)
+                                ) ||
                                 (
                                     decision.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY &&
                                         recheckReq.capability == MobileCapability.CALENDAR &&
