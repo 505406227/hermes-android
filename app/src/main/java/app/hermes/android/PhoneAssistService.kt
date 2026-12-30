@@ -971,7 +971,11 @@ class PhoneAssistService : AccessibilityService() {
                     interactionKind = kind.name,
                     eventType = type,
                     eventPackage = eventPkg?.takeIf(String::isNotBlank),
-                    sourceClassSimpleName = event.className?.toString()?.substringAfterLast('.')?.takeIf(String::isNotBlank),
+                    sourceClassSimpleName =
+                        event.className
+                            ?.toString()
+                            ?.substringAfterLast('.')
+                            ?.takeIf(String::isNotBlank),
                     hasBounds = bounds != null,
                     sentinelAttached = touchYieldSentinel.isAttached,
                     ledgerActiveCount = activeCountBefore,

@@ -196,12 +196,12 @@ class LiveStreamingFoldCrashDeviceTest {
             ui.runOnIdle {
                 fixture.turn.parts =
                     fixture.turn.parts +
-                        Part.Approval(
-                            requestId = "appr-170",
-                            command = "echo APPROVAL_PROMPT_170",
-                            description = "APPROVAL_PROMPT_170",
-                            choices = listOf("allow", "deny"),
-                        )
+                    Part.Approval(
+                        requestId = "appr-170",
+                        command = "echo APPROVAL_PROMPT_170",
+                        description = "APPROVAL_PROMPT_170",
+                        choices = listOf("allow", "deny"),
+                    )
             }
             clock.advanceTimeBy(400)
             ui.waitForIdle()
@@ -241,12 +241,12 @@ class LiveStreamingFoldCrashDeviceTest {
             ui.runOnIdle {
                 fixture.turn.parts =
                     fixture.turn.parts.dropLast(1) +
-                        Part.Approval(
-                            requestId = "appr-swap-160",
-                            command = "echo APPROVAL_SWAP_160",
-                            description = "APPROVAL_SWAP_160",
-                            choices = listOf("once", "deny"),
-                        )
+                    Part.Approval(
+                        requestId = "appr-swap-160",
+                        command = "echo APPROVAL_SWAP_160",
+                        description = "APPROVAL_SWAP_160",
+                        choices = listOf("once", "deny"),
+                    )
             }
             clock.advanceTimeBy(400)
             ui.waitForIdle()
@@ -268,7 +268,10 @@ class LiveStreamingFoldCrashDeviceTest {
             ui.waitForIdle()
             ui.onNodeWithText("SWAP_VISIBLE_TEXT", substring = true, useUnmergedTree = true).assertExists()
         } finally {
-            ui.runOnIdle { fixture.state.appScope.coroutineContext[Job]?.cancel() }
+            ui.runOnIdle {
+                fixture.state.appScope.coroutineContext[Job]
+                    ?.cancel()
+            }
             InstrumentationRegistry.getInstrumentation().targetContext.deleteSharedPreferences(fixture.owner)
         }
     }
@@ -342,11 +345,11 @@ class LiveStreamingFoldCrashDeviceTest {
             ui.runOnIdle {
                 fixture.chat.messages =
                     fixture.history +
-                        ChatMsg(
-                            role = "assistant",
-                            parts = listOf(Part.Text("EXPANDED_TEXT_169"), resolvedApproval),
-                            serverId = 12L,
-                        )
+                    ChatMsg(
+                        role = "assistant",
+                        parts = listOf(Part.Text("EXPANDED_TEXT_169"), resolvedApproval),
+                        serverId = 12L,
+                    )
                 fixture.chat.live = null
             }
             clock.advanceTimeBy(128)
@@ -363,7 +366,10 @@ class LiveStreamingFoldCrashDeviceTest {
             ui.onNodeWithText("EXPANDED_TEXT_169", substring = true, useUnmergedTree = true).assertExists()
             ui.onNodeWithText("已允许一次", useUnmergedTree = true).assertExists()
         } finally {
-            ui.runOnIdle { fixture.state.appScope.coroutineContext[Job]?.cancel() }
+            ui.runOnIdle {
+                fixture.state.appScope.coroutineContext[Job]
+                    ?.cancel()
+            }
             InstrumentationRegistry.getInstrumentation().targetContext.deleteSharedPreferences(fixture.owner)
         }
     }

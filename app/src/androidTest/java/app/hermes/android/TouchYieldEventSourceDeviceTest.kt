@@ -122,7 +122,11 @@ class TouchYieldEventSourceDeviceTest {
                     interactionKind = kind.name,
                     eventType = event.eventType,
                     eventPackage = event.packageName?.toString()?.takeIf(String::isNotBlank),
-                    sourceClassSimpleName = event.className?.toString()?.substringAfterLast('.')?.takeIf(String::isNotBlank),
+                    sourceClassSimpleName =
+                        event.className
+                            ?.toString()
+                            ?.substringAfterLast('.')
+                            ?.takeIf(String::isNotBlank),
                     hasBounds = false,
                     sentinelAttached = false,
                     ledgerActiveCount = activeCountBefore,
