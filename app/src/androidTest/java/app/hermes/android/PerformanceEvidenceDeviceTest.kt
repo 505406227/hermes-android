@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -15,6 +16,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.FrameMetrics
 import android.view.Window
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
@@ -33,13 +35,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -77,9 +75,8 @@ import kotlin.math.round
  * Emits structured JSON via `Log.i("PerfEvidenceDeviceTest", ...)` without hard-coded
  * millisecond pass/fail ceilings that flake under software-rendered emulators.
  *
- * Note: `@get:Rule val ui = createAndroidComposeRule<ComponentActivity>()` keeps a stopped rule
- * host behind `MainActivity` in Test 1; Compose 1.13.1 `ComposeRootRegistry` targets the resumed
- * `MainActivity` root once `MainActivity` owns window focus and the active window.
+ * Note: Test 1 drives `MainActivity` via `UiAutomation` `AccessibilityNodeInfo` so it never invokes
+ * `ComposeTestRule.waitForIdle()` against `MainActivity`'s live offline coroutines or animations.
  */
 @RunWith(AndroidJUnit4::class)
 class PerformanceEvidenceDeviceTest {
@@ -242,6 +239,69 @@ class PerformanceEvidenceDeviceTest {
         }
     }
 
+    private fun findVisibleEditableComposer(): AccessibilityNodeInfo? {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
+        if (root.packageName?.toString() != context.packageName) return null
+        val editors = mutableListOf<AccessibilityNodeInfo>()
+
+        fun collect(node: AccessibilityNodeInfo) {
+            if (node.isEditable && node.isVisibleToUser && node.isEnabled && !node.isPassword) editors += node
+            for (index in 0 until node.childCount) node.getChild(index)?.let(::collect)
+        }
+        collect(root)
+        return editors.singleOrNull()
+    }
+
+    private fun describeActiveWindowState(host: MainActivity): String {
+        val focused = runCatching { runOnMain { host.hasWindowFocus() } }.getOrDefault(false)
+        val hasAccount = runCatching { runOnMain { host.dashboard.account != null } }.getOrDefault(false)
+        val phoneSheet = runCatching { runOnMain { host.dashboard.phoneSheet } }.getOrDefault(false)
+        val hasLegacyOffer = runCatching { runOnMain { host.dashboard.legacyOffer != null } }.getOrDefault(false)
+        val dashboardError =
+            runCatching {
+                runOnMain { host.dashboard.error }
+                    ?.replace(Regex("""\s+"""), " ")
+                    ?.trim()
+                    ?.take(80)
+            }.getOrNull()
+        val root = instrumentation.uiAutomation.rootInActiveWindow
+        val activePackage = root?.packageName?.toString() ?: "null"
+        var editableCount = 0
+        val snippets = mutableListOf<String>()
+
+        fun inspect(node: AccessibilityNodeInfo) {
+            if (node.isEditable && node.isVisibleToUser && node.isEnabled && !node.isPassword) editableCount++
+            if (node.isVisibleToUser && !node.isPassword && snippets.size < 8) {
+                val raw =
+                    node.text
+                        ?.toString()
+                        ?.replace(Regex("""\s+"""), " ")
+                        ?.trim()
+                if (!raw.isNullOrEmpty()) {
+                    val clipped = raw.take(40)
+                    val looksSecret =
+                        clipped.startsWith("tok_", ignoreCase = true) ||
+                            clipped.startsWith("Bearer ", ignoreCase = true) ||
+                            clipped.startsWith("eyJ") ||
+                            Regex("""[A-Za-z0-9_\-]{24,}""").containsMatchIn(raw)
+                    if (!looksSecret && clipped !in snippets) snippets += clipped
+                }
+            }
+            for (index in 0 until node.childCount) node.getChild(index)?.let(::inspect)
+        }
+        if (root != null) inspect(root)
+        return buildString {
+            append("focused=").append(focused)
+            append(" activePackage=").append(activePackage)
+            append(" hasAccount=").append(hasAccount)
+            append(" phoneSheet=").append(phoneSheet)
+            append(" hasLegacyOffer=").append(hasLegacyOffer)
+            append(" dashboardError=").append(dashboardError ?: "none")
+            append(" editableCount=").append(editableCount)
+            append(" texts=").append(snippets)
+        }
+    }
+
     private fun awaitCondition(
         timeoutMs: Long,
         pollMs: Long = 25L,
@@ -379,30 +439,61 @@ class PerformanceEvidenceDeviceTest {
 
             val composerReady =
                 awaitCondition(timeoutMs = 30_000L, pollMs = 20L) {
-                    val focused = runOnMain { host.hasWindowFocus() }
-                    val activePackage =
-                        instrumentation.uiAutomation.rootInActiveWindow
-                            ?.packageName
-                            ?.toString()
-                    if (!focused || activePackage != context.packageName) return@awaitCondition false
-                    runCatching {
-                        ui.onAllNodesWithTag("composer-text", useUnmergedTree = false).fetchSemanticsNodes().isNotEmpty()
-                    }.getOrDefault(false)
+                    runOnMain { host.hasWindowFocus() } && findVisibleEditableComposer() != null
                 }
-            assertTrue("Timed out waiting for focused usable composer-text", composerReady)
+            val visibleNs = SystemClock.elapsedRealtimeNanos()
+            assertTrue(
+                "Timed out waiting for focused usable composer (${describeActiveWindowState(host)})",
+                composerReady,
+            )
 
-            val composer = ui.onNodeWithTag("composer-text")
-            composer.assertIsDisplayed().assertIsEnabled()
-            composer.performTextInput("perf-probe")
+            val editor =
+                requireNotNull(findVisibleEditableComposer()) {
+                    "Visible editable composer disappeared (${describeActiveWindowState(host)})"
+                }
+            assertTrue(
+                "Expected visible enabled editable composer (${describeActiveWindowState(host)})",
+                editor.isVisibleToUser && editor.isEnabled && editor.isEditable,
+            )
+            editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            editor.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val targetEditor = findVisibleEditableComposer() ?: editor
+            val setTextAccepted =
+                targetEditor.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_TEXT,
+                    Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "perf-probe")
+                    },
+                )
+            val inputVerified =
+                awaitCondition(timeoutMs = 5_000L, pollMs = 20L) {
+                    findVisibleEditableComposer()
+                        ?.text
+                        ?.toString()
+                        ?.contains("perf-probe") == true
+                }
             val usableNs = SystemClock.elapsedRealtimeNanos()
-            composer.assertTextContains("perf-probe", substring = true)
+            assertTrue(
+                "Composer did not reflect ACTION_SET_TEXT input (setTextAccepted=$setTextAccepted, ${describeActiveWindowState(host)})",
+                inputVerified,
+            )
 
+            val editorVisibleMs = (visibleNs - startNs) / 1_000_000.0
             val usableMs = (usableNs - startNs) / 1_000_000.0
+            assertTrue(
+                "Expected finite positive editor_visible_ms, got $editorVisibleMs",
+                editorVisibleMs.isFinite() && editorVisibleMs > 0.0,
+            )
             assertTrue("Expected finite positive usable_ms, got $usableMs", usableMs.isFinite() && usableMs > 0.0)
+            assertTrue(
+                "Expected usable_ms ($usableMs) >= editor_visible_ms ($editorVisibleMs)",
+                usableMs >= editorVisibleMs,
+            )
             val payload =
                 JSONObject()
                     .put("metric", "in_process_offline_activity_to_composer_input")
                     .put("scope", "in_process_offline_synthetic_with_instrumentation_overhead")
+                    .put("editor_visible_ms", roundMs(editorVisibleMs))
                     .put("usable_ms", roundMs(usableMs))
                     .put("input_verified", true)
             Log.i(TAG, payload.toString())
