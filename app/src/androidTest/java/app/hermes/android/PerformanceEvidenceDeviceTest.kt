@@ -239,16 +239,43 @@ class PerformanceEvidenceDeviceTest {
         }
     }
 
+    private inline fun assertTrueLazy(
+        condition: Boolean,
+        message: () -> String,
+    ) {
+        if (!condition) throw AssertionError(message())
+    }
+
+    private fun sanitizeDiagText(raw: String?): String? {
+        val normalized =
+            raw
+                ?.replace(WHITESPACE_REGEX, " ")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return null
+        val looksSecret =
+            normalized.contains("tok_", ignoreCase = true) ||
+                normalized.contains("Bearer ", ignoreCase = true) ||
+                normalized.contains("eyJ") ||
+                SECRET_TOKEN_REGEX.containsMatchIn(normalized)
+        return if (looksSecret) "[redacted]" else normalized.take(40)
+    }
+
     private fun findVisibleEditableComposer(): AccessibilityNodeInfo? {
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
         if (root.packageName?.toString() != context.packageName) return null
         val editors = mutableListOf<AccessibilityNodeInfo>()
+        val visited = mutableSetOf<AccessibilityNodeInfo>()
 
-        fun collect(node: AccessibilityNodeInfo) {
+        fun collect(
+            node: AccessibilityNodeInfo,
+            depth: Int,
+        ) {
+            if (depth > MAX_A11Y_DEPTH || visited.size >= MAX_A11Y_NODES || !visited.add(node)) return
             if (node.isEditable && node.isVisibleToUser && node.isEnabled && !node.isPassword) editors += node
-            for (index in 0 until node.childCount) node.getChild(index)?.let(::collect)
+            for (index in 0 until node.childCount) node.getChild(index)?.let { collect(it, depth + 1) }
         }
-        collect(root)
+        collect(root, 0)
         return editors.singleOrNull()
     }
 
@@ -257,48 +284,37 @@ class PerformanceEvidenceDeviceTest {
         val hasAccount = runCatching { runOnMain { host.dashboard.account != null } }.getOrDefault(false)
         val phoneSheet = runCatching { runOnMain { host.dashboard.phoneSheet } }.getOrDefault(false)
         val hasLegacyOffer = runCatching { runOnMain { host.dashboard.legacyOffer != null } }.getOrDefault(false)
-        val dashboardError =
+        val dashboardError = runCatching { sanitizeDiagText(runOnMain { host.dashboard.error }) }.getOrNull()
+        val a11ySummary =
             runCatching {
-                runOnMain { host.dashboard.error }
-                    ?.replace(Regex("""\s+"""), " ")
-                    ?.trim()
-                    ?.take(80)
-            }.getOrNull()
-        val root = instrumentation.uiAutomation.rootInActiveWindow
-        val activePackage = root?.packageName?.toString() ?: "null"
-        var editableCount = 0
-        val snippets = mutableListOf<String>()
+                val root = instrumentation.uiAutomation.rootInActiveWindow
+                val activePackage = root?.packageName?.toString() ?: "null"
+                var editableCount = 0
+                val snippets = mutableListOf<String>()
+                val visited = mutableSetOf<AccessibilityNodeInfo>()
 
-        fun inspect(node: AccessibilityNodeInfo) {
-            if (node.isEditable && node.isVisibleToUser && node.isEnabled && !node.isPassword) editableCount++
-            if (node.isVisibleToUser && !node.isPassword && snippets.size < 8) {
-                val raw =
-                    node.text
-                        ?.toString()
-                        ?.replace(Regex("""\s+"""), " ")
-                        ?.trim()
-                if (!raw.isNullOrEmpty()) {
-                    val clipped = raw.take(40)
-                    val looksSecret =
-                        clipped.startsWith("tok_", ignoreCase = true) ||
-                            clipped.startsWith("Bearer ", ignoreCase = true) ||
-                            clipped.startsWith("eyJ") ||
-                            Regex("""[A-Za-z0-9_\-]{24,}""").containsMatchIn(raw)
-                    if (!looksSecret && clipped !in snippets) snippets += clipped
+                fun inspect(
+                    node: AccessibilityNodeInfo,
+                    depth: Int,
+                ) {
+                    if (depth > MAX_A11Y_DEPTH || visited.size >= MAX_A11Y_NODES || !visited.add(node)) return
+                    if (node.isEditable && node.isVisibleToUser && node.isEnabled && !node.isPassword) editableCount++
+                    if (node.isVisibleToUser && !node.isPassword && snippets.size < 8) {
+                        val sanitized = sanitizeDiagText(node.text?.toString())
+                        if (sanitized != null && sanitized !in snippets) snippets += sanitized
+                    }
+                    for (index in 0 until node.childCount) node.getChild(index)?.let { inspect(it, depth + 1) }
                 }
-            }
-            for (index in 0 until node.childCount) node.getChild(index)?.let(::inspect)
-        }
-        if (root != null) inspect(root)
+                if (root != null) inspect(root, 0)
+                "activePackage=$activePackage editableCount=$editableCount texts=$snippets"
+            }.getOrElse { "a11y_error=${it.javaClass.simpleName}" }
         return buildString {
             append("focused=").append(focused)
-            append(" activePackage=").append(activePackage)
+            append(' ').append(a11ySummary)
             append(" hasAccount=").append(hasAccount)
             append(" phoneSheet=").append(phoneSheet)
             append(" hasLegacyOffer=").append(hasLegacyOffer)
             append(" dashboardError=").append(dashboardError ?: "none")
-            append(" editableCount=").append(editableCount)
-            append(" texts=").append(snippets)
         }
     }
 
@@ -442,19 +458,17 @@ class PerformanceEvidenceDeviceTest {
                     runOnMain { host.hasWindowFocus() } && findVisibleEditableComposer() != null
                 }
             val visibleNs = SystemClock.elapsedRealtimeNanos()
-            assertTrue(
-                "Timed out waiting for focused usable composer (${describeActiveWindowState(host)})",
-                composerReady,
-            )
+            assertTrueLazy(composerReady) {
+                "Timed out waiting for focused usable composer (${describeActiveWindowState(host)})"
+            }
 
             val editor =
                 requireNotNull(findVisibleEditableComposer()) {
                     "Visible editable composer disappeared (${describeActiveWindowState(host)})"
                 }
-            assertTrue(
-                "Expected visible enabled editable composer (${describeActiveWindowState(host)})",
-                editor.isVisibleToUser && editor.isEnabled && editor.isEditable,
-            )
+            assertTrueLazy(editor.isVisibleToUser && editor.isEnabled && editor.isEditable) {
+                "Expected visible enabled editable composer (${describeActiveWindowState(host)})"
+            }
             editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             editor.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             val targetEditor = findVisibleEditableComposer() ?: editor
@@ -473,10 +487,9 @@ class PerformanceEvidenceDeviceTest {
                         ?.contains("perf-probe") == true
                 }
             val usableNs = SystemClock.elapsedRealtimeNanos()
-            assertTrue(
-                "Composer did not reflect ACTION_SET_TEXT input (setTextAccepted=$setTextAccepted, ${describeActiveWindowState(host)})",
-                inputVerified,
-            )
+            assertTrueLazy(inputVerified) {
+                "Composer did not reflect ACTION_SET_TEXT input (setTextAccepted=$setTextAccepted, ${describeActiveWindowState(host)})"
+            }
 
             val editorVisibleMs = (visibleNs - startNs) / 1_000_000.0
             val usableMs = (usableNs - startNs) / 1_000_000.0
@@ -1024,6 +1037,10 @@ class PerformanceEvidenceDeviceTest {
 
     companion object {
         private const val TAG = "PerfEvidenceDeviceTest"
+        private const val MAX_A11Y_DEPTH = 32
+        private const val MAX_A11Y_NODES = 1_000
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+        private val SECRET_TOKEN_REGEX = Regex("""[A-Za-z0-9_\-]{24,}""")
 
         private val SCROLL_CLEANUP_FEATURES =
             listOf(
