@@ -396,5 +396,585 @@ class LabTests(unittest.TestCase):
         self.assertEqual("unknown", device.parse(sample)["cases"][0]["reason"])
 
 
+class ProjectStorageAndSudoTests(unittest.TestCase):
+    def make_client(self, storage="cache", sudo=False):
+        args = SimpleNamespace(
+            host="lab.invalid", identity=None, session="a012bcde",
+            port=5582, adb=5072, storage=storage, sudo=sudo,
+        )
+        return lab.Lab(args)
+
+    def ok_capacity_report(self):
+        return (
+            "METRICS 85 0 0 0 50000000 500000000\n"
+            "PSI cpu\nsome avg10=1.50 avg60=0.80 avg300=0.40 total=1000\n"
+            "PSI memory\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            "PSI io\nsome avg10=0.50 avg60=0.20 avg300=0.10 total=200\n"
+            "full avg10=0.10 avg60=0.05 avg300=0.01 total=50\n"
+        )
+
+    def assert_project_parent_checks(self, script):
+        for check in (
+            "mountpoint -q /srv/hermes-android",
+            "test ! -L /srv/hermes-android",
+            "test -d /srv/hermes-android",
+            "test ! -L /srv/hermes-android/lab",
+            "test -d /srv/hermes-android/lab",
+            'mount_real=$(realpath -e /srv/hermes-android)',
+            'test "$mount_real" = "/srv/hermes-android"',
+            'lab_real=$(realpath -e /srv/hermes-android/lab)',
+            'test "$lab_real" = "/srv/hermes-android/lab"',
+            'lab_target=$(findmnt -n -o TARGET --target /srv/hermes-android/lab)',
+            'test "$lab_target" = "/srv/hermes-android"',
+            'mount_uid=$(stat -c %u /srv/hermes-android)',
+            'test "$mount_uid" = 0',
+            'mount_mode=$(stat -c %a /srv/hermes-android)',
+            'test "$mount_mode" = 755 -o "$mount_mode" = 711',
+            'test "$lab_uid" = 0 -o "$lab_uid" = "$invoker_uid"',
+            'test "$lab_mode" = 755 -o "$lab_mode" = 711',
+        ):
+            self.assertIn(check, script)
+
+    def assert_sudo_scoping(self, script):
+        import re
+        self.assertNotIn("sudo -n bash", script)
+        self.assertNotIn("! sudo -n", script)
+        self.assertNotIn('test -z "$(', script)
+        self.assertNotIn('test -n "$(', script)
+        self.assertNotIn('test "$(', script)
+        self.assertNotIn("! mountpoint", script)
+        self.assertIsNone(re.search(r"\bsudo\b(?! -n )", script), f"bare sudo found in:\n{script}")
+        allowed = (
+            "systemd-run", "systemctl stop", "readlink", "realpath",
+            "test", "stat", "cmp", "find", "mkdir", "chown", "rmdir", "unlink",
+        )
+        matches = re.findall(r"sudo -n ([a-z-]+(?: [a-z-]+)?)", script)
+        for match in matches:
+            self.assertTrue(
+                any(match == item or match.startswith(item + " ") for item in allowed),
+                f"unexpected sudo target: {match!r}",
+            )
+
+    def test_cli_storage_rejects_arbitrary_host_paths(self):
+        base_argv = [
+            "lab.py", "--host", "lab.invalid", "--session", "a012bcde",
+            "--port", "5582", "--adb", "5072",
+        ]
+        for bad in ("/tmp/other", "/srv/hermes-android/lab", "custom"):
+            with self.subTest(storage=bad), \
+                 patch.object(lab.sys, "argv", [*base_argv, "--storage", bad, "status"]), \
+                 patch.object(lab.sys, "stderr", io.StringIO()), \
+                 self.assertRaises(SystemExit) as ctx:
+                lab.main()
+            self.assertEqual(2, ctx.exception.code)
+
+    def test_default_cache_mode_without_sudo_is_unchanged(self):
+        client = self.make_client()
+        self.assertEqual("cache", client.storage)
+        self.assertFalse(client.sudo)
+        self.assertEqual("/var/cache/hav-a012bcde", client.base)
+        self.assertEqual("/var/cache/private/hav-a012bcde", client.private)
+        self.assertEqual("v1 hav-a012bcde 5582 5072\n", client.marker_text)
+        self.assertEqual(
+            ["hav-a012bcde", "5582", "5072", "status", "{}"],
+            client.device_args("status"),
+        )
+        for role in ("anchor", "worker", "avd"):
+            unit = client.unit(role, 200)
+            self.assertNotIn("sudo", unit)
+            self.assertIn("CacheDirectory=hav-a012bcde", unit)
+            self.assertIn("CacheDirectoryMode=0700", unit)
+            self.assertNotIn("ReadWritePaths=", unit)
+            self.assertIn("WorkingDirectory=/var/cache/hav-a012bcde", unit)
+        self.assertNotIn("sudo", client.ownership())
+        self.assertNotIn("sudo", client.receiver(0, "a" * 64, "b" * 64, "index"))
+        self.assertIn("'v1 hav-a012bcde 5582 5072\\n'", client.receiver(0, "a" * 64, "b" * 64, "index"))
+
+        client.call = Mock(return_value=self.ok_capacity_report())
+        client.capacity()
+        cap_script = client.call.call_args.args[0]
+        self.assertIn("df -Pk /var/cache", cap_script)
+        self.assertNotIn("sudo", cap_script)
+        client.capacity = Mock(return_value={})
+        client.call = Mock(return_value="absent")
+        client.worker = Mock(return_value={"empty": True})
+        client.init()
+        self.assertNotIn("sudo", client.call.call_args.args[0])
+        client.resume()
+        self.assertNotIn("sudo", client.call.call_args.args[0])
+        client.stop()
+        self.assertNotIn("sudo", client.call.call_args.args[0])
+        client.call = Mock(return_value="")
+        client.clean()
+        for call in client.call.call_args_list:
+            self.assertNotIn("sudo", call.args[0])
+        fresh = self.make_client()
+        fresh.call = Mock(return_value="{}")
+        with patch.object(lab, "source", return_value=""):
+            fresh.worker("status")
+            worker_script = fresh.call.call_args.args[0]
+            self.assertNotIn("sudo", worker_script)
+            self.assertTrue(worker_script.endswith("hav-a012bcde 5582 5072 status '{}'"))
+            self.assertNotIn("project", worker_script)
+            fresh.capacity = Mock(return_value={})
+            fresh.worker = Mock(return_value={"ready": True})
+            fresh.start(200)
+            start_script = fresh.call.call_args.args[0]
+            self.assertNotIn("sudo", start_script)
+            self.assertTrue(start_script.rstrip().endswith("""emulator '{"gpu": "swiftshader"}'"""))
+
+    def test_project_capacity_targets_project_lab_root_without_sudo(self):
+        client = self.make_client(storage="project", sudo=True)
+        client.call = Mock(return_value=self.ok_capacity_report())
+        cap = client.capacity()
+        self.assertEqual(85, cap["idle"])
+        script = client.call.call_args.args[0]
+        self.assert_project_parent_checks(script)
+        self.assertIn("df -Pk /srv/hermes-android/lab", script)
+        self.assertNotIn("sudo", script)
+
+    def test_project_unit_isolation_for_anchor_worker_and_avd(self):
+        client = self.make_client(storage="project", sudo=True)
+        private = "/srv/hermes-android/lab/hav-a012bcde"
+        anchor = client.unit("anchor", 10)
+        self.assertTrue(anchor.startswith("sudo -n systemd-run "))
+        self.assertIn("WorkingDirectory=/ ", anchor)
+        self.assertNotIn("CacheDirectory=", anchor)
+        self.assertNotIn("CacheDirectoryMode=", anchor)
+        self.assertNotIn("ReadWritePaths=", anchor)
+        for prop in ("DynamicUser=yes", "PrivateNetwork=yes", "ProtectSystem=strict",
+                     "ProtectHome=yes", "NoNewPrivileges=yes", "UMask=0077"):
+            self.assertIn(prop, anchor)
+        for role in ("worker", "avd"):
+            unit = client.unit(role, 200)
+            self.assertTrue(unit.startswith("sudo -n systemd-run "))
+            self.assertNotIn("CacheDirectory=", unit)
+            self.assertNotIn("CacheDirectoryMode=", unit)
+            self.assertIn(f"ReadWritePaths={private}", unit)
+            self.assertIn(f"WorkingDirectory={private}", unit)
+            for prop in ("DynamicUser=yes", "BindsTo=hav-a012bcde-anchor.service",
+                         "After=hav-a012bcde-anchor.service",
+                         'NetworkNamespacePath="/proc/$pid/ns/net"',
+                         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
+                         "NoNewPrivileges=yes", "ReadOnlyPaths=/opt/android-sdk",
+                         "SupplementaryGroups=kvm", "UMask=0077",
+                         "KillMode=control-group", "CPUQuota=200%", "IOWeight=10",
+                         "Nice=10", "CPUWeight=10", "CPUQuotaPeriodSec=10ms",
+                         "MemorySwapMax=0", "TimeoutStopSec=25", "IOSchedulingClass=idle"):
+                self.assertIn(prop, unit)
+        self.assertIn("TasksMax=192", client.unit("worker", 200))
+        self.assertIn("TasksMax=512", client.unit("avd", 200))
+
+    def test_project_init_uses_atomic_mkdir_chown_and_passes_storage_mode(self):
+        client = self.make_client(storage="project", sudo=True)
+        client.capacity = Mock()
+        client.call = Mock()
+        client.worker = Mock(return_value={"kvm": True})
+        self.assertEqual({"kvm": True}, client.init())
+        script = client.call.call_args.args[0]
+        self.assert_project_parent_checks(script)
+        self.assert_sudo_scoping(script)
+        self.assertNotIn("install -d", script)
+        private = "/srv/hermes-android/lab/hav-a012bcde"
+        for check in (
+            f"test ! -e {private}",
+            f"test ! -L {private}",
+            "anchor_state=$(systemctl show hav-a012bcde-anchor.service -p LoadState --value)",
+            'test "$anchor_state" = not-found',
+            "avd_state=$(systemctl show hav-a012bcde-avd.service -p LoadState --value)",
+            'test "$avd_state" = not-found',
+            "if getent passwd hav-a012bcde >/dev/null; then exit 3; fi",
+            "trap cleanup_anchor EXIT",
+            "sudo -n systemctl stop hav-a012bcde-anchor.service >/dev/null 2>&1 || true",
+            'test "$uid" -ge 61184 -a "$uid" -le 65519 -a "$uid" -eq "$gid"',
+            f"sudo -n mkdir -m 0700 -- {private}",
+            f'sudo -n chown -h -- "$uid:$gid" {private}',
+            "setup_ok=1",
+            "trap - EXIT",
+        ):
+            self.assertIn(check, script)
+        self.assertNotIn("65534", script)
+        self.assertLess(script.index("systemd-run"), script.index("trap cleanup_anchor EXIT"))
+        self.assertLess(script.index("trap cleanup_anchor EXIT"), script.index("sudo -n mkdir -m 0700 --"))
+        self.assertLess(script.index("sudo -n mkdir -m 0700 --"), script.index("sudo -n chown -h --"))
+        self.assertLess(script.index("sudo -n chown -h --"), script.index("setup_ok=1"))
+        self.assertEqual(
+            [unittest.mock.call("init"), unittest.mock.call("status")],
+            client.worker.call_args_list,
+        )
+
+    def test_project_resume_validates_uid_range_marker_and_ownership(self):
+        client = self.make_client(storage="project", sudo=True)
+        client.capacity = Mock()
+        client.call = Mock()
+        client.worker = Mock(return_value={"kvm": True})
+        self.assertEqual({"kvm": True}, client.resume())
+        script = client.call.call_args.args[0]
+        self.assert_project_parent_checks(script)
+        self.assert_sudo_scoping(script)
+        private = "/srv/hermes-android/lab/hav-a012bcde"
+        for check in (
+            f"test ! -L {private}",
+            f"test -d {private}",
+            f'dir_real=$(realpath -e {private})',
+            f'test "$dir_real" = "{private}"',
+            f'dir_target=$(findmnt -n -o TARGET --target {private})',
+            'test "$dir_target" = "/srv/hermes-android"',
+            "mounts=$(awk -v p=",
+            'test -z "$mounts"',
+            "/proc/self/mountinfo",
+            f"mountpoint -q {private} || mp=$?",
+            'test "$mp" = 32',
+            'test "$old_mode" = 700',
+            'test "$old_uid" -ge 61184 -a "$old_uid" -le 65519 -a "$old_uid" -eq "$old_gid"',
+            'getent passwd "$old_uid" >/dev/null || r_pw=$?',
+            'test "$r_pw" = 2',
+            'getent group "$old_gid" >/dev/null || r_gr=$?',
+            'test "$r_gr" = 2',
+            f"marker={private}/.hermes-android-verification-v1",
+            'sudo -n test -f "$marker"',
+            'sudo -n test ! -L "$marker"',
+            'marker_meta=$(sudo -n stat -c %u:%g:%h "$marker")',
+            'test "$marker_meta" = "$old_uid:$old_gid:1"',
+            "printf '%s\\n' 'v1 hav-a012bcde 5582 5072 project' | sudo -n cmp -s - \"$marker\"",
+            f'bad_owner=$(sudo -n find {private} -xdev \\( ! -uid "$old_uid" -o ! -gid "$old_gid" \\) -print -quit)',
+            'test -z "$bad_owner"',
+            'test "$uid" -ge 61184 -a "$uid" -le 65519 -a "$uid" -eq "$gid"',
+            f'sudo -n chown -hR --from="$old_uid:$old_gid" -- "$uid:$gid" {private}',
+        ):
+            self.assertIn(check, script)
+        self.assertNotIn("65534", script)
+        self.assertLess(script.index("bad_owner=$(sudo -n find "), script.index("systemd-run"))
+        self.assertLess(script.index("systemd-run"), script.index("sudo -n chown -hR --from="))
+        client.worker.assert_called_once_with("status")
+
+    def test_project_stop_clean_receiver_and_worker_call(self):
+        client = self.make_client(storage="project", sudo=True)
+        private = "/srv/hermes-android/lab/hav-a012bcde"
+
+        # stop() verifies project marker and skips cache symlink check.
+        client.call = Mock(return_value="absent")
+        self.assertEqual({"lab": "hav-a012bcde", "stopped": True}, client.stop())
+        stop_script = client.call.call_args.args[0]
+        self.assert_project_parent_checks(stop_script)
+        self.assert_sudo_scoping(stop_script)
+        self.assertIn("'v1 hav-a012bcde 5582 5072 project'", stop_script)
+        self.assertIn("sudo -n cmp -s - \"$marker\"", stop_script)
+        self.assertNotIn(f"test -L {private}\nmarker=", stop_script)
+
+        # clean() runs unprivileged worker clean and non-recursive rmdir.
+        client.call = Mock(return_value="")
+        client.worker = Mock(return_value={"empty": True})
+        self.assertEqual({"removed": "hav-a012bcde"}, client.clean())
+        pre_clean = client.call.call_args_list[0].args[0]
+        post_clean = client.call.call_args_list[1].args[0]
+        self.assert_sudo_scoping(pre_clean)
+        self.assert_sudo_scoping(post_clean)
+        self.assert_project_parent_checks(post_clean)
+        client.worker.assert_called_once_with("clean")
+        self.assertIn("sudo -n systemctl stop hav-a012bcde-anchor.service", post_clean)
+        self.assertIn("leftover=$(sudo -n find ", post_clean)
+        self.assertIn('test -z "$leftover"', post_clean)
+        self.assertIn(f"sudo -n rmdir -- {private}", post_clean)
+        self.assertNotIn("rm -r", post_clean)
+        self.assertNotIn("unlink", post_clean)
+
+        # stop() on a running AVD in project mode checks exact unit properties and calls worker("stop", ...).
+        generation = "a" * 32
+        unit_props = {
+            "AnchorPID": "212", "MainPID": "345", "InvocationID": generation,
+            "Id": client.avd, "Transient": "yes", "DynamicUser": "yes", "User": client.name,
+            "ControlGroup": "/system.slice/" + client.avd, "BindsTo": client.anchor,
+            "NetworkNamespacePath": "/proc/212/ns/net", "KillMode": "control-group",
+            "Restart": "no",
+        }
+        running_client = self.make_client(storage="project", sudo=True)
+        running_client.call = Mock(side_effect=[
+            "\n".join(f"{k}={v}" for k, v in unit_props.items()),
+            "",
+        ])
+        running_client.worker = Mock(side_effect=[{"stop": True}, {"stopped": True}])
+        self.assertEqual({"stopped": True}, running_client.stop())
+        self.assertEqual(
+            [
+                unittest.mock.call("stop", {"pid": 345, "generation": generation}),
+                unittest.mock.call("status"),
+            ],
+            running_client.worker.call_args_list,
+        )
+        self.assert_sudo_scoping(running_client.call.call_args_list[0].args[0])
+        self.assert_sudo_scoping(running_client.call.call_args_list[1].args[0])
+        with patch.dict(unit_props, {"BindsTo": "foreign.service"}):
+            bad_client = self.make_client(storage="project", sudo=True)
+            bad_client.call = Mock(return_value="\n".join(f"{k}={v}" for k, v in unit_props.items()))
+            bad_client.worker = Mock()
+            with self.assertRaisesRegex(ValueError, "unverified emulator unit"):
+                bad_client.stop()
+            bad_client.worker.assert_not_called()
+
+        # receiver() verifies project marker and exact project root.
+        recv = client.receiver(0, "a" * 64, "b" * 64, "index")
+        self.assert_project_parent_checks(recv)
+        self.assert_sudo_scoping(recv)
+        self.assertIn(repr(private), recv)
+        self.assertIn("'v1 hav-a012bcde 5582 5072 project\\n'", recv)
+
+        # worker() and start() pass explicit 6th storage argument to device.py.
+        fresh = self.make_client(storage="project", sudo=True)
+        fresh.call = Mock(return_value="{}")
+        with patch.object(lab, "source", return_value=""):
+            fresh.worker("status")
+            worker_script = fresh.call.call_args.args[0]
+            self.assert_sudo_scoping(worker_script)
+            self.assertTrue(worker_script.endswith("hav-a012bcde 5582 5072 status '{}' project"))
+            fresh.capacity = Mock(return_value={})
+            fresh.worker = Mock(return_value={"ready": True})
+            fresh.start(200)
+            start_script = fresh.call.call_args.args[0]
+            self.assert_sudo_scoping(start_script)
+            self.assertIn("hav-a012bcde 5582 5072 emulator", start_script)
+            self.assertTrue(start_script.rstrip().endswith("project"))
+
+        # SSH wrapper never invokes sudo -n bash.
+        raw_client = self.make_client(storage="project", sudo=True)
+        with patch.object(lab.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"ok")) as mock_run:
+            self.assertEqual("ok", raw_client.call("true"))
+            ssh_cmd = mock_run.call_args.args[0]
+        self.assertTrue(ssh_cmd[-1].startswith("bash -ec "))
+        self.assertNotIn("sudo", ssh_cmd)
+
+    def test_cache_mode_with_sudo_scopes_private_paths_only(self):
+        client = self.make_client(storage="cache", sudo=True)
+        for script in (client.ownership(), client.receiver(0, "a" * 64, "b" * 64, "index")):
+            self.assert_sudo_scoping(script)
+        self.assertIn("ns_pid=$(sudo -n readlink /proc/$pid/ns/net)", client.ownership())
+        self.assertIn("ns_init=$(sudo -n readlink /proc/1/ns/net)", client.ownership())
+        self.assertIn('test -n "$ns_pid" && test -n "$ns_init" && test "$ns_pid" != "$ns_init"', client.ownership())
+        self.assertIn("base_real=$(sudo -n realpath -e /var/cache/hav-a012bcde)", client.ownership())
+        client.capacity = Mock(return_value={})
+        client.call = Mock(return_value="absent")
+        client.worker = Mock(return_value={"empty": True})
+        client.init()
+        self.assert_sudo_scoping(client.call.call_args.args[0])
+        client.resume()
+        self.assert_sudo_scoping(client.call.call_args.args[0])
+        client.stop()
+        stop_script = client.call.call_args.args[0]
+        self.assert_sudo_scoping(stop_script)
+        for token in ("sudo -n test -f", "sudo -n test ! -L", "sudo -n stat -c %h", "sudo -n cmp -s"):
+            self.assertIn(token, stop_script)
+        client.call = Mock(return_value="")
+        client.clean()
+        for call in client.call.call_args_list:
+            self.assert_sudo_scoping(call.args[0])
+        post_clean = client.call.call_args_list[-1].args[0]
+        for token in ("sudo -n find", "sudo -n systemctl stop", "sudo -n realpath -e",
+                      "sudo -n unlink --", "sudo -n rmdir --", "sudo -n test ! -e"):
+            self.assertIn(token, post_clean)
+
+    def _run_configure_project(
+        self,
+        *,
+        root_str="/srv/hermes-android/lab/hav-a012bcde",
+        home_str=None,
+        symlinks=(),
+        mountinfo="100 1 8:1 / /srv/hermes-android rw - ext4 /dev/sda1 rw\n",
+        mount_dev=10,
+        lab_dev=10,
+        root_dev=10,
+        uid=62000,
+        gid=62000,
+        mode=0o700,
+        root_ftype=0o40000,
+        proc_uid=62000,
+        proc_gid=62000,
+        storage="project",
+    ):
+        real_path = Path
+        home_resolved = real_path(home_str or root_str)
+        symlink_set = set(symlinks)
+
+        class FakePath:
+            def __init__(self, value):
+                self._s = str(value).replace("\\", "/")
+
+            def __truediv__(self, other):
+                return FakePath(self._s.rstrip("/") + "/" + str(other).lstrip("/"))
+
+            def __eq__(self, other):
+                return isinstance(other, FakePath) and self._s == other._s
+
+            def __str__(self):
+                return self._s
+
+            @property
+            def name(self):
+                return self._s.rsplit("/", 1)[-1]
+
+            def resolve(self):
+                return FakePath(str(home_resolved).replace("\\", "/"))
+
+            def is_symlink(self):
+                return self._s in symlink_set
+
+            def is_file(self):
+                return False
+
+            def is_dir(self):
+                return False
+
+            def lstat(self):
+                if self._s in symlink_set:
+                    return SimpleNamespace(st_dev=mount_dev, st_uid=0, st_gid=0, st_mode=0o120777)
+                if self._s == "/srv/hermes-android":
+                    return SimpleNamespace(st_dev=mount_dev, st_uid=0, st_gid=0, st_mode=0o40755)
+                if self._s == "/srv/hermes-android/lab":
+                    return SimpleNamespace(st_dev=lab_dev, st_uid=0, st_gid=0, st_mode=0o40755)
+                return SimpleNamespace(st_dev=root_dev, st_uid=uid, st_gid=gid, st_mode=root_ftype | mode)
+
+            def stat(self):
+                return self.lstat()
+
+            def read_text(self):
+                if self._s == "/proc/self/mountinfo":
+                    return mountinfo
+                raise FileNotFoundError(self._s)
+
+            @classmethod
+            def home(cls):
+                return FakePath(home_str or root_str)
+
+        fake_root = FakePath(root_str)
+        fake_os = Mock()
+        fake_os.getuid.return_value = proc_uid
+        fake_os.getgid.return_value = proc_gid
+        fake_os.environ = {"ANDROID_HOME": "/opt/android-sdk"}
+
+        def fake_cmd(*args, **kwargs):
+            if args == ("id", "-un"):
+                return "hav-a012bcde"
+            if args == ("ip", "-o", "link"):
+                return "1: lo: <LOOPBACK,UP>"
+            raise AssertionError(f"unexpected command: {args}")
+
+        with patch.multiple(device, Path=FakePath, ROOT=fake_root, MARKER=fake_root / ".hermes-android-verification-v1",
+                            os=fake_os, command=fake_cmd):
+            return device.configure("hav-a012bcde", 5582, 5072, storage)
+
+    def test_device_configure_project_accepts_valid_and_fails_closed(self):
+        self.assertEqual(
+            "v1 hav-a012bcde 5582 5072 project\n",
+            self._run_configure_project(),
+        )
+        # Self-bind-mount of ROOT passes both configure() and destination("clean"), while ROOT/sub fails clean().
+        self_bind = (
+            "100 1 8:1 / /srv/hermes-android rw - ext4 /dev/sda1 rw\n"
+            "101 100 8:1 /bind /srv/hermes-android/lab/hav-a012bcde rw - ext4 /dev/sda1 rw\n"
+        )
+        self.assertEqual(
+            "v1 hav-a012bcde 5582 5072 project\n",
+            self._run_configure_project(mountinfo=self_bind),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "hav-a012bcde"
+            root.mkdir(mode=0o700)
+            mrk = root / ".hermes-android-verification-v1"
+            mrk.write_text("v1 hav-a012bcde 5582 5072 project\n")
+            missing = Path(directory) / "absent"
+            root_str = str(root)
+
+            class CleanPath:
+                def __init__(self, value):
+                    self._p = Path(value)
+
+                def read_text(self):
+                    if str(self._p).replace("\\", "/") == "/proc/self/mountinfo":
+                        return (
+                            f"100 1 8:1 / /srv/hermes-android rw - ext4 /dev/sda1 rw\n"
+                            f"101 100 8:1 /bind {root_str} rw - ext4 /dev/sda1 rw\n"
+                        )
+                    return self._p.read_text()
+
+            fake_shutil = Mock()
+            fake_shutil.rmtree.avoids_symlink_attacks = True
+            with patch.multiple(device, ROOT=root, MARKER=mrk, GROUP=missing, Path=CleanPath, shutil=fake_shutil):
+                self.assertEqual({"empty": True}, device.destination("clean", {}))
+
+            mrk.write_text("v1 hav-a012bcde 5582 5072 project\n")
+
+            class SubmountPath:
+                def __init__(self, value):
+                    self._p = Path(value)
+
+                def read_text(self):
+                    if str(self._p).replace("\\", "/") == "/proc/self/mountinfo":
+                        return (
+                            "short line\n"
+                            f"100 1 8:1 / /srv/hermes-android rw - ext4 /dev/sda1 rw\n"
+                            f"101 100 8:1 /sub {root_str}/sub rw - ext4 /dev/sda1 rw\n"
+                        )
+                    return self._p.read_text()
+
+            with patch.multiple(device, ROOT=root, MARKER=mrk, GROUP=missing, Path=SubmountPath, shutil=fake_shutil), \
+                 self.assertRaisesRegex(RuntimeError, "mounted directory in project"):
+                device.destination("clean", {})
+
+        failures = (
+            ("invalid_storage", {"storage": "/tmp/bad"}, "invalid storage mode"),
+            ("wrong_root", {"root_str": "/var/cache/private/hav-a012bcde"}, "unexpected home"),
+            ("home_mismatch", {"home_str": "/srv/hermes-android/lab/hav-deadbeef"}, "unexpected home"),
+            ("symlink_mount", {"symlinks": ("/srv/hermes-android",)}, "symlinked project storage path"),
+            ("symlink_lab_root", {"symlinks": ("/srv/hermes-android/lab",)}, "symlinked project storage path"),
+            ("symlink_session", {"symlinks": ("/srv/hermes-android/lab/hav-a012bcde",)}, "symlinked project storage path"),
+            ("not_a_dir", {"root_ftype": 0o100000}, "project storage path is not a directory"),
+            ("missing_mountinfo", {"mountinfo": "100 1 8:1 / /var/cache rw - ext4 /dev/sda1 rw\n"},
+             "project storage mount missing"),
+            ("mountinfo_prefix_collision", {"mountinfo": "100 1 8:1 / /srv/hermes-android2 rw - ext4 /dev/sda1 rw\n"},
+             "project storage mount missing"),
+            ("mountinfo_trailing_slash", {"mountinfo": "100 1 8:1 / /srv/hermes-android/ rw - ext4 /dev/sda1 rw\n"},
+             "project storage mount missing"),
+            ("lab_cross_device", {"lab_dev": 11}, "project storage crosses mount boundary"),
+            ("root_cross_device", {"root_dev": 11}, "project storage crosses mount boundary"),
+            ("wrong_uid", {"uid": 62001}, "unexpected project storage ownership or mode"),
+            ("wrong_gid", {"gid": 62001}, "unexpected project storage ownership or mode"),
+            ("proc_uid_mismatch", {"proc_uid": 62001}, "unexpected project storage ownership or mode"),
+            ("proc_gid_mismatch", {"proc_gid": 62001}, "unexpected project storage ownership or mode"),
+            ("wrong_mode", {"mode": 0o755}, "unexpected project storage ownership or mode"),
+            ("setgid_mode", {"mode": 0o2700}, "unexpected project storage ownership or mode"),
+            ("setuid_mode", {"mode": 0o4700}, "unexpected project storage ownership or mode"),
+            ("sticky_mode", {"mode": 0o1700}, "unexpected project storage ownership or mode"),
+        )
+        for label, kwargs, message in failures:
+            with self.subTest(case=label), self.assertRaisesRegex(RuntimeError, message):
+                self._run_configure_project(**kwargs)
+
+    def test_device_main_supports_5_and_6_args(self):
+        with patch.object(device, "configure", return_value="marker\n") as cfg, \
+             patch.object(device, "marker") as mrk, \
+             patch.object(device, "destination", return_value={"ok": True}), \
+             patch.object(device.sys, "argv", ["device.py", "hav-a012bcde", "5582", "5072", "status", "{}"]), \
+             patch("builtins.print"):
+            device.main()
+            cfg.assert_called_once_with("hav-a012bcde", 5582, 5072, "cache")
+            mrk.assert_called_once_with("marker\n")
+
+        with patch.object(device, "configure", return_value="marker-p\n") as cfg, \
+             patch.object(device, "marker") as mrk, \
+             patch.object(device, "destination", return_value={"ok": True}), \
+             patch.object(device.sys, "argv", ["device.py", "hav-a012bcde", "5582", "5072", "status", "{}", "project"]), \
+             patch("builtins.print"):
+            device.main()
+            cfg.assert_called_once_with("hav-a012bcde", 5582, 5072, "project")
+            mrk.assert_called_once_with("marker-p\n")
+
+        with patch.object(device.sys, "argv", ["device.py", "hav-a012bcde", "5582", "5072", "status"]), \
+             self.assertRaisesRegex(RuntimeError, "unexpected arguments"):
+            device.main()
+        with patch.object(device.sys, "argv", ["device.py", "hav-a012bcde", "5582", "5072", "status", "{}", "project", "extra"]), \
+             self.assertRaisesRegex(RuntimeError, "unexpected arguments"):
+            device.main()
+
+
 if __name__ == "__main__":
     unittest.main()
