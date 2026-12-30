@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
@@ -95,6 +96,7 @@ private suspend fun PhoneAssistService.awaitSelectedImage(
         val callback =
             object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
+                    var failedByException = false
                     val image =
                         try {
                             screenshot.selectedImage(
@@ -103,20 +105,31 @@ private suspend fun PhoneAssistService.awaitSelectedImage(
                                 evidence.viewport,
                                 evidence.redactedBoxes,
                             ) { waiting.isActive }
-                        } catch (_: RuntimeException) {
+                        } catch (error: RuntimeException) {
+                            failedByException = true
+                            Log.w(
+                                CAPTURE_LOG_TAG,
+                                "screenshot_wrap_or_crop_null errorType=${error.javaClass.simpleName} " +
+                                    "sel=${selection.width}x${selection.height}",
+                            )
                             null
                         }
+                    if (image == null && !failedByException && waiting.isActive) {
+                        Log.w(CAPTURE_LOG_TAG, "screenshot_wrap_or_crop_null sel=${selection.width}x${selection.height}")
+                    }
                     waiting.resume(image) { _, value, _ -> value?.recycle() }
                 }
 
                 override fun onFailure(errorCode: Int) {
                     // Includes protected windows and rate limits. There is deliberately no display fallback.
+                    Log.w(CAPTURE_LOG_TAG, "screenshot_failed errorCode=$errorCode")
                     waiting.resume(null)
                 }
             }
         try {
             takeScreenshotOfWindow(evidence.owner.page.id, Dispatchers.Default.asExecutor(), callback)
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
+            Log.w(CAPTURE_LOG_TAG, "screenshot_failed errorType=${error.javaClass.simpleName}")
             if (waiting.isActive) waiting.resume(null)
         }
     }
@@ -130,7 +143,10 @@ internal suspend fun PhoneAssistService.selectedImage(
         withTimeoutOrNull(5000L) {
             pending = awaitSelectedImage(evidence, selection)
             true
-        } ?: return null
+        } ?: run {
+            Log.w(CAPTURE_LOG_TAG, "screenshot_timeout timeoutMs=5000 sel=${selection.width}x${selection.height}")
+            return null
+        }
         return pending.also { pending = null }
     } finally {
         pending?.recycle()

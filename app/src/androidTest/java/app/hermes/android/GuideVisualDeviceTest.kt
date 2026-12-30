@@ -3,6 +3,8 @@ package app.hermes.android
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -54,4 +56,67 @@ class GuideVisualDeviceTest {
             image.recycle()
         }
     }
+
+    @Test
+    fun fullScreenHarmlessChatPassesDetailedOcrWithOriginalBoundsAndSensitiveScreenFailsClosed() =
+        runBlocking {
+            val width = 1080
+            val height = 2400
+            val area = GuideVisualBox(0, 0, width, height)
+            val frame = PhoneFrame(77, 0, 0, emptyList(), packageName = "demo")
+            val chatImage = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(chatImage)
+                canvas.drawColor(0xFFFAFAF6.toInt())
+                val paint =
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0xFF1B2430.toInt()
+                        textSize = 52f
+                    }
+                canvas.drawText("今天下午三点开会", 96f, 320f, paint)
+                canvas.drawText("Meeting notes ready", 96f, 480f, paint)
+                canvas.drawText("查看详情", 96f, 640f, paint)
+                canvas.drawText("Next Page", 96f, 1900f, paint)
+
+                val firstStartMs = SystemClock.uptimeMillis()
+                val ocrOutcome = chatImage.readVisualLinesDetailed()
+                val firstElapsedMs = SystemClock.uptimeMillis() - firstStartMs
+                assertTrue("Expected OCR Lines outcome, got $ocrOutcome", ocrOutcome is VisualOcrOutcome.Lines)
+                val hits = (ocrOutcome as VisualOcrOutcome.Lines).hits
+                assertTrue("Expected non-empty OCR hits", hits.isNotEmpty())
+                Log.i(CAPTURE_LOG_TAG, "test_full_screen_ocr_first_ms=$firstElapsedMs hits=${hits.size}")
+                assertTrue(hits.all { it.bounds.valid && it.bounds.right <= width && it.bounds.bottom <= height })
+                assertTrue("Expected mapped original-space Y > 1280", hits.any { it.bounds.top > 1280 })
+
+                val encodeStartMs = SystemClock.uptimeMillis()
+                val encodedOutcome = chatImage.encodePhoneViewDetailed(frame, area, 0, mark = false)
+                val encodeElapsedMs = SystemClock.uptimeMillis() - encodeStartMs
+                assertTrue("Expected Encoded outcome, got $encodedOutcome", encodedOutcome is PhoneViewEncodeResult.Encoded)
+                val encoded = encodedOutcome as PhoneViewEncodeResult.Encoded
+                Log.i(CAPTURE_LOG_TAG, "test_full_screen_encode_warm_ms=$encodeElapsedMs")
+                assertEquals(area, encoded.pixels.area)
+                assertTrue(encoded.png.isNotEmpty())
+            } finally {
+                chatImage.recycle()
+            }
+
+            val sensitiveImage = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(sensitiveImage)
+                canvas.drawColor(0xFFFFFFFF.toInt())
+                val paint =
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0xFF111111.toInt()
+                        textSize = 68f
+                    }
+                canvas.drawText("验证码 123456", 96f, 520f, paint)
+                canvas.drawText("支付密码", 96f, 700f, paint)
+
+                val sensitiveOutcome = sensitiveImage.readVisualLinesDetailed()
+                assertEquals(VisualOcrOutcome.Failed("unsafe_visual_text"), sensitiveOutcome)
+                assertNull(sensitiveImage.encodePhoneView(frame, area, 0, mark = false))
+            } finally {
+                sensitiveImage.recycle()
+            }
+        }
 }
