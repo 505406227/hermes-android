@@ -378,10 +378,10 @@ class PhoneComputerTest {
                 assertSame(issuer, PhoneComputerAccess.lookup("account", "iris"))
                 assertNull(PhoneComputerAccess.lookup("account", "other"))
                 assertNull(PhoneComputerAccess.lookup("other", "iris"))
-                val request = requireNotNull(issuer.execution(scope, detail) { true })
+                val request = requireNotNull(issuer.execution(scope, detail, valid = { true }))
                 issuer.close()
                 replacement.register()
-                assertNull(issuer.execution(scope, detail) { true })
+                assertNull(issuer.execution(scope, detail, valid = { true }))
                 assertTrue(runCatching { request.run(get) }.exceptionOrNull() is SecurityException)
             } finally {
                 issuer.close()
@@ -402,7 +402,7 @@ class PhoneComputerTest {
             val detail = """{"action":"capture"}"""
             try {
                 issuer.register()
-                val request = requireNotNull(issuer.execution(scope, detail) { true })
+                val request = requireNotNull(issuer.execution(scope, detail, valid = { true }))
                 grants.retain(listOf("lily"))
                 grants.retain(listOf("lily", "iris"))
                 assertEquals(1, stops)
@@ -410,7 +410,7 @@ class PhoneComputerTest {
                 assertNotSame(access, grants.capture("iris"))
                 assertSame(other, grants.capture("lily"))
                 assertNull(PhoneComputerAccess.lookup("account", "iris"))
-                assertNull(issuer.execution(scope, detail) { true })
+                assertNull(issuer.execution(scope, detail, valid = { true }))
                 assertTrue(runCatching { request.run(get) }.exceptionOrNull() is SecurityException)
             } finally {
                 subscription.dispose()
