@@ -6,7 +6,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -26,6 +29,7 @@ import kotlinx.coroutines.Job
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -232,7 +236,24 @@ class LiveStreamingFoldCrashDeviceTest {
             ui.waitForIdle()
             ui.onNodeWithText("执行过程 · 161 步", substring = true, useUnmergedTree = true).assertExists()
 
-            // Same-length swap: replace the 160 projected tools with 160 text parts.
+            // Same-length swap: replace the last projected tool with a pending Part.Approval (length stays 161 / projected 160).
+            ui.runOnIdle {
+                fixture.turn.parts =
+                    fixture.turn.parts.dropLast(1) +
+                        Part.Approval(
+                            requestId = "appr-swap-160",
+                            command = "echo APPROVAL_SWAP_160",
+                            description = "APPROVAL_SWAP_160",
+                            choices = listOf("once", "deny"),
+                        )
+            }
+            clock.advanceTimeBy(128)
+            ui.waitForIdle()
+            ui.onNodeWithTag("approval-card", useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("APPROVAL_SWAP_160", substring = true, useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("执行过程 · 160 步", substring = true, useUnmergedTree = true).assertExists()
+
+            // Same-length swap: replace the 160 projected parts with 160 text parts.
             ui.runOnIdle {
                 val swapped =
                     listOf(fixture.turn.parts.first()) +
@@ -297,14 +318,14 @@ class LiveStreamingFoldCrashDeviceTest {
             clock.advanceTimeBy(400)
             ui.waitForIdle()
 
-            // Grow live parts in Expanded mode with tool, text, and resolved inline approval.
+            // Grow live parts in Expanded mode with tool, text, and resolved inline approval ("once" -> "已允许一次").
             val resolvedApproval =
                 Part.Approval(
                     requestId = "appr-inline",
                     command = "echo INLINE_APPROVAL_169",
                     description = "INLINE_APPROVAL_169",
-                    choices = listOf("allow", "deny"),
-                    resolved = "allow",
+                    choices = listOf("once", "deny"),
+                    resolved = "once",
                 )
             ui.runOnIdle {
                 fixture.turn.parts = fixture.turn.parts + toolPart(169) + Part.Text("EXPANDED_TEXT_169") + resolvedApproval
@@ -313,7 +334,7 @@ class LiveStreamingFoldCrashDeviceTest {
             clock.advanceTimeBy(128)
             ui.waitForIdle()
             ui.onNodeWithText("EXPANDED_TEXT_169", substring = true, useUnmergedTree = true).assertExists()
-            ui.onNodeWithText("INLINE_APPROVAL_169", substring = true, useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("已允许一次", useUnmergedTree = true).assertExists()
 
             // Replace live turn with persisted history message.
             ui.runOnIdle {
@@ -329,7 +350,7 @@ class LiveStreamingFoldCrashDeviceTest {
             clock.advanceTimeBy(128)
             ui.waitForIdle()
             ui.onNodeWithText("EXPANDED_TEXT_169", substring = true, useUnmergedTree = true).assertExists()
-            ui.onNodeWithText("INLINE_APPROVAL_169", substring = true, useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("已允许一次", useUnmergedTree = true).assertExists()
 
             // Simulate background/foreground dispose & remount.
             ui.runOnIdle { mounted.value = false }
@@ -338,10 +359,71 @@ class LiveStreamingFoldCrashDeviceTest {
             clock.advanceTimeBy(400)
             ui.waitForIdle()
             ui.onNodeWithText("EXPANDED_TEXT_169", substring = true, useUnmergedTree = true).assertExists()
-            ui.onNodeWithText("INLINE_APPROVAL_169", substring = true, useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("已允许一次", useUnmergedTree = true).assertExists()
         } finally {
             ui.runOnIdle { fixture.state.appScope.coroutineContext[Job]?.cancel() }
             InstrumentationRegistry.getInstrumentation().targetContext.deleteSharedPreferences(fixture.owner)
         }
+    }
+
+    @Test
+    fun rememberProcessFoldsTracks168To169AtomicallyAndReusesFoldOnTextDelta() {
+        val turn =
+            LiveTurn().apply {
+                val id = "adm-1394-reactivity"
+                native = NativeTurnStream(NativeCheckpoint("epoch-1394", 1L, id)).apply { bind(id, 1L) }
+                parts = (0 until 168).map { toolPart(it) }
+            }
+        val display = TranscriptDisplayChoice(TranscriptDisplayMode.Collapsed, revision = 1)
+        var parentRecompositions = 0
+        var childRecompositions = 0
+        lateinit var latestSnapshot: LiveFoldedDisplaySnapshot
+        val clock = ui.mainClock
+        clock.autoAdvance = false
+
+        ui.setContent {
+            SideEffect { parentRecompositions++ }
+            val projection = remember(turn) { derivedStateOf { LivePartProjection(turn.parts, emptyMap()) } }
+            val folds = rememberProcessFolds(display, emptyList(), turn, projection)
+            BoxWithConstraints(Modifier.width(360.dp).height(200.dp)) {
+                val snapshot = folds.live.value
+                SideEffect {
+                    childRecompositions++
+                    latestSnapshot = snapshot
+                }
+                assertTrue(requireNotNull(snapshot.fold).matches(snapshot.projection.parts))
+            }
+        }
+        clock.advanceTimeBy(64)
+        ui.waitForIdle()
+        assertEquals(168, latestSnapshot.projection.parts.size)
+        assertEquals(168, requireNotNull(latestSnapshot.fold?.header(0)).steps)
+
+        // Grow 168 -> 169: BoxWithConstraints observes matched projection + fold atomically.
+        ui.runOnIdle { turn.parts = turn.parts + toolPart(168) }
+        clock.advanceTimeBy(64)
+        ui.waitForIdle()
+        assertEquals(169, latestSnapshot.projection.parts.size)
+        assertEquals(169, requireNotNull(latestSnapshot.fold?.header(0)).steps)
+
+        // Start a text part, then append a delta inside the same Part.Text.
+        ui.runOnIdle {
+            turn.appendText("alpha", newSegment = true)
+            turn.snapToEnd()
+        }
+        clock.advanceTimeBy(64)
+        ui.waitForIdle()
+        val parentBeforeDelta = parentRecompositions
+        val childBeforeDelta = childRecompositions
+        val foldBeforeDelta = requireNotNull(latestSnapshot.fold)
+
+        ui.runOnIdle { turn.appendText(" beta") }
+        clock.advanceTimeBy(64)
+        ui.waitForIdle()
+        assertEquals(parentBeforeDelta, parentRecompositions)
+        assertTrue(childRecompositions > childBeforeDelta)
+        assertSame(foldBeforeDelta, latestSnapshot.fold)
+        assertEquals("alpha beta", (latestSnapshot.projection.parts.last() as Part.Text).text)
+        assertTrue(requireNotNull(latestSnapshot.fold).matches(latestSnapshot.projection.parts))
     }
 }

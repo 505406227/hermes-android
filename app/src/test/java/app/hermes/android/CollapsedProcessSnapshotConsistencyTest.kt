@@ -1,7 +1,11 @@
 package app.hermes.android
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.structuralEqualityPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -337,5 +341,113 @@ class CollapsedProcessSnapshotConsistencyTest {
             )
         assertNull(nullLiveSnap.fold)
         assertNotNull(nullLiveSnap.projection)
+    }
+
+    @Test
+    fun liveProcessShapeIgnoresTextDeltasAndDetectsStatusFailedAndTargetChanges() {
+        val opened = mutableMapOf<String, Boolean>()
+        val tools168 = (0 until 168).map { toolPart(it) }
+        val turn = liveTurn(parts = tools168 + Part.Text("a"))
+
+        // Text deltas inside an existing Part.Text preserve structural equality and hashCode.
+        val shapeBeforeDelta = buildLiveProcessShape(turn, tools168 + Part.Text("a"))
+        val shapeAfterDelta = buildLiveProcessShape(turn, tools168 + Part.Text("abcdef"))
+        assertEquals(shapeBeforeDelta, shapeAfterDelta)
+        assertEquals(shapeBeforeDelta.hashCode(), shapeAfterDelta.hashCode())
+
+        // Status transition (running -> completed) updates live activity and LiveProcessShape.
+        val running = listOf(toolPart(0, status = "started"))
+        val completed = listOf(toolPart(0, status = "completed"))
+        val shapeRunning = buildLiveProcessShape(turn, running)
+        val shapeCompleted = buildLiveProcessShape(turn, completed)
+        assertEquals("正在执行命令", shapeRunning.activity)
+        assertEquals("等待回复", shapeCompleted.activity)
+        assertNotEquals(shapeRunning, shapeCompleted)
+
+        // Same-length failed flag and ToolTarget changes must change LiveProcessShape and fail matches().
+        val baseTool = toolPart(0, name = "terminal", status = "completed", failed = false)
+        val baseParts = listOf(baseTool)
+        val baseShape = buildLiveProcessShape(turn, baseParts)
+        val baseFold = buildLiveFoldedRow(emptyList(), baseShape, opened)
+        assertTrue(baseFold.matches(baseParts))
+
+        val variants =
+            listOf(
+                baseTool.copy(failed = true),
+                baseTool.copy(name = "read_file"),
+                baseTool.copy(device = ToolDevice.Phone),
+                baseTool.copy(device = ToolDevice.User),
+                baseTool.copy(serverMessageId = 42L),
+                baseTool.copy(deviceTurn = "epoch-1394:adm-1394:1"),
+            )
+        for (variant in variants) {
+            val variantParts = listOf(variant)
+            assertNotEquals(baseShape, buildLiveProcessShape(turn, variantParts))
+            assertFalse(baseFold.matches(variantParts))
+        }
+    }
+
+    @Test
+    fun snapshotDerivedStateStaysAtomicOn168To169AndReusesFoldOnTextDelta() {
+        val opened = mutableMapOf<String, Boolean>()
+        val tools168 = (0 until 168).map { toolPart(it) }
+        val turn = liveTurn(parts = tools168)
+        var foldRecomputeCount = 0
+
+        val projection = derivedStateOf { LivePartProjection(turn.parts, emptyMap()) }
+        val liveShapeState =
+            derivedStateOf(structuralEqualityPolicy()) {
+                buildLiveProcessShape(turn, projection.value.parts)
+            }
+        val liveFoldState =
+            derivedStateOf {
+                foldRecomputeCount++
+                buildLiveFoldedRow(emptyList(), liveShapeState.value, opened)
+            }
+        val liveSnapshot =
+            derivedStateOf {
+                LiveFoldedDisplaySnapshot(
+                    projection = projection.value,
+                    fold = liveFoldState.value,
+                )
+            }
+
+        val snap168 = liveSnapshot.value
+        val fold168 = requireNotNull(snap168.fold)
+        assertEquals(168, snap168.projection.parts.size)
+        assertTrue(fold168.matches(snap168.projection.parts))
+        assertEquals(168, requireNotNull(fold168.header(0)).steps)
+        assertEquals(1, foldRecomputeCount)
+
+        Snapshot.withMutableSnapshot {
+            turn.parts = tools168 + toolPart(168)
+        }
+        Snapshot.sendApplyNotifications()
+        val snap169 = liveSnapshot.value
+        val fold169 = requireNotNull(snap169.fold)
+        assertEquals(169, snap169.projection.parts.size)
+        assertTrue(fold169.matches(snap169.projection.parts))
+        assertEquals(169, requireNotNull(fold169.header(0)).steps)
+        assertEquals(2, foldRecomputeCount)
+
+        Snapshot.withMutableSnapshot {
+            turn.appendText("alpha", newSegment = true)
+        }
+        Snapshot.sendApplyNotifications()
+        val snapTextStart = liveSnapshot.value
+        val foldTextStart = requireNotNull(snapTextStart.fold)
+        assertEquals(170, snapTextStart.projection.parts.size)
+        assertTrue(foldTextStart.matches(snapTextStart.projection.parts))
+        assertEquals(3, foldRecomputeCount)
+
+        Snapshot.withMutableSnapshot {
+            turn.appendText(" beta")
+        }
+        Snapshot.sendApplyNotifications()
+        val snapTextDelta = liveSnapshot.value
+        assertEquals("alpha beta", (snapTextDelta.projection.parts.last() as Part.Text).text)
+        assertSame(foldTextStart, snapTextDelta.fold)
+        assertTrue(requireNotNull(snapTextDelta.fold).matches(snapTextDelta.projection.parts))
+        assertEquals(3, foldRecomputeCount)
     }
 }
