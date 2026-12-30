@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.Manifest
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.ParcelFileDescriptor
@@ -38,8 +39,10 @@ import java.util.UUID
  *
  * Note on Android 14 (API 34) notification blocking: `pm revoke <pkg> POST_NOTIFICATIONS` on a
  * live self-instrumented process triggers `killUid` (`KILL_APP_REASON_PERMISSIONS_REVOKED`) and
- * terminates the runner. Branch 2 toggles `appops set <pkg> POST_NOTIFICATION ignore` in-process
- * and restores `allow` in `finally` / `@After`.
+ * terminates the runner. Branch 2 creates an isolated `NotificationChannel` with
+ * `IMPORTANCE_NONE` and deletes it in `finally`, verifying real `NotificationManager` /
+ * `notificationAvailable` fallback deterministically in any test order without `pm revoke`
+ * `killUid` or process-global `appops` changes.
  */
 @RunWith(AndroidJUnit4::class)
 class PromptNotificationStatesDeviceTest {
@@ -55,7 +58,6 @@ class PromptNotificationStatesDeviceTest {
     fun tearDown() {
         promptSystem.clearOrphans()
         awaitCondition { activePromptNotifications().isEmpty() }.let { Unit }
-        setPostNotificationAppOp("allow")
         createdPrefNames.forEach { context.deleteSharedPreferences(it) }
         createdPrefNames.clear()
     }
@@ -64,16 +66,7 @@ class PromptNotificationStatesDeviceTest {
         ParcelFileDescriptor
             .AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .use { it.readBytes() }
-    }
-
-    private fun setPostNotificationAppOp(mode: String) {
-        val currentInstrumentation = InstrumentationRegistry.getInstrumentation()
-        ParcelFileDescriptor
-            .AutoCloseInputStream(
-                currentInstrumentation.uiAutomation.executeShellCommand(
-                    "appops set ${context.packageName} POST_NOTIFICATION $mode",
-                ),
-            ).use { it.readBytes() }
+            .let { Unit }
     }
 
     private fun awaitCondition(
@@ -90,12 +83,9 @@ class PromptNotificationStatesDeviceTest {
 
     private fun ensureNotificationsEnabled() {
         runShell("pm grant ${context.packageName} ${Manifest.permission.POST_NOTIFICATIONS}")
-        setPostNotificationAppOp("allow")
         assertTrue(
             "POST_NOTIFICATIONS must become available on API 34 test device",
-            awaitCondition {
-                manager.areNotificationsEnabled() && notificationAvailable(context, PROMPT_NOTICE_CHANNEL)
-            },
+            awaitCondition { notificationAvailable(context, PROMPT_NOTICE_CHANNEL) },
         )
     }
 
@@ -288,28 +278,38 @@ class PromptNotificationStatesDeviceTest {
         val sessionId = "sess-fallback-1"
         val session = pendingApprovalSession(profile, sessionId, "pending-approval-body")
 
-        withBoundAccount(account) {
-            try {
-                assertTrue(context.setPromptNoticesEnabled(account, true))
-                assertTrue(context.promptNoticesEnabled(account))
+        val mutedChannel = "hermes_prompt_muted_test_${UUID.randomUUID()}"
+        val mutedSystem = PromptNotifications(context, mutedChannel)
 
-                setPostNotificationAppOp("ignore")
+        withBoundAccount(account) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    mutedChannel,
+                    "私聊审批测试静音",
+                    NotificationManager.IMPORTANCE_NONE,
+                ),
+            )
+            try {
                 assertTrue(
-                    "Disabling POST_NOTIFICATION app op must close prompt notification channel",
+                    "Muted test channel must report IMPORTANCE_NONE and be unavailable",
                     awaitCondition {
-                        !manager.areNotificationsEnabled() && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)
+                        manager.getNotificationChannel(mutedChannel)?.importance == NotificationManager.IMPORTANCE_NONE &&
+                            !notificationAvailable(context, mutedChannel)
                     },
                 )
 
-                assertFalse(promptSystem.publish(UUID.randomUUID().toString()))
-                assertTrue(activePromptNotifications().isEmpty())
-                assertFalse(context.setPromptNoticesEnabled(account, true))
+                assertTrue(context.setPromptNoticesEnabled(account, true))
+                assertTrue(context.promptNoticesEnabled(account))
+
+                assertFalse(mutedSystem.publish(UUID.randomUUID().toString()))
+                assertTrue(manager.activeNotifications.none { it.notification.channelId == mutedChannel })
+                assertFalse(context.setPromptNoticesEnabled(account, true, mutedChannel))
                 assertTrue(context.promptNoticesEnabled(account))
 
                 ui.setContent {
                     ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                         HermesTheme(darkTheme = false) {
-                            PromptReminderSettings(account)
+                            PromptReminderSettings(account, channel = mutedChannel)
                         }
                     }
                 }
@@ -325,8 +325,7 @@ class PromptNotificationStatesDeviceTest {
                     )
                 assertEquals(setOf("approval:approve-1"), surviving.map { it.target.section }.toSet())
             } finally {
-                setPostNotificationAppOp("allow")
-                awaitCondition { notificationAvailable(context, PROMPT_NOTICE_CHANNEL) }.let { Unit }
+                manager.deleteNotificationChannel(mutedChannel)
                 promptSystem.clearOrphans()
             }
         }

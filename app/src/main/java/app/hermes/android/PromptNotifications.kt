@@ -36,6 +36,7 @@ private const val ENABLED = "enabled"
 /** The notification contains only a random single-use handle, never a server or conversation id. */
 internal class PromptNotifications(
     context: Context,
+    private val channel: String = PROMPT_NOTICE_CHANNEL,
 ) {
     private val app = context.applicationContext
     private val manager = app.getSystemService(NotificationManager::class.java)
@@ -77,7 +78,7 @@ internal class PromptNotifications(
 
     fun notification(token: String): Notification =
         Notification
-            .Builder(app, PROMPT_NOTICE_CHANNEL)
+            .Builder(app, channel)
             .setSmallIcon(R.drawable.ic_comment)
             .setContentTitle(app.getString(R.string.app_name))
             .setContentText("有新的私聊请求待处理")
@@ -87,11 +88,11 @@ internal class PromptNotifications(
             .build()
 
     fun publish(token: String): Boolean {
-        if (!notificationAvailable(app, PROMPT_NOTICE_CHANNEL)) return false
+        if (!notificationAvailable(app, channel)) return false
         return runCatching {
             manager.createNotificationChannel(
                 NotificationChannel(
-                    PROMPT_NOTICE_CHANNEL,
+                    channel,
                     "私聊审批与追问",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET },
@@ -109,7 +110,7 @@ internal class PromptNotifications(
         val posted = runCatching { manager.activeNotifications }.getOrNull() ?: return
         for (entry in posted) {
             if (entry.id == PROMPT_NOTICE_ID &&
-                entry.notification.channelId == PROMPT_NOTICE_CHANNEL
+                entry.notification.channelId == channel
             ) {
                 entry.tag?.let(::cancel)
             }
@@ -127,12 +128,13 @@ internal fun Context.hasPromptNoticesSetting(account: DashboardAccount): Boolean
 internal fun Context.setPromptNoticesEnabled(
     account: DashboardAccount,
     enabled: Boolean,
+    channel: String = PROMPT_NOTICE_CHANNEL,
 ): Boolean {
     if (DashboardSessions.get(this).account !== account || !account.api.hasSession()) return false
-    if (enabled && !notificationAvailable(this, PROMPT_NOTICE_CHANNEL)) return false
+    if (enabled && !notificationAvailable(this, channel)) return false
     val saved = promptNoticePrefs(account).commitOrRestore(mapOf(ENABLED to enabled))
     if (saved) {
-        if (!enabled) PromptNotifications(this).clearOrphans()
+        if (!enabled) PromptNotifications(this, channel).clearOrphans()
         PushRelayCoordinator.refreshFlags(this, account)
     }
     return saved
@@ -153,23 +155,26 @@ private fun rememberPromptNoticesEnabled(prefs: SharedPreferences): Boolean {
 }
 
 @Composable
-internal fun PromptReminderSettings(account: DashboardAccount) {
+internal fun PromptReminderSettings(
+    account: DashboardAccount,
+    channel: String = PROMPT_NOTICE_CHANNEL,
+) {
     val context = LocalContext.current
     val prefs = remember(account) { context.promptNoticePrefs(account) }
     val enabled = rememberPromptNoticesEnabled(prefs)
     val resume = rememberProfileResumeRevision()
     var failed by remember(account) { mutableStateOf(false) }
     val blocked =
-        remember(enabled, resume) {
-            enabled && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)
+        remember(enabled, resume, channel) {
+            enabled && !notificationAvailable(context, channel)
         }
 
     fun save(value: Boolean) {
         if (DashboardSessions.get(context).account !== account || !account.api.hasSession()) return
-        if (value && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)) return
-        failed = !context.setPromptNoticesEnabled(account, value)
+        if (value && !notificationAvailable(context, channel)) return
+        failed = !context.setPromptNoticesEnabled(account, value, channel)
     }
-    val request = rememberNotificationRequest(PROMPT_NOTICE_CHANNEL) { if (it) save(true) }
+    val request = rememberNotificationRequest(channel) { if (it) save(true) }
     SettingsControlSection("待处理通知") {
         ProfileSettingSwitch(
             "私聊审批与追问提醒",
